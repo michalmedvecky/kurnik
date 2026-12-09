@@ -8,6 +8,8 @@ Written and maintained by the teams (see [AGENTS.md](../AGENTS.md)).
   every dependent team lead.
 - `decisions/`: one short file per decision: context, decision, consequences.
   Name files `NNNN-short-title.md`.
+- `proposals/`: longer write-ups that put options before the product owner;
+  the outcome is recorded in `decisions/`.
 - `resources.md`: infrastructure and resources available to the teams.
 
 Each team may add its own folder, for example `dev-docs/tenancy/`.

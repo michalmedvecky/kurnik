@@ -1,6 +1,6 @@
 # 0002 Cluster API is the foundation
 
-Status: accepted. Decided by the product owner on 2026-12-09.
+Status: accepted. Decided by the product owner on 2026-12-09. Amended by [0013](0013-cluster-api-core-version.md).
 
 ## Context
 
@@ -12,6 +12,6 @@ Build on Cluster API. A cluster is a plain `Cluster` with a managed topology (Cl
 
 ## Consequences
 
-- kurnik follows the versions CAPMOX supports and contributes there what it lacks.
+- kurnik pins the newest supported Cluster API core that passes its suite (decision 0013) and contributes to CAPMOX what it lacks.
 - ClusterClass is beta upstream; our classes follow its changes.
 - No own machine controller, no own hosted control plane implementation.

@@ -1,8 +1,21 @@
 # Proposal 0001: closing the gaps found in the spec review
 
-Status: **proposed**, waiting for the product owner. Nothing here is decided.
-The spec, the plan and the decision records are unchanged; section 10 lists
-the edits each accepted item would cause.
+Status: **accepted** by the product owner on 2026-12-09. Every recommendation
+below was taken, and volume snapshots were dropped from 0.1. The outcome is
+recorded in decisions 0010 to 0017 and in the spec and the plan; this document
+keeps the reasoning and the options that were not taken.
+
+| Gap | Chosen | Record |
+| --- | --- | --- |
+| 1, 2 | Controllers always in the management cluster | [0010](../decisions/0010-proxmox-credentials-stay-in-management-cluster.md) |
+| 3 | Volume guard | [0011](../decisions/0011-volume-guard.md) |
+| 4, 8 | Management cluster grows in steps, as a system tenant | [0012](../decisions/0012-management-cluster-grows-in-steps.md) |
+| 5 | Newest supported Cluster API core that passes our suite | [0013](../decisions/0013-cluster-api-core-version.md) |
+| 6 | Spike S3a, run first | spec section 13 |
+| 7 | Ubuntu LTS first, Flatcar as a parallel track | [0014](../decisions/0014-ubuntu-first-flatcar-track.md) |
+| 7 | Fix Kamaji, else `hosted` in 0.2 | [0015](../decisions/0015-hosted-fallback.md) |
+| N1 | No volume snapshots in 0.1 | [0016](../decisions/0016-no-volume-snapshots-in-0.1.md) |
+| 8 | Addresses by claim, one address per hosted cluster | [0017](../decisions/0017-addresses-by-claim.md) |
 
 Date: 2026-12-09. Scope: the eight gaps reported in the review of
 [spec.md](../spec/spec.md) and [plan.md](../plan.md).
