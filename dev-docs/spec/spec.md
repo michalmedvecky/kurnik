@@ -44,7 +44,8 @@ kubectl apply -f cluster.yaml      # a new Kubernetes cluster exists a few minut
 - Installing or configuring Proxmox VE itself, its storage (iSCSI sessions, multipath, volume groups), its network or its
   HA stack. The platform consumes a working Proxmox cluster and checks the prerequisites (section 12).
 - Other hypervisors or clouds. (The tenant and quota model is Proxmox-specific on purpose.)
-- A graphical console in the first versions. `kubectl`, GitOps and Grafana dashboards are the interface.
+- A graphical console in 0.1. There `kubectl`, GitOps and Grafana dashboards are the interface; a customer-oriented web
+  console and managed monitoring are the scope of 0.2 (section 13a).
 - Application delivery for tenants, service mesh, policy engines, secret managers: add-ons a user may layer on.
 - A new Kubernetes distribution.
 
@@ -380,7 +381,8 @@ Each phase ends with the end-to-end suite green on a real Proxmox and a second r
 | **P4 hosted control planes** | class `hosted`, per-cluster datastore with backup and restore, cloud controller, CSI controller and autoscaler beside the control plane, tenant isolation in the management cluster | a hosted cluster is ready in under 5 minutes; no Proxmox credential exists inside it; the management cluster is destroyed and restored with every hosted cluster's API back; one tenant's control plane cannot reach another's |
 | **P5 releases** | offline bundle, signed releases, upgrade tests release-to-release, docs site | install and upgrade with egress blocked; release N-1 → N upgrade job in CI |
 | **P6 public 0.1** | governance files, contribution guide, security policy, example GitOps repository, dashboards | an outsider installs it from the docs on their own Proxmox |
-| **Later** | Ubuntu LTS as a second node OS, RKE2 flavour (CAPRKE2; names of classes and add-on sets leave room for it), web console, Rancher Turtles and k0rdent integration | on demand |
+| **0.2** | customer-oriented web console, managed monitoring per tenant (section 13a) | a tenant user who has never used `kubectl` creates a cluster, sees its health and gets an alert |
+| **Later** | Ubuntu LTS as a second node OS, RKE2 flavour (CAPRKE2; names of classes and add-on sets leave room for it), Rancher Turtles and k0rdent integration | on demand |
 
 ### Effort (rough estimate)
 
@@ -402,6 +404,41 @@ The project needs a real Proxmox VE 9 cluster to test against: at least two node
 properly), shared storage of the kinds it claims to support (at least shared LVM over iSCSI and one of Ceph or NFS), an API
 token, a routable address range, and a CI runner that reaches the Proxmox API. A nested Proxmox in CI covers API-level
 tests on every pull request; the hardware run covers storage, HA and performance per release.
+
+## 13a. Release 0.2: console and managed monitoring
+
+Decided 2026-12-09: both are part of the product, in the release after 0.1. This section fixes the intent and what 0.1
+must not block; the design is written when 0.1 is close. Nothing here was verified against a running system and the
+candidates named are **(unverified)**.
+
+**Web console**
+- For the tenant's people first, not for the platform operator: sign in, see my clusters and my quota, create, scale,
+  upgrade and delete a cluster, get a kubeconfig, read what is wrong in plain words.
+- A client of the management cluster's Kubernetes API and nothing else. It has no state and no privileges of its own: a
+  user can do in the console exactly what their RBAC allows with `kubectl`, and every action is the same `Cluster` or
+  `Tenant` object a GitOps repository would hold (shown to the user, so the console teaches the API).
+- Sign-in through OIDC, mapped to tenant owners.
+- Dashboards inside the console: cluster health, node pools and autoscaling, usage against quota, storage.
+- An operator view comes second: fleet, versions, tenants, capacity of the Proxmox clusters.
+- Build on an existing base or write it: decided by a spike at the start of 0.2 (candidate base: Headlamp with a plugin).
+
+**Managed monitoring**
+- Each tenant gets metrics, alerts and dashboards for its clusters without installing anything: collection is part of
+  the cluster class, storage and alerting run in or beside the management cluster, isolated per tenant.
+- Default alerts for what the platform is responsible for (nodes, control plane, storage, autoscaling at its limit,
+  quota nearly used); tenants add their own and choose where notifications go.
+- Logs are optional in 0.2 and decided with the design.
+- Retention and volume count against a tenant quota, like everything else.
+- Still possible: send metrics elsewhere (the remote-write variable of 0.1) and use no managed monitoring at all.
+- The storage backend with tenant isolation is chosen by a spike (candidates: Mimir, Thanos, VictoriaMetrics).
+
+**What 0.1 must already do for this**
+- Everything the console needs is in object status and conditions, never only in logs or metrics.
+- Quota usage and cluster state are exposed per tenant (section 9), with labels that a multi-tenant backend can use.
+- Tenant owners are subjects of an identity provider from the start (section 3.1), so OIDC sign-in needs no migration.
+
+**Effort**: a first guess of 4-7 person-months for both, on top of the total for 0.1; to be replaced by an estimate
+when the two spikes are done.
 
 ## 14. How the project is run
 

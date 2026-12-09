@@ -112,7 +112,16 @@ contribute a part. Every package becomes one or more issues labelled
 - A go at the end of each phase, and a decision whenever a spike fails or a
   carried patch reaches its limit.
 
-## 6. Risks
+## 6. After 0.1
+
+Release 0.2 adds the customer-oriented web console (team 4, with 2 for sign-in
+and RBAC) and managed monitoring per tenant (team 1, with 2 for isolation and
+quota, 5 for the test suite); see spec section 13a and
+[decision 0009](decisions/0009-console-and-monitoring-in-0.2.md). No work
+packages yet: they are written after two spikes at the start of 0.2. During
+0.1 every team keeps the three rules of "What 0.1 must already do for this".
+
+## 7. Risks
 
 The spec lists them (section 15). For the plan the three that matter most:
 the test cluster is a single shared resource, so hardware runs queue; three
