@@ -28,8 +28,18 @@ make lint-config lint
 step "unit and integration tests"
 make test
 
+step "smoke test code compiles"
+go vet -tags=e2e ./test/...
+
 step "build"
 make build
+
+step "nothing was rewritten by the steps above"
+if ! git diff --quiet; then
+  echo "These files were changed by formatting or generation. Commit or stage the result:" >&2
+  git diff --name-only >&2
+  exit 1
+fi
 
 step "known vulnerabilities"
 go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...

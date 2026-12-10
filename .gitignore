@@ -1,7 +1,6 @@
 # Build output
 /bin/
 /dist/
-bin/*
 Dockerfile.cross
 
 # Binaries for programs and plugins
@@ -30,4 +29,8 @@ go.work
 
 # May contain secrets
 *.kubeconfig
+kubeconfig
 .env
+.env.*
+*.pem
+*.key

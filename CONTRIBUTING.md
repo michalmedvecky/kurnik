@@ -8,8 +8,8 @@ built.
 ## Build and check
 
 You need Go (the version in `go.mod`; older Go toolchains download it by
-themselves), `make` and `git`. Everything else is downloaded into `bin/` on
-first use, at the versions pinned in the `Makefile`.
+themselves), `make` and `git`. Every other tool is fetched on first use at a
+pinned version (`Makefile`, `.custom-gcl.yml`, `scripts/check`).
 
 ```bash
 scripts/check     # everything CI runs; run it before every push
@@ -17,10 +17,12 @@ make help         # single steps: build, test, lint, lint-fix, manifests, ...
 ```
 
 `scripts/check` verifies, in this order: `go.mod` is tidy, every Go file has
-the licence header, generated files are up to date, lint, tests, build, and
-known vulnerabilities (`govulncheck`, needs access to `vuln.go.dev`). CI runs
+the licence header, generated files are up to date, lint, tests, build, that
+no step rewrote a file, and known vulnerabilities (`govulncheck`, needs access to `vuln.go.dev`). CI runs
 the same script and nothing else, plus a smoke test that deploys the operator
-to a kind cluster (`make test-e2e`, needs Docker and kind).
+to a kind cluster (`make test-e2e`, needs Docker and kind). `make
+docker-build` needs a `golang` base image at least as new as the Go version
+in `go.mod`; pull it again if the build says the version is too old.
 
 The layout is the one kubebuilder generates (`PROJECT` records it): `cmd/` the
 operator binary, `config/` its manifests, `test/` the kind smoke test, `hack/`
