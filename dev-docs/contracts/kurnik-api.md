@@ -29,8 +29,10 @@ the spec's wording or adds to it, and needs the product owner.
 - Both kinds report `status.conditions` in the Cluster API style (`type`,
   `status`, `reason`, `message`, `observedGeneration`) and a summary condition
   `Ready`.
-- **IPv4 only in `v1alpha1`.** Network fields are single values. IPv6 and
-  dual stack need lists and come with a later API version.
+- **Network fields are lists** (decided 2026-12-10), so that IPv6 and dual
+  stack fit the API without changing its shape. 0.1 implements and tests
+  IPv4 only: exactly one subnet per tenant, and it must be IPv4. Anything
+  else is refused with a message that says so.
 
 ## 2. The installation
 
@@ -123,10 +125,11 @@ spec:
   environment: dc1
   quota: { vcpus: 64, memoryGiB: 256, diskGiB: 2000, clusters: 3 }
   network:
-    cidr: 198.51.100.0/24
-    gateway: 198.51.100.1
-    addresses: [198.51.100.100-198.51.100.199]
-    loadBalancerAddresses: [198.51.100.200-198.51.100.249]
+    subnets:                            # exactly one, IPv4, in 0.1
+      - cidr: 198.51.100.0/24
+        gateway: 198.51.100.1
+        addresses: [198.51.100.100-198.51.100.199]
+        loadBalancerAddresses: [198.51.100.200-198.51.100.249]
     # dnsServers: [198.51.100.53]       # instead of the environment's
     # existingVnet: tenant-a            # instead of letting the operator create a vnet
   storage: [san, local-lvm]
@@ -138,9 +141,9 @@ spec:
 | --- | --- | --- | --- |
 | `environment` | yes | yes | |
 | `quota.vcpus`, `memoryGiB`, `diskGiB`, `clusters` | yes | no | Lowering below what is reserved is refused, with the numbers in the message |
-| `network.cidr`, `network.gateway` | yes | yes | Must not overlap the `cidr` of any other tenant in **any** environment, nor any `reservedCIDRs`: the management cluster reaches every workload cluster. With `existingVnet` they describe the prepared network (section 13) |
-| `network.addresses` | yes | no | Inside `cidr`; ranges can be added; removing a range with reserved addresses is refused |
-| `network.loadBalancerAddresses` | no | no | Same rules. Without it clusters get no LoadBalancer addresses |
+| `network.subnets[].cidr`, `.gateway` | yes | yes | Must not overlap the `cidr` of any other tenant in **any** environment, nor any `reservedCIDRs`: the management cluster reaches every workload cluster. With `existingVnet` they describe the prepared network (section 13) |
+| `network.subnets[].addresses` | yes | no | Inside `cidr`; ranges can be added; removing a range with reserved addresses is refused |
+| `network.subnets[].loadBalancerAddresses` | no | no | Same rules. Without it clusters get no LoadBalancer addresses |
 | `network.dnsServers` | no | no | |
 | `network.existingVnet` | no | yes | A vnet or bridge the Proxmox administrator prepared. The operator then creates no vnet and no firewall rules: isolation is the site's job, and the condition `NetworkReady` says so with the reason `IsolationNotManaged`. Two tenants of one environment cannot name the same one |
 | `storage` | yes, at least one | no | Each ID must be in the environment's `storage`; the first is the default. Removing an ID with volumes or disks is refused |
@@ -291,7 +294,8 @@ Owners cannot set `spec.paused` themselves (section 9).
   OIDC issuer. Nothing else in the management cluster or its network, and no
   other tenant's namespace. Webhooks and aggregated APIs that a tenant
   configures in its cluster are reached through konnectivity only, so they
-  must run inside the tenant's cluster. **(to be proven in S6 and W14)**
+  must run inside the tenant's cluster. Decided by the product owner on
+  2026-12-10; S6 and W14 prove that it holds.
 
 ## 8. Volumes
 
@@ -429,7 +433,6 @@ the tenant `system`.
 | Token rotation without recreating clusters | S3a |
 | Interface between the volume guard and the operator; exact fields of `Volume` | teams 2 and 3, before W23 |
 | How the operator removes volumes before Cluster API removes machines (ordering on delete) | teams 2 and 3, before W23 |
-| Egress of hosted API servers as in section 7 | S6, W14 |
 | Whether tenant owners need to read `Machine` objects of a hosted control plane | S6 |
 
 ## 13. Departures from and additions to the spec
@@ -448,8 +451,12 @@ For the product owner to confirm or reject with this contract:
   "the tenant's").
 - Quota is enforced by the operator's grant, with new clusters and growing
   changes created paused for a moment; the webhook is only the early error.
-  Spec section 3.3 says the webhook rejects.
-- IPv4 only until a later API version.
+  Spec section 3.3 says the webhook rejects. That the platform writes into
+  the user's `Cluster` was decided on 2026-12-10.
+- Network fields are lists (decided 2026-12-10); the spec's example shows
+  single values. 0.1 accepts exactly one IPv4 subnet.
+- Hosted API servers may reach only their tenant's network, their
+  datastore, DNS and the OIDC issuer (decided 2026-12-10).
 - Tenant network ranges must be unique across all environments of one
   installation.
 - The delete annotation of spec section 4 gets a name:
