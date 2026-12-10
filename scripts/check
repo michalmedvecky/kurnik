@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Runs exactly what CI runs. Use it before every push.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+GOVULNCHECK_VERSION="${GOVULNCHECK_VERSION:-v1.10.0}"
+
+step() { printf '\n==> %s\n' "$*"; }
+
+step "go.mod and go.sum are tidy"
+go mod tidy -diff
+
+step "licence headers"
+scripts/check-licence
+
+step "generated files are up to date"
+make manifests generate
+changed="$(git diff --name-only -- api config; git ls-files --others --exclude-standard -- api config)"
+if [ -n "$changed" ]; then
+  echo "Generated files differ from what is committed or staged. Run 'make manifests generate' and commit the result:" >&2
+  echo "$changed" >&2
+  exit 1
+fi
+
+step "lint"
+make lint-config lint
+
+step "unit and integration tests"
+make test
+
+step "build"
+make build
+
+step "known vulnerabilities"
+go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...
+
+printf '\nAll checks passed.\n'

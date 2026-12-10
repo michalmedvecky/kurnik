@@ -1,4 +1,33 @@
+# Build output
 /bin/
 /dist/
+bin/*
+Dockerfile.cross
+
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`, and coverage output
+*.test
+*.out
+
+# Go workspace file
+go.work
+
+# Kubernetes generated files: keep vendored ones
+!vendor/**/zz_generated.*
+
+# Editors
+.idea
+.vscode
+*.swp
+*.swo
+*~
+
+# May contain secrets
 *.kubeconfig
 .env
