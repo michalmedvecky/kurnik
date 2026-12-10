@@ -33,7 +33,13 @@ Rules that hold for all of them:
   class, a version and one node pool gives a working cluster (principle 2).
 - No class puts a Proxmox credential into the cluster it creates.
 
-How a class is named across releases is **(open, point 1)**.
+**Names carry the release** (decision 0018). The class objects are named
+`<class>-v<release>`, for example `standard-v0.1.0`, and never change once
+released. A platform upgrade adds the classes of the new release and touches
+no existing cluster. A cluster moves to a new release when its owner changes
+`classRef`; a release accepts its own classes and those of the release before
+it. This document says `standard`, `standard-ha` and `hosted` for the three
+families.
 
 ## 2. What a user writes
 
@@ -45,7 +51,7 @@ metadata:
   namespace: tenant-team-a
 spec:
   topology:
-    classRef: { name: standard, namespace: kurnik-system }
+    classRef: { name: standard-v0.1.0, namespace: kurnik-system }
     version: v1.36.8
     controlPlane: { replicas: 3 }
     workers:
@@ -258,7 +264,7 @@ team 4: `kurnik init` uses `standard` exactly as a tenant would.
 
 | # | Point | Settled by |
 | --- | --- | --- |
-| 1 | **Class names across releases.** Cluster API rolls every cluster of a class when the class object changes. Proposal: class objects are immutable and carry the release in their name (`standard-v0.1.0`); upgrading is changing `classRef`; a release accepts the classes of the release before it. The spec's example uses a bare `standard-ha`, so this changes what users type | product owner, before P1 ends |
+| 1 | How a user learns that a newer class release exists and which one a cluster may move to (a condition on the `Cluster`, a list in the release) | teams 1 and 4, P1 |
 | 2 | Node pool taints: the field and its limits. Needed by P4 at the latest | team 1, P1 |
 | 3 | Delivery of platform values: runtime extension or operator-written variable (section 4) | S1 |
 | 4 | Capacity for scale-from-zero: a class cannot annotate a node pool from `workerSize`. Either the platform writes the capacity annotations, or CAPMOX reports capacity in the template status (a planned upstream contribution) | S4 |
