@@ -6,12 +6,13 @@ product owner approves it too, because the variables are what users type
 ([AGENTS.md](../../AGENTS.md)). Needed in P1 ([plan](../plan.md), section 3).
 
 This contract fixes what a user may write in a `Cluster`, what the platform
-fills in, and what every cluster of a class is guaranteed to have. It follows
+supplies, and what every cluster of a class is guaranteed to have. It follows
 the [spec](../spec/spec.md), sections 3.2, 4, 4a, 5, 6, 7 and 8, and decisions
 0010 to 0017. It does not describe how the classes are written.
 
-Everything that a spike can still change is listed in section 9, and marked
-**(open)** where it appears.
+Everything that a spike can still change is listed in section 11, and marked
+**(open)** where it appears. Section 12 lists where this draft departs from
+the spec's wording and needs the product owner.
 
 ## 1. The classes
 
@@ -32,7 +33,7 @@ Rules that hold for all of them:
   class, a version and one node pool gives a working cluster (principle 2).
 - No class puts a Proxmox credential into the cluster it creates.
 
-How a class is named across releases is **(open, section 9, point 1)**.
+How a class is named across releases is **(open, point 1)**.
 
 ## 2. What a user writes
 
@@ -54,14 +55,31 @@ spec:
           replicas: 3
 ```
 
-Fields of the topology that users may set: `classRef`, `version`,
-`controlPlane.replicas`, `variables`, and per node pool `class`, `name`,
-`replicas`, the two autoscaler annotations, `metadata.labels` and
-`variables.overrides`. `spec.clusterNetwork` may set the pod and service
-ranges; the defaults are `10.244.0.0/16` and `10.96.0.0/12`.
+**Allow-list.** A user may set these fields of the topology and no others;
+admission refuses the rest (see the [kurnik.run API contract](kurnik-api.md),
+section 6):
 
-`controlPlane.replicas`: 1 or 3 for `standard`, 3 for `standard-ha`, 1 to 3
-for `hosted` (pods, default 2).
+- `classRef`, `version`, `variables`;
+- `controlPlane.replicas`;
+- per node pool: `class`, `name`, `replicas`, the two autoscaler annotations
+  (`cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size` and
+  `-max-size`), `metadata.labels`, and `variables.overrides` for the
+  variables marked "per pool" in section 3.
+
+`spec.clusterNetwork` may set the pod and service ranges; the defaults are
+`10.244.0.0/16` and `10.96.0.0/12`. They must not overlap the tenant's
+network, the management network or the hosted control plane range.
+
+Replica rules:
+
+| Field | Unset means | Allowed |
+| --- | --- | --- |
+| `controlPlane.replicas` | `standard`: 1; `standard-ha`: 3; `hosted`: 2 (set by the platform at admission) | `standard`: 1 or 3; `standard-ha`: 3; `hosted`: 1 to 3 |
+| pool `replicas`, no autoscaler annotations | 1 | 0 or more |
+| pool `replicas`, with autoscaler annotations | the autoscaler decides | must be unset; minimum and maximum are integers, minimum not above maximum |
+
+Labels a user sets on a node pool reach its Nodes only under the prefixes
+Cluster API synchronises (for example `node.cluster.x-k8s.io/`).
 
 ## 3. Variables
 
@@ -71,102 +89,150 @@ All are optional.
 | --- | --- | --- | --- | --- |
 | `controlPlaneSize` | `{vcpus: 2, memoryGiB: 4, diskGiB: 40}` | `standard`, `standard-ha` | | Size of each control-plane VM |
 | `workerSize` | `{vcpus: 4, memoryGiB: 8, diskGiB: 60}` | all | yes | Size of each worker VM |
-| `vmStorage` | the first ID of the tenant's `storage` | all | yes | Proxmox storage for the system disks; must be one of the tenant's |
+| `controlPlaneStorage` | the tenant's first storage ID | `standard`, `standard-ha` | | Proxmox storage for control-plane system disks. `standard-ha` is refused on storage that is not shared, because Proxmox HA cannot restart such a VM on another node |
+| `workerStorage` | the tenant's first storage ID | all | yes | Proxmox storage for worker system disks |
 | `zone` | none: any allowed Proxmox node | all | yes | Pin a node pool to one Proxmox node (one pool per zone is how a pool is spread, spec section 5) |
 | `nodeOS` | `ubuntu` until Flatcar is the default (decision 0014) | all | | `ubuntu` or `flatcar` |
 | `oidc` | none | all | | `{issuerURL, clientID, usernameClaim: sub, groupsClaim: groups}` for the API server |
-| `loadBalancerAddresses` | `4` | all | | How many LoadBalancer addresses the cluster claims from the tenant (decision 0017); `0` is allowed |
+| `loadBalancerAddressCount` | unset | all | | Unset: the cluster gets up to 4 addresses, as many as the tenant has free, possibly none. A number: exactly that many, or the cluster is refused. `0` is allowed |
 | `networkMode` | `native` | all | | Cilium `native` routing or `tunnel` (spec section 7) |
 | `registryMirror` | none | all | | Registry that containerd uses as a mirror, for offline sites |
-| `metricsRemoteWriteURL` | none | all | | Where the cluster's metrics are sent |
 | `sshAuthorizedKeys` | `[]` | all | | Keys for break-glass access to nodes. Empty means nobody can log in |
 | `datastore` | `dedicated` | `hosted` | | `dedicated` etcd per cluster or `shared` |
+
+Planned, not in this draft: node pool taints (needed by P4 for the pool that
+carries hosted control planes, **open, point 2**) and a remote-write target
+for metrics (spec section 9; it needs an agent in the add-on set and a way to
+pass credentials, **open, point 8**).
 
 Rules for variables:
 
 - **Sizes come from `controlPlaneSize` and `workerSize` only.** The quota
   webhook computes a cluster's worst case from the defaulted values of these
-  two variables, the replica counts and the autoscaler maximum (see the
-  [kurnik.run API contract](kurnik-api.md), section 5). A class must not size
-  a machine from anything else. The same values produce the capacity
-  annotations for scale-from-zero.
+  two variables, the replica counts and the autoscaler maximum (API contract,
+  section 5). A class must not size a machine from anything else.
+- **Rollout surge is fixed by the class**: one extra machine per node pool
+  and one per control plane. Users cannot set a rollout strategy. The quota
+  reserves the surge.
 - A new variable is optional and has a default, or it is a breaking change.
 - Removing or renaming a variable, or changing a default so that existing
   clusters roll, happens only in a new release of the class and is in the
   release notes.
 
-## 4. What the platform fills in
+## 4. Platform values
 
-One reserved variable, `kurnik`, carries what the cluster needs from its
-tenant. The tenant operator's mutating webhook sets it when the `Cluster` is
-admitted; a user who sets or changes it is refused.
+A class needs values that belong to the tenant, not to the user. They reach
+the class under one reserved name, `kurnik`. Users never set it.
 
 ```yaml
-- name: kurnik
-  value:
-    environment: dc1                       # region
-    pool: kurnik-team-a
-    vmidRange: { start: 104000, end: 104999 }
-    vnet: kta0a1
-    gateway: 198.51.100.1
-    prefix: 24
-    dnsServers: [192.0.2.53]
-    allowedNodes: [pve1, pve2, pve3]
-    credentialsSecret: proxmox-capmox      # in the cluster's namespace
-    nodePool: nodes                        # InClusterIPPool for node addresses
-    controlPlaneEndpoint: 198.51.100.117   # claimed for this cluster; for `hosted` from the environment's range
-    loadBalancerAddresses: [198.51.100.200, 198.51.100.201, 198.51.100.202, 198.51.100.203]
-    storageClasses: [san, local-lvm]       # the first is the default StorageClass
+kurnik:
+  environment: dc1                       # region                           fixed
+  proxmoxPool: kurnik-team-a             #                                  fixed
+  vmidRange: { start: 104000, end: 104998 }  # never contains the tenant's controllerVmID   fixed
+  vnet: kta0a1                           #                                  fixed
+  gateway: 198.51.100.1                  #                                  fixed
+  prefix: 24                             #                                  fixed
+  credentialsSecret: proxmox-capmox      # in the cluster's namespace       fixed
+  nodeAddressPool: nodes                 # InClusterIPPool                  fixed
+  controlPlaneEndpoint: 198.51.100.117   # claimed for this cluster         fixed
+  loadBalancerAddresses: [198.51.100.200, 198.51.100.201]   #              in place
+  dnsServers: [192.0.2.53]               #                                  in place
+  allowedNodes: [pve1, pve2, pve3]       #                                  in place
+  storage: [san, local-lvm]              # Proxmox storage IDs; the first is the default StorageClass   in place
 ```
 
-Team 2 owns the content, team 1 owns its use. A field is added to it only by
-changing this contract.
+- **Fixed** values never change during the life of a cluster.
+- **In place** values can change when the tenant or the environment changes.
+  A class must not use them where a change replaces machines: not in a
+  machine template, not in bootstrap data. They may feed add-on values and
+  placement of new machines only. Adding a Proxmox node must not roll a
+  cluster.
+- Team 2 owns the content, team 1 owns its use. A field is added only by
+  changing this contract.
+- Addresses are claimed by a controller, never inside an admission webhook
+  (claims are asynchronous, and a webhook must have no side effects).
+  Admission only checks that enough are free and reserves the count. Until
+  the values exist the cluster is held and says so in a condition.
 
-## 5. What every cluster has
+**How the values are delivered is (open, point 3).** Two candidates:
+
+1. A Cluster API runtime extension supplies them while templates are
+   rendered. The user's `Cluster` is never touched, so nothing drifts under
+   GitOps and nothing can be overridden. Preferred if that feature is stable
+   in the core release that S1 pins.
+2. The tenant operator writes a variable `kurnik` into the `Cluster`. Then:
+   the cluster is created paused and the operator unpauses it when the
+   variable is complete; the operator rewrites the variable when an in-place
+   value changes; admission refuses a `kurnik` value that differs from what
+   the platform computes (not "any value", so that sending the object back
+   unchanged works) and refuses `kurnik` in `variables.overrides`; GitOps
+   users need server-side apply or an ignore rule, which team 4 documents.
+
+Classes are written against the names above either way.
+
+## 5. Before the tenant operator exists (P1)
+
+The operator, tenants and the webhooks arrive in P2 (decision 0012). In P1:
+
+- `kurnik init`, and the end-to-end harness for test clusters, compute the
+  platform values with team 2's library and write them as the variable
+  `kurnik` (candidate 2 of section 4, without the pause and without
+  admission). There is no quota and no refusal of user mistakes.
+- The cloud controller and the CSI controller of a cluster are applied by
+  the same tools from manifests that team 3 supplies. For the management
+  cluster they run in the management cluster itself.
+- The guarantees of section 6 hold in P1 for clusters created this way; the
+  rows "Credentials" and "Storage" are enforced by the platform only from P2.
+
+## 6. What every cluster has
 
 A cluster of any class, once it reports `Available`:
 
 | Area | Guarantee |
 | --- | --- |
 | Conformance | passes the CNCF conformance suite for its version |
-| Network | Cilium as CNI and kube-proxy replacement; LoadBalancer Services get addresses from the claimed set, announced on layer 2 |
+| Network | Cilium as CNI and kube-proxy replacement; LoadBalancer Services get addresses from `kurnik.loadBalancerAddresses`, announced on layer 2 |
 | API server | one stable address; OIDC as configured; audit logging on; an admin kubeconfig in the tenant namespace for break-glass |
-| Nodes | labels `topology.kubernetes.io/region` (the environment) and `topology.kubernetes.io/zone` (the Proxmox node), and `kurnik.run/pool` (the node pool); provider ID set; no SSH access unless keys were given |
-| Storage | one StorageClass per storage ID of the tenant, named after it, the tenant's first as default; volume expansion; no snapshots in 0.1 (decision 0016) |
-| Repair | a `MachineHealthCheck` replaces a node that stays unhealthy |
-| Autoscaling | a node pool with the two autoscaler annotations scales between them, from zero too |
+| Nodes | labels `topology.kubernetes.io/region` (the environment) and `topology.kubernetes.io/zone` (the Proxmox node); provider ID set; no SSH access unless keys were given |
+| Storage | one StorageClass per ID in `kurnik.storage`, named after it, the first as default; volume expansion; no snapshots in 0.1 (decision 0016); a `ResourceQuota` on claims as an early, readable error (the enforcement is the volume guard) |
+| Repair | a `MachineHealthCheck` replaces a node that stays unhealthy. Machines of a pool pinned to a `zone` whose Proxmox node is down are not replaced elsewhere; they return with the node or when the user changes the pool |
+| Autoscaling | a node pool with the two autoscaler annotations scales between them, from zero too (how capacity is announced: **open, point 4**) |
 | Metrics | metrics-server, node-exporter, kube-state-metrics |
 | Hardening | kubeadm settings aligned with the CIS benchmark; Pod Security Admission `baseline` by default |
 | Credentials | no Proxmox credential and no management cluster credential anywhere in the cluster |
-
-What runs where:
-
-| Component | Runs in | Installed by |
-| --- | --- | --- |
-| Cilium, CSI node plugin, metrics-server, node-exporter, kube-state-metrics | the workload cluster | the class (CAAPH) |
-| kube-vip | control-plane VMs (`standard`, `standard-ha`) | the class |
-| cloud controller, CSI controller with volume guard | the management cluster, tenant namespace | the tenant operator |
-| cluster-autoscaler | the management cluster, tenant namespace | the class |
-| API server, controller manager, scheduler, datastore (`hosted`) | the management cluster, tenant namespace | Kamaji |
 
 A tenant who administers the cluster can remove what runs inside it. The
 platform puts add-ons back on the next reconcile and promises nothing for a
 cluster whose owner fights it.
 
-## 6. Lifecycle guarantees
+## 7. Who runs what
+
+| Component | Runs in | Deployed by | Manifests and versions |
+| --- | --- | --- | --- |
+| Cilium (with its LoadBalancer pool), CSI node plugin, StorageClasses, `ResourceQuota`, metrics-server, node-exporter, kube-state-metrics | the workload cluster | the class, through CAAPH | team 1 (CSI node plugin: team 3) |
+| kube-vip | control-plane VMs (`standard`, `standard-ha`) | the class | team 1 |
+| cloud controller | the management cluster, tenant namespace | the tenant operator | team 3 |
+| CSI controller with the volume guard | the management cluster, tenant namespace | the tenant operator | team 3 |
+| cluster-autoscaler | the management cluster, tenant namespace | the tenant operator | team 1 |
+| API server, controller manager, scheduler, datastore (`hosted`) | the management cluster, tenant namespace | Kamaji, from the class | team 1 |
+
+A ClusterClass cannot create objects in the management cluster and CAAPH
+installs only into the workload cluster, so everything per cluster on the
+management side has one deployer: the tenant operator. The CSI controller and
+node plugin versions are pinned together by the release.
+
+## 8. Lifecycle guarantees
 
 - **Kubernetes upgrade**: change `topology.version` by one minor at most;
   control plane first, then node pools, by replacing machines. Versions a
-  release accepts are in its compatibility matrix.
+  release accepts are in its compatibility matrix (**open, point 6**).
 - **Node OS and add-on upgrade**: by moving to a new release of the class;
   machines are replaced, add-ons are upgraded by Helm.
 - **Replacement, never patching**: no node is changed in place.
-- **Rollout surge**: one extra machine per node pool and per control plane
-  during a rollout. The quota reserves it.
 - **Delete**: nothing of the cluster is left on Proxmox, except volumes whose
   reclaim policy keeps them.
 
-## 7. Node images
+## 9. Node images
 
 Team 1 builds them (`kurnik image`, W4); the classes find them by Proxmox
 tags, so no template ID appears in a class.
@@ -175,27 +241,43 @@ tags, so no template ID appears in a class.
   `templatePool`.
 - Tags: `kurnik`, `k8s-<version>` (for example `k8s-v1.36.8`) and
   `os-<name>` (`os-ubuntu`, `os-flatcar`). Exactly one template may carry a
-  given combination.
+  given combination (**open, point 7**).
 - An image contains the container images of its Kubernetes version, so a
   node needs a registry only for add-ons (spec section 10).
 
-## 8. What a class may assume
+## 10. What a class may assume
 
-From the tenant operator (team 2): the variable `kurnik` is set and valid
-before Cluster API sees the cluster; the Secret, pools and vnet it names
-exist; the worst case fits the quota. From team 3: CAPMOX with credentials
-per cluster; HA registration and affinity for `standard-ha`. From team 4:
-`kurnik init` uses `standard` exactly as a tenant would, with the tenant
-`system`.
+From team 2: the platform values of section 4 are complete and valid before
+any template is rendered; the Secret, address pool and vnet they name exist;
+the worst case fits the quota. From team 3: CAPMOX with credentials per
+cluster; several clusters sharing one VMID range and one address pool
+(**open, point 5**); HA registration and affinity for `standard-ha`. From
+team 4: `kurnik init` uses `standard` exactly as a tenant would.
 
-## 9. Open points
+## 11. Open points
 
 | # | Point | Settled by |
 | --- | --- | --- |
-| 1 | **Class names across releases.** Cluster API rolls every cluster of a class when the class object changes. Proposal: class objects are immutable and carry the release in their name (`standard-v0.1.0`); upgrading is changing `classRef`. The spec's example uses a bare `standard-ha`, so this changes what users type | product owner, before P1 ends |
-| 2 | Whether node pools may set taints, and through which field | team 1, P1 |
-| 3 | Default sizes of control plane and workers | S1 |
-| 4 | Whether `sshAuthorizedKeys` can stay empty on Flatcar (the CAPMOX flavour asks for a key) | S7 |
-| 5 | The fixed quota charge of a hosted control plane, and limits of the `shared` datastore | S6 |
+| 1 | **Class names across releases.** Cluster API rolls every cluster of a class when the class object changes. Proposal: class objects are immutable and carry the release in their name (`standard-v0.1.0`); upgrading is changing `classRef`; a release accepts the classes of the release before it. The spec's example uses a bare `standard-ha`, so this changes what users type | product owner, before P1 ends |
+| 2 | Node pool taints: the field and its limits. Needed by P4 at the latest | team 1, P1 |
+| 3 | Delivery of platform values: runtime extension or operator-written variable (section 4) | S1 |
+| 4 | Capacity for scale-from-zero: a class cannot annotate a node pool from `workerSize`. Either the platform writes the capacity annotations, or CAPMOX reports capacity in the template status (a planned upstream contribution) | S4 |
+| 5 | CAPMOX with several clusters drawing VMIDs from one range and addresses from one `InClusterIPPool` at the same time | S3a |
 | 6 | How a release publishes the Kubernetes versions it accepts, so that admission and users read the same list | teams 1, 2, 5, P1 |
 | 7 | Tag names for templates, and whether CAPMOX's tag lookup is enough | S1 |
+| 8 | Remote-write of metrics: which agent, and how credentials are passed | team 1, P1 |
+| 9 | Default sizes of control plane and workers | S1 |
+| 10 | Whether `sshAuthorizedKeys` can stay empty on Flatcar (the CAPMOX flavour asks for a key) | S7 |
+| 11 | The fixed quota charge of a hosted control plane, and limits of the `shared` datastore | S6 |
+
+## 12. Departures from the spec's wording
+
+For the product owner to confirm or reject with this contract:
+
+- Spec section 7 says the operator renders the Cilium address pool. Here the
+  class renders it from `kurnik.loadBalancerAddresses`, so that add-on values
+  have one source.
+- Spec section 5 says the class derives the capacity annotations from
+  `workerSize`. A class cannot do that (point 4).
+- Spec section 9 lists a remote-write URL as a class variable. It is planned
+  but not in this draft (point 8).
