@@ -254,9 +254,10 @@ all accepted class releases in every tenant namespace and labels each
   machines are replaced, add-ons are upgraded by Helm.
 - **Replacement, never patching**: no node is changed in place.
 - **Delete**: nothing of the cluster is left on Proxmox, except volumes whose
-  reclaim policy keeps them, and all its volumes if its API cannot be
-  reached. Removing volumes before the machines go is the tenant operator's
-  work, not the class's (API contract, section 8).
+  reclaim policy keeps them (the last policy the tenant operator saw
+  decides; a volume whose policy it never saw is kept). Removing volumes
+  after the machines are gone is the tenant operator's work, not the
+  class's (API contract, section 8).
 
 ## 9. Node images
 
