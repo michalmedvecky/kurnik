@@ -143,10 +143,9 @@ kurnik:
   vmidRange: { start: 104000, end: 104899 }  # for machines                 fixed
   controllerVmID: 104999                 # names this cluster's volumes; never a VM   fixed
   vnet: kta0a1                           #                                  fixed
-  gateway: 198.51.100.1                  #                                  fixed
-  prefix: 24                             #                                  fixed
+  subnets:                               # a list, one IPv4 entry in 0.1     fixed
+    - { gateway: 198.51.100.1, prefix: 24, nodeAddressPool: nodes }   # InClusterIPPool
   credentialsSecret: proxmox-capmox      # in the cluster's namespace       fixed
-  nodeAddressPool: nodes                 # InClusterIPPool                  fixed
   controlPlaneEndpoint: 198.51.100.117   # claimed for this cluster         fixed
   loadBalancerAddresses: [198.51.100.200, 198.51.100.201]   #              in place
   dnsServers: [192.0.2.53]               #                                  in place
@@ -163,8 +162,8 @@ kurnik:
 - Team 2 owns the content, team 1 owns its use. A field is added only by
   changing this contract.
 
-**Delivery.** The tenant operator writes the values into the `Cluster` as
-the variable `kurnik`. (A Cluster API runtime extension that supplies them at
+**Delivery** (decided by the product owner on 2026-12-10). The tenant
+operator writes the values into the `Cluster` as the variable `kurnik`. (A Cluster API runtime extension that supplies them at
 render time was considered and dropped: it would be a second mechanism and a
 service on which every render of every cluster depends, and P1 already
 writes the variable.) Consequences that classes and other teams rely on:
@@ -306,7 +305,7 @@ For the product owner to confirm or reject with this contract:
   so that add-on values have one source.
 - Platform values are written into the user's `Cluster` object (one
   variable, one label, `spec.paused` for a moment). The spec does not say
-  how they travel.
+  how they travel; decided on 2026-12-10.
 - `controlPlane.replicas` must be written for `standard-ha` and `hosted`.
 - Spec section 5 says the class derives the capacity annotations from
   `workerSize`. A class cannot do that (point 4).

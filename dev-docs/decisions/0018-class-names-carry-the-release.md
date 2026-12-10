@@ -10,7 +10,7 @@ Cluster API rolls every cluster of a class when the class object changes. With o
 
 Class objects are named `<class>-v<release>` (for example `standard-v0.1.0`), where the release is the kurnik release in which that class last changed. A released class object never changes. A cluster moves to a newer class when its owner changes `classRef`.
 
-Amended on 2026-12-10 after an independent review, before the first merge:
+Amended on 2026-12-10 after an independent review, before the first merge, and confirmed by the product owner the same day:
 
 - A class object is never removed while a cluster refers to it (Cluster API cannot reconcile a cluster without its class).
 - The name carries the release in which the class last changed, not every platform release: a patch release that does not touch a class adds no new name and asks nobody to edit `classRef`.
