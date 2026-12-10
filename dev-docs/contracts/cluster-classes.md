@@ -138,10 +138,10 @@ the class under one reserved name, `kurnik`. Users never set it.
 
 ```yaml
 kurnik:
-  environment: dc1                       # region                           fixed
+  environmentName: main                  # region                           fixed
   proxmoxPool: kurnik-x7k2p-team-a       #                                  fixed
   vmidRange: { start: 104000, end: 104899 }  # for machines                 fixed
-  controllerVmID: 104999                 # names this cluster's volumes; never a VM   fixed
+  controllerVMID: 104999                 # names this cluster's volumes; never a VM   fixed
   vnet: kta0a1                           #                                  fixed
   subnets:                               # a list, one IPv4 entry in 0.1     fixed
     - { gateway: 198.51.100.1, prefix: 24, nodeAddressPool: nodes }   # InClusterIPPool
