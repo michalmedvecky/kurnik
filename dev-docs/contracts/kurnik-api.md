@@ -192,7 +192,9 @@ status:
 range. Proxmox names a volume `vm-<controllerVmID>-pvc-*`, so a volume's
 cluster can be read from its name even when that cluster's API is gone.
 Invariant: an ID in `controllerVMIDs` is never handed to a machine and no VM
-with such an ID ever exists; a VM with that ID would own the volumes.
+with such an ID ever exists; a VM with that ID would own the volumes. An ID
+is not given to a new cluster while a `Volume` object still carries it:
+otherwise the new cluster would own the retained volumes of a deleted one.
 
 ## 5. What the operator creates for a tenant
 
@@ -230,8 +232,8 @@ For each `Cluster` in the namespace the operator:
 - runs, in the same namespace, the cloud controller, the CSI controller with
   the volume guard and the cluster-autoscaler (decisions 0010, 0011; cluster
   class contract, section 7);
-- on deletion, removes the cluster's volumes as section 8 says, before its
-  machines go.
+- on deletion, removes the cluster's volumes as section 8 says, after its
+  machines are gone.
 
 ## 6. Quota: accounting and the grant
 
@@ -274,9 +276,11 @@ the request after ours. So the webhook is not the gate:
    cluster that was not granted.
 4. A change that lowers the worst case is never paused; the operator shrinks
    the reservation afterwards.
-5. The **volume guard** asks the operator synchronously for each volume; CSI
-   retries, so a short outage of the operator delays a volume and loses
-   nothing. The interface is a contract of its own, due before W23 **(open)**.
+5. The **volume guard** asks for each volume by writing a `Volume` object
+   and waits for the operator to grant it; CSI retries, so a short outage of
+   the operator delays a volume and loses nothing. The interface is the
+   volume guard contract (`volume-guard.md`, a draft in its own pull
+   request).
 
 Owners cannot set `spec.paused` themselves (section 9).
 
@@ -299,37 +303,42 @@ Owners cannot set `spec.paused` themselves (section 9).
 
 ## 8. Volumes
 
-Kind `Volume`, namespaced, written only by the platform. One object per
-persistent volume the volume guard admitted. It is the guard's durable record
-and what the reservation counts.
+Kind `Volume`, namespaced, written only by the platform: `spec` by the
+volume guard, `status` by the operator. One object per volume the guard has
+asked for or the operator has found on Proxmox. It is the durable record of
+what the reservation counts. Its fields, conditions and life cycle are fixed
+in the volume guard contract (`volume-guard.md`, a draft in its own pull
+request); this is what an owner sees:
 
 ```yaml
 apiVersion: kurnik.run/v1alpha1
 kind: Volume
 metadata:
-  name: prod-pvc-6f0c...           # <cluster>-<volume name>
+  name: vm-104999-pvc-6f0c...      # the name of the disk on Proxmox
   namespace: tenant-team-a
 spec:
-  cluster: prod
+  clusterName: prod
   storage: san
   sizeGiB: 20
+  claim: { namespace: shop, name: data-db-0 }
 status:
-  phase: Bound | Retained | Deleting
-  proxmoxVolume: san:vm-104999-pvc-6f0c...
+  phase: Pending | Granted | Bound | Retained | Deleting
+  grantedGiB: 20
+  reclaimPolicy: Delete
 ```
 
 - Owners can list them: this is how a tenant sees what its disk quota is
   spent on, per cluster.
-- **Deleting a cluster.** The operator removes the cluster's volumes whose
-  reclaim policy is `Delete` before the machines go, and keeps the others as
-  `Retained`. If the cluster's API cannot be reached, every volume of the
-  cluster is kept as `Retained`: losing data is worse than keeping it.
+- **Deleting a cluster.** After the cluster's machines are gone, the
+  operator removes the cluster's volumes whose reclaim policy is `Delete`
+  and keeps the others as `Retained`. The operator mirrors the reclaim
+  policies while the cluster lives, so the last policy seen decides also
+  when the cluster's API cannot be reached; a volume whose policy was never
+  seen is kept: losing data is worse than keeping it.
 - **Retained volumes** stay reserved and used. An owner deletes a `Retained`
   `Volume` object to delete the volume on Proxmox and free the quota. A
   tenant is deleted only when none are left.
 - How a retained volume is attached to a new cluster is not part of 0.1.
-
-The exact fields are fixed with the volume guard contract **(open)**.
 
 ## 9. Admission rules
 
@@ -343,6 +352,11 @@ webhook is down, including for the management cluster, whose `Cluster` lives
 in the namespace of the tenant `system`. Every other request is evaluated,
 whoever sends it. `kurnik init` runs as one of the exempt accounts while it
 moves objects.
+
+**`Volume` objects.** An owner may only delete one, and only when it is
+`Retained`. Each volume guard has its own service account and may create,
+change and delete only the objects of its own cluster (`spec.clusterUID`),
+and only their `spec`. Only the operator writes `status`.
 
 **When the webhook is unreachable** requests from everyone else are refused
 (fail closed): a quota that fails open is not a quota. Running clusters are
