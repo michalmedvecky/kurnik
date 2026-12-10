@@ -5,16 +5,17 @@ until the product owner says so.
 
 This plan turns the [specification](spec/spec.md) into work packages per team
 and an order of work. Phases `P0`-`P6`, their exit criteria and the spikes
-`S1`-`S8` are the spec's (section 13); they are not repeated here. Teams and
+`S1`-`S8` with `S3a` are the spec's (section 13); they are not repeated here. Teams and
 rules are in [AGENTS.md](../AGENTS.md).
 
 ## 1. Summary
 
 - Seven phases to a public `v0.1.0`, each ending in a gate with the exit
   criteria of the spec. Pace is set by gates, not dates.
-- P0 comes first and alone: eight spikes on a real Proxmox VE 9 cluster
-  answer what the design could not verify. Several decisions have a written
-  fallback that a failed spike triggers (decisions 0003, 0004).
+- P0 comes first and alone: nine spikes on a real Proxmox VE 9 cluster
+  answer what the design could not verify. S3a goes first, because the whole
+  tenant model rests on it. Several decisions have a written fallback that a
+  failed spike triggers (decisions 0003 with 0015, 0004 with 0014).
 - Nothing can be tested before a test cluster is listed in
   [resources.md](resources.md). That is the first thing needed from the
   product owner (section 5).
@@ -43,25 +44,27 @@ contribute a part. Every package becomes one or more issues labelled
 
 | ID | Package | Phase | With | Deliverable |
 | --- | --- | --- | --- | --- |
-| S1 | Spike: CAPMOX with Cluster API on Proxmox VE 9 | P0 | 3 | Report and decision record |
+| S1 | Spike: CAPMOX with a supported Cluster API core on Proxmox VE 9 | P0 | 3 | Report; the core version pinned (1.15, 1.14, 1.13 tried newest first); decision record |
 | S4 | Spike: autoscaler from zero | P0 | | Report |
 | S5 | Spike: kube-vip and Cilium L2 on a bridge and a vnet | P0 | 2 | Report |
-| S6 | Spike: Kamaji with CAPMOX kubeadm workers | P0 | 3 | Report; pinned versions; decision 0003 confirmed or superseded |
-| S7 | Spike: Flatcar as node OS | P0 | 3 | Report; decision 0004 confirmed or superseded |
-| W4 | Node image build | P1 | 5 | `kurnik image`: reproducible Flatcar image per Kubernetes version |
-| W5 | Class `standard` and the add-on set | P1 | 2, 3 | Cluster class contract; conformant cluster from one file |
-| W10 | Class `standard-ha`, autoscaling, health checks | P3 | 3 | Scale 0 to N to 0 inside quota; recovery from a lost host |
-| W13 | Class `hosted` | P4 | 2, 3 | Kamaji control planes with datastore backup and restore; no Proxmox credential in the workload cluster |
+| S6 | Spike: Kamaji with CAPMOX kubeadm workers | P0 | 3 | Report; pinned versions; decision 0003 confirmed, or the order of decision 0015 started |
+| S7 | Spike: Flatcar as node OS | P0 | 3 | Report, including whether an SSH key is needed; starts the Flatcar track (decision 0014); does not block P1 |
+| W4 | Node image build | P1 | 5 | `kurnik image`: reproducible Ubuntu LTS image per Kubernetes version; the Flatcar image is built by the same command as its track advances |
+| W24 | Flatcar track | P1-P4 | 5 | The suite runs on Flatcar beside Ubuntu LTS; Flatcar becomes the default node OS before 0.1 once it is green |
+| W5 | Class `standard` and the add-on set | P1 | 2, 3 | Cluster class contract; one or three control-plane nodes; conformant cluster from one file |
+| W10 | Class `standard-ha`, autoscaling, health checks | P3 | 3, 4 | Scale 0 to N to 0 inside quota; recovery from a lost host; the management cluster moved from `standard` to `standard-ha` without an API outage |
+| W13 | Class `hosted` | P4 | 2, 3 | Kamaji control planes with datastore backup and restore; an address per cluster from the environment's range; the controllers of W15 reused |
 
 ### Team 2: Tenancy
 
 | ID | Package | Phase | With | Deliverable |
 | --- | --- | --- | --- | --- |
-| S3 | Spike: what a tenant-scoped token can and cannot do | P0 | 3 | Privilege list per component |
+| S3a | Spike: CAPMOX keeps tenants' credentials apart | P0, first | 3 | Report against the four exit criteria of the spec; a failure stops P0 with a proposal |
+| S3 | Spike: what tenant-scoped tokens can and cannot do | P0 | 3 | Privilege list per component (CAPMOX, CSI controller, cloud controller); both controllers run from the management cluster; answers on shared storage IDs and on the bootstrap storage |
 | S8 | Spike: a vnet per tenant | P0 | 1 | Report: privileges, firewall level, CAPMOX on a new vnet |
 | W6 | APIs `ProxmoxEnvironment` and `Tenant` | P2 | 1, 4 | `kurnik.run/v1alpha1` contract in `contracts/` |
-| W7 | Tenant operator | P2 | 3 | Pool, user, token, ACLs, VMID range, namespace, RBAC, address pool, usage status |
-| W8 | Quota and policy webhooks | P2 | 1 | Every over-quota request refused with a clear message; fuzzed |
+| W7 | Tenant operator | P2 | 3, 4 | Pool, user, three tokens, ACLs, VMID range, namespace, RBAC (owners write `Cluster` only), address pools with claims per cluster, usage status; the management cluster adopted as the system tenant |
+| W8 | Quota and policy webhooks | P2 | 1 | Every over-quota request refused with a clear message; clusters without a managed topology and foreign credential references refused; fuzzed |
 | W9 | Tenant networks | P2 | 3 | Vnet, subnet and firewall per tenant; two tenants cannot reach each other |
 | W14 | Tenant isolation in the management cluster | P4 | 1 | Network policies, limits and Pod Security between hosted control planes |
 
@@ -72,14 +75,15 @@ contribute a part. Every package becomes one or more issues labelled
 | S2 | Spike: Proxmox CSI on shared LVM | P0 | 5 | Report across live migration and HA restart; upstream issues opened |
 | W11 | HA registration and anti-affinity | P3 | 1 | In CAPMOX upstream, or carried under decision 0007 |
 | W12 | Shared-LVM storage as a supported class | P3 | 1 | Storage class with the tests of S2 in the suite |
-| W15 | Cloud controller, CSI controller and autoscaler beside a hosted control plane | P4 | 1 | Controllers run in the management cluster with tenant credentials |
+| W15 | Cloud controller and CSI controller in the management cluster, for every class | P2 | 1, 2 | The operator runs both per workload cluster with tenant tokens; no Proxmox credential in any workload cluster; chart options offered upstream |
+| W23 | Volume guard | P2 | 2 | CSI proxy that enforces the tenant's disk quota and volume ownership; ownership check offered to the CSI plugin upstream |
 
 ### Team 4: Experience
 
 | ID | Package | Phase | With | Deliverable |
 | --- | --- | --- | --- | --- |
 | W20 | Naming and UX conventions | P1 | all | `dev-docs/conventions.md` |
-| W21 | `kurnik init` | P1 | 1, 5 | Management cluster from an empty Proxmox; prerequisites check with messages that say what to do |
+| W21 | `kurnik init` | P1 | 1, 2, 5 | Management cluster from an empty Proxmox: class `standard`, three control-plane nodes, its own pool and scoped tokens; prerequisites check with messages that say what to do |
 | W17 | `kurnik bundle` and `load` | P5 | 5 | Install and upgrade with egress blocked |
 | W18 | User docs and docs site | P5-P6 | all | Default path first; example GitOps repository; dashboards |
 | W22 | Governance files | P6 | | Contribution guide, code of conduct, security policy reviewed for a public project |
@@ -96,12 +100,14 @@ contribute a part. Every package becomes one or more issues labelled
 
 ## 4. Order of work
 
-1. W0 and W1 (team 5), then the spikes S1-S8 in parallel where the test
-   cluster allows. P0 ends with a report per spike and a go from the product
+1. W0 and W1 (team 5), then S3a, then the other spikes in parallel where the
+   test cluster allows. P0 ends with a report per spike and a go from the product
    owner; a failed spike comes with a proposal.
-2. P1: teams 1, 4 and 5. Team 2 writes its API contract meanwhile.
+2. P1: teams 1, 4 and 5, on Ubuntu LTS. Team 2 writes its API contract
+   meanwhile and gives team 4 the library that creates a pool and tokens.
 3. P2 (team 2) and P3 (teams 1 and 3) overlap once class `standard` works.
-4. P4 needs P2 (tenant credentials) and P3 (storage for datastores).
+4. P4 needs P2 (tenant credentials, the controllers in the management
+   cluster) and P3 (storage for datastores).
 5. P5 and P6 close: releases, offline bundle, docs, the outsider test.
 
 ## 5. Needed from the product owner
@@ -124,7 +130,8 @@ packages yet: they are written after two spikes at the start of 0.2. During
 ## 7. Risks
 
 The spec lists them (section 15). For the plan the three that matter most:
-the test cluster is a single shared resource, so hardware runs queue; three
-decisions rest on spikes that may fail (Kamaji with CAPMOX, Flatcar, tenant
-networks); and one part-time human approves everything, so review is the
+the test cluster is a single shared resource, so hardware runs queue; the
+tenant model rests on S3a, and three decisions rest on spikes that may fail
+(Kamaji with CAPMOX, Flatcar, tenant networks); Flatcar no longer blocks
+P1 (decision 0014); and one part-time human approves everything, so review is the
 bottleneck. Small pull requests are how the plan stays moving.

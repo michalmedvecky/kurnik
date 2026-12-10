@@ -1,6 +1,6 @@
 # 0003 Hosted control planes before 0.1, with Kamaji
 
-Status: accepted. Decided by the product owner on 2026-12-09.
+Status: accepted. Decided by the product owner on 2026-12-09. Fallback amended by [0015](0015-hosted-fallback.md).
 
 ## Context
 
@@ -8,10 +8,10 @@ Hosted control planes (control plane as pods in the management cluster) make clu
 
 ## Decision
 
-Class `hosted` ships before 0.1 and uses Kamaji, consumed as pinned edge releases that passed our end-to-end suite. Depending on a vendor that sells its stable builds is accepted. k0smotron is the fallback if the spike S6 fails.
+Class `hosted` ships before 0.1 and uses Kamaji, consumed as pinned edge releases that passed our end-to-end suite. Depending on a vendor that sells its stable builds is accepted. If the spike S6 fails, decision 0015 applies.
 
 ## Consequences
 
 - A kurnik release pins one Kamaji edge version by digest and mirrors the image.
 - The management cluster carries every hosted API server: its backup, restore and upgrade are tested as hard as the product.
-- S6 must find one Cluster API version that both CAPMOX and the Kamaji provider accept.
+- S6 must pass on a supported Cluster API core with both CAPMOX and the Kamaji provider (decision 0013).
