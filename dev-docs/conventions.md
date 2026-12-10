@@ -1,8 +1,10 @@
 # Naming and UX conventions
 
 Status: **draft** (work package W20, owned by team 4, binding for all teams
-once the leads accept it). Where a contract in `contracts/` says something
-more specific, the contract wins and this file is corrected.
+once the leads accept it). These conventions win over a contract. A contract
+departs from them only through an exception listed in section 9, with its
+reason. Section 10 lists where today's contract drafts do not follow them
+yet.
 
 The aim is that a person who learned one part of kurnik can guess the rest:
 the same thing has the same name in the API, the CLI, the messages, the
@@ -22,6 +24,12 @@ right-hand column.
 | tenant | A team with a quota, a network and a namespace (`Tenant`) | project, customer, organisation |
 | tenant owner | A person or group listed in `Tenant.spec.owners` | tenant admin |
 | platform administrator | Whoever operates the installation and writes `ProxmoxEnvironment` and `Tenant` | operator (see below), admin |
+| Proxmox administrator | Whoever administers the Proxmox cluster. May be the same person | |
+| system tenant | The tenant `system`, which owns the management cluster | |
+| release | A version of kurnik as a whole, for example `v0.1.0` | |
+| installation ID | Five characters that mark what an installation owns on Proxmox | |
+| storage ID | The name of a storage in Proxmox | datastore (that word is for the database of a hosted control plane) |
+| VMID | The number of a VM on Proxmox. Upper case in prose | VM ID, vmid |
 | tenant operator | The kurnik controller. Always with "tenant" in prose, because "operator" alone also reads as a person | kurnik controller, manager |
 | class | A `ClusterClass` shipped by kurnik: `standard`, `standard-ha`, `hosted` | flavour, template, profile |
 | class release | A class under its full name, for example `standard-v0.1.0` | class version |
@@ -37,13 +45,15 @@ right-hand column.
 | volume guard | The CSI proxy that enforces disk quota and volume ownership | CSI proxy, gatekeeper |
 | quota | The limits in `Tenant.spec.quota` | limits, budget |
 | reserved, used | Reserved = granted worst case. Used = measured on Proxmox | allocated, consumed |
-| grant | The tenant operator's decision that a cluster or a volume fits the quota | approval, admission |
+| worst case | What a cluster needs with every node pool at its maximum and one extra node per pool and per control plane during an upgrade | |
+| retained volume | A volume that outlived its cluster or its claim | orphan |
+| grant | The tenant operator's decision that a cluster or a volume fits the quota. "Admission" only for Kubernetes admission webhooks | approval |
 | refuse | What kurnik does to a request that breaks a rule. A refusal always has a message (section 7) | deny, reject, block |
 
 Product names are written as their projects write them: Proxmox VE (then
 "Proxmox"), Cluster API, Kubernetes, Cilium, Kamaji, Flatcar, Ubuntu. The
-product is **kurnik**, lower case, also at the start of a sentence where it
-can be avoided, and in code font only when it means the command.
+product is **kurnik**, always lower case; reword a sentence that would start
+with it. Code font only when it means the command.
 
 ## 2. The API
 
@@ -54,12 +64,19 @@ can be avoided, and in code font only when it means the command.
   at the start of a name, upper inside it (`vmidRange`, `dnsServers`,
   `machineVMIDs`, `memoryGiB`).
 - **Units are in the name** when a field is a number: `memoryGiB`, `diskGiB`,
-  `sizeGiB`, `tokenMaxAge` (a duration string such as `2160h`). Sizes are
-  whole GiB (2^30 bytes); never MB, GB or a Kubernetes quantity string in
-  kurnik's own fields. CPU is counted in `vcpus`.
-- A reference to another object ends in `Ref` (`credentialsRef`); a list is a
-  plural noun; a switch is an enumeration with named values, not a boolean,
-  unless there can never be a third state.
+  `sizeGiB`, `tokenMaxAgeDays`. Sizes are whole GiB (2^30 bytes); never MB,
+  GB or a Kubernetes quantity string in kurnik's own fields. CPU is counted
+  in `vcpus`. Durations are whole numbers with the unit in the name
+  (`...Seconds`, `...Days`), as in Kubernetes and Cluster API; no duration
+  strings.
+- A moment in time is an RFC 3339 timestamp in a field that ends in `Time`
+  (`creationTime`, `lastAttemptTime`).
+- A reference to another object by name alone is `<kind>Name`
+  (`environmentName`, `clusterName`); a structured reference ends in `Ref`
+  (`credentialsRef`). A list is a plural noun.
+- In `spec`, a switch is an enumeration with named values, not a boolean,
+  unless there can never be a third state. Observed facts in `status` may be
+  booleans.
 - Network fields are lists from the first version (subnets, addresses, DNS
   servers), so that IPv6 and dual stack do not change the shape of the API.
 - Names of `ProxmoxEnvironment` and `Tenant`: lower-case letters, digits and
@@ -67,11 +84,19 @@ can be avoided, and in code font only when it means the command.
 - Defaults are chosen so that the shortest valid object is the recommended
   one. A field without a safe default is required, and the refusal says what
   to write.
-- **Conditions** follow Cluster API: `type`, `status`, `reason`, `message`,
-  `observedGeneration`. Every kind has the summary condition `Ready`. Types
-  are PascalCase and state the good case (`NetworkReady`, `WithinQuota`), so
-  `True` always means healthy. Reasons are PascalCase and stable; they are
-  API and may be matched by tools. Messages follow section 7 and may change.
+- **Conditions** are `metav1.Condition`, used as Cluster API uses them.
+  Every kind has the summary condition `Ready`. Types are PascalCase and
+  state the good case (`NetworkReady`, `WithinQuota`, `Granted`), so `True`
+  always means healthy. This is on purpose stricter than Cluster API, which
+  also has types such as `Deleting`. Reasons are PascalCase and stable; they
+  are API and may be matched by tools. Messages follow section 7 and may
+  change.
+- Components act on conditions (with `observedGeneration` equal to the
+  object's generation). A `phase` field, where a kind has one, is a summary
+  for people and nothing acts on it.
+- kurnik writes conditions only on its own kinds. What it has to say about
+  a `Cluster` goes into an event on the `Cluster` and into
+  `Tenant.status.clusters`.
 - **Events** use the same reasons as conditions.
 - A field, a condition type or a reason is never renamed inside an API
   version.
@@ -87,43 +112,66 @@ can be avoided, and in code font only when it means the command.
 | RBAC objects | `kurnik:<role>[:<object>]`, for example `kurnik:tenant-owner`, `kurnik:kubeconfig:<cluster>` |
 | Secrets with a Proxmox token | `proxmox-<component>`: `proxmox-capmox`, `proxmox-csi`, `proxmox-ccm` |
 | Other objects kurnik creates in a tenant namespace | start with `kurnik-`, or are named after their cluster as Cluster API does (`<cluster>-kubeconfig`) |
-| Classes | `<class>-v<release>`, see [decision 0018](decisions/0018-class-names-carry-the-release.md) |
+| `Volume` objects | the name of the disk on Proxmox, `vm-<controllerVmID>-pvc-<uid>` |
+| Classes | `<class>-v<release>`, see decision 0018 (in the pull request of the cluster class contract) |
 | Field manager for server-side apply | `kurnik-<component>` |
 
 A user's `Cluster` may not have a name that starts with `kurnik-` or
-`proxmox-`. The prefix `kurnik.run/` on labels and annotations is the
+`proxmox-`, and is at most 32 characters, like a tenant's: names of VMs,
+RBAC objects and tags are derived from it. A node pool name is at most 16
+characters. The prefix `kurnik.run/` on labels and annotations is the
 platform's: users may set only the keys a contract names.
 
 ## 4. Names on Proxmox
 
-- Everything kurnik creates on Proxmox starts with `kurnik-<installation
-  ID>-` and repeats the ID in its comment: pool `kurnik-<id>-<tenant>`, user
-  `kurnik-<id>-<tenant>@pve`, tokens named after the component that uses them
-  (`capmox`, `csi`, `ccm`).
+- What the tenant operator creates on Proxmox itself (pools, users, roles,
+  ACLs) is named `kurnik-<installation ID>-...` and repeats the ID in its
+  comment: pool `kurnik-<id>-<tenant>`, user `kurnik-<id>-<tenant>@pve`.
+  Tokens are named after the component that uses them (`capmox`, `csi`,
+  `ccm`); they belong to a user that carries the ID.
 - Where Proxmox limits a name too tightly for this (a vnet name has at most
   8 characters), the tenant operator generates the name, records it in the
-  object's status and still writes the installation ID into the comment.
-- Role names are set in the contract "Proxmox privileges per component" and
-  follow the same rule.
-- kurnik never changes, adopts or deletes a Proxmox object that does not
-  carry its own installation ID.
+  object's status and writes the installation ID into the comment.
+- What other components create (VMs and their disks by CAPMOX, volumes by
+  the CSI plugin, bootstrap images) cannot carry the ID in its name. It
+  belongs to the installation because it sits in a pool or a VMID range that
+  does.
+- kurnik never changes, adopts or deletes a Proxmox object that is neither
+  marked with its own installation ID nor inside such a pool or VMID range.
+- Node image templates and their pool are shared by the installations on
+  one Proxmox cluster and are not marked with an ID; `kurnik image` never
+  deletes a template it did not upload in the same run.
+- Role names are set in the contract "Proxmox privileges per component".
+  Whether all these names fit Proxmox's limits is confirmed in spike S3.
 - VM names are the machine names Cluster API generates; kurnik does not
   rename them. VMs carry the tags `kurnik`, `kurnik-<id>` and the tenant and
-  cluster names, for people who look at the Proxmox UI.
+  cluster names, for people who look at the Proxmox UI (section 11).
 - Docs, tests and examples never contain the name, address or credential of
   a real installation. Use `pve1`, `pve2`, `pve3` for Proxmox nodes,
   `example.com` for names, `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`
-  and `2001:db8::/32` for addresses, `team-a` and `team-b` for tenants.
+  and `2001:db8::/32` for addresses, `team-a` and `team-b` for tenants,
+  `main` for an environment. An example that needs more networks splits
+  these ranges. Pod and service ranges inside a cluster are private by
+  nature and use `10.244.0.0/16` and `10.96.0.0/12`.
 
 ## 5. Metrics and logs
 
 - Metrics start with `kurnik_`, then the subject, then what is measured, in
-  snake_case and Prometheus base units: `kurnik_tenant_quota_used`,
-  `kurnik_tenant_token_age_seconds`. Bytes and seconds, not GiB and hours;
-  counters end in `_total`.
-- Label names are the words of section 1 in snake_case (`tenant`, `cluster`,
-  `class`, `resource`). No label whose values a tenant can grow without
-  bound (no volume names, no machine names).
+  snake_case and Prometheus base units, with the unit as a suffix:
+  `kurnik_tenant_token_age_seconds`. Bytes and seconds, not GiB and hours.
+  Counters, and only counters, end in `_total`.
+- A metric that covers several resources under a label `resource` (as
+  `kube_resourcequota` does) has no unit suffix; the label value carries it:
+  `kurnik_tenant_quota_used{resource="memory_bytes"}`.
+- What a metric is about is named with the words of section 1 in snake_case
+  (`tenant`, `class`, `component`). The workload cluster is
+  `workload_cluster`, not `cluster`: monitoring backends use `cluster` and
+  `namespace` for where a metric came from. Other labels (`resource`,
+  `phase`, `call`, `result`) are listed with their values where the metric
+  is defined.
+- No label whose values grow without bound: no volume names, no machine
+  names. `workload_cluster` is accepted; a tenant has at most
+  `quota.clusters` of them at a time.
 - Logs are structured (key and value), written through `logr`. Keys are the
   same camelCase names as API fields. A message starts with a capital letter,
   has no full stop and no values inside the text; values go into keys.
@@ -145,8 +193,9 @@ second way to manage clusters, which is `kubectl apply`.
   variable `KURNIK_<FLAG_IN_UPPER_SNAKE_CASE>`. Order of precedence: flag,
   environment, file, default. With no terminal attached a command never
   waits for input; it fails and names the missing value.
-- Secrets are never taken from a flag value. They come from a file, an
-  environment variable or standard input.
+- Secrets are never taken from a flag value. A secret has a flag that names
+  a file (`--token-file`, `-` for standard input) and an environment
+  variable for the value itself (`KURNIK_TOKEN`).
 - Results go to standard output, progress and logs to standard error.
   `-o json` gives a stable, documented result for agents and scripts; the
   default is text for people. Colour and progress animation only on a
@@ -158,7 +207,9 @@ second way to manage clusters, which is `kubectl apply`.
   and can be run again after a failure: it continues or reports that nothing
   is left to do. A step that destroys something needs `--yes` when there is
   no terminal.
-- `--dry-run` exists on every command that changes Proxmox or a cluster.
+- `--dry-run` exists on every command that changes Proxmox or a cluster. It
+  runs every check, changes nothing and prints what would be created,
+  changed or deleted.
 - The kubeconfig is found as `kubectl` finds it (`--kubeconfig`,
   `KUBECONFIG`, the default path), and `--context` works.
 - `kurnik version` prints the release, and with `-o json` also the versions
@@ -167,7 +218,8 @@ second way to manage clusters, which is `kubectl apply`.
 ## 7. Messages
 
 Every refusal, failed check and not-Ready condition answers three questions,
-in this order, in one to three sentences:
+in this order, briefly: one sentence per broken rule, then one that says
+what to do.
 
 1. **What** was refused or is wrong, naming the object and field.
 2. **Why**, with the numbers or names that decided it.
@@ -175,10 +227,10 @@ in this order, in one to three sentences:
    when it is not the reader.
 
 ```text
-Cluster "shop" needs 48 GiB of memory at its largest (3 control-plane nodes
-and up to 5 workers of 8 GiB with one extra during an upgrade), but tenant
-"team-a" has 32 GiB left of 256 GiB. Lower the maximum of node pool "default"
-or ask a platform administrator to raise the tenant's quota.
+Cluster "shop" needs 80 GiB of memory at its largest (3 control-plane nodes
+and up to 5 workers of 8 GiB each, with one extra of each during an upgrade),
+but tenant "team-a" has 32 GiB left of 256 GiB. Lower the maximum of node
+pool "default" or ask a platform administrator to raise the tenant's quota.
 ```
 
 - Write for the person who made the request, in the words of section 1 and
@@ -190,16 +242,20 @@ or ask a platform administrator to raise the tenant's quota.
 - No blame and no "please", "sorry", "oops", exclamation marks or capitals
   for emphasis.
 - One refusal lists every rule the request breaks, not only the first.
-- A message never contains a secret, and never a fact about another tenant
-  (not its name, not its usage).
+- A message never contains a secret. A message a tenant owner can read
+  never contains a fact about another tenant (not its name, not its usage,
+  not the free space of a shared storage). Messages on `Tenant` and
+  `ProxmoxEnvironment` are for platform administrators and may name tenants.
 - The same condition gives the same message in the webhook, the condition
   and the CLI. Message texts live in one place per component, so a tech
   writer can review them.
 
 ## 8. Writing
 
-- English, British spelling (`licence` the noun, `behaviour`, `colour`),
-  matching what the repository already uses.
+- English, British spelling in prose (`licence` the noun, `behaviour`,
+  `colour`), matching what the repository already uses. Identifiers follow
+  the spelling of Kubernetes and of the tools around it, which is American
+  (`finalizers`, `--color`, `NO_COLOR`).
 - Short sentences, present tense, active voice, second person in user docs
   ("you apply the file"). Sentence case in headings.
 - Dates are `YYYY-MM-DD`. Versions are written with `v` where they are a tag
@@ -212,7 +268,33 @@ or ask a platform administrator to raise the tenant's quota.
   only the names and ranges of section 4.
 - User docs (`docs/`) do not send the reader to `dev-docs/` or to code.
 
-## 9. Open points
+## 9. Exceptions
+
+A contract may depart from these conventions only when it is listed here.
+
+| Where | Departure | Reason |
+| --- | --- | --- |
+| Address pools in a tenant namespace | named `nodes` and `load-balancers`, without `kurnik-` | short names that users see in address claims; no user-written object is of that kind, so nothing can collide |
+| `Volume` | has a `phase` next to its conditions | owners read it in `kubectl get`; nothing acts on it |
+
+## 10. Where the contract drafts do not follow yet
+
+To be corrected in the drafts while they are drafts (one issue each, for the
+owning team):
+
+- `controllerVmID` should be `controllerVMID` (acronym rule), in the API and
+  class contracts and in the specification's examples.
+- `Tenant.spec.tokenMaxAge` should be `tokenMaxAgeDays`; `createdAt` should
+  be `creationTime`.
+- References by name: `Tenant.spec.environment` should be `environmentName`.
+- `kurnik_tenant_addresses_total` is a gauge and must not end in `_total`;
+  the label `cluster` should be `workload_cluster`; the label `for` and the
+  field `tokens[].for` should be `component`.
+- "operator" for a person (API contract section 10, decision 0018) should be
+  "platform administrator"; "admits" for volumes should be "grants".
+- The example environment name `dc1` should be `main`.
+
+## 11. Open points
 
 - **CLI output format.** `-o json` is proposed as the only machine format;
   whether `yaml` is also needed is left to the first user of `kurnik init`
@@ -221,8 +303,7 @@ or ask a platform administrator to raise the tenant's quota.
   is useful in the installation test.
 - **VM tags on Proxmox** (section 4) depend on what CAPMOX lets a class set;
   team 3 confirms in spike S3a or the tags are dropped.
-- **Field spelling `controllerVmID`** in the cluster class contract breaks
-  the acronym rule of section 2 (it would be `controllerVMID`); team 1
-  renames it or records why not before the contract leaves draft.
 - **A check in CI** for the words of section 1 (a word list for the docs
   linter) is proposed for W16.
+- **Name lengths.** The limits of section 3 are a first estimate; spike S3
+  measures what Proxmox accepts.
