@@ -8,10 +8,11 @@ The volume guard is the small CSI proxy of decision
 [0011](../decisions/0011-volume-guard.md). This contract fixes what it does
 with each CSI call, how it and the tenant operator share the disk reservation
 through `Volume` objects, and who cleans up. It completes sections 6 and 8 of
-the [kurnik.run API contract](kurnik-api.md). It does not describe how either
-component is built.
+the kurnik.run API contract (`kurnik-api.md`, a draft in its own pull
+request) and changes it in the places listed in section 11. It does not
+describe how either component is built.
 
-Open points are in section 9 and marked **(open)** where they appear.
+Open points are in section 10 and marked **(open)** where they appear.
 
 ## 1. Where the guard sits
 
@@ -26,129 +27,228 @@ provisioner, attacher, resizer sidecars ──► volume guard ──► proxmox
 - The sidecars are given only the guard's socket. The plugin's socket is on a
   volume mounted into the guard and the plugin containers only.
 - The guard holds no Proxmox credential and makes no Proxmox call.
-- The guard is configured by the operator with: tenant, cluster, the
-  cluster's `controllerVmID`, and the tenant's allowed storage IDs.
+- The operator configures the guard with: tenant, cluster name and UID, the
+  cluster's `controllerVmID`, the tenant's allowed storage IDs and the
+  Proxmox nodes the cluster may use. When any of these changes the operator
+  restarts the guard with the new values. A storage removed from the tenant
+  takes no new volumes; existing volumes on it keep working.
+- The operator sets `--timeout=30s` on every sidecar (section 4 depends on
+  it).
+- Each guard runs under its own service account. Admission limits that
+  account to `Volume` objects whose `spec.clusterUID` is its cluster's
+  (section 11).
 - A tenant cannot reach the pod, its configuration or its Secrets (API
   contract, sections 5 and 9).
 
-The guard **fails closed**: if it cannot decide, the call fails with a
-retryable error. CSI sidecars retry, so nothing is lost, only delayed.
+Three rules hold for every call:
+
+- The guard **fails closed**: if it cannot decide, the call fails with a
+  retryable error. CSI sidecars retry, so nothing is lost, only delayed.
+- The guard is **never a pass-through**. A call, a capability or a parameter
+  without a row in section 5 is answered `UNIMPLEMENTED` or refused,
+  including calls added to CSI later.
+- Everything in a call is the tenant's input. A tenant administers the
+  workload cluster and can write any claim, class or `PersistentVolume`, so
+  the guard trusts no name, size, parameter, context or node ID in it.
 
 ## 2. Ownership
 
 A volume belongs to a cluster when its Proxmox name starts with
 `vm-<controllerVmID>-`, with that cluster's `controllerVmID`. The guard reads
-the name from the CSI volume ID. Every call that names an existing volume is
-refused unless the volume belongs to the guard's own cluster.
+the name from the CSI volume ID. A call that names an existing volume is
+refused with `PERMISSION_DENIED` unless:
+
+- the volume ID parses (otherwise `INVALID_ARGUMENT`),
+- the name carries the guard's own `controllerVmID`, and
+- the storage in the ID is one of the tenant's.
 
 This is what stops a hand-written `PersistentVolume` from reaching another
 tenant's disk, or another cluster's disk of the same tenant. The Proxmox ACL
 of the token stays the second line of defence. The format of the volume ID
 is the plugin's **(open, point 1)**.
 
+A `controllerVmID` is never given to a new cluster while a `Volume` object
+that carries it exists. Otherwise a new cluster would own the retained
+volumes of a deleted one.
+
 ## 3. The `Volume` object
 
-One namespaced object per volume the guard has asked for. It is the durable
-record of the reservation and what owners see (API contract, section 8).
-Two writers, each with its own part:
+One namespaced object per volume the guard has asked for or the operator has
+found. It is the durable record of the reservation and what owners see (API
+contract, section 8). Two writers, each with its own part:
 
 | Part | Writer | Fields |
 | --- | --- | --- |
-| `spec` | the guard | `cluster`, `storage`, `sizeGiB` (what is asked for), `volumeID` (set once the plugin has created the volume), `claim` (namespace and name of the claim in the workload cluster, for people) |
-| `status` | the operator | `grantedGiB`, `phase`, `reclaimPolicy` (last seen in the workload cluster), `conditions` |
+| `spec` | the guard | `clusterName`, `clusterUID`, `controllerVmID`, `storage`, `sizeGiB` (what is asked for), `volumeID` (the CSI volume ID, set once the plugin has created the volume), `claim` (namespace and name of the claim in the workload cluster, for people), `lastAttemptTime` (the last `CreateVolume` the guard handled for it) |
+| `status` | the operator | `grantedGiB`, `provisionedGiB` (as measured on Proxmox), `phase`, `reclaimPolicy` (last seen in the workload cluster), `conditions`, `observedGeneration` |
 
-Name: `<cluster>-<CSI volume name>`. The CSI volume name is the one the
-provisioner sends (`pvc-<uid>`), so a retried call finds its object.
+**Name:** `vm-<controllerVmID>-<CSI volume name>`, the name the disk has on
+Proxmox, so a retried call finds its object and one name means one thing
+everywhere. The guard accepts only CSI volume names of the form the
+provisioner makes, `pvc-` and a UUID; anything else is `INVALID_ARGUMENT`.
+Guard and operator select objects by `controllerVmID` and `clusterUID`,
+never by cluster name: a name can be used again, a UID cannot.
 
-Phases:
+**Conditions** (what the components act on; reasons are API):
+
+| Type | True | False, with reason |
+| --- | --- | --- |
+| `Granted` | `spec.sizeGiB` is reserved; `grantedGiB` equals it | `QuotaExceeded` (does not fit), `TenantOverQuota` (the tenant is not `WithinQuota`), `ClusterDeleting` |
+| `Ready` | the volume exists on Proxmox and is counted | `NotCreated`, `Deleting`, `MissingOnProxmox` |
+
+A condition counts only when its `observedGeneration` is the object's
+current generation.
+
+**Phase** is a summary for people; no component acts on it.
 
 | Phase | Meaning |
 | --- | --- |
-| `Pending` | asked for, not yet decided |
-| `Granted` | fits the quota; the reservation includes it; the guard may create it |
-| `Refused` | does not fit; the condition gives the numbers |
-| `Bound` | exists on Proxmox and is used by its cluster |
-| `Retained` | exists on Proxmox, its cluster is gone or has released it and its policy keeps it |
+| `Pending` | asked for; not granted yet, or refused (see `Granted`) |
+| `Granted` | reserved; not yet on Proxmox |
+| `Bound` | on Proxmox and referenced by a persistent volume of its cluster |
+| `Retained` | on Proxmox, referenced by nothing: its cluster is gone, or no persistent volume names it (reason `Unreferenced`) |
 | `Deleting` | being removed from Proxmox |
 
 Sizes are whole GiB, rounded up from the bytes the CSI call asks for.
+
+The operator puts the finalizer `kurnik.run/proxmox-volume` on every
+`Volume` and removes it only when the volume is confirmed absent from
+Proxmox. The reservation of a tenant is always recomputed from its `Volume`
+objects (the sum of `grantedGiB`), never kept as a running total, so a step
+missed while the operator was down corrects itself.
 
 ## 4. The grant
 
 The operator is the only writer of a tenant's reservation and decides the
 `Volume` objects of a tenant one at a time (API contract, section 6).
 
-- `Pending` to `Granted`: `sizeGiB` fits what is left of `diskGiB`; the
-  reservation grows by it.
-- `Pending` to `Refused`: it does not fit, or the tenant is not
-  `WithinQuota`. The condition says how much was asked, how much is left and
-  what to do.
+- `Granted` becomes true when `spec.sizeGiB` fits what is left of `diskGiB`;
+  `grantedGiB` is set to it.
+- Otherwise `Granted` is false, and the message says how much was asked, how
+  much is left and what to do.
 - A larger `spec.sizeGiB` on a granted volume: `grantedGiB` follows if the
-  difference fits; otherwise it stays and a condition says why.
-- A smaller `spec.sizeGiB` is ignored: volumes do not shrink.
+  difference fits; otherwise it stays, and `Granted` is false for the new
+  generation.
+- **A grant is for one size.** The operator keeps `grantedGiB` at the larger
+  of `spec.sizeGiB` and `provisionedGiB`, and lowers it to that when it is
+  higher. An expansion that was granted and then failed or was given up
+  therefore returns its reservation.
+- No volume of a cluster that is being deleted is granted.
 
-The operator decides within seconds. The guard waits up to 20 seconds for a
-decision and otherwise fails the call as retryable; the object stays and the
-retry finds it.
+The guard waits for a decision until one second before the deadline of the
+CSI call, at most 20 seconds, and then fails the call with `UNAVAILABLE`.
+The object stays and the retry finds it.
+
+To keep a tenant from loading the management cluster with refusals, a
+cluster may have at most 20 objects that are not granted; beyond that the
+guard refuses without creating an object.
 
 ## 5. What the guard does with each CSI call
 
+The guard handles one call per volume at a time; a second call for the same
+volume is answered `ABORTED`, as CSI allows. It writes `Volume` objects with
+a precondition on their version, and removes `secrets` from every call.
+
 | Call | The guard |
 | --- | --- |
-| `CreateVolume` | Refuses a storage outside the tenant's list, parameters outside the allow-list (**open, point 2**) and any content source (clone, restore). Creates the `Volume` if it does not exist. `Granted`: forwards; on success writes `spec.volumeID`. `Refused`: answers `RESOURCE_EXHAUSTED` with the condition's message, which the provisioner shows as an event on the claim, and deletes the object so that a later retry asks again. No decision in time: `UNAVAILABLE` |
-| `DeleteVolume` | Ownership. Forwards. On success deletes the `Volume` object. A volume that is not the cluster's: `FAILED_PRECONDITION`, nothing forwarded |
-| `ControllerPublishVolume`, `ControllerUnpublishVolume` | Ownership, then forwards. Which VM a volume may be attached to is left to the token's ACL: only VMs in the tenant's pool |
-| `ControllerExpandVolume` | Ownership. Raises `spec.sizeGiB`; forwards when `grantedGiB` has followed; otherwise `RESOURCE_EXHAUSTED` with the condition's message, and sets `spec.sizeGiB` back |
+| `CreateVolume` | Checks, in this order: the volume name (section 3); a `capacity_range` with `required_bytes` above zero (else `INVALID_ARGUMENT`); the storage is one of the tenant's; the parameters are on the allow-list (**open, point 2**); no content source (else `INVALID_ARGUMENT`); every topology requirement names a Proxmox node the cluster may use. Creates the `Volume` if it does not exist. If it exists with another `sizeGiB` and is granted or created: `ALREADY_EXISTS`. Writes `lastAttemptTime`, reads the object again, and forwards only when `Granted` is true **and** `grantedGiB` equals the request rounded up; the forwarded `capacity_range` is rewritten to exactly `grantedGiB`. On success writes `spec.volumeID`; if the plugin reports a larger size than granted, raises `spec.sizeGiB` to it so that it is counted. `Granted` false: answers `OUT_OF_RANGE` with the condition's message, which the provisioner shows as an event on the claim, and deletes the object so that a later retry asks again (**open, point 7**). No decision in time: `UNAVAILABLE` |
+| `DeleteVolume` | Ownership. Forwards. On success deletes the `Volume` object. A volume ID with no object (already deleted) is forwarded all the same: delete is idempotent |
+| `ControllerPublishVolume` | Ownership. The node ID must name a machine of the guard's own cluster (else `PERMISSION_DENIED`); the guard reads the cluster's machines for this. `volume_context` is held to the same allow-list as parameters. Then forwards |
+| `ControllerUnpublishVolume` | Ownership, then forwards |
+| `ControllerExpandVolume` | Ownership. Sets `spec.sizeGiB` to the request rounded up, but never below `status.provisionedGiB`. Forwards when `Granted` is true and `grantedGiB` equals it, with `capacity_range` rewritten as for create. `Granted` false: `OUT_OF_RANGE` with the condition's message. In that case and when no decision comes in time, the guard sets `spec.sizeGiB` back to `status.provisionedGiB`. A volume with no object (adopted a moment later by the operator, section 6): `UNAVAILABLE` |
 | `ControllerModifyVolume` | Ownership and the parameter allow-list, then forwards |
 | `ValidateVolumeCapabilities`, `ControllerGetVolume` | Ownership, then forwards |
 | `ListVolumes` | Forwards and returns only the cluster's volumes |
-| `GetCapacity` | Forwards for the tenant's storage IDs only |
-| `CreateSnapshot`, `DeleteSnapshot`, `ListSnapshots` | `UNIMPLEMENTED` (decision 0016) |
-| `ControllerGetCapabilities` | Forwards and removes snapshot and clone capabilities |
+| `GetCapacity` | Not offered: the free space of a shared storage is a fact about other tenants |
+| `CreateSnapshot`, `DeleteSnapshot`, `ListSnapshots`, `GetSnapshot`, the group controller service | `UNIMPLEMENTED` (decision 0016) |
+| `ControllerGetCapabilities` | Returns only the capabilities that have a row above and that the plugin offers |
 | Identity service, probes | Forwards |
+| Anything else | `UNIMPLEMENTED` |
 
 Every refusal by the guard is logged with tenant, cluster, call and reason,
-and counted (section 8).
+and counted (section 9).
 
 ## 6. What the operator does besides granting
 
-- **Mirrors the reclaim policy.** It watches the persistent volumes of each
-  workload cluster and writes the policy of each into
-  `status.reclaimPolicy`. This is why deleting a cluster needs no call to the
-  cluster at that moment.
-- **Compares with Proxmox.** Volumes named after a cluster's `controllerVmID`
-  are the truth. A volume on Proxmox with no object gets one (`Bound`, or
-  `Retained` if nothing uses it) and is counted; it is also an alert, because
-  only the guard should create volumes. An object `Granted` for an hour with
-  no volume on Proxmox and no persistent volume in the cluster is deleted
-  and its reservation released (a claim that was withdrawn mid-way).
-- **Cluster deletion.** After the cluster's machines are gone the operator
-  deletes on Proxmox every volume whose last seen policy is `Delete`, and
-  marks the others `Retained`. A volume whose policy was never seen is
-  retained: losing data is worse than keeping it. The admission rule "refused
-  while the cluster has volumes that would be retained" reads these objects.
-  Whether Proxmox leaves a foreign-named disk alone when the VM it is
-  attached to is destroyed decides whether the operator must detach first
-  **(open, point 3)**.
-- **Deleting a retained volume.** When an owner deletes a `Retained`
-  `Volume`, the operator deletes the volume on Proxmox with the tenant's CSI
-  token, then lets the object go and releases the reservation. Deleting an
-  object in any other phase is refused: a volume in use is deleted through
-  its claim.
-- **Releases** the reservation only when the volume is confirmed gone from
-  Proxmox.
+**Mirrors the workload cluster.** It watches the persistent volumes of each
+workload cluster. A persistent volume is matched to a `Volume` by its volume
+handle (`spec.volumeID`). The operator writes the reclaim policy into
+`status.reclaimPolicy`; when several persistent volumes name one handle,
+`Retain` wins. This is why deleting a cluster needs no call to the cluster
+at that moment.
+
+**Compares with Proxmox**, regularly and before the first grant after it
+starts (so that a restored management cluster corrects its records before
+it hands out space). Volumes named after a cluster's `controllerVmID` are
+the truth:
+
+| `Volume` object | On Proxmox | Persistent volume in the cluster | The operator |
+| --- | --- | --- | --- |
+| granted, no `volumeID` | absent | claim in `spec.claim` exists, or an attempt in the last 10 minutes | waits |
+| granted, no `volumeID` | absent | claim gone and no attempt for 10 minutes | deletes the object; the reservation is released |
+| not granted | absent | claim gone and no attempt for 10 minutes | deletes the object |
+| any, no `volumeID` | present | any | writes nothing into `spec`; sets `provisionedGiB`; the guard's retry writes `volumeID` |
+| none | present | any | creates the object (`Bound`, or `Retained` with reason `Unreferenced`), counts it even over quota, and raises an alert: only the guard should create volumes |
+| created | present | present | `Bound` |
+| created | present | absent for 10 minutes, cluster alive | `Retained` with reason `Unreferenced`; an owner can delete it. Back to `Bound` if a persistent volume names it again |
+| created | absent in two comparisons in a row | any | `Ready` false with `MissingOnProxmox`, an alert, then the object is deleted and the reservation released |
+
+**Deleting a cluster.** The operator holds the finalizer
+`kurnik.run/volumes` on every `Cluster`. The order is:
+
+1. The deletion is admitted (API contract, section 9: refused while volumes
+   would be retained, unless the annotation is set). From now on no volume
+   of the cluster is granted. Attach and detach keep working.
+2. Cluster API deletes the machines. If destroying a VM on Proxmox also
+   removes a disk that is attached to it but named after another VMID, the
+   operator must first detach the cluster's volumes from each machine, held
+   by a Cluster API pre-terminate hook on the machine **(open, point 3)**.
+3. When no machine of the cluster is left, the operator stops the cluster's
+   CSI controller pod, the guard with it. Nothing can create or delete a
+   volume of the cluster any more except the operator.
+4. The operator deletes on Proxmox every volume whose last seen policy is
+   `Delete` and marks the others `Retained`. A volume whose policy was never
+   seen is retained: losing data is worse than keeping it.
+5. The operator removes its finalizer. Retained volumes stay reserved.
+
+Volumes are deleted **after** the machines, because a disk attached to a
+running VM cannot be removed.
+
+**Deleting a retained volume.** Owners may delete a `Volume` only when it is
+`Retained` (admission, section 11). The operator then checks that the disk
+is attached to no VM (if it is, it waits and says so in `Ready`), deletes it
+on Proxmox with the tenant's CSI token and removes the finalizer.
+
+**Releases** the reservation of a volume only when the volume is confirmed
+gone from Proxmox.
+
+`Volume` objects that are not yet on Proxmox do not block the deletion of a
+tenant; every other `Volume` does.
 
 ## 7. Failure behaviour
 
 | What fails | Effect |
 | --- | --- |
 | The operator is down | New volumes and expansions wait and are retried. Attach, detach and delete keep working: they need no grant |
-| The guard restarts between grant and creation | The retried `CreateVolume` finds the `Granted` object and continues; the plugin's create is idempotent by name |
-| The plugin creates the volume but the guard cannot write `volumeID` | The retry writes it; meanwhile the operator's comparison with Proxmox finds the volume |
+| The guard restarts between grant and creation | The retried `CreateVolume` finds the granted object and continues; the plugin's create is idempotent by name |
+| The plugin creates the volume but the guard cannot write `volumeID` | The call fails as retryable and the retry writes it; meanwhile the operator's comparison finds the volume and counts it |
+| Storage or Proxmox is down for a long time during a create | The object stays as long as its claim exists (section 6), so the reservation is not given to another claim under a create in flight |
 | The management cluster's API is unreachable from the guard | Every call that needs a `Volume` object fails as retryable. Calls that need only ownership keep working |
 | The workload cluster's API is unreachable | The sidecars stop; nothing reaches the guard. Reclaim policies stay as last seen |
+| The management cluster is restored from a backup | The operator grants nothing until one comparison with Proxmox has finished |
 
-## 8. Metrics
+## 8. The management cluster's own volumes
+
+From the moment the management cluster is the cluster of the tenant `system`
+(decision 0012), its CSI controller has a guard like any other. The
+datastores of hosted control planes are its volumes and count against
+`system`. When `system` has no disk left, a new hosted cluster cannot get
+its datastore; the tenant operator reports this on the affected `Cluster`
+entry in `Tenant.status.clusters` in words for the tenant ("the platform has
+no room for this control plane; ask a platform administrator"), and on the
+`system` tenant with the numbers.
+
+## 9. Metrics
 
 From the guard, with labels `tenant` and `cluster`:
 `kurnik_volume_guard_requests_total` (labels `call`, `result`:
@@ -158,20 +258,38 @@ operator: `kurnik_tenant_volumes` (labels `tenant`, `phase`) and
 `kurnik_tenant_unknown_volumes_total` for volumes found on Proxmox without an
 object.
 
-## 9. Open points
+## 10. Open points
 
 | # | Point | Settled by |
 | --- | --- | --- |
-| 1 | The exact format of the plugin's volume ID, for shared and for local storage, and that the Proxmox name is always `vm-<controllerVmID>-<CSI volume name>` | S2 |
-| 2 | The allow-list of StorageClass and VolumeAttributesClass parameters (replication, for one, needs privileges the tenant's token must not have) | S2, S3 |
+| 1 | The exact format of the plugin's volume ID and node ID, for shared and for local storage, and that the Proxmox name is always `vm-<controllerVmID>-<CSI volume name>` | S2 |
+| 2 | The allow-list of StorageClass and VolumeAttributesClass parameters and of `volume_context` keys (replication, for one, needs privileges the tenant's token must not have) | S2, S3 |
 | 3 | Whether destroying a VM removes an attached disk named after another VMID, and so whether volumes must be detached before machines are deleted | S2 |
 | 4 | Whether the plugin's size on Proxmox always equals the CSI request rounded up to GiB | S2 |
 | 5 | Attaching a `Retained` volume to a new cluster (not in 0.1): the path that would be needed | after 0.1 |
 | 6 | Whether the upstream ownership option (planned contribution, spec section 2.2) replaces section 2 here or stays behind it | team 3, when upstream answers |
+| 7 | How the provisioner and the resizer react to `OUT_OF_RANGE` for a quota refusal (shown on the claim, retried slowly, the user can lower the request), compared with `RESOURCE_EXHAUSTED`, which the provisioner may take as a reason to reschedule the pod. Also the sidecars' default timeouts | S2 |
+| 8 | Which of `ListVolumes` and `ControllerGetVolume` the plugin offers | S2 |
 
-## 10. What this changes in the kurnik.run API contract
+## 11. What this changes in the other drafts
 
-Section 8 of that draft says that when a cluster's API cannot be reached all
-its volumes are retained. With the mirrored reclaim policy of section 6 here,
-the rule becomes: the last policy seen decides, and a volume whose policy was
-never seen is retained. That draft is updated in its own pull request.
+The kurnik.run API contract (`kurnik-api.md`):
+
+- **Section 4.** A `controllerVmID` is not reissued while a `Volume` carries
+  it.
+- **Sections 5 and 8.** Volumes of a deleted cluster are removed after its
+  machines are gone, not before (section 6 here).
+- **Section 6.** The guard does not ask the operator in a call; it writes a
+  `Volume` and waits for the condition `Granted`.
+- **Section 8.** Objects exist from the request on, and for volumes the
+  operator finds. Phases are those of section 3. The volume is named by
+  `spec.volumeID` (the CSI ID) and the object's name (the Proxmox name);
+  `status.proxmoxVolume` goes. When a cluster's API cannot be reached, the
+  last reclaim policy seen decides, and a volume whose policy was never seen
+  is retained.
+- **Section 9.** New rules for `Volume`: an owner may only delete, and only
+  a `Retained` volume; each guard's service account may write only objects
+  with its own `clusterUID`; only the operator writes `status`.
+
+The cluster class contract (`cluster-classes.md`), section 8: the same
+change of order, and of the rule for a cluster whose API cannot be reached.
