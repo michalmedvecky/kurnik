@@ -28,7 +28,7 @@ provisioner, attacher, resizer sidecars ──► volume guard ──► proxmox
   volume mounted into the guard and the plugin containers only.
 - The guard holds no Proxmox credential and makes no Proxmox call.
 - The operator configures the guard with: tenant, cluster name and UID, the
-  cluster's `controllerVmID`, the tenant's allowed storage IDs and the
+  cluster's `controllerVMID`, the tenant's allowed storage IDs and the
   Proxmox nodes the cluster may use. When any of these changes the operator
   restarts the guard with the new values. A storage removed from the tenant
   takes no new volumes; existing volumes on it keep working.
@@ -54,12 +54,12 @@ Three rules hold for every call:
 ## 2. Ownership
 
 A volume belongs to a cluster when its Proxmox name starts with
-`vm-<controllerVmID>-`, with that cluster's `controllerVmID`. The guard reads
+`vm-<controllerVMID>-`, with that cluster's `controllerVMID`. The guard reads
 the name from the CSI volume ID. A call that names an existing volume is
 refused with `PERMISSION_DENIED` unless:
 
 - the volume ID parses (otherwise `INVALID_ARGUMENT`),
-- the name carries the guard's own `controllerVmID`, and
+- the name carries the guard's own `controllerVMID`, and
 - the storage in the ID is one of the tenant's.
 
 This is what stops a hand-written `PersistentVolume` from reaching another
@@ -67,7 +67,7 @@ tenant's disk, or another cluster's disk of the same tenant. The Proxmox ACL
 of the token stays the second line of defence. The format of the volume ID
 is the plugin's **(open, point 1)**.
 
-A `controllerVmID` is never given to a new cluster while a `Volume` object
+A `controllerVMID` is never given to a new cluster while a `Volume` object
 that carries it exists. Otherwise a new cluster would own the retained
 volumes of a deleted one.
 
@@ -79,14 +79,14 @@ contract, section 8). Two writers, each with its own part:
 
 | Part | Writer | Fields |
 | --- | --- | --- |
-| `spec` | the guard | `clusterName`, `clusterUID`, `controllerVmID`, `storage`, `sizeGiB` (what is asked for), `volumeID` (the CSI volume ID, set once the plugin has created the volume), `claim` (namespace and name of the claim in the workload cluster, for people), `lastAttemptTime` (the last `CreateVolume` the guard handled for it) |
+| `spec` | the guard | `clusterName`, `clusterUID`, `controllerVMID`, `storage`, `sizeGiB` (what is asked for), `volumeID` (the CSI volume ID, set once the plugin has created the volume), `claim` (namespace and name of the claim in the workload cluster, for people), `lastAttemptTime` (the last `CreateVolume` the guard handled for it) |
 | `status` | the operator | `grantedGiB`, `provisionedGiB` (as measured on Proxmox), `phase`, `reclaimPolicy` (last seen in the workload cluster), `conditions`, `observedGeneration` |
 
-**Name:** `vm-<controllerVmID>-<CSI volume name>`, the name the disk has on
+**Name:** `vm-<controllerVMID>-<CSI volume name>`, the name the disk has on
 Proxmox, so a retried call finds its object and one name means one thing
 everywhere. The guard accepts only CSI volume names of the form the
 provisioner makes, `pvc-` and a UUID; anything else is `INVALID_ARGUMENT`.
-Guard and operator select objects by `controllerVmID` and `clusterUID`,
+Guard and operator select objects by `controllerVMID` and `clusterUID`,
 never by cluster name: a name can be used again, a UID cannot.
 
 **Conditions** (what the components act on; reasons are API):
@@ -179,7 +179,7 @@ at that moment.
 
 **Compares with Proxmox**, regularly and before the first grant after it
 starts (so that a restored management cluster corrects its records before
-it hands out space). Volumes named after a cluster's `controllerVmID` are
+it hands out space). Volumes named after a cluster's `controllerVMID` are
 the truth:
 
 | `Volume` object | On Proxmox | Persistent volume in the cluster | The operator |
@@ -250,7 +250,7 @@ no room for this control plane; ask a platform administrator"), and on the
 
 ## 9. Metrics
 
-From the guard, with labels `tenant` and `cluster`:
+From the guard, with labels `tenant` and `workload_cluster`:
 `kurnik_volume_guard_requests_total` (labels `call`, `result`:
 `forwarded`, `refused_quota`, `refused_ownership`, `refused_parameter`,
 `unavailable`) and `kurnik_volume_guard_grant_wait_seconds`. From the
@@ -262,7 +262,7 @@ object.
 
 | # | Point | Settled by |
 | --- | --- | --- |
-| 1 | The exact format of the plugin's volume ID and node ID, for shared and for local storage, and that the Proxmox name is always `vm-<controllerVmID>-<CSI volume name>` | S2 |
+| 1 | The exact format of the plugin's volume ID and node ID, for shared and for local storage, and that the Proxmox name is always `vm-<controllerVMID>-<CSI volume name>` | S2 |
 | 2 | The allow-list of StorageClass and VolumeAttributesClass parameters and of `volume_context` keys (replication, for one, needs privileges the tenant's token must not have) | S2, S3 |
 | 3 | Whether destroying a VM removes an attached disk named after another VMID, and so whether volumes must be detached before machines are deleted | S2 |
 | 4 | Whether the plugin's size on Proxmox always equals the CSI request rounded up to GiB | S2 |
@@ -275,7 +275,7 @@ object.
 
 The kurnik.run API contract (`kurnik-api.md`):
 
-- **Section 4.** A `controllerVmID` is not reissued while a `Volume` carries
+- **Section 4.** A `controllerVMID` is not reissued while a `Volume` carries
   it.
 - **Sections 5 and 8.** Volumes of a deleted cluster are removed after its
   machines are gone, not before (section 6 here).
