@@ -194,8 +194,9 @@ spec:
               - { name: workerSize, value: { vcpus: 8, memoryGiB: 16, diskGiB: 80 } }
 ```
 
-Class names carry the kurnik release and a released class never changes (decision 0018): a platform upgrade does not
-roll existing clusters; a cluster moves to a newer release when its owner changes `classRef`.
+Class names carry the kurnik release in which the class last changed, and a released class never changes (decision
+0018): a platform upgrade does not roll existing clusters; a cluster moves to a newer class when its owner changes
+`classRef`.
 
 The class fills in everything else: image template, pool, VMID range and addresses from the tenant, kube-vip, hardening
 settings, the add-on set, the capacity annotations the autoscaler needs for scale-from-zero, and a `MachineHealthCheck`.

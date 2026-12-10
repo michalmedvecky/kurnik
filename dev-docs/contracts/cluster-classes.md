@@ -1,6 +1,7 @@
 # Contract: cluster classes
 
-Status: **draft**. Not approved. Owner: team 1. Consumers: teams 2, 3, 4.
+Status: **draft**. Not approved, and not to be approved as binding before the
+spikes S3a and S1 have reported. Owner: team 1. Consumers: teams 2, 3, 4.
 Becomes binding when the leads of the consuming teams approve it; the
 product owner approves it too, because the variables are what users type
 ([AGENTS.md](../../AGENTS.md)). Needed in P1 ([plan](../plan.md), section 3).
@@ -33,13 +34,18 @@ Rules that hold for all of them:
   class, a version and one node pool gives a working cluster (principle 2).
 - No class puts a Proxmox credential into the cluster it creates.
 
-**Names carry the release** (decision 0018). The class objects are named
-`<class>-v<release>`, for example `standard-v0.1.0`, and never change once
-released. A platform upgrade adds the classes of the new release and touches
-no existing cluster. A cluster moves to a new release when its owner changes
-`classRef`; a release accepts its own classes and those of the release before
-it. This document says `standard`, `standard-ha` and `hosted` for the three
-families.
+**Names carry a release** (decision 0018). A class object is named
+`<class>-v<release>`, for example `standard-v0.1.0`, where the release is the
+kurnik release in which that class last changed. A released class object
+never changes, and it is never removed while a cluster refers to it. A
+platform upgrade adds new class objects only when a class changed, and
+touches no existing cluster. A cluster moves to a newer class when its owner
+changes `classRef`. A kurnik release accepts the classes of its own minor
+line and of the minor line before it (for example 0.2.x accepts classes
+named v0.2.* and v0.1.*); clusters on older classes keep running and can be
+scaled and deleted, but must move before any other change of class or
+version. This document says `standard`, `standard-ha` and `hosted` for the
+three families.
 
 ## 2. What a user writes
 
@@ -61,9 +67,9 @@ spec:
           replicas: 3
 ```
 
-**Allow-list.** A user may set these fields of the topology and no others;
-admission refuses the rest (see the [kurnik.run API contract](kurnik-api.md),
-section 6):
+**Allow-list.** The whole `Cluster` object is under an allow-list (see the
+[kurnik.run API contract](kurnik-api.md), section 9). Within the topology a
+user may set these fields and no others:
 
 - `classRef`, `version`, `variables`;
 - `controlPlane.replicas`;
@@ -74,13 +80,13 @@ section 6):
 
 `spec.clusterNetwork` may set the pod and service ranges; the defaults are
 `10.244.0.0/16` and `10.96.0.0/12`. They must not overlap the tenant's
-network, the management network or the hosted control plane range.
+network or the environment's reserved ranges, and cannot change later.
 
 Replica rules:
 
 | Field | Unset means | Allowed |
 | --- | --- | --- |
-| `controlPlane.replicas` | `standard`: 1; `standard-ha`: 3; `hosted`: 2 (set by the platform at admission) | `standard`: 1 or 3; `standard-ha`: 3; `hosted`: 1 to 3 |
+| `controlPlane.replicas` | `standard`: 1. `standard-ha` and `hosted`: refused, it must be written (the platform does not rewrite a user's object to fill it in) | `standard`: 1 or 3; `standard-ha`: 3; `hosted`: 1 to 3 |
 | pool `replicas`, no autoscaler annotations | 1 | 0 or more |
 | pool `replicas`, with autoscaler annotations | the autoscaler decides | must be unset; minimum and maximum are integers, minimum not above maximum |
 
@@ -116,7 +122,7 @@ Rules for variables:
 - **Sizes come from `controlPlaneSize` and `workerSize` only.** The quota
   webhook computes a cluster's worst case from the defaulted values of these
   two variables, the replica counts and the autoscaler maximum (API contract,
-  section 5). A class must not size a machine from anything else.
+  section 6). A class must not size a machine from anything else.
 - **Rollout surge is fixed by the class**: one extra machine per node pool
   and one per control plane. Users cannot set a rollout strategy. The quota
   reserves the surge.
@@ -133,8 +139,9 @@ the class under one reserved name, `kurnik`. Users never set it.
 ```yaml
 kurnik:
   environment: dc1                       # region                           fixed
-  proxmoxPool: kurnik-team-a             #                                  fixed
-  vmidRange: { start: 104000, end: 104998 }  # never contains the tenant's controllerVmID   fixed
+  proxmoxPool: kurnik-x7k2p-team-a       #                                  fixed
+  vmidRange: { start: 104000, end: 104899 }  # for machines                 fixed
+  controllerVmID: 104999                 # names this cluster's volumes; never a VM   fixed
   vnet: kta0a1                           #                                  fixed
   gateway: 198.51.100.1                  #                                  fixed
   prefix: 24                             #                                  fixed
@@ -155,26 +162,31 @@ kurnik:
   cluster.
 - Team 2 owns the content, team 1 owns its use. A field is added only by
   changing this contract.
-- Addresses are claimed by a controller, never inside an admission webhook
-  (claims are asynchronous, and a webhook must have no side effects).
-  Admission only checks that enough are free and reserves the count. Until
-  the values exist the cluster is held and says so in a condition.
 
-**How the values are delivered is (open, point 3).** Two candidates:
+**Delivery.** The tenant operator writes the values into the `Cluster` as
+the variable `kurnik`. (A Cluster API runtime extension that supplies them at
+render time was considered and dropped: it would be a second mechanism and a
+service on which every render of every cluster depends, and P1 already
+writes the variable.) Consequences that classes and other teams rely on:
 
-1. A Cluster API runtime extension supplies them while templates are
-   rendered. The user's `Cluster` is never touched, so nothing drifts under
-   GitOps and nothing can be overridden. Preferred if that feature is stable
-   in the core release that S1 pins.
-2. The tenant operator writes a variable `kurnik` into the `Cluster`. Then:
-   the cluster is created paused and the operator unpauses it when the
-   variable is complete; the operator rewrites the variable when an in-place
-   value changes; admission refuses a `kurnik` value that differs from what
-   the platform computes (not "any value", so that sending the object back
-   unchanged works) and refuses `kurnik` in `variables.overrides`; GitOps
-   users need server-side apply or an ignore rule, which team 4 documents.
-
-Classes are written against the names above either way.
+- A new `Cluster` is created paused (API contract, section 6). The operator
+  grants its quota, claims its addresses in a controller (never in a
+  webhook), writes `kurnik`, and unpauses. Until then the cluster does
+  nothing and says why in a condition.
+- `kurnik` is optional in the class's variable schema, because the object
+  must be valid before the operator has written it. A class must be built so
+  that a cluster without `kurnik` cannot produce a machine.
+- The operator rewrites the variable when an in-place value changes.
+- Admission refuses `kurnik` from anyone but the platform, also in
+  `variables.overrides`. Sending the object back with the value the platform
+  wrote is not a change and is accepted.
+- The `Cluster` in the management cluster therefore differs from the one in
+  git by `spec.paused`, one variable and one label. Server-side apply leaves
+  fields it does not own alone; team 4 documents the settings for the common
+  GitOps tools.
+- Add-on values can read `kurnik` from the `Cluster`, which is how the
+  Cilium address pool and the StorageClasses get their content (**open,
+  point 3**).
 
 ## 5. Before the tenant operator exists (P1)
 
@@ -182,8 +194,8 @@ The operator, tenants and the webhooks arrive in P2 (decision 0012). In P1:
 
 - `kurnik init`, and the end-to-end harness for test clusters, compute the
   platform values with team 2's library and write them as the variable
-  `kurnik` (candidate 2 of section 4, without the pause and without
-  admission). There is no quota and no refusal of user mistakes.
+  `kurnik` before they create the `Cluster`, and place the add-on set in its
+  namespace. There is no pause, no quota and no refusal of user mistakes.
 - The cloud controller and the CSI controller of a cluster are applied by
   the same tools from manifests that team 3 supplies. For the management
   cluster they run in the management cluster itself.
@@ -215,17 +227,24 @@ cluster whose owner fights it.
 
 | Component | Runs in | Deployed by | Manifests and versions |
 | --- | --- | --- | --- |
-| Cilium (with its LoadBalancer pool), CSI node plugin, StorageClasses, `ResourceQuota`, metrics-server, node-exporter, kube-state-metrics | the workload cluster | the class, through CAAPH | team 1 (CSI node plugin: team 3) |
+| Cilium (with its LoadBalancer pool), CSI node plugin, StorageClasses, `ResourceQuota`, metrics-server, node-exporter, kube-state-metrics | the workload cluster | CAAPH, from the add-on set of the class release | team 1 (CSI node plugin: team 3) |
 | kube-vip | control-plane VMs (`standard`, `standard-ha`) | the class | team 1 |
 | cloud controller | the management cluster, tenant namespace | the tenant operator | team 3 |
 | CSI controller with the volume guard | the management cluster, tenant namespace | the tenant operator | team 3 |
 | cluster-autoscaler | the management cluster, tenant namespace | the tenant operator | team 1 |
 | API server, controller manager, scheduler, datastore (`hosted`) | the management cluster, tenant namespace | Kamaji, from the class | team 1 |
 
-A ClusterClass cannot create objects in the management cluster and CAAPH
-installs only into the workload cluster, so everything per cluster on the
-management side has one deployer: the tenant operator. The CSI controller and
-node plugin versions are pinned together by the release.
+A ClusterClass cannot create objects in the management cluster, so
+everything per cluster on the management side has one deployer: the tenant
+operator. The CSI controller and node plugin versions are pinned together by
+the release.
+
+**Add-on sets.** CAAPH's `HelmChartProxy` selects clusters only in its own
+namespace and only by label, so a class in `kurnik-system` cannot install
+anything by itself. Each class release therefore ships an add-on set (charts,
+versions, value templates; team 1). The tenant operator places the sets of
+all accepted class releases in every tenant namespace and labels each
+`Cluster` with the set of its class release. Owners cannot set that label.
 
 ## 8. Lifecycle guarantees
 
@@ -236,7 +255,9 @@ node plugin versions are pinned together by the release.
   machines are replaced, add-ons are upgraded by Helm.
 - **Replacement, never patching**: no node is changed in place.
 - **Delete**: nothing of the cluster is left on Proxmox, except volumes whose
-  reclaim policy keeps them.
+  reclaim policy keeps them, and all its volumes if its API cannot be
+  reached. Removing volumes before the machines go is the tenant operator's
+  work, not the class's (API contract, section 8).
 
 ## 9. Node images
 
@@ -264,9 +285,9 @@ team 4: `kurnik init` uses `standard` exactly as a tenant would.
 
 | # | Point | Settled by |
 | --- | --- | --- |
-| 1 | How a user learns that a newer class release exists and which one a cluster may move to (a condition on the `Cluster`, a list in the release) | teams 1 and 4, P1 |
+| 1 | A newer class is shown per cluster in `Tenant` status and counted in a metric (API contract, sections 4 and 10). Whether it is also a condition on the `Cluster` | teams 1 and 2, P1 |
 | 2 | Node pool taints: the field and its limits. Needed by P4 at the latest | team 1, P1 |
-| 3 | Delivery of platform values: runtime extension or operator-written variable (section 4) | S1 |
+| 3 | Whether CAAPH value templates can read the variable `kurnik` from the `Cluster` in the pinned versions, and whether Cluster API accepts a paused `Cluster` whose optional variable is still missing | S1 |
 | 4 | Capacity for scale-from-zero: a class cannot annotate a node pool from `workerSize`. Either the platform writes the capacity annotations, or CAPMOX reports capacity in the template status (a planned upstream contribution) | S4 |
 | 5 | CAPMOX with several clusters drawing VMIDs from one range and addresses from one `InClusterIPPool` at the same time | S3a |
 | 6 | How a release publishes the Kubernetes versions it accepts, so that admission and users read the same list | teams 1, 2, 5, P1 |
@@ -281,8 +302,12 @@ team 4: `kurnik init` uses `standard` exactly as a tenant would.
 For the product owner to confirm or reject with this contract:
 
 - Spec section 7 says the operator renders the Cilium address pool. Here the
-  class renders it from `kurnik.loadBalancerAddresses`, so that add-on values
-  have one source.
+  add-on set renders it from `kurnik.loadBalancerAddresses` in the `Cluster`,
+  so that add-on values have one source.
+- Platform values are written into the user's `Cluster` object (one
+  variable, one label, `spec.paused` for a moment). The spec does not say
+  how they travel.
+- `controlPlane.replicas` must be written for `standard-ha` and `hosted`.
 - Spec section 5 says the class derives the capacity annotations from
   `workerSize`. A class cannot do that (point 4).
 - Spec section 9 lists a remote-write URL as a class variable. It is planned
