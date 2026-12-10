@@ -102,7 +102,7 @@ tenant is cluster-admin. Proxmox has no storage quota to fall back on
 | --- | --- | --- |
 | A. Keep it, call disk quota "soft" | Document that `diskGiB` is honoured only by cooperative tenants | Contradicts "a hard quota" in section 1 |
 | B. Measure and react | The operator sums real volume sizes per tenant from Proxmox and refuses new clusters and scale-ups while over quota | Detects, does not prevent: the disk is already full |
-| **C. A volume guard in front of the CSI controller** | With 1C the CSI controller runs where the tenant cannot reach it. A small CSI proxy between the provisioner/resizer sidecars and the plugin checks `CreateVolume` and `ControllerExpandVolume` against the tenant's remaining `diskGiB`, and checks on publish and delete that the volume belongs to the tenant (volume names carry a per-tenant `controllerVmID`) | New code, about 0.5 to 1 person-month, in the provisioning path only (not the I/O path). The ownership check also closes N2 |
+| **C. A volume guard in front of the CSI controller** | With 1C the CSI controller runs where the tenant cannot reach it. A small CSI proxy between the provisioner/resizer sidecars and the plugin checks `CreateVolume` and `ControllerExpandVolume` against the tenant's remaining `diskGiB`, and checks on publish and delete that the volume belongs to the tenant (volume names carry a per-tenant `controllerVMID`) | New code, about 0.5 to 1 person-month, in the provisioning path only (not the I/O path). The ownership check also closes N2 |
 | D. One storage entry per tenant | Upstream's model | Works for Ceph RBD namespaces and NFS directories; not for shared LVM without a volume group per tenant. No quota either |
 
 **Recommendation: C, plus B as the accounting behind tenant status.** The

@@ -8,7 +8,7 @@ Proxmox has no storage quota. The `ResourceQuota` on claims sat inside the tenan
 
 ## Decision
 
-kurnik writes a small CSI proxy, the volume guard, that sits in front of each CSI controller in the management cluster. It refuses to create or expand a volume beyond the tenant's remaining `diskGiB`, and refuses to publish or delete a volume that does not carry the tenant's `controllerVmID`. The operator also measures real usage per tenant on Proxmox.
+kurnik writes a small CSI proxy, the volume guard, that sits in front of each CSI controller in the management cluster. It refuses to create or expand a volume beyond the tenant's remaining `diskGiB`, and refuses to publish or delete a volume that does not carry the tenant's `controllerVMID`. The operator also measures real usage per tenant on Proxmox.
 
 ## Consequences
 

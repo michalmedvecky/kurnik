@@ -112,7 +112,7 @@ with it. Code font only when it means the command.
 | RBAC objects | `kurnik:<role>[:<object>]`, for example `kurnik:tenant-owner`, `kurnik:kubeconfig:<cluster>` |
 | Secrets with a Proxmox token | `proxmox-<component>`: `proxmox-capmox`, `proxmox-csi`, `proxmox-ccm` |
 | Other objects kurnik creates in a tenant namespace | start with `kurnik-`, or are named after their cluster as Cluster API does (`<cluster>-kubeconfig`) |
-| `Volume` objects | the name of the disk on Proxmox, `vm-<controllerVmID>-pvc-<uid>` |
+| `Volume` objects | the name of the disk on Proxmox, `vm-<controllerVMID>-pvc-<uid>` |
 | Classes | `<class>-v<release>`, see decision 0018 (in the pull request of the cluster class contract) |
 | Field manager for server-side apply | `kurnik-<component>` |
 
@@ -277,22 +277,15 @@ A contract may depart from these conventions only when it is listed here.
 | Address pools in a tenant namespace | named `nodes` and `load-balancers`, without `kurnik-` | short names that users see in address claims; no user-written object is of that kind, so nothing can collide |
 | `Volume` | has a `phase` next to its conditions | owners read it in `kubectl get`; nothing acts on it |
 
-## 10. Where the contract drafts do not follow yet
+## 10. Applied to the drafts
 
-To be corrected in the drafts while they are drafts (one issue each, for the
-owning team):
-
-- `controllerVmID` should be `controllerVMID` (acronym rule), in the API and
-  class contracts and in the specification's examples.
-- `Tenant.spec.tokenMaxAge` should be `tokenMaxAgeDays`; `createdAt` should
-  be `creationTime`.
-- References by name: `Tenant.spec.environment` should be `environmentName`.
-- `kurnik_tenant_addresses_total` is a gauge and must not end in `_total`;
-  the label `cluster` should be `workload_cluster`; the label `for` and the
-  field `tokens[].for` should be `component`.
-- "operator" for a person (API contract section 10, decision 0018) should be
-  "platform administrator"; "admits" for volumes should be "grants".
-- The example environment name `dc1` should be `main`.
+When these conventions were written, the contract drafts and the
+specification's examples were brought in line (2026-12-10):
+`controllerVMID`, `tokenMaxAgeDays`, `creationTime`, `environmentName`, the
+token field and metric label `component`, the metric label
+`workload_cluster`, `kurnik_tenant_addresses_capacity` in place of a gauge
+that ended in `_total`, "platform administrator" for the person, "grant" for
+volumes, and the example environment `main`.
 
 ## 11. Open points
 
