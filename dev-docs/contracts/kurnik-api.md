@@ -445,8 +445,6 @@ the tenant `system`.
 | Size of a tenant's VMID range and of its controller part (fixed per environment, or fields) | S1, S3 |
 | Several clusters of one tenant drawing VMIDs from one range and addresses from one pool at the same time | S3a |
 | Token rotation without recreating clusters | S3a |
-| Interface between the volume guard and the operator; exact fields of `Volume` | teams 2 and 3, before W23 |
-| How the operator removes volumes before Cluster API removes machines (ordering on delete) | teams 2 and 3, before W23 |
 | Whether tenant owners need to read `Machine` objects of a hosted control plane | S6 |
 
 ## 13. Departures from and additions to the spec
