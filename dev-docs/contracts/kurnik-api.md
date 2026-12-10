@@ -58,7 +58,7 @@ Proxmox nodes are the zones.
 apiVersion: kurnik.run/v1alpha1
 kind: ProxmoxEnvironment
 metadata:
-  name: dc1                              # also the region name
+  name: main                             # also the region name
 spec:
   endpoint:
     urls:                                # any member of the same Proxmox cluster
@@ -66,7 +66,7 @@ spec:
       - https://pve2.example.com:8006
     caBundle: ""                         # PEM; empty means the system trust store
   credentialsRef:                        # the platform token; Secret in kurnik-system
-    name: dc1-platform-token
+    name: main-platform-token
   nodes: []                              # Proxmox nodes kurnik may place machines on; empty means all
   templatePool: kurnik-templates         # Proxmox pool that holds the node image templates
   storage: [san, ceph, local-lvm]        # storage IDs that tenants may be granted
@@ -104,7 +104,7 @@ status:
     - type: CredentialsValid    # the platform token works and has the platform role
     - type: PrerequisitesMet    # the checks of spec section 12; the message names what is missing
     - type: VMIDRangeClean      # False when a foreign VM sits in vmidRange; names it
-  proxmoxCluster: { name: dc1, fingerprint: "..." }   # identity, set at first contact
+  proxmoxCluster: { name: pve, fingerprint: "..." }   # identity, set at first contact
   proxmoxVersion: "9.3"
   nodes: [pve1, pve2, pve3]     # nodes in use, as seen
   storage:
@@ -122,7 +122,7 @@ kind: Tenant
 metadata:
   name: team-a
 spec:
-  environment: dc1
+  environmentName: main
   quota: { vcpus: 64, memoryGiB: 256, diskGiB: 2000, clusters: 3 }
   network:
     subnets:                            # exactly one, IPv4, in 0.1
@@ -134,7 +134,7 @@ spec:
     # existingVnet: tenant-a            # instead of letting the operator create a vnet
   storage: [san, local-lvm]
   owners: [group:team-a-admins]
-  tokenMaxAge: 2160h                    # tokens are rotated when older; default 90 days
+  tokenMaxAgeDays: 90                   # tokens are rotated when older; default 90
 ```
 
 | Field | Required | Immutable | Notes |
@@ -148,7 +148,7 @@ spec:
 | `network.existingVnet` | no | yes | A vnet or bridge the Proxmox administrator prepared. The operator then creates no vnet and no firewall rules: isolation is the site's job, and the condition `NetworkReady` says so with the reason `IsolationNotManaged`. Two tenants of one environment cannot name the same one |
 | `storage` | yes, at least one | no | Each ID must be in the environment's `storage`; the first is the default. Removing an ID with volumes or disks is refused |
 | `owners` | yes | no | `group:<name>` or `user:<name>`, as the identity provider of the management cluster presents them |
-| `tokenMaxAge` | no | no | The operator replaces each token before it reaches this age and removes the old one once every consumer uses the new one (needs S3a, criterion 3) |
+| `tokenMaxAgeDays` | no | no | The operator replaces each token before it reaches this age and removes the old one once every consumer uses the new one (needs S3a, criterion 3) |
 
 Reserved name: the tenant `system` is created by `kurnik init` and holds the
 management cluster (decision 0012). It cannot be deleted. It also pays for
@@ -174,22 +174,22 @@ status:
     machineVMIDs: { start: 104000, end: 104899 }      # handed to clusters for machines
     controllerVMIDs: { start: 104900, end: 104999 }   # one per cluster; never a VM
     tokens:
-      - { for: capmox, createdAt: "2026-12-10T09:00:00Z" }
-      - { for: csi,    createdAt: "2026-12-10T09:00:00Z" }
-      - { for: ccm,    createdAt: "2026-12-10T09:00:00Z" }
+      - { component: capmox, creationTime: "2026-12-10T09:00:00Z" }
+      - { component: csi,    creationTime: "2026-12-10T09:00:00Z" }
+      - { component: ccm,    creationTime: "2026-12-10T09:00:00Z" }
   quota:                       # same four keys in each block
     hard:     { vcpus: 64, memoryGiB: 256, diskGiB: 2000, clusters: 3 }
     reserved: { vcpus: 40, memoryGiB: 160, diskGiB: 900,  clusters: 2 }   # granted worst case
     used:     { vcpus: 22, memoryGiB: 88,  diskGiB: 610,  clusters: 2 }   # measured on Proxmox
   clusters:
-    - { name: prod, class: standard-v0.1.0, newerClass: standard-v0.2.0, controllerVmID: 104999, granted: true }
+    - { name: prod, class: standard-v0.1.0, newerClass: standard-v0.2.0, controllerVMID: 104999, granted: true }
   retainedVolumes: { count: 2, diskGiB: 40 }   # volumes that outlived their cluster; part of reserved and used
   addresses:             { total: 100, reserved: 31, used: 17 }
   loadBalancerAddresses: { total: 50,  reserved: 8,  used: 8 }
 ```
 
-**`controllerVmID` is per cluster**, taken from the top of the tenant's VMID
-range. Proxmox names a volume `vm-<controllerVmID>-pvc-*`, so a volume's
+**`controllerVMID` is per cluster**, taken from the top of the tenant's VMID
+range. Proxmox names a volume `vm-<controllerVMID>-pvc-*`, so a volume's
 cluster can be read from its name even when that cluster's API is gone.
 Invariant: an ID in `controllerVMIDs` is never handed to a machine and no VM
 with such an ID ever exists; a VM with that ID would own the volumes. An ID
@@ -247,10 +247,10 @@ What is counted:
   its control plane, a value of the release.
 - **`diskGiB`** counts the system disks of all machines as above, plus
   persistent volumes at their provisioned size. Volumes are reserved when the
-  volume guard admits them.
+  operator grants them.
 - **`clusters`** counts `Cluster` objects in the namespace.
 - **Addresses** are reserved like a quota: one per machine of the worst case
-  plus the API server address in `addresses`; the admitted count in
+  plus the API server address in `addresses`; the granted count in
   `loadBalancerAddresses`. An autoscaler inside its bounds never runs out.
 - **Used** is what exists on Proxmox in the tenant's pool: configured vCPUs
   and memory of every VM, running or stopped, and the provisioned size of
@@ -419,10 +419,10 @@ Other objects in a tenant namespace, for non-exempt requests:
 Per tenant, with the label `tenant`: `kurnik_tenant_quota_hard`,
 `kurnik_tenant_quota_reserved`, `kurnik_tenant_quota_used` (label `resource`:
 `vcpus`, `memory_bytes`, `disk_bytes`, `clusters`),
-`kurnik_tenant_addresses_total`, `_reserved` and `_used` (label `pool`),
-`kurnik_tenant_clusters` (label `class`, so that an operator sees how many
+`kurnik_tenant_addresses_capacity`, `_reserved` and `_used` (label `pool`),
+`kurnik_tenant_clusters` (label `class`, so that a platform administrator sees how many
 clusters sit on which class release) and `kurnik_tenant_token_age_seconds`
-(label `for`). The 0.2 console and monitoring read status and these metrics
+(label `component`). The 0.2 console and monitoring read status and these metrics
 only (decision 0009).
 
 ## 11. Before the operator exists (P1)
@@ -456,10 +456,10 @@ For the product owner to confirm or reject with this contract:
   a prefix and a gateway. With `existingVnet` the platform does not enforce
   isolation between tenants; status says so.
 - New fields the spec does not have: `network.dnsServers`,
-  `network.reservedCIDRs`, `endpoint.urls` as a list, `tokenMaxAge`.
+  `network.reservedCIDRs`, `endpoint.urls` as a list, `tokenMaxAgeDays`.
 - New kind `Volume`, so that owners can see and remove retained volumes.
 - The installation ID in Proxmox names.
-- `controllerVmID` per cluster instead of per tenant (decision 0011 says
+- `controllerVMID` per cluster instead of per tenant (decision 0011 says
   "the tenant's").
 - Quota is enforced by the operator's grant, with new clusters and growing
   changes created paused for a moment; the webhook is only the early error.
