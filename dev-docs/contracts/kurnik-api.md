@@ -139,7 +139,7 @@ spec:
 
 | Field | Required | Immutable | Notes |
 | --- | --- | --- | --- |
-| `environment` | yes | yes | |
+| `environmentName` | yes | yes | |
 | `quota.vcpus`, `memoryGiB`, `diskGiB`, `clusters` | yes | no | Lowering below what is reserved is refused, with the numbers in the message |
 | `network.subnets[].cidr`, `.gateway` | yes | yes | Must not overlap the `cidr` of any other tenant in **any** environment, nor any `reservedCIDRs`: the management cluster reaches every workload cluster. With `existingVnet` they describe the prepared network (section 13) |
 | `network.subnets[].addresses` | yes | no | Inside `cidr`; ranges can be added; removing a range with reserved addresses is refused |
