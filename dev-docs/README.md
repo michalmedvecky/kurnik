@@ -11,5 +11,6 @@ Written and maintained by the teams (see [AGENTS.md](../AGENTS.md)).
 - `proposals/`: longer write-ups that put options before the product owner;
   the outcome is recorded in `decisions/`.
 - `resources.md`: infrastructure and resources available to the teams.
+- `spikes/`: runbooks and reports of the spikes of phase P0.
 
 Each team may add its own folder, for example `dev-docs/tenancy/`.
