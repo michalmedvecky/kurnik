@@ -95,6 +95,7 @@ contribute a part. Every package becomes one or more issues labelled
 | Cluster class contract (classes, variables, guarantees) | 1 | 2, 3, 4 | P1 |
 | `kurnik.run` API (`ProxmoxEnvironment`, `Tenant`) | 2 | 1, 3, 4 | start of P2 |
 | Proxmox privileges per component | 2 | 1, 3 | end of P0 |
+| Volume guard and tenant operator (`Volume` objects, the grant, clean-up) | 3 | 2 | start of W23 (P2) |
 | Bundle format | 4 | 5 | P5 |
 | Compatibility matrix | 5 | all | P1, updated per release |
 
