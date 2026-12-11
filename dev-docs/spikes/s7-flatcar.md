@@ -47,12 +47,14 @@ an SSH key?
 | --- | --- |
 | 1 | A template is built by a repeatable command |
 | 2 | CAPMOX boots it with Ignition and the nodes join |
-| 3 | The guest agent and CSI volumes on shared LVM work |
+| 3 | The guest agent and CSI volumes on shared LVM work. The specification says "iSCSI works"; with shared LVM the iSCSI session is on the Proxmox node, so the criterion is read as: volumes on that storage work, and the report says whether anything iSCSI is needed inside the VM |
 | 4 | No SSH key is needed |
 | 5 | Flatcar workers join a Kamaji control plane |
 
 ## Also record
 
+- The privileges the image build and upload needed on Proxmox (privileges
+  contract, open point 8).
 - Differences from Ubuntu that a class has to carry (for the variable
   `nodeOS` in the class contract).
 - Image size and boot time compared with Ubuntu.

@@ -11,10 +11,13 @@ own branch until merged)?
 
 ## Needs
 
-- A workload cluster from S1 with workers on at least two Proxmox nodes.
+- A workload cluster as in S1 with workers on at least two Proxmox nodes,
+  and **no MachineHealthCheck** (it would race the HA restart of step 9).
 - A shared LVM storage on iSCSI visible on those nodes, and for comparison
   one local storage.
-- HA enabled for one worker VM (for step 9).
+- HA enabled for one worker VM (for step 9). Step 9 needs a test cluster
+  of three Proxmox nodes or two with a quorum device, reserved for the run,
+  with nothing but spike VMs on the node that is powered off.
 - The CSI controller and node plugin installed as upstream documents, one
   StorageClass per storage with `WaitForFirstConsumer` and expansion
   allowed.
@@ -37,13 +40,15 @@ On the shared storage first, then steps 1 to 6 on the local storage.
 6. Create twenty claims at once and delete them at once; look for leftover
    disks and for errors.
 7. With a pod writing continuously, **live-migrate** its worker VM to
-   another Proxmox node. Verify no write failed, then run steps 2 and 3
-   again.
+   another Proxmox node. Verify no write failed, then run steps 1 to 5
+   again. Record the node's zone label and the volume's topology before
+   and after: the zone is the Proxmox node, and it has just changed.
 8. With volumes attached, delete a worker `Machine` through Cluster API and
    watch whether the attached disks survive the VM being destroyed.
-9. **HA restart**: power off the Proxmox node that runs the HA worker.
-   Record when the VM is back, when the pod is back and whether the data is
-   intact. Then check that volumes can still be attached and detached.
+9. **HA restart (disruptive)**: check quorum, then power off the Proxmox
+   node that runs the HA worker. Record when the VM is back, when the pod
+   is back and whether the data is intact. Run steps 1 to 5 again. Power
+   the node on, check quorum, remove the HA resource.
 10. Run the CSI controller **outside** the workload cluster (in the
     management cluster with `--kubeconfig`) and repeat steps 1 to 3.
 11. Try a snapshot. It is not a criterion (decision 0016); record what
@@ -54,10 +59,10 @@ On the shared storage first, then steps 1 to 6 on the local storage.
 | # | Passed when |
 | --- | --- |
 | 1 | Provision, attach, move to another Proxmox node, expand and delete work on shared LVM (steps 1 to 5) |
-| 2 | The same works after a live migration (step 7), with no failed write during it |
-| 3 | The same works after an HA restart (step 9), with data intact |
+| 2 | All of steps 1 to 5 work again after a live migration (step 7), with no failed write during it |
+| 3 | All of steps 1 to 5 work again after an HA restart (step 9), with data intact |
 | 4 | Step 6 leaves no disk behind |
-| 5 | The controller works from the management cluster (step 10) |
+| 5 (added) | The controller works from the management cluster (step 10) |
 
 ## Also record
 

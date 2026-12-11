@@ -9,8 +9,10 @@ node pool up from zero nodes and back, using capacity annotations?
 
 ## Needs
 
-- A workload cluster from S1 with two node pools of different size, one of
-  them at zero replicas.
+- A workload cluster as in S1 with two node pools of different size.
+  **Leave `replicas` out** of both pools in `spec.topology`: a value there
+  is put back by the topology controller and fights the autoscaler. One
+  pool starts empty through a minimum of zero.
 - The cluster-autoscaler running in the management cluster with a
   kubeconfig for the workload cluster, limited to that cluster.
 

@@ -12,9 +12,11 @@ core that S1 pinned?
 
 ## Needs
 
-- A management cluster on Proxmox from S1 (not kind: workers must reach the
-  hosted API server over the real network), with storage for the datastore
-  and one LoadBalancer address per hosted cluster (decision 0017).
+- A management cluster on Proxmox as in S1 (not kind: workers must reach
+  the hosted API server over the real network). It needs storage for the
+  datastore (the CSI driver of S2, or a local-path stand-in, named in the
+  report) and one LoadBalancer address per hosted cluster (decision 0017;
+  Cilium L2 as in S5).
 - Kamaji at a pinned edge release and its Cluster API control-plane
   provider; record both versions and the Kubernetes versions they list.
 - The core release S1 pinned. If the Kamaji provider refuses it, the next
@@ -29,7 +31,10 @@ core that S1 pinned?
    Record every field that had to be set for the two providers to work
    together (control plane endpoint, externally managed infrastructure).
 3. Record the time until the API answers and until both workers are
-   `Ready`.
+   `Ready`. Run `kubectl logs` and `kubectl exec` against a pod on a
+   worker: this proves the path from the hosted API server to the kubelets.
+   Repeat steps 2 and 3 with the oldest and the newest Kubernetes version
+   the Kamaji release lists.
 4. Do the same through a ClusterClass, as the class `hosted` will.
 5. Install Cilium and run a conformance smoke test (sonobuoy quick mode).
 6. Scale the workers; upgrade the control plane by one patch version, then
@@ -52,8 +57,11 @@ core that S1 pinned?
 | 1 | A hosted cluster with CAPMOX workers becomes ready (steps 2 and 3) on the pinned core or the next one down |
 | 2 | It works through a ClusterClass (step 4) |
 | 3 | Upgrade and scaling work (step 6) |
-| 4 | The control plane survives the loss of its pods (step 7) and a restore of its datastore (step 8) |
-| 5 | The API is ready in under five minutes from `kubectl apply` (the promise of phase P4) |
+| 4 (added) | The control plane survives the loss of its pods (step 7) and a restore of its datastore (step 8) |
+| 5 (added) | The API is ready in under five minutes from `kubectl apply` (the promise of phase P4) |
+
+Criteria 4 and 5 are exit criteria of phase P4, tried early. Missing them
+here does not start the fallback of decision 0015.
 
 ## Also record
 
@@ -64,6 +72,12 @@ core that S1 pinned?
   contract, section 7.
 - The pinned Kamaji release and how its releases are published (edge
   releases only: what kurnik has to mirror).
+- CPU, memory and disk the control-plane pods and the datastore of one
+  cluster use, idle and under the smoke test, for what a hosted control
+  plane is charged to the tenant (class contract, open point 11).
+- Which Cluster API objects exist in the tenant namespace for a hosted
+  cluster, and what an owner needs to read to see its state (API contract,
+  open points).
 
 ## If it fails
 

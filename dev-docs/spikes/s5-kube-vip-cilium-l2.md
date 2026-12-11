@@ -10,9 +10,13 @@ vnet, also with the Proxmox firewall on?
 
 ## Needs
 
-- Two workload clusters from S1 with three control-plane nodes each: one on
-  a bridge, one on a vnet (VLAN zone; record the zone type). If S8 has run,
-  use its vnet.
+- Two workload clusters as in S1 with three control-plane nodes each: one
+  on a bridge, one on a vnet prepared by the Proxmox administrator (VLAN
+  zone; record the zone type). Tenant isolation rules are not part of this
+  spike: S8 builds on its result.
+- For step 6: the Proxmox firewall switched on for the datacentre and the
+  Proxmox nodes **(disruptive)**. Record who switched it and the state
+  before; put it back.
 - A client outside the clusters on the same network, and one behind a
   router.
 - A free address range per cluster for services.
@@ -30,10 +34,10 @@ For each of the two networks:
    outage.
 5. Create a second service that asks for a specific address, and one more
    service than the pool has addresses; record what the user sees.
-6. Turn on the Proxmox firewall for the VMs with the IP filter and MAC
-   filter options, and repeat steps 1 to 4. These options drop traffic for
-   addresses a VM does not own on paper, which is exactly what both
-   mechanisms use.
+6. Turn on the Proxmox firewall for the VMs with the IP filter and the MAC
+   filter, and repeat steps 1 to 4. Both mechanisms answer for an extra
+   address with the node's own MAC address, so the IP filter is the one
+   expected to bite; record what each option does.
 7. Live-migrate the VM that holds an address to another Proxmox node;
    record the outage.
 8. Upgrade the control plane (rolling replacement) with a client polling
@@ -45,8 +49,8 @@ For each of the two networks:
 | --- | --- |
 | 1 | The API address works and fails over on both networks |
 | 2 | Service addresses work and fail over on both networks |
-| 3 | Both keep working with the firewall settings that tenant isolation needs (S8), or the settings that make them work are known |
-| 4 | A rolling control-plane upgrade loses the API for no longer than a failover |
+| 3 (added) | With the VM firewall and its IP filter on, both keep working, or what has to be declared to Proxmox to make them work is known |
+| 4 (added) | A rolling control-plane upgrade loses the API for no longer than a failover |
 
 ## Also record
 
