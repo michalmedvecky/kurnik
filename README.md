@@ -9,8 +9,10 @@ installer and an offline bundle.
 
 "Kurník" is Czech for henhouse: the place where clusters hatch.
 
-Status: design. Nothing here is usable yet. Start with the
-[specification](dev-docs/spec/spec.md).
+Status: phase P0 of the [plan](dev-docs/plan.md). The repository holds the
+design and the scaffold of the tenant operator; nothing is usable yet. Start
+with the [specification](dev-docs/spec/spec.md); to build and check the code
+see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Built by people and AI agents together; see [AGENTS.md](AGENTS.md).
 

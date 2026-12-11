@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Fails if a Go file does not start with the copyright line and the Apache-2.0
+# notice, as in hack/boilerplate.go.txt.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+missing=0
+while IFS= read -r -d '' f; do
+  [ -e "$f" ] || continue
+  top="$(head -n 20 "$f")"
+  if ! grep -Eq '^Copyright [0-9]{4} The kurnik authors\.$' <<<"$top" ||
+     ! grep -q '^Licensed under the Apache License, Version 2.0 (the "License");$' <<<"$top"; then
+    echo "Missing licence header: $f" >&2
+    missing=1
+  fi
+done < <(git ls-files -z --cached --others --exclude-standard -- '*.go')
+
+if [ "$missing" -ne 0 ]; then
+  echo "Add the header from hack/boilerplate.go.txt to the files above." >&2
+  exit 1
+fi
