@@ -119,7 +119,7 @@ Plus **upstream contributions**, which are part of the plan, not a side effort:
 | CAPMOX | capacity in the machine template status | scale-from-zero without hand-written annotations |
 | CAPMOX | support for current Cluster API versions; a stated Proxmox VE 9 test matrix | CAPMOX 0.9 states CAPI 1.11-1.12, end of life since 2026-12-08 and limited to Kubernetes 1.35 |
 | proxmox-csi-plugin | conformance tests and fixes for shared LVM (iSCSI/FC) | shared LVM is not documented; an issue about its disk names with snapshots is open |
-| proxmox-csi-plugin | an option that restricts the controller to volumes of its own `controllerVmID`; snapshots without `root@pam` (after 0.1) | upstream: "the controller does not enforce tenant ownership"; the volume guard does it until then |
+| proxmox-csi-plugin | an option that restricts the controller to volumes of its own `controllerVMID`; snapshots without `root@pam` (after 0.1) | upstream: "the controller does not enforce tenant ownership"; the volume guard does it until then |
 | proxmox-csi-plugin, cloud controller | chart options to run the controller outside the cluster it serves | the charts assume in-cluster |
 | cluster-autoscaler docs | a Proxmox example | none exists |
 
@@ -133,7 +133,7 @@ kind: Tenant
 metadata:
   name: team-a
 spec:
-  environment: dc1                      # a ProxmoxEnvironment
+  environmentName: main                 # a ProxmoxEnvironment
   quota: { vcpus: 64, memoryGiB: 256, diskGiB: 2000, clusters: 3 }
   network:                              # one network per tenant (decided 2026-12-09)
     cidr: 10.20.30.0/24                 # the operator creates an SDN vnet for it in the environment's zone
@@ -333,7 +333,7 @@ management cluster itself. The quota charges a hosted cluster a fixed amount for
   storage ID the token's `Datastore.Allocate` is expected to allow that **(unverified, S3)**. So a small CSI proxy sits
   between the provisioner, attacher and resizer sidecars and the plugin. It refuses to create or expand a volume beyond
   the tenant's remaining `diskGiB`, and refuses to publish or delete a volume whose name does not carry the tenant's
-  `controllerVmID`. It is in the provisioning path only, never in the I/O path. The ownership check is offered to the
+  `controllerVMID`. It is in the provisioning path only, never in the I/O path. The ownership check is offered to the
   plugin upstream first.
 - **A storage entry per tenant** (a Ceph RBD namespace, an NFS directory) is the stronger isolation the plugin's own
   multi-tenancy guide describes, and is documented for sites that can provide it. It is not required, because a
