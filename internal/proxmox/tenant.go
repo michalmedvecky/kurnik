@@ -314,6 +314,10 @@ func (c *Client) ensureVnet(ctx context.Context, p TenantPlan, comment string) e
 		changed = true
 	} else if z, _ := cur["zone"].(string); z != p.Zone {
 		return fmt.Errorf("vnet %s exists in zone %q, not %q: not this installation's", v, z, p.Zone)
+	} else if a, _ := cur["alias"].(string); a != aliasOf(comment) {
+		// The ID is a short hash of the tenant's name: two tenants can
+		// collide. The alias names the owner, so a mismatch is someone else's.
+		return fmt.Errorf("vnet %s belongs to %q, not to this tenant; rename the tenant", v, a)
 	}
 	var subnets []map[string]any
 	if err := c.Get(ctx, "/cluster/sdn/vnets/"+v+"/subnets", nil, &subnets); err != nil && !IsNotFound(err) {

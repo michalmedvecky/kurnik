@@ -83,6 +83,8 @@ func TestGuard(t *testing.T) {
 		{"clone into foreign range", "POST", "/nodes/pve1/qemu/104001/clone", v("newid", "9000"), false},
 		{"own volume", "DELETE", "/nodes/pve1/storage/san/content/san:vm-104999-pvc-1", nil, true},
 		{"foreign volume", "DELETE", "/nodes/pve1/storage/san/content/san:vm-2001-disk-0", nil, false},
+		{"own VMID on a storage outside the environment", "DELETE", "/nodes/pve1/storage/other/content/other:vm-104999-pvc-1", nil, false},
+		{"own VMID with dot-dot in the path", "DELETE", "/nodes/pve1/storage/san/content/san:vm-104999-pvc-1/../vm-2001-disk-0", nil, false},
 		{"own bootstrap ISO", "DELETE", "/nodes/pve1/storage/kurnik-x7k2p-team-a-bootstrap/content/kurnik-x7k2p-team-a-bootstrap:iso/user-data-104001.iso", nil, true},
 		{"foreign snippet", "DELETE", "/nodes/pve1/storage/local/content/local:snippets/vendor.yaml", nil, false},
 		{"node config", "PUT", "/nodes/pve1/config", nil, false},

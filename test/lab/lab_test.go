@@ -255,11 +255,18 @@ spec:
 	if err := px.Get(ctx, "/pools/"+status.Proxmox.Pool, nil, &pool); err != nil || len(pool.Members) > 0 {
 		t.Errorf("pool %s after the cluster is gone: %+v %v", status.Proxmox.Pool, pool.Members, err)
 	}
+	if vmid == "" {
+		t.Error("the cluster had no controller VMID annotation; cannot check its volumes")
+	}
 	var nodes []struct{ Node string }
-	_ = px.Get(ctx, "/nodes", nil, &nodes)
+	if err := px.Get(ctx, "/nodes", nil, &nodes); err != nil || len(nodes) == 0 {
+		t.Fatalf("listing Proxmox nodes: %v (%d nodes)", err, len(nodes))
+	}
 	for _, n := range nodes {
 		var vols []struct{ VolID string }
-		_ = px.Get(ctx, "/nodes/"+n.Node+"/storage/"+l.storage+"/content", map[string][]string{"vmid": {vmid}}, &vols)
+		if err := px.Get(ctx, "/nodes/"+n.Node+"/storage/"+l.storage+"/content", map[string][]string{"vmid": {vmid}}, &vols); err != nil {
+			t.Errorf("listing %s on %s: %v", l.storage, n.Node, err)
+		}
 		if len(vols) > 0 {
 			t.Errorf("volumes of controller VMID %s left on %s: %+v", vmid, n.Node, vols)
 		}

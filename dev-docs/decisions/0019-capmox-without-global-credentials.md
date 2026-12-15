@@ -22,8 +22,8 @@ provision, which is the intended failure.
 
 - A tenant's machines are created, changed and deleted with that tenant's
   token only; the Proxmox task log shows the tenant user as the actor.
-- `kurnik init` must not set the CAPMOX global credential variables, and the
-  end-to-end suite checks that they are empty.
+- `kurnik init` must not set the CAPMOX global credential variables. The
+  end-to-end suite should check that they are empty; the PoC's does not yet.
 - `credentialsRef.namespace` lets a cluster point at a Secret in another
   namespace. The cluster admission webhook must refuse any namespace other
   than the cluster's own.

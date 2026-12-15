@@ -188,13 +188,15 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "environment")
 		os.Exit(1)
 	}
-	if err := (&controller.TenantReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	tenants := &controller.TenantReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader()}
+	if err := tenants.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "tenant")
 		os.Exit(1)
 	}
 	if err := (&controller.ClusterReconciler{
-		Client:   mgr.GetClient(),
-		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // events API v1 recorder is enough here
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Recorder:  mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // events API v1 recorder is enough here
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "cluster-grant")
 		os.Exit(1)

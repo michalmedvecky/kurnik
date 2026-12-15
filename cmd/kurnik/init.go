@@ -23,6 +23,7 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,7 +89,7 @@ func runInit(args []string) error {
 func (o initOptions) run() error {
 	for _, tool := range []string{"docker", "kind", "kubectl", "clusterctl"} {
 		if _, err := exec.LookPath(tool); err != nil {
-			return fmt.Errorf("%s is not on PATH; install it first (docs/install.md lists the versions)", tool)
+			return fmt.Errorf("%s is not on PATH; install it first (docs/poc-quickstart.md lists what is needed)", tool)
 		}
 	}
 	env, envName, err := readEnvironment(o.environment)
@@ -255,18 +256,28 @@ func readToken(path string) (string, string, error) {
 // installationID keeps an existing ID, or makes a new one: five lower-case
 // letters and digits, the prefix of every Proxmox object kurnik creates.
 func installationID(ctx string) (string, error) {
+	// --ignore-not-found prints nothing for a missing ConfigMap and still
+	// fails on any other error: a new ID only when there is none, never
+	// because the API did not answer (a new ID orphans every Proxmox object).
 	out, err := output("kubectl", "--context", ctx, "-n", "kurnik-system",
-		"get", "configmap", "kurnik-installation", "-o", "jsonpath={.data.id}")
-	if err == nil && len(strings.TrimSpace(out)) == 5 {
-		return strings.TrimSpace(out), nil
+		"get", "configmap", "kurnik-installation", "--ignore-not-found", "-o", "jsonpath={.data.id}")
+	if err != nil {
+		return "", fmt.Errorf("reading the installation ID: %w", err)
+	}
+	if id := strings.TrimSpace(out); id != "" {
+		if len(id) != 5 {
+			return "", fmt.Errorf("installation ID %q in ConfigMap kurnik-system/kurnik-installation is not 5 characters", id)
+		}
+		return id, nil
 	}
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 	b := make([]byte, 5)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
 	for i := range b {
-		b[i] = alphabet[int(b[i])%len(alphabet)]
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
+		if err != nil {
+			return "", err
+		}
+		b[i] = alphabet[n.Int64()]
 	}
 	return string(b), nil
 }

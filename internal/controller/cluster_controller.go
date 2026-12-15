@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -65,7 +66,10 @@ type Size struct {
 // writes the platform values (variable `kurnik`) and unpauses it.
 type ClusterReconciler struct {
 	client.Client
-	Recorder record.EventRecorder
+	// APIReader reads past the cache. Allocations (quota, controller VMIDs)
+	// must see the grants this controller has just written.
+	APIReader client.Reader
+	Recorder  record.EventRecorder
 }
 
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters,verbs=get;list;watch;update;patch
@@ -79,7 +83,7 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	tenantName := ns.Labels[LabelTenant]
-	if tenantName == "" {
+	if tenantName == "" || TenantNamespace(tenantName) != req.Namespace {
 		return ctrl.Result{}, nil
 	}
 	c := &unstructured.Unstructured{}
@@ -114,37 +118,11 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err != nil {
 		return r.refuse(ctx, c, "InvalidTopology", err.Error(), 0)
 	}
-	all := &unstructured.UnstructuredList{}
-	all.SetGroupVersionKind(gvkCluster)
-	if err := r.List(ctx, all, client.InNamespace(req.Namespace)); err != nil {
-		return ctrl.Result{}, err
-	}
-	granted, usedVMIDs := grantedSoFar(all.Items, c.GetName())
-	hard := t.Spec.Quota
-	var over []string
-	check := func(what string, g, w, h int) {
-		if g+w > h {
-			over = append(over, fmt.Sprintf("%s: %d granted + %d asked > %d", what, g, w, h))
+	if _, reason, msg, err := r.decide(ctx, c, &t, want); err != nil || reason != "" {
+		if err != nil {
+			return ctrl.Result{}, err
 		}
-	}
-	check("vcpus", granted.VCPUs, want.VCPUs, hard.VCPUs)
-	check("memoryGiB", granted.MemoryGiB, want.MemoryGiB, hard.MemoryGiB)
-	check("diskGiB", granted.DiskGiB, want.DiskGiB, hard.DiskGiB)
-	check("clusters", granted.Clusters, 1, hard.Clusters)
-	if len(over) > 0 {
-		return r.refuse(ctx, c, "OverQuota", "over the quota of tenant "+t.Name+" ("+strings.Join(over, "; ")+
-			"); lower replicas or sizes, or ask for a larger quota", time.Minute)
-	}
-	cr := t.Status.Proxmox.ControllerVMIDs
-	controllerVMID := 0
-	for id := cr.Start; id <= cr.End; id++ {
-		if !usedVMIDs[id] {
-			controllerVMID = id
-			break
-		}
-	}
-	if controllerVMID == 0 {
-		return r.refuse(ctx, c, "NoControllerVMID", "the tenant has no free controller VMID", time.Minute)
+		return r.refuse(ctx, c, reason, msg, time.Minute)
 	}
 
 	// Addresses, claimed from the tenant's pools; never sliced in advance.
@@ -161,6 +139,16 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			}
 			lbs = append(lbs, a)
 		}
+	}
+
+	// Decide again: other clusters may have been granted while this one
+	// waited for its addresses. Nothing waits between here and the Update.
+	controllerVMID, reason, msg, err := r.decide(ctx, c, &t, want)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if reason != "" {
+		return r.refuse(ctx, c, reason, msg, time.Minute)
 	}
 
 	sub := t.Spec.Network.Subnets[0]
@@ -236,6 +224,41 @@ func (r *ClusterReconciler) releaseRefused(ctx context.Context, c *unstructured.
 
 // grantedSoFar sums the reservations of the namespace's granted clusters,
 // other than self, and collects their controller VMIDs.
+// decide checks the quota and picks a free controller VMID against the
+// clusters granted so far, read from the API server (not the cache). It
+// returns a refusal reason and message, or the VMID.
+func (r *ClusterReconciler) decide(ctx context.Context, c *unstructured.Unstructured, t *kurnikv1.Tenant, want kurnikv1.Quota) (int, string, string, error) {
+	all := &unstructured.UnstructuredList{}
+	all.SetGroupVersionKind(gvkCluster)
+	if err := uncached(r.APIReader, r.Client).List(ctx, all, client.InNamespace(c.GetNamespace())); err != nil {
+		return 0, "", "", err
+	}
+	granted, usedVMIDs := grantedSoFar(all.Items, c.GetName())
+	hard := t.Spec.Quota
+	var over []string
+	check := func(what string, g, w, h int) {
+		if g+w > h {
+			over = append(over, fmt.Sprintf("%s: %d granted + %d asked > %d", what, g, w, h))
+		}
+	}
+	check("vcpus", granted.VCPUs, want.VCPUs, hard.VCPUs)
+	check("memoryGiB", granted.MemoryGiB, want.MemoryGiB, hard.MemoryGiB)
+	check("diskGiB", granted.DiskGiB, want.DiskGiB, hard.DiskGiB)
+	check("clusters", granted.Clusters, 1, hard.Clusters)
+	if len(over) > 0 {
+		return 0, "OverQuota", "over the quota of tenant " + t.Name + " (" + strings.Join(over, "; ") +
+			"); lower replicas or sizes, or ask for a larger quota", nil
+	}
+	if cr := t.Status.Proxmox.ControllerVMIDs; cr != nil {
+		for id := cr.Start; id <= cr.End; id++ {
+			if !usedVMIDs[id] {
+				return id, "", "", nil
+			}
+		}
+	}
+	return 0, "NoControllerVMID", "the tenant has no free controller VMID", nil
+}
+
 func grantedSoFar(clusters []unstructured.Unstructured, self string) (kurnikv1.Quota, map[int]bool) {
 	var granted kurnikv1.Quota
 	used := map[int]bool{}
@@ -363,6 +386,9 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 		q.MemoryGiB += s.MemoryGiB * n
 		q.DiskGiB += s.DiskGiB * n
 	}
+	if cpReplicas < 1 || cp.VCPUs < 1 || cp.MemoryGiB < 1 || cp.DiskGiB < 1 {
+		return kurnikv1.Quota{}, errors.New("the control plane needs at least 1 replica and at least 1 of each size")
+	}
 	add(cp, int(cpReplicas)+1)
 	mds, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
 	for _, m := range mds {
@@ -375,18 +401,26 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 			if a, ok := meta["annotations"].(map[string]any); ok {
 				if s, ok := a["cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"].(string); ok {
 					v, err := strconv.Atoi(s)
-					if err != nil {
-						return q, fmt.Errorf("pool %v: max-size %q is not a number", md["name"], s)
+					if err != nil || v < 0 {
+						return q, fmt.Errorf("pool %v: max-size %q is not a whole number of at least 0", md["name"], s)
 					}
-					n = v
+					// The quota covers whichever is larger: the replicas now or
+					// what the autoscaler may grow to.
+					n = max(n, v)
 				}
 			}
+		}
+		if n < 0 {
+			return q, fmt.Errorf("pool %v: replicas must be at least 0", md["name"])
 		}
 		s := wk
 		if vs, ok := md["variables"].(map[string]any); ok {
 			if ov, ok := vs["overrides"].([]any); ok {
 				variable(ov, "workerSize", &s)
 			}
+		}
+		if s.VCPUs < 1 || s.MemoryGiB < 1 || s.DiskGiB < 1 {
+			return q, fmt.Errorf("pool %v: workerSize must be at least 1 of each", md["name"])
 		}
 		add(s, n+1)
 	}

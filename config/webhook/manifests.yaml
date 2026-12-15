@@ -20,6 +20,7 @@ webhooks:
     - v1beta2
     operations:
     - CREATE
+    - UPDATE
     resources:
     - clusters
   sideEffects: None

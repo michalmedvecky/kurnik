@@ -61,9 +61,20 @@ func SecretName(component string) string { return "proxmox-" + component }
 // TenantNamespace is the namespace of a tenant.
 func TenantNamespace(tenant string) string { return "tenant-" + tenant }
 
+// uncached returns the API reader when there is one (in tests there may not be).
+func uncached(api client.Reader, c client.Client) client.Reader {
+	if api != nil {
+		return api
+	}
+	return c
+}
+
 // TenantReconciler reconciles a Tenant into Proxmox and Kubernetes objects.
 type TenantReconciler struct {
 	client.Client
+	// APIReader reads past the cache, so that two tenants never get the
+	// same VMID range.
+	APIReader client.Reader
 }
 
 // +kubebuilder:rbac:groups=kurnik.run,resources=tenants;proxmoxenvironments,verbs=get;list;watch;update;patch
@@ -243,7 +254,7 @@ func (r *TenantReconciler) allocateVMIDs(ctx context.Context, env *kurnikv1.Prox
 		size = 100
 	}
 	var all kurnikv1.TenantList
-	if err := r.List(ctx, &all); err != nil {
+	if err := uncached(r.APIReader, r.Client).List(ctx, &all); err != nil {
 		return nil, err
 	}
 	var used []kurnikv1.Range

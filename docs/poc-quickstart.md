@@ -9,8 +9,10 @@ will move it onto Proxmox. Everything here may still change.
 On Proxmox VE 9.2 or later:
 
 - An API token for kurnik, `user@realm!name` and its secret. In the PoC it
-  needs `Administrator`; kurnik's guard limits itself to what the
-  `ProxmoxEnvironment` below allows.
+  needs `Administrator`. kurnik's guard refuses calls on objects outside
+  what the `ProxmoxEnvironment` below allows (VMIDs, pools, zone, kurnik's
+  own users, roles and storages); it checks object names, not every
+  parameter, so it is a safety net, not a privilege boundary.
 - A block of free VMIDs, for example `7000-7999`.
 - An SDN zone of type Simple for the tenant networks, for example `kurnik`.
 - A shared storage for disks, for example `san`.
@@ -109,7 +111,9 @@ stays paused and says why:
 kubectl -n tenant-team-a get cluster web -o jsonpath='{.metadata.annotations.kurnik\.run/refused}'
 ```
 
-The kubeconfig is in the Secret `web-kubeconfig`, key `value`. The cluster
+The kubeconfig is in the Secret `web-kubeconfig`, key `value`; in the PoC
+only the platform's administrator can read it (tenant owners have no read
+on Secrets yet), so hand it to the tenant. The cluster
 comes with Cilium, a `LoadBalancer` implementation on the tenant's addresses
 and the default StorageClass `kurnik-default` on the tenant's storage.
 

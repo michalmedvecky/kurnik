@@ -14,9 +14,9 @@ end-to-end test.
 | A tenant gets its own pool, tokens, VMID range, ISO storage and SDN vnet | done | tenant operator (`internal/`), S3, S8 |
 | One `Cluster` of class `standard` gives Kubernetes with Cilium, a volume and a `LoadBalancer` | done | end-to-end test, S1, S2, S5 |
 | The cloud and CSI controllers run in the management cluster; no Proxmox credential in a workload cluster | done | operator (`cluster-controllers`), S2, S3 |
-| Quota refuses an over-quota cluster, with the reason | done at creation | end-to-end test (see finding 6) |
-| Deleting a cluster or a tenant leaves nothing on Proxmox | done | end-to-end test, S1 criterion 5 |
-| Automated end-to-end test against the lab | done, passed (23 min) | `test/lab` |
+| Quota refuses an over-quota cluster, with the reason | done at creation; scale-ups not checked | end-to-end test, unit tests (see finding 6) |
+| Deleting a cluster or a tenant leaves no VM, disk, pool, user, token, storage entry or vnet | done (see finding 10 for what remains) | end-to-end test, S1 criterion 5 |
+| Automated end-to-end test against the lab | done, passed twice (23 min; 9 min after the review fixes) | `test/lab` |
 | Spikes | S1, S3a passed; S2, S3, S5, S8 partly run, passed where run; S4, S6, S7 not run | `dev-docs/spikes/reports/` |
 
 Out of scope as agreed: HA, autoscaler (S4), hosted control planes (S6), offline bundle. Flatcar
@@ -68,6 +68,16 @@ Each has a fix in this branch, a decision record or a line in the S-reports.
 - The CSI config key is `controllerVmID`; a wrong key falls back silently to VMID 9999 (S2).
 - The worker health check never replaced a dead node in a two-node pool (40% limit); now 100% (S1).
 - Clusters refused by quota could not be deleted while paused; the operator unpauses them (e2e).
+- Found in review of the PoC code, fixed and tested (unit tests, and live on the lab for the
+  webhook): a tenant owner could edit the platform's annotations and the `kurnik` variable after
+  creation, and through them grant itself, move its VMIDs, or make the volume cleanup delete
+  another tenant's volumes. The webhook now refuses those changes on update, and the cleanup takes
+  the VMID and storages from the Tenant, never from the Cluster. The autoscaler's max-size could
+  lower the quota reservation (now the larger of replicas and max-size, never negative). Two
+  clusters applied together could get the same controller VMID (allocations now read from the API
+  server and are decided again right before the grant). Two tenants whose names hash to the same
+  vnet ID now get a clear refusal instead of sharing the vnet; `kurnik init` no longer makes a new
+  installation ID when the API does not answer.
 
 ## Findings still open
 
@@ -84,6 +94,13 @@ Each has a fix in this branch, a decision record or a line in the S-reports.
 9. **The SDN apply is cluster-wide**: it applies everyone's pending changes. The operator refuses
    to apply when anything outside its zone is pending and says so; a site with frequent manual SDN
    changes will see tenants wait.
+10. **Leftovers and deletion edge cases.** Removing a tenant's ISO storage entry leaves its empty
+    directory on each node; an SDN apply that fails during tenant deletion can leave the vnet
+    configured on the nodes; volume cleanup lists through one node, which assumes shared storage.
+11. **The guard checks object names, not every parameter** (for example the members a pool
+    update adds, or the privileges of a kurnik role). It protects the platform from the
+    operator's mistakes; it is not a privilege boundary. P2 replaces the administrator token with
+    the platform role of the privileges contract.
 
 ## Not tested, needs hardware or another node
 

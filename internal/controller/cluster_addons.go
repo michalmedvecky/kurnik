@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -169,44 +170,69 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 	if len(machines.Items) > 0 {
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 	}
-	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
-	var kv struct {
-		EnvironmentName string   `json:"environmentName"`
-		Storage         []string `json:"storage"`
-		AllowedNodes    []string `json:"allowedNodes"`
-	}
-	variable(vars, "kurnik", &kv)
 	vmid, _ := strconv.Atoi(c.GetAnnotations()[AnnotationControllerVMID])
-	if vmid > 0 && kv.EnvironmentName != "" {
-		var env kurnikv1.ProxmoxEnvironment
-		if err := r.Get(ctx, client.ObjectKey{Name: kv.EnvironmentName}, &env); err != nil {
+	if vmid > 0 {
+		if err := r.deleteVolumes(ctx, c, vmid); err != nil {
 			return ctrl.Result{}, err
-		}
-		inst, err := readInstallation(ctx, r.Client)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		px, err := platformClient(ctx, r.Client, inst, &env, nil)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		nodes := kv.AllowedNodes
-		if len(nodes) == 0 {
-			nodes = env.Status.Nodes
-		}
-		if len(nodes) == 0 {
-			return ctrl.Result{}, fmt.Errorf("environment %s lists no Proxmox node", env.Name)
-		}
-		deleted, err := px.DeleteOwnedVolumes(ctx, nodes[0], kv.Storage, vmid)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if len(deleted) > 0 {
-			logf.FromContext(ctx).Info("deleted the cluster's volumes", "cluster", c.GetName(), "volumes", deleted)
 		}
 	}
 	controllerutil.RemoveFinalizer(c, FinalizerVolumes)
 	return ctrl.Result{}, r.Update(ctx, c)
+}
+
+// deleteVolumes deletes the volumes owned by the cluster's controller VMID.
+// Everything that decides what is deleted comes from the Tenant and the
+// ProxmoxEnvironment, never from the Cluster, which its owner may edit: the
+// VMID must be one of the tenant's controller VMIDs, and the storages are the
+// tenant's that the environment also lists.
+func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *unstructured.Unstructured, vmid int) error {
+	var ns corev1.Namespace
+	if err := r.Get(ctx, client.ObjectKey{Name: c.GetNamespace()}, &ns); err != nil {
+		return err
+	}
+	tenant := ns.Labels[LabelTenant]
+	if tenant == "" || TenantNamespace(tenant) != c.GetNamespace() {
+		return fmt.Errorf("namespace %s belongs to no tenant; not deleting volumes of VMID %d", c.GetNamespace(), vmid)
+	}
+	var t kurnikv1.Tenant
+	if err := r.Get(ctx, client.ObjectKey{Name: tenant}, &t); err != nil {
+		return fmt.Errorf("reading tenant %s: %w", tenant, err)
+	}
+	cr := t.Status.Proxmox.ControllerVMIDs
+	if cr == nil || vmid < cr.Start || vmid > cr.End {
+		return fmt.Errorf("controller VMID %d is not one of tenant %s's; not deleting its volumes", vmid, tenant)
+	}
+	var env kurnikv1.ProxmoxEnvironment
+	if err := r.Get(ctx, client.ObjectKey{Name: t.Spec.EnvironmentName}, &env); err != nil {
+		return err
+	}
+	storages := make([]string, 0, len(t.Spec.Storage))
+	for _, st := range t.Spec.Storage {
+		if slices.Contains(env.Spec.Storage, st) {
+			storages = append(storages, st)
+		}
+	}
+	nodes := env.Status.Nodes
+	if len(nodes) == 0 {
+		return fmt.Errorf("environment %s lists no Proxmox node", env.Name)
+	}
+	inst, err := readInstallation(ctx, r.Client)
+	if err != nil {
+		return err
+	}
+	px, err := platformClient(ctx, r.Client, inst, &env, nil)
+	if err != nil {
+		return err
+	}
+	// The storages are shared, so any node lists every volume on them.
+	deleted, err := px.DeleteOwnedVolumes(ctx, nodes[0], storages, vmid)
+	if err != nil {
+		return err
+	}
+	if len(deleted) > 0 {
+		logf.FromContext(ctx).Info("deleted the cluster's volumes", "cluster", c.GetName(), "volumes", deleted)
+	}
+	return nil
 }
 
 // cloudConfig is the config file both Proxmox controllers read.

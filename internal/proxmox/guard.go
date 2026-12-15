@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	urlpath "path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -131,6 +132,9 @@ func (g *Guard) whyVnet(v string, params url.Values) string {
 }
 
 func (g *Guard) why(method, p string, params url.Values) string {
+	if u, err := url.PathUnescape(p); err != nil || urlpath.Clean(u) != u || strings.Contains(u, "/./") {
+		return "the path is not in its plain form"
+	}
 	if m := reQemu.FindStringSubmatch(p); m != nil {
 		return g.whyQemu(m[1], params)
 	}
@@ -179,6 +183,9 @@ func (g *Guard) why(method, p string, params url.Values) string {
 		return ""
 	}
 	if m := reContent.FindStringSubmatch(p); m != nil {
+		if !g.ownName(m[1]) && !slices.Contains(g.SharedStorage, m[1]) {
+			return fmt.Sprintf("storage %q is neither this installation's nor one of the environment's", m[1])
+		}
 		vol, _ := url.PathUnescape(m[2])
 		if vol == "" {
 			vol = params.Get("filename")
