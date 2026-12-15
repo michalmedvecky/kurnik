@@ -1,0 +1,434 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/proxmox"
+)
+
+var (
+	gvkCluster       = schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: kindCluster}
+	gvkInClusterPool = schema.GroupVersionKind{Group: groupIPAM, Version: "v1alpha2", Kind: "InClusterIPPool"}
+	gvkHelmChartProx = schema.GroupVersionKind{Group: "addons.cluster.x-k8s.io", Version: "v1alpha1", Kind: "HelmChartProxy"}
+)
+
+// Names of what the operator creates in a tenant namespace (API contract, section 5).
+const (
+	PoolNodes         = "nodes"
+	PoolLoadBalancers = "load-balancers"
+	controllerVMIDs   = 10 // top of each tenant range: one per cluster, never a VM
+)
+
+// SecretName is the Secret that holds a component's token.
+func SecretName(component string) string { return "proxmox-" + component }
+
+// TenantNamespace is the namespace of a tenant.
+func TenantNamespace(tenant string) string { return "tenant-" + tenant }
+
+// TenantReconciler reconciles a Tenant into Proxmox and Kubernetes objects.
+type TenantReconciler struct {
+	client.Client
+}
+
+// +kubebuilder:rbac:groups=kurnik.run,resources=tenants;proxmoxenvironments,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=kurnik.run,resources=tenants/status;proxmoxenvironments/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=kurnik.run,resources=tenants/finalizers,verbs=update
+// +kubebuilder:rbac:groups="",resources=namespaces;secrets;configmaps,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete;bind;escalate
+// +kubebuilder:rbac:groups=ipam.cluster.x-k8s.io,resources=inclusterippools;ipaddressclaims;ipaddresses,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=addons.cluster.x-k8s.io,resources=helmchartproxies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters,verbs=get;list;watch;update;patch
+
+// Reconcile makes the tenant's objects match its spec.
+func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	log := logf.FromContext(ctx)
+	var t kurnikv1.Tenant
+	if err := r.Get(ctx, req.NamespacedName, &t); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	inst, err := readInstallation(ctx, r.Client)
+	if err != nil {
+		return r.fail(ctx, &t, "ProxmoxReady", "InstallationUnknown", err)
+	}
+	var env kurnikv1.ProxmoxEnvironment
+	if err := r.Get(ctx, client.ObjectKey{Name: t.Spec.EnvironmentName}, &env); err != nil {
+		return r.fail(ctx, &t, "ProxmoxReady", "EnvironmentNotFound",
+			fmt.Errorf("ProxmoxEnvironment %q: %w; create it or correct spec.environmentName", t.Spec.EnvironmentName, err))
+	}
+	var bridges []string
+	if t.Spec.Network.ExistingVnet != "" {
+		bridges = []string{t.Spec.Network.ExistingVnet}
+	}
+	px, err := platformClient(ctx, r.Client, inst, &env, bridges)
+	if err != nil {
+		return r.fail(ctx, &t, "ProxmoxReady", "PlatformTokenMissing", err)
+	}
+	ns := TenantNamespace(t.Name)
+
+	if !t.DeletionTimestamp.IsZero() {
+		return r.delete(ctx, &t, px, r.plan(inst, &env, &t), ns)
+	}
+	if controllerutil.AddFinalizer(&t, FinalizerProxmox) {
+		if err := r.Update(ctx, &t); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	if t.Status.Proxmox.VMIDRange == nil {
+		rng, err := r.allocateVMIDs(ctx, &env, &t)
+		if err != nil {
+			return r.fail(ctx, &t, "ProxmoxReady", "VMIDRangeExhausted", err)
+		}
+		t.Status.Proxmox.VMIDRange = rng
+		t.Status.Proxmox.MachineVMIDs = &kurnikv1.Range{Start: rng.Start, End: rng.End - controllerVMIDs}
+		t.Status.Proxmox.ControllerVMIDs = &kurnikv1.Range{Start: rng.End - controllerVMIDs + 1, End: rng.End}
+		if err := r.Status().Update(ctx, &t); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	plan := r.plan(inst, &env, &t)
+	if err := r.ensureNamespace(ctx, &t, ns); err != nil {
+		return ctrl.Result{}, err
+	}
+	have := map[string]bool{}
+	for _, comp := range proxmox.Components {
+		var s corev1.Secret
+		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: SecretName(comp)}, &s)
+		have[comp] = err == nil && len(s.Data["secret"]) > 0
+	}
+	st, err := px.EnsureTenant(ctx, plan, have)
+	if err != nil {
+		reason := "ProxmoxError"
+		if errors.Is(err, proxmox.ErrForeignPending) {
+			reason = "ForeignSDNChangesPending"
+		}
+		if _, ok := errors.AsType[*proxmox.RefusedError](err); ok {
+			reason = "RefusedByGuard"
+		}
+		return r.fail(ctx, &t, "ProxmoxReady", reason, err)
+	}
+	for comp, tok := range st.NewTokens {
+		if err := r.writeTokenSecret(ctx, &t, ns, comp, tok, &env); err != nil {
+			return ctrl.Result{}, err
+		}
+		log.Info("token created", "tenant", t.Name, "component", comp)
+	}
+	if err := r.ensurePools(ctx, &t, ns); err != nil {
+		return r.fail(ctx, &t, "NetworkReady", "AddressPools", err)
+	}
+	if err := r.ensureAddonSets(ctx, &t, ns); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.ensureOwnerRBAC(ctx, &t, ns); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	t.Status.Namespace = ns
+	t.Status.Proxmox.Pool = plan.Pool()
+	t.Status.Proxmox.User = plan.User()
+	t.Status.Proxmox.Vnet = st.Bridge
+	t.Status.Proxmox.BootstrapStorage = plan.BootstrapStorage()
+	setCond(&t.Status.Conditions, t.Generation, "ProxmoxReady", true, "Ready", "pool, user, tokens, ACLs and bootstrap storage exist")
+	setCond(&t.Status.Conditions, t.Generation, "NetworkReady", true, "Ready", "network "+st.Bridge+" and address pools exist")
+	setCond(&t.Status.Conditions, t.Generation, "Ready", true, "Ready", "")
+	if err := r.Status().Update(ctx, &t); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
+}
+
+func (r *TenantReconciler) plan(inst Installation, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) proxmox.TenantPlan {
+	sub := t.Spec.Network.Subnets[0]
+	p := proxmox.TenantPlan{
+		Prefix:         inst.Prefix(),
+		Tenant:         t.Name,
+		TemplatePool:   env.Spec.TemplatePool,
+		Storage:        t.Spec.Storage,
+		Nodes:          env.Spec.Nodes,
+		BootstrapDir:   env.Spec.BootstrapStorageRoot,
+		Zone:           env.Spec.Network.Zone,
+		VnetPrefix:     inst.VnetPrefix(),
+		ExistingBridge: t.Spec.Network.ExistingVnet,
+		SubnetCIDR:     sub.CIDR,
+		Gateway:        sub.Gateway,
+		SNAT:           t.Spec.Network.SNAT,
+	}
+	if cr := t.Status.Proxmox.ControllerVMIDs; cr != nil {
+		for id := cr.Start; id <= cr.End; id++ {
+			p.ControllerVMIDs = append(p.ControllerVMIDs, id)
+		}
+	}
+	return p
+}
+
+func (r *TenantReconciler) delete(ctx context.Context, t *kurnikv1.Tenant, px *proxmox.Client, plan proxmox.TenantPlan, ns string) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(t, FinalizerProxmox) {
+		return ctrl.Result{}, nil
+	}
+	clusters := &unstructured.UnstructuredList{}
+	clusters.SetGroupVersionKind(gvkCluster)
+	if err := r.List(ctx, clusters, client.InNamespace(ns)); err != nil && !meta.IsNoMatchError(err) {
+		return ctrl.Result{}, err
+	}
+	if n := len(clusters.Items); n > 0 {
+		names := make([]string, 0, n)
+		for _, c := range clusters.Items {
+			names = append(names, c.GetName())
+		}
+		_, _ = r.fail(ctx, t, "Ready", "DeletionBlocked",
+			fmt.Errorf("the tenant still has %d cluster(s): %s; delete them first", n, strings.Join(names, ", ")))
+		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+	}
+	if err := px.DeleteTenant(ctx, plan); err != nil {
+		res, _ := r.fail(ctx, t, "Ready", "DeletionBlocked", fmt.Errorf("removing the tenant from Proxmox: %w", err))
+		res.RequeueAfter = 15 * time.Second
+		return res, nil
+	}
+	var n corev1.Namespace
+	if err := r.Get(ctx, client.ObjectKey{Name: ns}, &n); err == nil {
+		if n.DeletionTimestamp.IsZero() {
+			if err := r.Delete(ctx, &n); err != nil && !apierrors.IsNotFound(err) {
+				return ctrl.Result{}, err
+			}
+		}
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+	} else if !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
+	controllerutil.RemoveFinalizer(t, FinalizerProxmox)
+	return ctrl.Result{}, r.Update(ctx, t)
+}
+
+// allocateVMIDs gives the tenant the lowest free slot of the environment's range.
+func (r *TenantReconciler) allocateVMIDs(ctx context.Context, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) (*kurnikv1.Range, error) {
+	size := env.Spec.VMIDsPerTenant
+	if size <= controllerVMIDs {
+		size = 100
+	}
+	var all kurnikv1.TenantList
+	if err := r.List(ctx, &all); err != nil {
+		return nil, err
+	}
+	var used []kurnikv1.Range
+	for _, o := range all.Items {
+		if o.Name != t.Name && o.Spec.EnvironmentName == t.Spec.EnvironmentName && o.Status.Proxmox.VMIDRange != nil {
+			used = append(used, *o.Status.Proxmox.VMIDRange)
+		}
+	}
+	slices.SortFunc(used, func(a, b kurnikv1.Range) int { return a.Start - b.Start })
+	for start := env.Spec.VMIDRange.Start; start+size-1 <= env.Spec.VMIDRange.End; start += size {
+		free := true
+		for _, u := range used {
+			if start <= u.End && u.Start <= start+size-1 {
+				free = false
+				break
+			}
+		}
+		if free {
+			return &kurnikv1.Range{Start: start, End: start + size - 1}, nil
+		}
+	}
+	return nil, fmt.Errorf("no free range of %d VMIDs left in %d-%d; enlarge the environment's vmidRange", size, env.Spec.VMIDRange.Start, env.Spec.VMIDRange.End)
+}
+
+func tenantLabels(t *kurnikv1.Tenant) map[string]string {
+	return map[string]string{LabelTenant: t.Name, "app.kubernetes.io/managed-by": "kurnik"}
+}
+
+func (r *TenantReconciler) ensureNamespace(ctx context.Context, t *kurnikv1.Tenant, ns string) error {
+	n := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, n, func() error {
+		if n.Labels == nil {
+			n.Labels = map[string]string{}
+		}
+		maps.Copy(n.Labels, tenantLabels(t))
+		n.Labels["pod-security.kubernetes.io/enforce"] = "baseline"
+		return nil
+	})
+	return err
+}
+
+func (r *TenantReconciler) writeTokenSecret(ctx context.Context, t *kurnikv1.Tenant, ns, comp string, tok proxmox.Token, env *kurnikv1.ProxmoxEnvironment) error {
+	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: SecretName(comp)}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, s, func() error {
+		s.Labels = tenantLabels(t)
+		insecure := "false"
+		if env.Spec.Endpoint.InsecureSkipVerify {
+			insecure = valueTrue
+		}
+		s.StringData = map[string]string{
+			"url":      strings.TrimRight(env.Spec.Endpoint.URLs[0], "/"),
+			"token":    tok.ID,
+			"secret":   tok.Secret,
+			"insecure": insecure,
+		}
+		if env.Spec.Endpoint.CABundle != "" {
+			s.StringData["root_ca"] = env.Spec.Endpoint.CABundle
+		}
+		return nil
+	})
+	return err
+}
+
+func (r *TenantReconciler) ensurePools(ctx context.Context, t *kurnikv1.Tenant, ns string) error {
+	sub := t.Spec.Network.Subnets[0]
+	prefix := strings.SplitN(sub.CIDR, "/", 2)
+	if len(prefix) != 2 {
+		return fmt.Errorf("subnet %q is not a CIDR", sub.CIDR)
+	}
+	pools := map[string][]string{PoolNodes: sub.Addresses}
+	if len(sub.LoadBalancerAddresses) > 0 {
+		pools[PoolLoadBalancers] = sub.LoadBalancerAddresses
+	}
+	for name, addrs := range pools {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(gvkInClusterPool)
+		u.SetNamespace(ns)
+		u.SetName(name)
+		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, u, func() error {
+			u.SetLabels(tenantLabels(t))
+			a := make([]any, 0, len(addrs))
+			for _, x := range addrs {
+				a = append(a, x)
+			}
+			var pfx int64
+			_, _ = fmt.Sscan(prefix[1], &pfx)
+			return unstructured.SetNestedField(u.Object, map[string]any{
+				"addresses": a, "prefix": pfx, "gateway": sub.Gateway,
+			}, "spec")
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureAddonSets copies every add-on set in kurnik-system into the tenant
+// namespace: CAAPH selects clusters only in its own namespace.
+func (r *TenantReconciler) ensureAddonSets(ctx context.Context, t *kurnikv1.Tenant, ns string) error {
+	src := &unstructured.UnstructuredList{}
+	src.SetGroupVersionKind(gvkHelmChartProx)
+	if err := r.List(ctx, src, client.InNamespace(SystemNamespace), client.HasLabels{LabelAddonSet}); err != nil {
+		if meta.IsNoMatchError(err) {
+			return nil
+		}
+		return err
+	}
+	for _, s := range src.Items {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(gvkHelmChartProx)
+		u.SetNamespace(ns)
+		u.SetName(s.GetName())
+		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, u, func() error {
+			l := tenantLabels(t)
+			l[LabelAddonSet] = s.GetLabels()[LabelAddonSet]
+			u.SetLabels(l)
+			u.Object["spec"] = s.Object["spec"]
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tenant, ns string) error {
+	read := []string{"get", "list", "watch"}
+	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "kurnik:tenant-owner"}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
+		role.Labels = tenantLabels(t)
+		role.Rules = []rbacv1.PolicyRule{
+			{APIGroups: []string{groupCAPI}, Resources: []string{"clusters"},
+				Verbs: append(slices.Clone(read), "create", "update", "patch", "delete")},
+			{APIGroups: []string{groupCAPI}, Resources: []string{"machines", "machinedeployments", "machinesets"},
+				Verbs: read},
+			{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: read},
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if len(t.Spec.Owners) == 0 {
+		return nil
+	}
+	rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "kurnik:tenant-owner"}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, rb, func() error {
+		rb.Labels = tenantLabels(t)
+		rb.RoleRef = rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: role.Name}
+		rb.Subjects = nil
+		for _, o := range t.Spec.Owners {
+			kind, name, _ := strings.Cut(o, ":")
+			k := map[string]string{"group": "Group", "user": "User"}[kind]
+			if k == "" {
+				continue
+			}
+			rb.Subjects = append(rb.Subjects, rbacv1.Subject{APIGroup: "rbac.authorization.k8s.io", Kind: k, Name: name})
+		}
+		return nil
+	})
+	return err
+}
+
+func (r *TenantReconciler) fail(ctx context.Context, t *kurnikv1.Tenant, cond, reason string, err error) (ctrl.Result, error) {
+	setCond(&t.Status.Conditions, t.Generation, cond, false, reason, err.Error())
+	setCond(&t.Status.Conditions, t.Generation, "Ready", false, reason, err.Error())
+	if uerr := r.Status().Update(ctx, t); uerr != nil && !apierrors.IsConflict(uerr) {
+		return ctrl.Result{}, uerr
+	}
+	logf.FromContext(ctx).Info("tenant not ready", "tenant", t.Name, "reason", reason, "error", err.Error())
+	return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+}
+
+func setCond(conds *[]metav1.Condition, gen int64, typ string, ok bool, reason, msg string) {
+	s := metav1.ConditionFalse
+	if ok {
+		s = metav1.ConditionTrue
+	}
+	meta.SetStatusCondition(conds, metav1.Condition{Type: typ, Status: s, Reason: reason, Message: msg, ObservedGeneration: gen})
+}
+
+// SetupWithManager sets up the controller with the Manager.
+func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&kurnikv1.Tenant{}).
+		Named("tenant").
+		Complete(r)
+}

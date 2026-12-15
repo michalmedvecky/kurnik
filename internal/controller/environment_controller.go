@@ -1,0 +1,70 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+)
+
+// EnvironmentReconciler checks that a ProxmoxEnvironment can be reached with
+// its platform token and records what it sees.
+type EnvironmentReconciler struct {
+	client.Client
+}
+
+// Reconcile checks one environment.
+func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var env kurnikv1.ProxmoxEnvironment
+	if err := r.Get(ctx, req.NamespacedName, &env); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	fail := func(reason string, err error) (ctrl.Result, error) {
+		setCond(&env.Status.Conditions, env.Generation, "CredentialsValid", false, reason, err.Error())
+		setCond(&env.Status.Conditions, env.Generation, "Ready", false, reason, err.Error())
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, r.Status().Update(ctx, &env)
+	}
+	inst, err := readInstallation(ctx, r.Client)
+	if err != nil {
+		return fail("InstallationUnknown", err)
+	}
+	px, err := platformClient(ctx, r.Client, inst, &env, nil)
+	if err != nil {
+		return fail("PlatformTokenMissing", err)
+	}
+	version, cluster, nodes, err := px.Version(ctx)
+	if err != nil {
+		return fail("ProxmoxUnreachable", fmt.Errorf("calling %s with the platform token: %w", env.Spec.Endpoint.URLs[0], err))
+	}
+	env.Status.ProxmoxVersion = version
+	env.Status.ProxmoxCluster = cluster
+	env.Status.Nodes = nodes
+	setCond(&env.Status.Conditions, env.Generation, "CredentialsValid", true, "Valid", "")
+	setCond(&env.Status.Conditions, env.Generation, "Ready", true, "Ready", "")
+	return ctrl.Result{RequeueAfter: 5 * time.Minute}, r.Status().Update(ctx, &env)
+}
+
+// SetupWithManager sets up the controller with the Manager.
+func (r *EnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).For(&kurnikv1.ProxmoxEnvironment{}).Named("environment").Complete(r)
+}

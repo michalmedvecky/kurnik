@@ -1,0 +1,225 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: proxmoxenvironments.kurnik.run
+spec:
+  group: kurnik.run
+  names:
+    kind: ProxmoxEnvironment
+    listKind: ProxmoxEnvironmentList
+    plural: proxmoxenvironments
+    shortNames:
+    - pxenv
+    singular: proxmoxenvironment
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.proxmoxVersion
+      name: Version
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: ProxmoxEnvironment is one Proxmox VE cluster that kurnik places
+          clusters on.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ProxmoxEnvironmentSpec is one Proxmox VE cluster.
+            properties:
+              bootstrapStorageRoot:
+                default: /var/lib/vz/kurnik
+                description: |-
+                  bootstrapStorageRoot is the directory on every node under which the
+                  operator creates one bootstrap storage per tenant (finding of S3a: CAPMOX
+                  uploads to the first ISO storage its token can see).
+                type: string
+              credentialsRef:
+                description: |-
+                  credentialsRef names a Secret in kurnik-system with keys token and secret:
+                  the platform token.
+                properties:
+                  name:
+                    type: string
+                required:
+                - name
+                type: object
+              endpoint:
+                description: Endpoint says how to reach the Proxmox API.
+                properties:
+                  caBundle:
+                    description: caBundle is PEM; empty means the system trust store.
+                    type: string
+                  insecureSkipVerify:
+                    description: |-
+                      insecureSkipVerify skips TLS verification. For test systems with
+                      self-signed certificates only. PoC field, not in the API contract.
+                    type: boolean
+                  urls:
+                    description: urls of members of one Proxmox VE cluster, e.g. https://pve1.example.com:8006.
+                    items:
+                      type: string
+                    minItems: 1
+                    type: array
+                required:
+                - urls
+                type: object
+              network:
+                description: EnvironmentNetwork is where tenant networks are made.
+                properties:
+                  dnsServers:
+                    description: dnsServers given to nodes by default.
+                    items:
+                      type: string
+                    minItems: 1
+                    type: array
+                  reservedCIDRs:
+                    description: 'reservedCIDRs: networks tenant networks must not
+                      overlap.'
+                    items:
+                      type: string
+                    type: array
+                  zone:
+                    description: zone is the SDN zone in which tenant vnets are created.
+                    type: string
+                required:
+                - dnsServers
+                - zone
+                type: object
+              nodes:
+                description: nodes kurnik may place machines on; empty means all.
+                items:
+                  type: string
+                type: array
+              storage:
+                description: storage IDs that tenants may be granted.
+                items:
+                  type: string
+                minItems: 1
+                type: array
+              templatePool:
+                description: templatePool holds the node image templates.
+                type: string
+              vmidRange:
+                description: 'vmidRange: tenant VMID ranges are cut from this.'
+                properties:
+                  end:
+                    type: integer
+                  start:
+                    type: integer
+                required:
+                - end
+                - start
+                type: object
+              vmidsPerTenant:
+                default: 100
+                description: vmidsPerTenant is the size of each tenant's VMID range.
+                type: integer
+            required:
+            - credentialsRef
+            - endpoint
+            - network
+            - storage
+            - templatePool
+            - vmidRange
+            type: object
+          status:
+            description: ProxmoxEnvironmentStatus is what the operator saw.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              nodes:
+                items:
+                  type: string
+                type: array
+              proxmoxCluster:
+                type: string
+              proxmoxVersion:
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -34,6 +34,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/controller"
+	kwebhook "github.com/michalmedvecky/kurnik/internal/webhook"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -44,6 +49,7 @@ var (
 
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(kurnikv1.AddToScheme(scheme))
 
 	// +kubebuilder:scaffold:scheme
 }
@@ -178,6 +184,29 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := (&controller.EnvironmentReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "environment")
+		os.Exit(1)
+	}
+	if err := (&controller.TenantReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "tenant")
+		os.Exit(1)
+	}
+	if err := (&controller.ClusterReconciler{
+		Client:   mgr.GetClient(),
+		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // events API v1 recorder is enough here
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "cluster-grant")
+		os.Exit(1)
+	}
+	if err := (&controller.ClusterControllersReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "cluster-controllers")
+		os.Exit(1)
+	}
+	if webhookPort >= 0 {
+		mgr.GetWebhookServer().Register("/mutate-cluster-pause", &webhook.Admission{Handler: kwebhook.ClusterPause{}})
+	}
+	_ = admission.Allowed
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

@@ -1,0 +1,13 @@
+# internal
+
+Code of the tenant operator (team 2; the Proxmox client is shared with
+team 3).
+
+| Package | Contents |
+| --- | --- |
+| `proxmox` | A small Proxmox API client. Every change goes through `Guard`, which refuses anything outside the installation's prefix, VMID range, SDN zone and storages. `tenant.go` creates and deletes what a tenant has on Proxmox; `volumes.go` deletes a cluster's CSI volumes. |
+| `controller` | Reconcilers. `environment` checks the platform token; `tenant` builds a tenant on Proxmox and in the management cluster; `cluster-grant` checks quota, claims addresses and writes the `kurnik` class variable before it unpauses a Cluster; `cluster-controllers` runs the Proxmox cloud controller and CSI controller of each cluster in the management cluster and deletes the cluster's volumes when it goes. |
+| `webhook` | Admission: every new Cluster in a tenant namespace is paused and stripped of platform values until the operator grants it. |
+
+Unit tests run with `make test`; the guard has a table test of what it
+allows and refuses.

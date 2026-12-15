@@ -1,0 +1,401 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+)
+
+// Annotations the platform keeps on a Cluster.
+const (
+	AnnotationGranted        = "kurnik.run/granted"
+	AnnotationReserved       = "kurnik.run/reserved"
+	AnnotationControllerVMID = "kurnik.run/controller-vmid"
+	AnnotationRefused        = "kurnik.run/refused"
+	// AnnotationPausedByPlatform marks a pause set by the admission webhook.
+	AnnotationPausedByPlatform = "kurnik.run/paused-by-platform"
+	defaultLoadBalancerCount   = 2
+)
+
+var (
+	gvkIPClaim   = schema.GroupVersionKind{Group: groupIPAM, Version: versionV1beta2, Kind: "IPAddressClaim"}
+	gvkIPAddress = schema.GroupVersionKind{Group: groupIPAM, Version: versionV1beta2, Kind: "IPAddress"}
+)
+
+// Size of one machine, as the class variables give it.
+type Size struct {
+	VCPUs     int `json:"vcpus"`
+	MemoryGiB int `json:"memoryGiB"`
+	DiskGiB   int `json:"diskGiB"`
+}
+
+// ClusterReconciler grants a tenant's Cluster: checks quota, claims addresses,
+// writes the platform values (variable `kurnik`) and unpauses it.
+type ClusterReconciler struct {
+	client.Client
+	Recorder record.EventRecorder
+}
+
+// +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+
+// Reconcile grants one Cluster.
+func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	log := logf.FromContext(ctx)
+	var ns corev1.Namespace
+	if err := r.Get(ctx, client.ObjectKey{Name: req.Namespace}, &ns); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	tenantName := ns.Labels[LabelTenant]
+	if tenantName == "" {
+		return ctrl.Result{}, nil
+	}
+	c := &unstructured.Unstructured{}
+	c.SetGroupVersionKind(gvkCluster)
+	if err := r.Get(ctx, req.NamespacedName, c); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !c.GetDeletionTimestamp().IsZero() || c.GetAnnotations()[AnnotationGranted] == valueTrue {
+		return ctrl.Result{}, nil
+	}
+	var t kurnikv1.Tenant
+	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
+		return ctrl.Result{RequeueAfter: 15 * time.Second}, client.IgnoreNotFound(err)
+	}
+	if !condTrue(t.Status.Conditions, "Ready") {
+		return r.refuse(ctx, c, "TenantNotReady", fmt.Sprintf("tenant %s is not ready yet", t.Name), 15*time.Second)
+	}
+	var env kurnikv1.ProxmoxEnvironment
+	if err := r.Get(ctx, client.ObjectKey{Name: t.Spec.EnvironmentName}, &env); err != nil {
+		return ctrl.Result{}, err
+	}
+	inst, err := readInstallation(ctx, r.Client)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	// Quota: the worst case of this cluster plus what is granted already.
+	want, err := worstCase(c)
+	if err != nil {
+		return r.refuse(ctx, c, "InvalidTopology", err.Error(), 0)
+	}
+	all := &unstructured.UnstructuredList{}
+	all.SetGroupVersionKind(gvkCluster)
+	if err := r.List(ctx, all, client.InNamespace(req.Namespace)); err != nil {
+		return ctrl.Result{}, err
+	}
+	granted, usedVMIDs := grantedSoFar(all.Items, c.GetName())
+	hard := t.Spec.Quota
+	var over []string
+	check := func(what string, g, w, h int) {
+		if g+w > h {
+			over = append(over, fmt.Sprintf("%s: %d granted + %d asked > %d", what, g, w, h))
+		}
+	}
+	check("vcpus", granted.VCPUs, want.VCPUs, hard.VCPUs)
+	check("memoryGiB", granted.MemoryGiB, want.MemoryGiB, hard.MemoryGiB)
+	check("diskGiB", granted.DiskGiB, want.DiskGiB, hard.DiskGiB)
+	check("clusters", granted.Clusters, 1, hard.Clusters)
+	if len(over) > 0 {
+		return r.refuse(ctx, c, "OverQuota", "over the quota of tenant "+t.Name+" ("+strings.Join(over, "; ")+
+			"); lower replicas or sizes, or ask for a larger quota", time.Minute)
+	}
+	cr := t.Status.Proxmox.ControllerVMIDs
+	controllerVMID := 0
+	for id := cr.Start; id <= cr.End; id++ {
+		if !usedVMIDs[id] {
+			controllerVMID = id
+			break
+		}
+	}
+	if controllerVMID == 0 {
+		return r.refuse(ctx, c, "NoControllerVMID", "the tenant has no free controller VMID", time.Minute)
+	}
+
+	// Addresses, claimed from the tenant's pools; never sliced in advance.
+	endpoint, ready, err := r.claim(ctx, c, c.GetName()+"-api", PoolNodes)
+	if err != nil || !ready {
+		return ctrl.Result{RequeueAfter: 3 * time.Second}, err
+	}
+	var lbs []string
+	if len(t.Spec.Network.Subnets[0].LoadBalancerAddresses) > 0 {
+		for i := range defaultLoadBalancerCount {
+			a, ok, err := r.claim(ctx, c, fmt.Sprintf("%s-lb-%d", c.GetName(), i), PoolLoadBalancers)
+			if err != nil || !ok {
+				return ctrl.Result{RequeueAfter: 3 * time.Second}, err
+			}
+			lbs = append(lbs, a)
+		}
+	}
+
+	sub := t.Spec.Network.Subnets[0]
+	prefix, _ := strconv.Atoi(strings.SplitN(sub.CIDR, "/", 2)[1])
+	dns := t.Spec.Network.DNSServers
+	if len(dns) == 0 {
+		dns = env.Spec.Network.DNSServers
+	}
+	nodes := env.Spec.Nodes
+	if len(nodes) == 0 {
+		nodes = env.Status.Nodes
+	}
+	machines := t.Status.Proxmox.MachineVMIDs
+	value := map[string]any{
+		"environmentName":       env.Name,
+		"proxmoxPool":           t.Status.Proxmox.Pool,
+		"vmidRange":             map[string]any{"start": int64(machines.Start), "end": int64(machines.End)},
+		"controllerVMID":        int64(controllerVMID),
+		"network":               map[string]any{"bridge": t.Status.Proxmox.Vnet, "gateway": sub.Gateway, "prefix": int64(prefix), "nodeAddressPool": PoolNodes},
+		"credentialsSecret":     SecretName("capmox"),
+		"controlPlaneEndpoint":  endpoint,
+		"loadBalancerAddresses": toAny(lbs),
+		"dnsServers":            toAny(dns),
+		"allowedNodes":          toAny(nodes),
+		"storage":               toAny(t.Spec.Storage),
+		"tags":                  toAny([]string{"kurnik-" + inst.ID}),
+	}
+	if err := setVariable(c, "kurnik", value); err != nil {
+		return ctrl.Result{}, err
+	}
+	reserved, _ := json.Marshal(want)
+	ann := c.GetAnnotations()
+	if ann == nil {
+		ann = map[string]string{}
+	}
+	ann[AnnotationGranted] = valueTrue
+	ann[AnnotationReserved] = string(reserved)
+	ann[AnnotationControllerVMID] = strconv.Itoa(controllerVMID)
+	delete(ann, AnnotationRefused)
+	c.SetAnnotations(ann)
+	labels := c.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	class, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "name")
+	labels[LabelAddonSet] = class
+	labels[LabelTenant] = t.Name
+	c.SetLabels(labels)
+	if ann[AnnotationPausedByPlatform] == valueTrue {
+		_ = unstructured.SetNestedField(c.Object, false, "spec", "paused")
+		delete(ann, AnnotationPausedByPlatform)
+		c.SetAnnotations(ann)
+	}
+	if err := r.Update(ctx, c); err != nil {
+		return ctrl.Result{}, err
+	}
+	r.Recorder.Eventf(c, corev1.EventTypeNormal, "Granted", "quota reserved (%s), API address %s, controller VMID %d", reserved, endpoint, controllerVMID)
+	log.Info("cluster granted", "cluster", req.NamespacedName, "endpoint", endpoint)
+	return ctrl.Result{}, nil
+}
+
+// grantedSoFar sums the reservations of the namespace's granted clusters,
+// other than self, and collects their controller VMIDs.
+func grantedSoFar(clusters []unstructured.Unstructured, self string) (kurnikv1.Quota, map[int]bool) {
+	var granted kurnikv1.Quota
+	used := map[int]bool{}
+	for _, o := range clusters {
+		if o.GetName() == self || o.GetAnnotations()[AnnotationGranted] != valueTrue {
+			continue
+		}
+		var q kurnikv1.Quota
+		_ = json.Unmarshal([]byte(o.GetAnnotations()[AnnotationReserved]), &q)
+		granted.VCPUs += q.VCPUs
+		granted.MemoryGiB += q.MemoryGiB
+		granted.DiskGiB += q.DiskGiB
+		granted.Clusters++
+		if id, err := strconv.Atoi(o.GetAnnotations()[AnnotationControllerVMID]); err == nil {
+			used[id] = true
+		}
+	}
+	return granted, used
+}
+
+func (r *ClusterReconciler) refuse(ctx context.Context, c *unstructured.Unstructured, reason, msg string, after time.Duration) (ctrl.Result, error) {
+	ann := c.GetAnnotations()
+	if ann == nil {
+		ann = map[string]string{}
+	}
+	if ann[AnnotationRefused] != reason+": "+msg {
+		ann[AnnotationRefused] = reason + ": " + msg
+		c.SetAnnotations(ann)
+		if err := r.Update(ctx, c); err != nil && !apierrors.IsConflict(err) {
+			return ctrl.Result{}, err
+		}
+		r.Recorder.Event(c, corev1.EventTypeWarning, reason, msg)
+	}
+	return ctrl.Result{RequeueAfter: after}, nil
+}
+
+// claim returns the address of an IPAddressClaim owned by the cluster.
+func (r *ClusterReconciler) claim(ctx context.Context, c *unstructured.Unstructured, name, pool string) (string, bool, error) {
+	cl := &unstructured.Unstructured{}
+	cl.SetGroupVersionKind(gvkIPClaim)
+	err := r.Get(ctx, client.ObjectKey{Namespace: c.GetNamespace(), Name: name}, cl)
+	if apierrors.IsNotFound(err) {
+		cl.SetNamespace(c.GetNamespace())
+		cl.SetName(name)
+		// No spec.clusterName and no cluster-name label: the IPAM provider
+		// skips claims of a paused Cluster, and the Cluster stays paused until
+		// its addresses are known. The owner reference still ties the claim
+		// to the Cluster's life.
+		cl.SetOwnerReferences([]metav1.OwnerReference{{
+			APIVersion: gvkCluster.GroupVersion().String(), Kind: kindCluster, Name: c.GetName(), UID: c.GetUID(),
+		}})
+		_ = unstructured.SetNestedField(cl.Object, map[string]any{
+			"apiGroup": groupIPAM, "kind": "InClusterIPPool", "name": pool,
+		}, "spec", "poolRef")
+		return "", false, r.Create(ctx, cl)
+	}
+	if err != nil {
+		return "", false, err
+	}
+	addr, _, _ := unstructured.NestedString(cl.Object, "status", "addressRef", "name")
+	if addr == "" {
+		return "", false, nil
+	}
+	ip := &unstructured.Unstructured{}
+	ip.SetGroupVersionKind(gvkIPAddress)
+	if err := r.Get(ctx, client.ObjectKey{Namespace: c.GetNamespace(), Name: addr}, ip); err != nil {
+		return "", false, client.IgnoreNotFound(err)
+	}
+	a, _, _ := unstructured.NestedString(ip.Object, "spec", "address")
+	return a, a != "", nil
+}
+
+func toAny(s []string) []any {
+	out := make([]any, 0, len(s))
+	for _, x := range s {
+		out = append(out, x)
+	}
+	return out
+}
+
+func setVariable(c *unstructured.Unstructured, name string, value map[string]any) error {
+	vars, _, err := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+	if err != nil {
+		return err
+	}
+	out := make([]any, 0, len(vars)+1)
+	for _, v := range vars {
+		if m, ok := v.(map[string]any); ok && m["name"] == name {
+			continue
+		}
+		out = append(out, v)
+	}
+	out = append(out, map[string]any{"name": name, "value": value})
+	return unstructured.SetNestedSlice(c.Object, out, "spec", "topology", "variables")
+}
+
+// variable decodes the value of the named topology variable into into; it
+// leaves into as it is when the variable is missing or does not decode.
+func variable(vars []any, name string, into any) {
+	for _, v := range vars {
+		if m, ok := v.(map[string]any); ok && m["name"] == name {
+			b, _ := json.Marshal(m["value"])
+			_ = json.Unmarshal(b, into)
+			return
+		}
+	}
+}
+
+// worstCase is the cluster's reservation (API contract, section 6): control
+// plane plus every pool at its maximum, plus one surge machine per control
+// plane and per pool.
+func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
+	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+	cp := Size{VCPUs: 2, MemoryGiB: 4, DiskGiB: 40}
+	wk := Size{VCPUs: 4, MemoryGiB: 8, DiskGiB: 60}
+	variable(vars, "controlPlaneSize", &cp)
+	variable(vars, "workerSize", &wk)
+	cpReplicas, found, _ := unstructured.NestedInt64(c.Object, "spec", "topology", "controlPlane", "replicas")
+	if !found {
+		cpReplicas = 1
+	}
+	q := kurnikv1.Quota{}
+	add := func(s Size, n int) {
+		q.VCPUs += s.VCPUs * n
+		q.MemoryGiB += s.MemoryGiB * n
+		q.DiskGiB += s.DiskGiB * n
+	}
+	add(cp, int(cpReplicas)+1)
+	mds, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
+	for _, m := range mds {
+		md, _ := m.(map[string]any)
+		n := 1
+		if r, ok := md["replicas"].(int64); ok {
+			n = int(r)
+		}
+		if meta, ok := md["metadata"].(map[string]any); ok {
+			if a, ok := meta["annotations"].(map[string]any); ok {
+				if s, ok := a["cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"].(string); ok {
+					v, err := strconv.Atoi(s)
+					if err != nil {
+						return q, fmt.Errorf("pool %v: max-size %q is not a number", md["name"], s)
+					}
+					n = v
+				}
+			}
+		}
+		s := wk
+		if vs, ok := md["variables"].(map[string]any); ok {
+			if ov, ok := vs["overrides"].([]any); ok {
+				variable(ov, "workerSize", &s)
+			}
+		}
+		add(s, n+1)
+	}
+	q.Clusters = 1
+	return q, nil
+}
+
+func condTrue(conds []metav1.Condition, typ string) bool {
+	for _, c := range conds {
+		if c.Type == typ {
+			return c.Status == metav1.ConditionTrue
+		}
+	}
+	return false
+}
+
+// SetupWithManager sets up the controller with the Manager.
+func (r *ClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(gvkCluster)
+	return ctrl.NewControllerManagedBy(mgr).
+		For(u).
+		Named("cluster-grant").
+		Complete(r)
+}
+
+var _ = controllerutil.AddFinalizer

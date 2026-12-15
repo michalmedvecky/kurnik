@@ -1,0 +1,9 @@
+resources:
+- manifests.yaml
+- service.yaml
+patches:
+# Only tenant namespaces; the platform's own controllers are exempt
+# (API contract, section 9).
+- path: scope_patch.yaml
+  target:
+    kind: MutatingWebhookConfiguration

@@ -1,0 +1,559 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package proxmox
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"math/big"
+	"net/url"
+	"slices"
+	"strings"
+)
+
+// Components that get a token of their own.
+const (
+	ComponentCAPMOX = "capmox"
+	ComponentCSI    = "csi"
+	ComponentCCM    = "ccm"
+)
+
+// Components lists the tenant tokens in a stable order.
+var Components = []string{ComponentCAPMOX, ComponentCSI, ComponentCCM}
+
+// TenantPlan is everything a tenant has on Proxmox, derived from the
+// installation, the environment and the Tenant object.
+type TenantPlan struct {
+	Prefix       string // kurnik-<installation ID>-
+	Tenant       string
+	TemplatePool string
+	Storage      []string // storage IDs granted for disks
+	Nodes        []string // Proxmox nodes the bootstrap storage is configured on
+	BootstrapDir string   // root directory for per-tenant bootstrap storage
+	Zone         string   // SDN zone; empty with ExistingBridge
+	VnetPrefix   string
+	// ExistingBridge "zone/name" (e.g. localnetwork/vmbr0) instead of a vnet of our own.
+	ExistingBridge string
+	SubnetCIDR     string
+	Gateway        string
+	SNAT           bool
+	// ControllerVMIDs own the CSI volumes of the tenant's clusters
+	// ("vm-<id>-pvc-..."); no VM has them. Proxmox checks access to such a
+	// volume on /vms/<id>, so the CSI token gets its role there.
+	ControllerVMIDs []int
+}
+
+// Pool of the tenant.
+func (p TenantPlan) Pool() string { return p.Prefix + p.Tenant }
+
+// User of the tenant, in the pve realm.
+func (p TenantPlan) User() string { return p.Prefix + p.Tenant + "@pve" }
+
+// BootstrapStorage is the tenant's own ISO storage. CAPMOX uploads the
+// bootstrap ISO to the first ISO storage its token can see, so a storage per
+// tenant keeps tenants' join secrets apart (finding of spike S3a).
+func (p TenantPlan) BootstrapStorage() string { return p.Prefix + p.Tenant + "-bs" }
+
+// Vnet returns the generated vnet ID (at most 8 characters) or "".
+func (p TenantPlan) Vnet() string {
+	if p.ExistingBridge != "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(p.Prefix + p.Tenant))
+	s := new(big.Int).SetBytes(sum[:]).Text(36)
+	n := 8 - len(p.VnetPrefix)
+	return p.VnetPrefix + s[:n]
+}
+
+// BridgePath is the SDN path the capmox token may use, and the bridge VMs attach to.
+func (p TenantPlan) BridgePath() (aclPath, bridge string) {
+	if p.ExistingBridge != "" {
+		_, name, _ := strings.Cut(p.ExistingBridge, "/")
+		return "/sdn/zones/" + p.ExistingBridge, name
+	}
+	return "/sdn/zones/" + p.Zone + "/" + p.Vnet(), p.Vnet()
+}
+
+// AuditRole may be granted on / and /nodes.
+func AuditRole(prefix string) string { return prefix + "audit" }
+
+// Roles the installation defines; the rest are built-in roles.
+func installationRoles(prefix string) map[string]string {
+	return map[string]string{
+		AuditRole(prefix): "Sys.Audit",
+		prefix + "space":  "Datastore.AllocateSpace,Datastore.Audit",
+		prefix + "csi-vm": "VM.Audit,VM.Config.Disk",
+		prefix + "ccm-vm": "VM.Audit,VM.GuestAgent.Audit",
+	}
+}
+
+type acl struct {
+	path, role string
+	propagate  bool
+}
+
+// acls returns, per component, what its user and token are granted
+// (contract "Proxmox privileges per component", section 3).
+func (p TenantPlan) acls() map[string][]acl {
+	sdnPath, _ := p.BridgePath()
+	pre := p.Prefix
+	capmox := make([]acl, 0, 6+len(p.Storage))
+	capmox = append(capmox, []acl{
+		{"/", AuditRole(pre), false},
+		{pathNodes, AuditRole(pre), true},
+		{"/pool/" + p.Pool(), "PVEVMAdmin", true},
+		{"/pool/" + p.TemplatePool, "PVETemplateUser", true},
+		{sdnPath, "PVESDNUser", true},
+		{"/storage/" + p.BootstrapStorage(), "PVEDatastoreAdmin", true},
+	}...)
+	csi := make([]acl, 0, 2+len(p.ControllerVMIDs)+len(p.Storage))
+	csi = append(csi, acl{pathNodes, AuditRole(pre), true}, acl{"/pool/" + p.Pool(), pre + "csi-vm", true})
+	for _, id := range p.ControllerVMIDs {
+		csi = append(csi, acl{fmt.Sprintf("/vms/%d", id), pre + "csi-vm", false})
+	}
+	for _, s := range p.Storage {
+		capmox = append(capmox, acl{"/storage/" + s, pre + "space", true})
+		csi = append(csi, acl{"/storage/" + s, pre + "space", true})
+	}
+	ccm := []acl{
+		{pathNodes, AuditRole(pre), true},
+		{"/pool/" + p.Pool(), pre + "ccm-vm", true},
+	}
+	return map[string][]acl{ComponentCAPMOX: capmox, ComponentCSI: csi, ComponentCCM: ccm}
+}
+
+// Token is a new token secret; Proxmox shows it only once.
+type Token struct {
+	ID     string // user@pve!name
+	Secret string
+}
+
+// TenantState is what EnsureTenant found or created.
+type TenantState struct {
+	NewTokens map[string]Token // tokens created in this call
+	Vnet      string
+	Bridge    string
+}
+
+// EnsureTenant creates or corrects everything a tenant has on Proxmox. It is
+// idempotent. haveSecret tells, per component, whether the caller still holds
+// that token's secret; a token whose secret is lost is replaced.
+func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, haveSecret map[string]bool) (*TenantState, error) {
+	st := &TenantState{NewTokens: map[string]Token{}}
+	if err := c.ensureRoles(ctx, p.Prefix); err != nil {
+		return nil, err
+	}
+	comment := "kurnik " + strings.TrimSuffix(p.Prefix, "-") + " tenant " + p.Tenant
+	if err := c.ensure(ctx, "/pools/"+p.Pool(), "/pools", url.Values{"poolid": {p.Pool()}, paramComment: {comment}}); err != nil {
+		return nil, err
+	}
+	if err := c.ensureBootstrapStorage(ctx, p, comment); err != nil {
+		return nil, err
+	}
+	if p.ExistingBridge == "" {
+		if err := c.ensureVnet(ctx, p, comment); err != nil {
+			return nil, err
+		}
+	}
+	st.Vnet = p.Vnet()
+	_, st.Bridge = p.BridgePath()
+	if err := c.ensure(ctx, "/access/users/"+p.User(), "/access/users", url.Values{"userid": {p.User()}, paramComment: {comment}}); err != nil {
+		return nil, err
+	}
+	var tokens []struct {
+		TokenID string `json:"tokenid"`
+	}
+	if err := c.Get(ctx, "/access/users/"+p.User()+"/token", nil, &tokens); err != nil {
+		return nil, err
+	}
+	for _, comp := range Components {
+		exists := slices.ContainsFunc(tokens, func(t struct {
+			TokenID string `json:"tokenid"`
+		}) bool {
+			return t.TokenID == comp
+		})
+		if exists && haveSecret[comp] {
+			continue
+		}
+		path := "/access/users/" + p.User() + "/token/" + comp
+		if exists {
+			if err := c.Delete(ctx, path, nil, nil); err != nil {
+				return nil, err
+			}
+		}
+		var tok struct {
+			FullTokenID string `json:"full-tokenid"`
+			Value       string `json:"value"`
+		}
+		if err := c.Post(ctx, path, url.Values{"privsep": {"1"}, paramComment: {comment + ": " + comp}}, &tok); err != nil {
+			return nil, err
+		}
+		st.NewTokens[comp] = Token{ID: tok.FullTokenID, Secret: tok.Value}
+	}
+	for comp, list := range p.acls() {
+		for _, a := range list {
+			params := url.Values{
+				"path": {a.path}, "roles": {a.role}, "propagate": {b2s(a.propagate)},
+				paramUsers: {p.User()}, "tokens": {p.User() + "!" + comp},
+			}
+			if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
+				return nil, fmt.Errorf("granting %s on %s to %s: %w", a.role, a.path, comp, err)
+			}
+		}
+	}
+	return st, nil
+}
+
+func b2s(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
+
+// ensure creates an object when a GET of getPath says it does not exist.
+func (c *Client) ensure(ctx context.Context, getPath, createPath string, params url.Values) error {
+	var obj map[string]any
+	err := c.Get(ctx, getPath, nil, &obj)
+	if err == nil {
+		return nil
+	}
+	if !IsNotFound(err) {
+		var raw []any
+		if c.Get(ctx, getPath, nil, &raw) == nil {
+			return nil
+		}
+		return err
+	}
+	return c.Post(ctx, createPath, params, nil)
+}
+
+func (c *Client) ensureRoles(ctx context.Context, prefix string) error {
+	var roles []struct {
+		RoleID string `json:"roleid"`
+		Privs  string `json:"privs"`
+	}
+	if err := c.Get(ctx, "/access/roles", nil, &roles); err != nil {
+		return err
+	}
+	have := map[string]string{}
+	for _, r := range roles {
+		have[r.RoleID] = r.Privs
+	}
+	names := make([]string, 0)
+	want := installationRoles(prefix)
+	for n := range want {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		privs, ok := have[n]
+		switch {
+		case !ok:
+			if err := c.Post(ctx, "/access/roles", url.Values{"roleid": {n}, "privs": {want[n]}}, nil); err != nil {
+				return err
+			}
+		case samePrivs(privs, want[n]):
+		default:
+			if err := c.Put(ctx, "/access/roles/"+n, url.Values{"privs": {want[n]}}, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func samePrivs(a, b string) bool {
+	x, y := splitList(a), splitList(b)
+	slices.Sort(x)
+	slices.Sort(y)
+	return slices.Equal(x, y)
+}
+
+func (c *Client) ensureBootstrapStorage(ctx context.Context, p TenantPlan, comment string) error {
+	params := url.Values{
+		"storage": {p.BootstrapStorage()}, "type": {"dir"},
+		"path":    {strings.TrimRight(p.BootstrapDir, "/") + "/" + p.Pool()},
+		"content": {"iso"}, "mkdir": {"1"}, "create-base-path": {"1"},
+	}
+	if len(p.Nodes) > 0 {
+		params.Set("nodes", strings.Join(p.Nodes, ","))
+	}
+	_ = comment
+	return c.ensure(ctx, "/storage/"+p.BootstrapStorage(), "/storage", params)
+}
+
+func (c *Client) ensureVnet(ctx context.Context, p TenantPlan, comment string) error {
+	v := p.Vnet()
+	changed := false
+	var cur map[string]any
+	if err := c.Get(ctx, "/cluster/sdn/vnets/"+v, url.Values{"pending": {"1"}}, &cur); err != nil {
+		if !IsNotFound(err) {
+			return err
+		}
+		if err := c.Post(ctx, "/cluster/sdn/vnets", url.Values{"vnet": {v}, "zone": {p.Zone}, "alias": {aliasOf(comment)}}, nil); err != nil {
+			return err
+		}
+		changed = true
+	} else if z, _ := cur["zone"].(string); z != p.Zone {
+		return fmt.Errorf("vnet %s exists in zone %q, not %q: not this installation's", v, z, p.Zone)
+	}
+	var subnets []map[string]any
+	if err := c.Get(ctx, "/cluster/sdn/vnets/"+v+"/subnets", nil, &subnets); err != nil && !IsNotFound(err) {
+		return err
+	}
+	if len(subnets) == 0 {
+		params := url.Values{"type": {"subnet"}, "subnet": {p.SubnetCIDR}, "gateway": {p.Gateway}}
+		if p.SNAT {
+			params.Set("snat", "1")
+		}
+		if err := c.Post(ctx, "/cluster/sdn/vnets/"+v+"/subnets", params, nil); err != nil {
+			return err
+		}
+		changed = true
+	}
+	if changed || cur["state"] != nil {
+		return c.ApplySDN(ctx)
+	}
+	return nil
+}
+
+func aliasOf(comment string) string {
+	a := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, comment)
+	if len(a) > 64 {
+		a = a[:64]
+	}
+	return a
+}
+
+// ErrForeignPending is returned when someone else's SDN change is pending.
+var ErrForeignPending = errors.New("SDN changes of someone else are pending; kurnik does not apply them")
+
+// ApplySDN applies the SDN configuration, but only when every pending change
+// is in kurnik's zone or vnets: applying would otherwise roll out someone
+// else's unfinished work.
+func (c *Client) ApplySDN(ctx context.Context) error {
+	foreign, err := c.ForeignPendingSDN(ctx)
+	if err != nil {
+		return err
+	}
+	if len(foreign) > 0 {
+		return fmt.Errorf("%w: %s", ErrForeignPending, strings.Join(foreign, ", "))
+	}
+	var upid string
+	if err := c.Put(ctx, "/cluster/sdn", nil, &upid); err != nil {
+		return err
+	}
+	if upid != "" {
+		return c.WaitTask(ctx, upid)
+	}
+	return nil
+}
+
+// ForeignPendingSDN lists pending SDN changes outside the guard's zone and vnets.
+func (c *Client) ForeignPendingSDN(ctx context.Context) ([]string, error) {
+	var out []string
+	pending := url.Values{"pending": {"1"}}
+	var zones []map[string]any
+	if err := c.Get(ctx, "/cluster/sdn/zones", pending, &zones); err != nil {
+		return nil, err
+	}
+	for _, z := range zones {
+		if z["state"] != nil && z["zone"] != c.Guard.Zone {
+			out = append(out, fmt.Sprintf("zone %v (%v)", z["zone"], z["state"]))
+		}
+	}
+	var vnets []map[string]any
+	if err := c.Get(ctx, "/cluster/sdn/vnets", pending, &vnets); err != nil {
+		return nil, err
+	}
+	for _, v := range vnets {
+		name, _ := v["vnet"].(string)
+		if c.Guard.ownVnet(name) {
+			continue
+		}
+		if v["state"] != nil {
+			out = append(out, fmt.Sprintf("vnet %s (%v)", name, v["state"]))
+		}
+		var subnets []map[string]any
+		if err := c.Get(ctx, "/cluster/sdn/vnets/"+name+"/subnets", pending, &subnets); err != nil {
+			return nil, err
+		}
+		for _, s := range subnets {
+			if s["state"] != nil {
+				out = append(out, fmt.Sprintf("subnet %v of %s (%v)", s["subnet"], name, s["state"]))
+			}
+		}
+	}
+	var ctrls []map[string]any
+	if err := c.Get(ctx, "/cluster/sdn/controllers", pending, &ctrls); err == nil {
+		for _, x := range ctrls {
+			if x["state"] != nil {
+				out = append(out, fmt.Sprintf("controller %v (%v)", x["controller"], x["state"]))
+			}
+		}
+	}
+	return out, nil
+}
+
+// PoolVMs lists the VMIDs in a pool.
+func (c *Client) PoolVMs(ctx context.Context, pool string) ([]int, error) {
+	var p struct {
+		Members []struct {
+			Type string `json:"type"`
+			VMID int    `json:"vmid"`
+		} `json:"members"`
+	}
+	if err := c.Get(ctx, "/pools/"+pool, nil, &p); err != nil {
+		return nil, err
+	}
+	var ids []int
+	for _, m := range p.Members {
+		if m.Type == "qemu" || m.Type == "lxc" {
+			ids = append(ids, m.VMID)
+		}
+	}
+	return ids, nil
+}
+
+// ErrPoolNotEmpty is returned when a tenant still has VMs on Proxmox.
+var ErrPoolNotEmpty = errors.New("the tenant's pool still holds VMs")
+
+// DeleteTenant removes everything EnsureTenant made. It refuses while the
+// pool holds a VM. Volumes are not deleted here: they belong to the volume
+// life cycle (API contract, section 8).
+func (c *Client) DeleteTenant(ctx context.Context, p TenantPlan) error {
+	vms, err := c.PoolVMs(ctx, p.Pool())
+	if err != nil && !IsNotFound(err) {
+		return err
+	}
+	if len(vms) > 0 {
+		return fmt.Errorf("%w: %v", ErrPoolNotEmpty, vms)
+	}
+	// Bootstrap ISOs left behind (CAPMOX removes its own; check anyway).
+	if err := c.deleteStorageContent(ctx, p); err != nil {
+		return err
+	}
+	if err := c.deleteIfExists(ctx, "/storage/"+p.BootstrapStorage()); err != nil {
+		return err
+	}
+	// Deleting the user removes its tokens and ACLs.
+	if err := c.deleteIfExists(ctx, "/access/users/"+p.User()); err != nil {
+		return err
+	}
+	if err := c.deleteIfExists(ctx, "/pools/"+p.Pool()); err != nil {
+		return err
+	}
+	if p.ExistingBridge == "" {
+		v := p.Vnet()
+		var subnets []struct {
+			Subnet string `json:"subnet"`
+		}
+		if err := c.Get(ctx, "/cluster/sdn/vnets/"+v+"/subnets", nil, &subnets); err == nil {
+			for _, s := range subnets {
+				if err := c.deleteIfExists(ctx, "/cluster/sdn/vnets/"+v+"/subnets/"+s.Subnet); err != nil {
+					return err
+				}
+			}
+		}
+		existed := true
+		if err := c.Delete(ctx, "/cluster/sdn/vnets/"+v, nil, nil); err != nil {
+			if !IsNotFound(err) {
+				return err
+			}
+			existed = false
+		}
+		if existed {
+			return c.ApplySDN(ctx)
+		}
+	}
+	return nil
+}
+
+func (c *Client) deleteIfExists(ctx context.Context, path string) error {
+	if err := c.Delete(ctx, path, nil, nil); err != nil && !IsNotFound(err) {
+		return err
+	}
+	return nil
+}
+
+func (c *Client) deleteStorageContent(ctx context.Context, p TenantPlan) error {
+	var nodes []struct {
+		Node   string `json:"node"`
+		Status string `json:"status"`
+	}
+	if err := c.Get(ctx, pathNodes, nil, &nodes); err != nil {
+		return err
+	}
+	for _, n := range nodes {
+		if len(p.Nodes) > 0 && !slices.Contains(p.Nodes, n.Node) || n.Status != "online" {
+			continue
+		}
+		var content []struct {
+			VolID string `json:"volid"`
+		}
+		err := c.Get(ctx, "/nodes/"+n.Node+"/storage/"+p.BootstrapStorage()+"/content", nil, &content)
+		if err != nil {
+			if IsNotFound(err) {
+				continue
+			}
+			return err
+		}
+		for _, v := range content {
+			if err := c.deleteIfExists(ctx, "/nodes/"+n.Node+"/storage/"+p.BootstrapStorage()+"/content/"+url.PathEscape(v.VolID)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Version returns the Proxmox release and the cluster name.
+func (c *Client) Version(ctx context.Context) (release, cluster string, nodes []string, err error) {
+	var v struct {
+		Release string `json:"release"`
+		Version string `json:"version"`
+	}
+	if err = c.Get(ctx, "/version", nil, &v); err != nil {
+		return
+	}
+	var status []struct {
+		Type   string `json:"type"`
+		Name   string `json:"name"`
+		Online int    `json:"online"`
+	}
+	if err = c.Get(ctx, "/cluster/status", nil, &status); err != nil {
+		return
+	}
+	for _, s := range status {
+		switch s.Type {
+		case "cluster":
+			cluster = s.Name
+		case "node":
+			nodes = append(nodes, s.Name)
+		}
+	}
+	slices.Sort(nodes)
+	return v.Version, cluster, nodes, nil
+}
