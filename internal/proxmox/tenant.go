@@ -132,6 +132,7 @@ func (p TenantPlan) acls() map[string][]acl {
 		csi = append(csi, acl{"/storage/" + s, pre + "space", true})
 	}
 	ccm := []acl{
+		{"/", AuditRole(pre), false}, // HA groups are read on /
 		{pathNodes, AuditRole(pre), true},
 		{"/pool/" + p.Pool(), pre + "ccm-vm", true},
 	}

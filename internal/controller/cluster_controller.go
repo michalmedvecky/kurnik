@@ -87,7 +87,10 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err := r.Get(ctx, req.NamespacedName, c); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !c.GetDeletionTimestamp().IsZero() || c.GetAnnotations()[AnnotationGranted] == valueTrue {
+	if !c.GetDeletionTimestamp().IsZero() {
+		return ctrl.Result{}, r.releaseRefused(ctx, c)
+	}
+	if c.GetAnnotations()[AnnotationGranted] == valueTrue {
 		return ctrl.Result{}, nil
 	}
 	var t kurnikv1.Tenant
@@ -217,6 +220,18 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	r.Recorder.Eventf(c, corev1.EventTypeNormal, "Granted", "quota reserved (%s), API address %s, controller VMID %d", reserved, endpoint, controllerVMID)
 	log.Info("cluster granted", "cluster", req.NamespacedName, "endpoint", endpoint)
 	return ctrl.Result{}, nil
+}
+
+// releaseRefused unpauses a Cluster being deleted that the platform paused
+// and never granted: Cluster API does not delete a paused Cluster, and this
+// one has nothing on Proxmox.
+func (r *ClusterReconciler) releaseRefused(ctx context.Context, c *unstructured.Unstructured) error {
+	if c.GetAnnotations()[AnnotationPausedByPlatform] != valueTrue {
+		return nil
+	}
+	patch := client.MergeFrom(c.DeepCopy())
+	_ = unstructured.SetNestedField(c.Object, false, "spec", "paused")
+	return r.Patch(ctx, c, patch)
 }
 
 // grantedSoFar sums the reservations of the namespace's granted clusters,

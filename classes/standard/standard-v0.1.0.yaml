@@ -192,6 +192,29 @@ spec:
                 volumes:
                 - name: kubeconfig
                   hostPath: { path: /etc/kubernetes/admin.conf, type: FileOrCreate }
+  - name: node-ip
+    description: >-
+      kubelet announces the node's address (the source of its default route), so
+      the Proxmox cloud controller can set it as InternalIP; without it nodes have
+      no address and the control plane cannot reach etcd through the API server.
+    definitions:
+    - selector:
+        apiVersion: controlplane.cluster.x-k8s.io/v1beta2
+        kind: KubeadmControlPlaneTemplate
+        matchResources: { controlPlane: true }
+      jsonPatches:
+      - op: add
+        path: /spec/template/spec/kubeadmConfigSpec/preKubeadmCommands/0
+        value: "echo \"KUBELET_EXTRA_ARGS=--node-ip=$(ip -4 -o route get 192.0.2.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')\" > /etc/default/kubelet"
+    - selector:
+        apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+        kind: KubeadmConfigTemplate
+        matchResources:
+          machineDeploymentClass: { names: [worker] }
+      jsonPatches:
+      - op: add
+        path: /spec/template/spec/preKubeadmCommands
+        value: ["echo \"KUBELET_EXTRA_ARGS=--node-ip=$(ip -4 -o route get 192.0.2.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')\" > /etc/default/kubelet"]
   - name: machine-templates
     description: Image by version, pool, VMID range, storage, network and size.
     definitions:
