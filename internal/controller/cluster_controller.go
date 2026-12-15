@@ -67,7 +67,9 @@ type Size struct {
 type ClusterReconciler struct {
 	client.Client
 	// APIReader reads past the cache. Allocations (quota, controller VMIDs)
-	// must see the grants this controller has just written.
+	// must see the grants this controller has just written. This holds only
+	// with one reconcile at a time (the default); raising
+	// MaxConcurrentReconciles needs a conflict check on the Tenant first.
 	APIReader client.Reader
 	Recorder  record.EventRecorder
 }
@@ -375,6 +377,10 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 	cp := Size{VCPUs: 2, MemoryGiB: 4, DiskGiB: 40}
 	wk := Size{VCPUs: 4, MemoryGiB: 8, DiskGiB: 60}
 	variable(vars, "controlPlaneSize", &cp)
+	// An override for the control plane replaces the cluster-wide size.
+	if ov, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "controlPlane", "variables", "overrides"); len(ov) > 0 {
+		variable(ov, "controlPlaneSize", &cp)
+	}
 	variable(vars, "workerSize", &wk)
 	cpReplicas, found, _ := unstructured.NestedInt64(c.Object, "spec", "topology", "controlPlane", "replicas")
 	if !found {

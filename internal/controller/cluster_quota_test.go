@@ -63,3 +63,19 @@ func TestWorstCase(t *testing.T) {
 		})
 	}
 }
+
+func TestWorstCaseControlPlaneOverride(t *testing.T) {
+	c := quotaCluster(0, "")
+	cp := c.Object["spec"].(map[string]any)["topology"].(map[string]any)["controlPlane"].(map[string]any)
+	cp["replicas"] = int64(3)
+	cp["variables"] = map[string]any{"overrides": []any{map[string]any{
+		"name": "controlPlaneSize", "value": map[string]any{"vcpus": int64(64), "memoryGiB": int64(512), "diskGiB": int64(40)},
+	}}}
+	q, err := worstCase(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := 64*4 + 4*1; q.VCPUs != want {
+		t.Fatalf("vcpus = %d, want %d", q.VCPUs, want)
+	}
+}

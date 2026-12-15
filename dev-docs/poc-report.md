@@ -68,12 +68,14 @@ Each has a fix in this branch, a decision record or a line in the S-reports.
 - The CSI config key is `controllerVmID`; a wrong key falls back silently to VMID 9999 (S2).
 - The worker health check never replaced a dead node in a two-node pool (40% limit); now 100% (S1).
 - Clusters refused by quota could not be deleted while paused; the operator unpauses them (e2e).
-- Found in review of the PoC code, fixed and tested (unit tests, and live on the lab for the
-  webhook): a tenant owner could edit the platform's annotations and the `kurnik` variable after
+- Found in review of the PoC code, fixed and tested (unit tests; the webhook also live on the lab,
+  as a tenant owner by impersonation, `kubectl --as`): a tenant owner could edit the platform's annotations and the `kurnik` variable after
   creation, and through them grant itself, move its VMIDs, or make the volume cleanup delete
-  another tenant's volumes. The webhook now refuses those changes on update, and the cleanup takes
+  another tenant's volumes. The webhook now refuses those changes on update, and any override
+  of the `kurnik` variable for the control plane or a worker pool (stripped on create), and the cleanup takes
   the VMID and storages from the Tenant, never from the Cluster. The autoscaler's max-size could
-  lower the quota reservation (now the larger of replicas and max-size, never negative). Two
+  lower the quota reservation (now the larger of replicas and max-size, never negative), and a
+  control-plane size override was not counted (now it is). Two
   clusters applied together could get the same controller VMID (allocations now read from the API
   server and are decided again right before the grant). Two tenants whose names hash to the same
   vnet ID now get a clear refusal instead of sharing the vnet; `kurnik init` no longer makes a new

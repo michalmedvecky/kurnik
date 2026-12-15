@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
@@ -67,7 +68,7 @@ func TestUpdateProtectsPlatformFields(t *testing.T) {
 	granted := map[string]string{"kurnik.run/granted": "true", "kurnik.run/controller-vmid": "7390"}
 	kv := map[string]any{"name": "kurnik", "value": map[string]any{"vmidRange": map[string]any{"start": 7300, "end": 7389}}}
 	other := map[string]any{"name": "workerSize", "value": map[string]any{"vcpus": 4}}
-	foreign := map[string]any{"name": "kurnik", "value": map[string]any{"vmidRange": map[string]any{"start": 7400, "end": 7489}}}
+	foreign := map[string]any{"name": "kurnik", "value": map[string]any{"vmidRange": map[string]any{"start": int64(7400), "end": int64(7489)}}}
 
 	cases := []struct {
 		name    string
@@ -97,4 +98,54 @@ func TestUpdateProtectsPlatformFields(t *testing.T) {
 			}
 		})
 	}
+}
+
+func withOverride(obj map[string]any, part string, v map[string]any) map[string]any {
+	topo := obj["spec"].(map[string]any)["topology"].(map[string]any)
+	ov := map[string]any{"overrides": []any{v}}
+	if part == "controlPlane" {
+		topo["controlPlane"] = map[string]any{"replicas": int64(1), "variables": ov}
+	} else {
+		topo["workers"] = map[string]any{"machineDeployments": []any{
+			map[string]any{"name": "pool-1", "class": "worker", "variables": ov},
+		}}
+	}
+	return obj
+}
+
+func TestOverridesOfKurnikVariable(t *testing.T) {
+	foreign := map[string]any{"name": "kurnik", "value": map[string]any{"vmidRange": map[string]any{"start": int64(7400), "end": int64(7489)}}}
+	granted := map[string]string{"kurnik.run/granted": "true"}
+	for _, part := range []string{"controlPlane", "worker"} {
+		t.Run("update adds one for "+part, func(t *testing.T) {
+			r := update(t, cluster(granted, false), withOverride(cluster(granted, false), part, foreign))
+			if r.Allowed {
+				t.Fatal("an override of kurnik was allowed")
+			}
+		})
+		t.Run("create strips one for "+part, func(t *testing.T) {
+			raw, err := json.Marshal(withOverride(cluster(nil, false), part, foreign))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := ClusterPause{}.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+				Operation: admissionv1.Create, Object: runtime.RawExtension{Raw: raw},
+			}})
+			if !r.Allowed {
+				t.Fatalf("create refused: %v", r.Result)
+			}
+			u := &unstructured.Unstructured{Object: withOverride(cluster(nil, false), part, foreign)}
+			stripOverrides(u)
+			if left := kurnikOverrides(u); len(left) > 0 {
+				t.Fatalf("override not stripped: %v", left)
+			}
+		})
+	}
+	t.Run("other overrides pass", func(t *testing.T) {
+		size := map[string]any{"name": "workerSize", "value": map[string]any{"vcpus": 8}}
+		r := update(t, cluster(granted, false), withOverride(cluster(granted, false), "worker", size))
+		if !r.Allowed {
+			t.Fatalf("refused: %v", r.Result)
+		}
+	})
 }

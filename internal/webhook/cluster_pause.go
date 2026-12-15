@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
@@ -85,6 +86,7 @@ func (ClusterPause) Handle(_ context.Context, req admission.Request) admission.R
 	if len(vars) > 0 {
 		_ = unstructured.SetNestedSlice(u.Object, kept, "spec", "topology", "variables")
 	}
+	stripOverrides(u)
 	out, err := json.Marshal(u.Object)
 	if err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
@@ -115,6 +117,9 @@ func checkUpdate(req admission.Request) admission.Response {
 	restore := oldVar != nil && newVar == nil
 	if !restore && !reflect.DeepEqual(oldVar, newVar) {
 		return admission.Denied("the topology variable kurnik is set by the platform only; leave it as it is")
+	}
+	if !reflect.DeepEqual(kurnikOverrides(oldU), kurnikOverrides(newU)) {
+		return admission.Denied("the variable kurnik cannot be overridden for the control plane or a worker pool; it is set by the platform only")
 	}
 	oldPaused, _, _ := unstructured.NestedBool(oldU.Object, "spec", "paused")
 	newPaused, _, _ := unstructured.NestedBool(newU.Object, "spec", "paused")
@@ -163,4 +168,77 @@ func kurnikVariable(u *unstructured.Unstructured) any {
 		}
 	}
 	return nil
+}
+
+// overrideLists returns the paths of every per-part variable override list:
+// the control plane's and each worker pool's (Cluster API v1beta2).
+func overrideLists(u *unstructured.Unstructured) [][]string {
+	mds, _, _ := unstructured.NestedSlice(u.Object, "spec", "topology", "workers", "machineDeployments")
+	paths := make([][]string, 0, 1+len(mds))
+	paths = append(paths, []string{"spec", "topology", "controlPlane", "variables", "overrides"})
+	for i := range mds {
+		paths = append(paths, []string{"md", strconv.Itoa(i)})
+	}
+	return paths
+}
+
+// overrides returns the override list at a path from overrideLists.
+func overrides(u *unstructured.Unstructured, path []string) []any {
+	if path[0] != "md" {
+		l, _, _ := unstructured.NestedSlice(u.Object, path...)
+		return l
+	}
+	mds, _, _ := unstructured.NestedSlice(u.Object, "spec", "topology", "workers", "machineDeployments")
+	i, _ := strconv.Atoi(path[1])
+	md, _ := mds[i].(map[string]any)
+	l, _, _ := unstructured.NestedSlice(md, "variables", "overrides")
+	return l
+}
+
+// kurnikOverrides lists every override of the kurnik variable, by part.
+func kurnikOverrides(u *unstructured.Unstructured) map[string]any {
+	out := map[string]any{}
+	for _, p := range overrideLists(u) {
+		for _, v := range overrides(u, p) {
+			if m, ok := v.(map[string]any); ok && m["name"] == kurnikVar {
+				out[strings.Join(p, "/")] = m["value"]
+			}
+		}
+	}
+	return out
+}
+
+// stripOverrides drops every override of the kurnik variable. The class
+// reads the platform's values (VMID range, pool, network) per part, so an
+// override would replace them for that part.
+func stripOverrides(u *unstructured.Unstructured) {
+	drop := func(l []any) []any {
+		kept := make([]any, 0, len(l))
+		for _, v := range l {
+			if m, ok := v.(map[string]any); ok && m["name"] == kurnikVar {
+				continue
+			}
+			kept = append(kept, v)
+		}
+		return kept
+	}
+	cp := []string{"spec", "topology", "controlPlane", "variables", "overrides"}
+	if l, found, _ := unstructured.NestedSlice(u.Object, cp...); found {
+		_ = unstructured.SetNestedSlice(u.Object, drop(l), cp...)
+	}
+	mds, found, _ := unstructured.NestedSlice(u.Object, "spec", "topology", "workers", "machineDeployments")
+	if !found {
+		return
+	}
+	for i, m := range mds {
+		md, ok := m.(map[string]any)
+		if !ok {
+			continue
+		}
+		if l, found, _ := unstructured.NestedSlice(md, "variables", "overrides"); found {
+			_ = unstructured.SetNestedSlice(md, drop(l), "variables", "overrides")
+			mds[i] = md
+		}
+	}
+	_ = unstructured.SetNestedSlice(u.Object, mds, "spec", "topology", "workers", "machineDeployments")
 }
