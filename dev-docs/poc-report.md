@@ -31,7 +31,8 @@ Pinned by decision [0022](decisions/0022-cluster-api-core-1.15.md): Cluster API 
 ## Findings that need a decision
 
 These change what a tenant can reach or what an installation must provide, so they are the
-product owner's.
+product owner's. **Decided on 2026-12-15: all four recommendations accepted**, recorded in decision
+[0023](decisions/0023-tenant-isolation-after-poc.md).
 
 1. **Tenant networks are not isolated by the zone.** Without a firewall every tenant reaches every
    other tenant's nodes, API servers and services (S8). Two ways to close it, both tested or
