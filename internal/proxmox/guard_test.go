@@ -1,0 +1,108 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package proxmox
+
+import (
+	"net/url"
+	"testing"
+)
+
+func testGuard() *Guard {
+	return &Guard{
+		Prefix: "kurnik-x7k2p-", VnetPrefix: "kx7k", Zone: "tenants",
+		VMIDMin: 104000, VMIDMax: 104999,
+		SharedStorage: []string{"san"}, TemplatePool: "kurnik-templates",
+		Bridges: []string{"localnetwork/vmbr0"}, AuditRole: "kurnik-x7k2p-audit",
+	}
+}
+
+func v(kv ...string) url.Values {
+	out := url.Values{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		out.Set(kv[i], kv[i+1])
+	}
+	return out
+}
+
+func TestGuard(t *testing.T) {
+	g := testGuard()
+	cases := []struct {
+		name, method, path string
+		params             url.Values
+		allow              bool
+	}{
+		{"read anything", "GET", "/nodes/pve1/qemu/100/config", nil, true},
+		{"own pool", "POST", "/pools", v("poolid", "kurnik-x7k2p-team-a"), true},
+		{"foreign pool", "POST", "/pools", v("poolid", "dev"), false},
+		{"other installation's pool", "DELETE", "/pools/kurnik-aaaaa-team-a", nil, false},
+		{"own user", "POST", "/access/users", v("userid", "kurnik-x7k2p-team-a@pve"), true},
+		{"own user, other realm", "POST", "/access/users", v("userid", "kurnik-x7k2p-team-a@pam"), false},
+		{"foreign user", "DELETE", "/access/users/platform-admin@pve", nil, false},
+		{"own token", "POST", "/access/users/kurnik-x7k2p-team-a@pve/token/capmox", v("privsep", "1"), true},
+		{"foreign token", "DELETE", "/access/users/root@pam/token/x", nil, false},
+		{"own role", "POST", "/access/roles", v("roleid", "kurnik-x7k2p-capmox"), true},
+		{"built-in role", "PUT", "/access/roles/PVEVMAdmin", v("privs", "Sys.Modify"), false},
+		{"ACL on own pool", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p-team-a", "roles", "kurnik-x7k2p-capmox", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), true},
+		{"ACL for foreign subject", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p-team-a", "roles", "PVEVMAdmin", "users", "svc-x@pve"), false},
+		{"ACL on foreign pool", "PUT", "/access/acl", v("path", "/pool/dev", "roles", "PVEVMAdmin", "users", "kurnik-x7k2p-team-a@pve"), false},
+		{"admin on root", "PUT", "/access/acl", v("path", "/", "roles", "Administrator", "users", "kurnik-x7k2p-team-a@pve"), false},
+		{"audit on root", "PUT", "/access/acl", v("path", "/", "roles", "kurnik-x7k2p-audit", "users", "kurnik-x7k2p-team-a@pve"), true},
+		{"ACL on own controller VMID", "PUT", "/access/acl", v("path", "/vms/104990", "roles", "kurnik-x7k2p-csi-vm", "tokens", "kurnik-x7k2p-team-a@pve!csi"), true},
+		{"ACL on foreign VMID", "PUT", "/access/acl", v("path", "/vms/4000", "roles", "kurnik-x7k2p-csi-vm", "tokens", "kurnik-x7k2p-team-a@pve!csi"), false},
+		{"ACL on all VMs", "PUT", "/access/acl", v("path", "/vms", "roles", "kurnik-x7k2p-csi-vm", "tokens", "kurnik-x7k2p-team-a@pve!csi"), false},
+		{"ACL on template pool", "PUT", "/access/acl", v("path", "/pool/kurnik-templates", "roles", "PVETemplateUser", "users", "kurnik-x7k2p-team-a@pve"), true},
+		{"ACL on listed storage", "PUT", "/access/acl", v("path", "/storage/san", "roles", "kurnik-x7k2p-space", "users", "kurnik-x7k2p-team-a@pve"), true},
+		{"ACL on unlisted storage", "PUT", "/access/acl", v("path", "/storage/local", "roles", "PVEDatastoreAdmin", "users", "kurnik-x7k2p-team-a@pve"), false},
+		{"ACL on own vnet", "PUT", "/access/acl", v("path", "/sdn/zones/tenants/kx7k0001", "roles", "PVESDNUser", "users", "kurnik-x7k2p-team-a@pve"), true},
+		{"ACL on foreign vnet", "PUT", "/access/acl", v("path", "/sdn/zones/zdev/dev", "roles", "PVESDNUser", "users", "kurnik-x7k2p-team-a@pve"), false},
+		{"ACL without subject", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p-team-a", "roles", "PVEVMAdmin"), false},
+		{"own storage entry", "POST", "/storage", v("storage", "kurnik-x7k2p-team-a-bootstrap"), true},
+		{"foreign storage entry", "DELETE", "/storage/local", nil, false},
+		{"own vnet", "POST", "/cluster/sdn/vnets", v("vnet", "kx7k0001", "zone", "tenants"), true},
+		{"own vnet in other zone", "POST", "/cluster/sdn/vnets", v("vnet", "kx7k0001", "zone", "zdev"), false},
+		{"foreign vnet", "DELETE", "/cluster/sdn/vnets/dev", nil, false},
+		{"own subnet", "POST", "/cluster/sdn/vnets/kx7k0001/subnets", v("subnet", "198.51.100.0/24"), true},
+		{"apply SDN", "PUT", "/cluster/sdn", nil, true},
+		{"foreign zone", "PUT", "/cluster/sdn/zones/zdev", nil, false},
+		{"VM in range", "DELETE", "/nodes/pve1/qemu/104001", nil, true},
+		{"VM out of range", "DELETE", "/nodes/pve1/qemu/2001", nil, false},
+		{"clone into foreign range", "POST", "/nodes/pve1/qemu/104001/clone", v("newid", "9000"), false},
+		{"own volume", "DELETE", "/nodes/pve1/storage/san/content/san:vm-104999-pvc-1", nil, true},
+		{"foreign volume", "DELETE", "/nodes/pve1/storage/san/content/san:vm-2001-disk-0", nil, false},
+		{"own VMID on a storage outside the environment", "DELETE", "/nodes/pve1/storage/other/content/other:vm-104999-pvc-1", nil, false},
+		{"own VMID with dot-dot in the path", "DELETE", "/nodes/pve1/storage/san/content/san:vm-104999-pvc-1/../vm-2001-disk-0", nil, false},
+		{"own bootstrap ISO", "DELETE", "/nodes/pve1/storage/kurnik-x7k2p-team-a-bootstrap/content/kurnik-x7k2p-team-a-bootstrap:iso/user-data-104001.iso", nil, true},
+		{"foreign snippet", "DELETE", "/nodes/pve1/storage/local/content/local:snippets/vendor.yaml", nil, false},
+		{"node config", "PUT", "/nodes/pve1/config", nil, false},
+		{"cluster options", "PUT", "/cluster/options", nil, false},
+	}
+	for _, c := range cases {
+		err := g.Check(c.method, c.path, c.params)
+		if (err == nil) != c.allow {
+			t.Errorf("%s: %s %s %v: allowed=%v, want %v (%v)", c.name, c.method, c.path, c.params, err == nil, c.allow, err)
+		}
+	}
+}
+
+func TestGuardWithoutConfigRefusesEverything(t *testing.T) {
+	g := &Guard{}
+	for _, p := range []string{"/pools", "/access/users", "/storage", "/cluster/sdn/vnets"} {
+		if g.Check("POST", p, v("poolid", "kurnik-", "userid", "kurnik-@pve", "storage", "kurnik-", "vnet", "k")) == nil {
+			t.Errorf("empty guard allowed POST %s", p)
+		}
+	}
+}

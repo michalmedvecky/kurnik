@@ -1,0 +1,7 @@
+# cmd/kurnik
+
+The installer CLI (team 4). In the PoC it has `kurnik init`, which installs
+Cluster API, the Proxmox provider and the tenant operator into a local kind
+cluster, stores the platform token, creates the `ProxmoxEnvironment` and
+applies the classes and add-on sets. It wraps `kind`, `clusterctl` and
+`kubectl`; the manifests are embedded from the repository (`embed.go`).

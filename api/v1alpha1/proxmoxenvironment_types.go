@@ -1,0 +1,126 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// Endpoint says how to reach the Proxmox API.
+type Endpoint struct {
+	// urls of members of one Proxmox VE cluster, e.g. https://pve1.example.com:8006.
+	// +kubebuilder:validation:MinItems=1
+	URLs []string `json:"urls"`
+	// caBundle is PEM; empty means the system trust store.
+	// +optional
+	CABundle string `json:"caBundle,omitempty"`
+	// insecureSkipVerify skips TLS verification. For test systems with
+	// self-signed certificates only. PoC field, not in the API contract.
+	// +optional
+	InsecureSkipVerify bool `json:"insecureSkipVerify,omitempty"`
+}
+
+// Range is an inclusive range of integers.
+type Range struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
+// EnvironmentNetwork is where tenant networks are made.
+type EnvironmentNetwork struct {
+	// zone is the SDN zone in which tenant vnets are created.
+	Zone string `json:"zone"`
+	// dnsServers given to nodes by default.
+	// +kubebuilder:validation:MinItems=1
+	DNSServers []string `json:"dnsServers"`
+	// reservedCIDRs: networks tenant networks must not overlap.
+	// +optional
+	ReservedCIDRs []string `json:"reservedCIDRs,omitempty"`
+}
+
+// ProxmoxEnvironmentSpec is one Proxmox VE cluster.
+type ProxmoxEnvironmentSpec struct {
+	Endpoint Endpoint `json:"endpoint"`
+	// credentialsRef names a Secret in kurnik-system with keys token and secret:
+	// the platform token.
+	CredentialsRef LocalRef `json:"credentialsRef"`
+	// nodes kurnik may place machines on; empty means all.
+	// +optional
+	Nodes []string `json:"nodes,omitempty"`
+	// templatePool holds the node image templates.
+	TemplatePool string `json:"templatePool"`
+	// storage IDs that tenants may be granted.
+	// +kubebuilder:validation:MinItems=1
+	Storage []string `json:"storage"`
+	// bootstrapStorageRoot is the directory on every node under which the
+	// operator creates one bootstrap storage per tenant (finding of S3a: CAPMOX
+	// uploads to the first ISO storage its token can see).
+	// +kubebuilder:default="/var/lib/vz/kurnik"
+	BootstrapStorageRoot string             `json:"bootstrapStorageRoot,omitempty"`
+	Network              EnvironmentNetwork `json:"network"`
+	// vmidRange: tenant VMID ranges are cut from this.
+	VMIDRange Range `json:"vmidRange"`
+	// vmidsPerTenant is the size of each tenant's VMID range.
+	// +kubebuilder:default=100
+	VMIDsPerTenant int `json:"vmidsPerTenant,omitempty"`
+}
+
+// LocalRef names an object in a known namespace.
+type LocalRef struct {
+	Name string `json:"name"`
+}
+
+// ProxmoxEnvironmentStatus is what the operator saw.
+type ProxmoxEnvironmentStatus struct {
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// +optional
+	ProxmoxVersion string `json:"proxmoxVersion,omitempty"`
+	// +optional
+	ProxmoxCluster string `json:"proxmoxCluster,omitempty"`
+	// +optional
+	Nodes []string `json:"nodes,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Cluster,shortName=pxenv
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.status.proxmoxVersion`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+
+// ProxmoxEnvironment is one Proxmox VE cluster that kurnik places clusters on.
+type ProxmoxEnvironment struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   ProxmoxEnvironmentSpec   `json:"spec"`
+	Status ProxmoxEnvironmentStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// ProxmoxEnvironmentList contains a list of ProxmoxEnvironment.
+type ProxmoxEnvironmentList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []ProxmoxEnvironment `json:"items"`
+}
+
+func init() {
+	knownTypes = append(knownTypes, &ProxmoxEnvironment{}, &ProxmoxEnvironmentList{})
+}

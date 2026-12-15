@@ -15,6 +15,9 @@ namePrefix: kurnik-
 #    someName: someValue
 
 resources:
+- ../crd
+- ../webhook
+- ../certmanager
 #- ../crd
 - ../rbac
 - ../manager
@@ -231,3 +234,6 @@ patches:
 #     fieldPath: .metadata.name
 #   targets: # Do not remove or uncomment the following scaffold marker; required to generate code for target CRD.
 # +kubebuilder:scaffold:crdkustomizecainjectionname
+- path: manager_webhook_patch.yaml
+  target:
+    kind: Deployment

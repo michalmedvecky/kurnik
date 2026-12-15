@@ -1,0 +1,140 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// Quota of a tenant.
+type Quota struct {
+	VCPUs     int `json:"vcpus"`
+	MemoryGiB int `json:"memoryGiB"`
+	DiskGiB   int `json:"diskGiB"`
+	Clusters  int `json:"clusters"`
+}
+
+// Subnet of a tenant network.
+type Subnet struct {
+	// cidr of the tenant network, e.g. 198.51.100.0/24.
+	CIDR string `json:"cidr"`
+	// gateway of the tenant network.
+	Gateway string `json:"gateway"`
+	// addresses for nodes and API servers, ranges like 198.51.100.100-198.51.100.199.
+	// +kubebuilder:validation:MinItems=1
+	Addresses []string `json:"addresses"`
+	// loadBalancerAddresses for Services of type LoadBalancer.
+	// +optional
+	LoadBalancerAddresses []string `json:"loadBalancerAddresses,omitempty"`
+}
+
+// TenantNetwork is one network per tenant.
+type TenantNetwork struct {
+	// subnets: exactly one, IPv4, in 0.1.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=1
+	Subnets []Subnet `json:"subnets"`
+	// dnsServers instead of the environment's.
+	// +optional
+	DNSServers []string `json:"dnsServers,omitempty"`
+	// existingVnet names a vnet or bridge the Proxmox administrator prepared,
+	// instead of letting the operator create a vnet ("localnetwork/vmbr0" style
+	// for a plain bridge: zone/name).
+	// +optional
+	ExistingVnet string `json:"existingVnet,omitempty"`
+	// snat lets the operator's vnet masquerade traffic leaving the tenant
+	// network through the Proxmox node. PoC field for sites without a router
+	// for tenant networks; not in the API contract.
+	// +optional
+	SNAT bool `json:"snat,omitempty"`
+}
+
+// TenantSpec is what a platform administrator writes.
+type TenantSpec struct {
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="environmentName is immutable"
+	EnvironmentName string        `json:"environmentName"`
+	Quota           Quota         `json:"quota"`
+	Network         TenantNetwork `json:"network"`
+	// storage IDs this tenant may use; the first is the default.
+	// +kubebuilder:validation:MinItems=1
+	Storage []string `json:"storage"`
+	// owners: group:<name> or user:<name>.
+	// +optional
+	Owners []string `json:"owners,omitempty"`
+}
+
+// TenantProxmoxStatus names what the tenant has on Proxmox.
+type TenantProxmoxStatus struct {
+	Pool             string `json:"pool,omitempty"`
+	User             string `json:"user,omitempty"`
+	Vnet             string `json:"vnet,omitempty"`
+	BootstrapStorage string `json:"bootstrapStorage,omitempty"`
+	VMIDRange        *Range `json:"vmidRange,omitempty"`
+	MachineVMIDs     *Range `json:"machineVMIDs,omitempty"`
+	ControllerVMIDs  *Range `json:"controllerVMIDs,omitempty"`
+}
+
+// TenantClusterStatus is one cluster of the tenant.
+type TenantClusterStatus struct {
+	Name           string `json:"name"`
+	ControllerVMID int    `json:"controllerVMID,omitempty"`
+	Granted        bool   `json:"granted"`
+}
+
+// TenantStatus is what the operator made and measured.
+type TenantStatus struct {
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+	// +optional
+	Proxmox TenantProxmoxStatus `json:"proxmox,omitempty"`
+	// +optional
+	Clusters []TenantClusterStatus `json:"clusters,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Cluster
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Namespace",type=string,JSONPath=`.status.namespace`
+// +kubebuilder:printcolumn:name="Pool",type=string,JSONPath=`.status.proxmox.pool`
+// +kubebuilder:printcolumn:name="Vnet",type=string,JSONPath=`.status.proxmox.vnet`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+
+// Tenant is a slice of a Proxmox environment with its own pool, tokens,
+// VMID range, network and quota.
+type Tenant struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   TenantSpec   `json:"spec"`
+	Status TenantStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// TenantList contains a list of Tenant.
+type TenantList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Tenant `json:"items"`
+}
+
+func init() {
+	knownTypes = append(knownTypes, &Tenant{}, &TenantList{})
+}

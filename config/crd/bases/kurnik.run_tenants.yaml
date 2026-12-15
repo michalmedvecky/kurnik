@@ -1,0 +1,282 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: tenants.kurnik.run
+spec:
+  group: kurnik.run
+  names:
+    kind: Tenant
+    listKind: TenantList
+    plural: tenants
+    singular: tenant
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.namespace
+      name: Namespace
+      type: string
+    - jsonPath: .status.proxmox.pool
+      name: Pool
+      type: string
+    - jsonPath: .status.proxmox.vnet
+      name: Vnet
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Tenant is a slice of a Proxmox environment with its own pool, tokens,
+          VMID range, network and quota.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: TenantSpec is what a platform administrator writes.
+            properties:
+              environmentName:
+                type: string
+                x-kubernetes-validations:
+                - message: environmentName is immutable
+                  rule: self == oldSelf
+              network:
+                description: TenantNetwork is one network per tenant.
+                properties:
+                  dnsServers:
+                    description: dnsServers instead of the environment's.
+                    items:
+                      type: string
+                    type: array
+                  existingVnet:
+                    description: |-
+                      existingVnet names a vnet or bridge the Proxmox administrator prepared,
+                      instead of letting the operator create a vnet ("localnetwork/vmbr0" style
+                      for a plain bridge: zone/name).
+                    type: string
+                  snat:
+                    description: |-
+                      snat lets the operator's vnet masquerade traffic leaving the tenant
+                      network through the Proxmox node. PoC field for sites without a router
+                      for tenant networks; not in the API contract.
+                    type: boolean
+                  subnets:
+                    description: 'subnets: exactly one, IPv4, in 0.1.'
+                    items:
+                      description: Subnet of a tenant network.
+                      properties:
+                        addresses:
+                          description: addresses for nodes and API servers, ranges
+                            like 198.51.100.100-198.51.100.199.
+                          items:
+                            type: string
+                          minItems: 1
+                          type: array
+                        cidr:
+                          description: cidr of the tenant network, e.g. 198.51.100.0/24.
+                          type: string
+                        gateway:
+                          description: gateway of the tenant network.
+                          type: string
+                        loadBalancerAddresses:
+                          description: loadBalancerAddresses for Services of type
+                            LoadBalancer.
+                          items:
+                            type: string
+                          type: array
+                      required:
+                      - addresses
+                      - cidr
+                      - gateway
+                      type: object
+                    maxItems: 1
+                    minItems: 1
+                    type: array
+                required:
+                - subnets
+                type: object
+              owners:
+                description: 'owners: group:<name> or user:<name>.'
+                items:
+                  type: string
+                type: array
+              quota:
+                description: Quota of a tenant.
+                properties:
+                  clusters:
+                    type: integer
+                  diskGiB:
+                    type: integer
+                  memoryGiB:
+                    type: integer
+                  vcpus:
+                    type: integer
+                required:
+                - clusters
+                - diskGiB
+                - memoryGiB
+                - vcpus
+                type: object
+              storage:
+                description: storage IDs this tenant may use; the first is the default.
+                items:
+                  type: string
+                minItems: 1
+                type: array
+            required:
+            - environmentName
+            - network
+            - quota
+            - storage
+            type: object
+          status:
+            description: TenantStatus is what the operator made and measured.
+            properties:
+              clusters:
+                items:
+                  description: TenantClusterStatus is one cluster of the tenant.
+                  properties:
+                    controllerVMID:
+                      type: integer
+                    granted:
+                      type: boolean
+                    name:
+                      type: string
+                  required:
+                  - granted
+                  - name
+                  type: object
+                type: array
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              namespace:
+                type: string
+              proxmox:
+                description: TenantProxmoxStatus names what the tenant has on Proxmox.
+                properties:
+                  bootstrapStorage:
+                    type: string
+                  controllerVMIDs:
+                    description: Range is an inclusive range of integers.
+                    properties:
+                      end:
+                        type: integer
+                      start:
+                        type: integer
+                    required:
+                    - end
+                    - start
+                    type: object
+                  machineVMIDs:
+                    description: Range is an inclusive range of integers.
+                    properties:
+                      end:
+                        type: integer
+                      start:
+                        type: integer
+                    required:
+                    - end
+                    - start
+                    type: object
+                  pool:
+                    type: string
+                  user:
+                    type: string
+                  vmidRange:
+                    description: Range is an inclusive range of integers.
+                    properties:
+                      end:
+                        type: integer
+                      start:
+                        type: integer
+                    required:
+                    - end
+                    - start
+                    type: object
+                  vnet:
+                    type: string
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

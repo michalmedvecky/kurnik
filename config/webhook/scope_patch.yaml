@@ -1,0 +1,18 @@
+- op: add
+  path: /webhooks/0/namespaceSelector
+  value:
+    matchExpressions:
+    - { key: kurnik.run/tenant, operator: Exists }
+- op: add
+  path: /webhooks/0/matchConditions
+  value:
+  - name: not-a-platform-controller
+    expression: >-
+      !(request.userInfo.username.startsWith('system:serviceaccount:capi-') ||
+        request.userInfo.username.startsWith('system:serviceaccount:capmox-') ||
+        request.userInfo.username.startsWith('system:serviceaccount:caaph-') ||
+        request.userInfo.username.startsWith('system:serviceaccount:kurnik-system:'))
+- op: add
+  path: /metadata/annotations
+  value:
+    cert-manager.io/inject-ca-from: kurnik-system/kurnik-serving-cert

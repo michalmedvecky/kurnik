@@ -1,0 +1,264 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package proxmox
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	urlpath "path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Guard decides whether a change request may reach Proxmox. kurnik shares a
+// Proxmox cluster with whatever else runs there, so the operator refuses, in
+// its own code, any change to an object that is not marked as this
+// installation's (conventions, section 4): names that carry the installation
+// prefix, VMIDs inside the installation's range, vnets in its zone.
+//
+// The guard is a second line of defence. The first is the platform token's
+// own privileges on Proxmox.
+type Guard struct {
+	// Prefix that every pool, user, role and storage entry of the installation
+	// starts with: "kurnik-<installation ID>-".
+	Prefix string
+	// VnetPrefix starts every vnet of the installation (vnet IDs have at most
+	// eight characters, too few for Prefix).
+	VnetPrefix string
+	// Zone is the SDN zone tenant vnets are created in.
+	Zone string
+	// VMIDMin and VMIDMax bound the VMIDs the installation may touch.
+	VMIDMin, VMIDMax int
+	// SharedStorage are storage IDs the operator may grant (ACLs only).
+	SharedStorage []string
+	// TemplatePool is the pool of node image templates (ACLs only).
+	TemplatePool string
+	// Bridges the operator may grant use of (ACLs only), e.g. "localnetwork/vmbr0".
+	Bridges []string
+	// AuditRole is the only role that may be granted on "/" and "/nodes".
+	AuditRole string
+}
+
+// RefusedError is returned for a request the guard does not allow.
+type RefusedError struct{ Method, Path, Why string }
+
+func (e *RefusedError) Error() string {
+	return fmt.Sprintf("refused by the kurnik guard: %s %s: %s", e.Method, e.Path, e.Why)
+}
+
+const (
+	pathNodes    = "/nodes"
+	paramUsers   = "users"
+	paramComment = "comment"
+)
+
+var (
+	reQemu    = regexp.MustCompile(`^/nodes/[a-z0-9-]+/qemu(?:/(\d+)(?:/.*)?)?$`)
+	rePool    = regexp.MustCompile(`^/pools(?:/([^/]+))?$`)
+	reAccess  = regexp.MustCompile(`^/access/(users|groups|roles)(?:/([^/]+))?(?:/token/([^/]+))?$`)
+	reStorage = regexp.MustCompile(`^/storage(?:/([^/]+))?$`)
+	reVnet    = regexp.MustCompile(`^/cluster/sdn/vnets(?:/([^/]+))?(?:/(subnets|firewall)(?:/.*)?)?$`)
+	reContent = regexp.MustCompile(`^/nodes/[a-z0-9-]+/storage/([a-z0-9-]+)/content(?:/(.+))?$`)
+	reVolVMID = regexp.MustCompile(`(?:^|[:/])(?:vm|base)-(\d+)-|user-data-(\d+)\.iso$`)
+	reSubject = regexp.MustCompile(`^([a-z0-9-]+)(@[a-z0-9]+)?(![a-z0-9-]+)?$`)
+)
+
+// Check returns nil when the change may go ahead.
+func (g *Guard) Check(method, path string, params url.Values) error {
+	if method == http.MethodGet {
+		return nil
+	}
+	if why := g.why(method, strings.TrimRight(path, "/"), params); why != "" {
+		return &RefusedError{Method: method, Path: path, Why: why}
+	}
+	return nil
+}
+
+func (g *Guard) ownName(n string) bool { return g.Prefix != "" && strings.HasPrefix(n, g.Prefix) }
+
+func (g *Guard) ownVMID(s string) bool {
+	id, err := strconv.Atoi(s)
+	return err == nil && id >= g.VMIDMin && id <= g.VMIDMax && g.VMIDMax > 0
+}
+
+func (g *Guard) ownVnet(v string) bool {
+	return g.VnetPrefix != "" && strings.HasPrefix(v, g.VnetPrefix) && len(v) <= 8
+}
+
+func (g *Guard) whyQemu(id string, params url.Values) string {
+	if id == "" {
+		id = params.Get("vmid")
+	}
+	if !g.ownVMID(id) {
+		return fmt.Sprintf("VMID %q is outside %d-%d", id, g.VMIDMin, g.VMIDMax)
+	}
+	if n := params.Get("newid"); n != "" && !g.ownVMID(n) {
+		return fmt.Sprintf("new VMID %q is outside %d-%d", n, g.VMIDMin, g.VMIDMax)
+	}
+	if pool := params.Get("pool"); pool != "" && !g.ownName(pool) {
+		return fmt.Sprintf("pool %q is not this installation's", pool)
+	}
+	return ""
+}
+
+func (g *Guard) whyVnet(v string, params url.Values) string {
+	if v == "" {
+		v = params.Get("vnet")
+	}
+	if !g.ownVnet(v) {
+		return fmt.Sprintf("vnet %q is not this installation's", v)
+	}
+	if z := params.Get("zone"); z != "" && z != g.Zone {
+		return fmt.Sprintf("zone %q is not %q", z, g.Zone)
+	}
+	return ""
+}
+
+func (g *Guard) why(method, p string, params url.Values) string {
+	if u, err := url.PathUnescape(p); err != nil || urlpath.Clean(u) != u || strings.Contains(u, "/./") {
+		return "the path is not in its plain form"
+	}
+	if m := reQemu.FindStringSubmatch(p); m != nil {
+		return g.whyQemu(m[1], params)
+	}
+	if m := rePool.FindStringSubmatch(p); m != nil {
+		id := m[1]
+		if id == "" {
+			id = params.Get("poolid")
+		}
+		if !g.ownName(id) {
+			return fmt.Sprintf("pool %q is not this installation's", id)
+		}
+		return ""
+	}
+	if m := reAccess.FindStringSubmatch(p); m != nil {
+		name := m[2]
+		if name == "" {
+			name = params.Get(map[string]string{paramUsers: "userid", "groups": "groupid", "roles": "roleid"}[m[1]])
+		}
+		if !g.ownName(name) {
+			return fmt.Sprintf("%s %q is not this installation's", strings.TrimSuffix(m[1], "s"), name)
+		}
+		if m[1] == paramUsers && !strings.HasSuffix(name, "@pve") {
+			return fmt.Sprintf("user %q is not in the pve realm", name)
+		}
+		return ""
+	}
+	if p == "/access/acl" {
+		return g.whyACL(params)
+	}
+	if m := reStorage.FindStringSubmatch(p); m != nil {
+		id := m[1]
+		if id == "" {
+			id = params.Get("storage")
+		}
+		if !g.ownName(id) {
+			return fmt.Sprintf("storage %q is not this installation's", id)
+		}
+		return ""
+	}
+	if m := reVnet.FindStringSubmatch(p); m != nil {
+		return g.whyVnet(m[1], params)
+	}
+	if p == "/cluster/sdn" && method == http.MethodPut {
+		// Applying the SDN configuration: the caller checks first that no
+		// change of anyone else is pending (ApplySDN).
+		return ""
+	}
+	if m := reContent.FindStringSubmatch(p); m != nil {
+		if !g.ownName(m[1]) && !slices.Contains(g.SharedStorage, m[1]) {
+			return fmt.Sprintf("storage %q is neither this installation's nor one of the environment's", m[1])
+		}
+		vol, _ := url.PathUnescape(m[2])
+		if vol == "" {
+			vol = params.Get("filename")
+		}
+		base := vol[strings.LastIndex(vol, "/")+1:]
+		if g.ownName(strings.TrimPrefix(base, m[1]+":")) {
+			return ""
+		}
+		if v := reVolVMID.FindStringSubmatch(vol); v != nil && (g.ownVMID(v[1]) || g.ownVMID(v[2])) {
+			return ""
+		}
+		return fmt.Sprintf("volume %q is not this installation's", vol)
+	}
+	return "this kind of change is not on the guard's allow list"
+}
+
+func (g *Guard) whyACL(params url.Values) string {
+	subjects := 0
+	for _, k := range []string{paramUsers, "tokens", "groups"} {
+		for _, s := range splitList(params.Get(k)) {
+			subjects++
+			m := reSubject.FindStringSubmatch(s)
+			if m == nil || !g.ownName(m[1]) {
+				return fmt.Sprintf("ACL subject %q is not this installation's", s)
+			}
+		}
+	}
+	if subjects == 0 {
+		return "ACL change without a subject"
+	}
+	roles := splitList(params.Get("roles"))
+	for _, path := range splitList(params.Get("path")) {
+		switch {
+		case path == "/" || path == pathNodes:
+			if len(roles) != 1 || roles[0] != g.AuditRole || g.AuditRole == "" {
+				return fmt.Sprintf("only role %q may be granted on %s", g.AuditRole, path)
+			}
+		case strings.HasPrefix(path, "/pool/"):
+			pool := strings.TrimPrefix(path, "/pool/")
+			if !g.ownName(pool) && pool != g.TemplatePool {
+				return fmt.Sprintf("ACL on pool %q, which is not this installation's", pool)
+			}
+		case strings.HasPrefix(path, "/storage/"):
+			s := strings.TrimPrefix(path, "/storage/")
+			if !g.ownName(s) && !slices.Contains(g.SharedStorage, s) {
+				return fmt.Sprintf("ACL on storage %q, which the environment does not list", s)
+			}
+		case strings.HasPrefix(path, "/vms/"):
+			if !g.ownVMID(strings.TrimPrefix(path, "/vms/")) {
+				return fmt.Sprintf("ACL on %s, which is outside VMIDs %d-%d", path, g.VMIDMin, g.VMIDMax)
+			}
+		case strings.HasPrefix(path, "/sdn/zones/"):
+			rest := strings.TrimPrefix(path, "/sdn/zones/")
+			if slices.Contains(g.Bridges, rest) {
+				break
+			}
+			zone, vnet, _ := strings.Cut(rest, "/")
+			if zone != g.Zone || !g.ownVnet(vnet) {
+				return fmt.Sprintf("ACL on %s, which is not a vnet of this installation", path)
+			}
+		default:
+			return fmt.Sprintf("ACL on path %q is not allowed", path)
+		}
+	}
+	return ""
+}
+
+func splitList(s string) []string {
+	var out []string
+	for f := range strings.SplitSeq(s, ",") {
+		if f = strings.TrimSpace(f); f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
+}

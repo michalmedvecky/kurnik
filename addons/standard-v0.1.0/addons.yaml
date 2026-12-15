@@ -1,0 +1,112 @@
+# Add-on set of class standard-v0.1.0 (PoC). Owner: team 1.
+# The platform places these objects in every tenant namespace and labels each
+# Cluster of the class with kurnik.run/addon-set: standard-v0.1.0
+# (contract cluster-classes, section 7). CAAPH installs them into the cluster.
+apiVersion: addons.cluster.x-k8s.io/v1alpha1
+kind: HelmChartProxy
+metadata:
+  name: standard-v0.1.0-cilium
+  labels: { kurnik.run/addon-set: standard-v0.1.0 }
+spec:
+  clusterSelector:
+    matchLabels: { kurnik.run/addon-set: standard-v0.1.0 }
+  repoURL: https://helm.cilium.io/
+  chartName: cilium
+  version: 1.20.5
+  releaseName: cilium
+  namespace: kube-system
+  options:
+    waitForJobs: true
+    wait: true
+    timeout: 10m0s
+  valuesTemplate: |
+    kubeProxyReplacement: true
+    k8sServiceHost: {{ .Cluster.spec.controlPlaneEndpoint.host }}
+    k8sServicePort: {{ .Cluster.spec.controlPlaneEndpoint.port }}
+    ipam:
+      mode: cluster-pool
+      operator:
+        clusterPoolIPv4PodCIDRList: ["10.244.0.0/16"]
+    routingMode: native
+    autoDirectNodeRoutes: true
+    ipv4NativeRoutingCIDR: 10.244.0.0/16
+    l2announcements:
+      enabled: true
+    externalIPs:
+      enabled: true
+    k8sClientRateLimit: { qps: 20, burst: 40 }
+    operator:
+      replicas: 1
+    hubble:
+      enabled: false
+---
+apiVersion: addons.cluster.x-k8s.io/v1alpha1
+kind: HelmChartProxy
+metadata:
+  name: standard-v0.1.0-loadbalancer
+  labels: { kurnik.run/addon-set: standard-v0.1.0 }
+spec:
+  clusterSelector:
+    matchLabels: { kurnik.run/addon-set: standard-v0.1.0 }
+  repoURL: https://bedag.github.io/helm-charts/
+  chartName: raw
+  version: 2.0.2
+  releaseName: kurnik-loadbalancer
+  namespace: kube-system
+  valuesTemplate: |
+    {{- $k := dict }}
+    {{- range .Cluster.spec.topology.variables }}{{ if eq .name "kurnik" }}{{ $k = .value }}{{ end }}{{ end }}
+    resources:
+    - apiVersion: cilium.io/v2
+      kind: CiliumLoadBalancerIPPool
+      metadata:
+        name: kurnik
+      spec:
+        blocks:
+        {{- range (get $k "loadBalancerAddresses") }}
+        - start: "{{ . }}"
+          stop: "{{ . }}"
+        {{- else }}
+        []
+        {{- end }}
+    - apiVersion: cilium.io/v2alpha1
+      kind: CiliumL2AnnouncementPolicy
+      metadata:
+        name: kurnik
+      spec:
+        loadBalancerIPs: true
+        interfaces: ["^eth[0-9]+", "^ens[0-9]+"]
+---
+# Node half of the Proxmox CSI plugin. The controller half runs in the
+# management cluster with the tenant's token (decision 0010), so the chart's
+# controller is scaled to zero and no Proxmox credential is given here.
+apiVersion: addons.cluster.x-k8s.io/v1alpha1
+kind: HelmChartProxy
+metadata:
+  name: standard-v0.1.0-csi
+  labels: { kurnik.run/addon-set: standard-v0.1.0 }
+spec:
+  clusterSelector:
+    matchLabels: { kurnik.run/addon-set: standard-v0.1.0 }
+  chartName: proxmox-csi-plugin
+  repoURL: oci://ghcr.io/sergelogvinov/charts
+  version: 0.5.17
+  releaseName: proxmox-csi
+  namespace: kube-system
+  valuesTemplate: |
+    {{- $k := dict }}
+    {{- range .Cluster.spec.topology.variables }}{{ if eq .name "kurnik" }}{{ $k = .value }}{{ end }}{{ end }}
+    replicaCount: 0
+    config:
+      features: { provider: capmox }
+      clusters: []
+    storageClass:
+    - name: kurnik-default
+      storage: "{{ index (get $k "storage") 0 }}"
+      reclaimPolicy: Delete
+      volumeBindingMode: WaitForFirstConsumer
+      fstype: ext4
+      cache: none
+      ssd: false
+      annotations:
+        storageclass.kubernetes.io/is-default-class: "true"

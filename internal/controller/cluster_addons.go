@@ -1,0 +1,365 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/yaml"
+
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+)
+
+// Images of the Proxmox controllers that run per cluster in the management
+// cluster (decision 0010: Proxmox tokens never enter a tenant's cluster).
+// The node half of the CSI plugin runs in the tenant cluster from the
+// cluster's add-on set and holds no Proxmox credentials.
+var (
+	ImageCCM         = "ghcr.io/sergelogvinov/proxmox-cloud-controller-manager:v0.16.1"
+	ImageCSI         = "ghcr.io/sergelogvinov/proxmox-csi-controller:v0.23.0"
+	ImageAttacher    = "registry.k8s.io/sig-storage/csi-attacher:v4.13.0"
+	ImageProvisioner = "registry.k8s.io/sig-storage/csi-provisioner:v6.4.0"
+	ImageResizer     = "registry.k8s.io/sig-storage/csi-resizer:v2.3.0"
+)
+
+// ClusterControllersReconciler runs the Proxmox cloud controller and the CSI
+// controller of every granted Cluster next to it, in the tenant namespace,
+// with the tenant's own tokens and the cluster's kubeconfig.
+type ClusterControllersReconciler struct {
+	client.Client
+}
+
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machines,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
+
+// Reconcile keeps the controllers of one Cluster in place.
+func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	c := &unstructured.Unstructured{}
+	c.SetGroupVersionKind(gvkCluster)
+	if err := r.Get(ctx, req.NamespacedName, c); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	ann := c.GetAnnotations()
+	tenantName := c.GetLabels()[LabelTenant]
+	if !c.GetDeletionTimestamp().IsZero() {
+		return r.cleanup(ctx, c)
+	}
+	if ann[AnnotationGranted] != valueTrue || tenantName == "" {
+		return ctrl.Result{}, nil
+	}
+	if controllerutil.AddFinalizer(c, FinalizerVolumes) {
+		if err := r.Update(ctx, c); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	// The kubeconfig appears once the control plane is initialised.
+	var kc corev1.Secret
+	if err := r.Get(ctx, client.ObjectKey{Namespace: c.GetNamespace(), Name: c.GetName() + "-kubeconfig"}, &kc); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	var t kurnikv1.Tenant
+	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	var vars []any
+	vars, _, _ = unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+	var kv struct {
+		EnvironmentName string   `json:"environmentName"`
+		Storage         []string `json:"storage"`
+	}
+	variable(vars, "kurnik", &kv)
+	controllerVMID, _ := strconv.Atoi(ann[AnnotationControllerVMID])
+
+	owner := metav1.OwnerReference{
+		APIVersion: gvkCluster.GroupVersion().String(), Kind: kindCluster,
+		Name: c.GetName(), UID: c.GetUID(), Controller: new(true),
+	}
+	for _, comp := range []string{"ccm", "csi"} {
+		var tok corev1.Secret
+		if err := r.Get(ctx, client.ObjectKey{Namespace: c.GetNamespace(), Name: SecretName(comp)}, &tok); err != nil {
+			return ctrl.Result{RequeueAfter: 30 * time.Second}, client.IgnoreNotFound(err)
+		}
+		conf, err := cloudConfig(comp, &tok, kv.EnvironmentName, controllerVMID)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + "-proxmox-" + comp}}
+		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, sec, func() error {
+			sec.Labels = map[string]string{LabelTenant: tenantName, LabelClusterName: c.GetName()}
+			sec.OwnerReferences = []metav1.OwnerReference{owner}
+			sec.Data = map[string][]byte{"config.yaml": conf}
+			return nil
+		}); err != nil {
+			return ctrl.Result{}, err
+		}
+		dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + "-proxmox-" + comp}}
+		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, dep, func() error {
+			dep.Labels = map[string]string{LabelTenant: tenantName, LabelClusterName: c.GetName()}
+			dep.OwnerReferences = []metav1.OwnerReference{owner}
+			sel := map[string]string{"app.kubernetes.io/name": "proxmox-" + comp, "app.kubernetes.io/instance": c.GetName()}
+			dep.Spec.Replicas = ptr.To[int32](1)
+			dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: sel}
+			dep.Spec.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
+			dep.Spec.Template.Labels = sel
+			dep.Spec.Template.Annotations = map[string]string{"kurnik.run/config-hash": hash(conf)}
+			dep.Spec.Template.Spec = controllerPod(comp, c.GetName())
+			return nil
+		}); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	logf.FromContext(ctx).V(1).Info("cluster controllers in place", "cluster", req.NamespacedName)
+	return ctrl.Result{}, nil
+}
+
+const kubeconfigVolume = "kubeconfig"
+
+// FinalizerVolumes keeps a Cluster until its CSI volumes are deleted.
+const FinalizerVolumes = "kurnik.run/volumes"
+
+// cleanup deletes the cluster's CSI volumes once all its machines are gone.
+// Volumes are owned by the cluster's controller VMID, so nothing else can
+// match. The platform token does it: the CSI token cannot delete on a shared
+// storage without reaching every tenant's disks (spike S2/S3 finding).
+func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructured.Unstructured) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(c, FinalizerVolumes) {
+		return ctrl.Result{}, nil
+	}
+	machines := &unstructured.UnstructuredList{}
+	machines.SetGroupVersionKind(gvkCluster.GroupVersion().WithKind("MachineList"))
+	if err := r.List(ctx, machines, client.InNamespace(c.GetNamespace()),
+		client.MatchingLabels{LabelClusterName: c.GetName()}); err != nil {
+		return ctrl.Result{}, err
+	}
+	if len(machines.Items) > 0 {
+		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+	}
+	vmid, _ := strconv.Atoi(c.GetAnnotations()[AnnotationControllerVMID])
+	if vmid > 0 {
+		if err := r.deleteVolumes(ctx, c, vmid); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	controllerutil.RemoveFinalizer(c, FinalizerVolumes)
+	return ctrl.Result{}, r.Update(ctx, c)
+}
+
+// deleteVolumes deletes the volumes owned by the cluster's controller VMID.
+// Everything that decides what is deleted comes from the Tenant and the
+// ProxmoxEnvironment, never from the Cluster, which its owner may edit: the
+// VMID must be one of the tenant's controller VMIDs, and the storages are the
+// tenant's that the environment also lists.
+func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *unstructured.Unstructured, vmid int) error {
+	var ns corev1.Namespace
+	if err := r.Get(ctx, client.ObjectKey{Name: c.GetNamespace()}, &ns); err != nil {
+		return err
+	}
+	tenant := ns.Labels[LabelTenant]
+	if tenant == "" || TenantNamespace(tenant) != c.GetNamespace() {
+		return fmt.Errorf("namespace %s belongs to no tenant; not deleting volumes of VMID %d", c.GetNamespace(), vmid)
+	}
+	var t kurnikv1.Tenant
+	if err := r.Get(ctx, client.ObjectKey{Name: tenant}, &t); err != nil {
+		return fmt.Errorf("reading tenant %s: %w", tenant, err)
+	}
+	cr := t.Status.Proxmox.ControllerVMIDs
+	if cr == nil || vmid < cr.Start || vmid > cr.End {
+		return fmt.Errorf("controller VMID %d is not one of tenant %s's; not deleting its volumes", vmid, tenant)
+	}
+	var env kurnikv1.ProxmoxEnvironment
+	if err := r.Get(ctx, client.ObjectKey{Name: t.Spec.EnvironmentName}, &env); err != nil {
+		return err
+	}
+	storages := make([]string, 0, len(t.Spec.Storage))
+	for _, st := range t.Spec.Storage {
+		if slices.Contains(env.Spec.Storage, st) {
+			storages = append(storages, st)
+		}
+	}
+	nodes := env.Status.Nodes
+	if len(nodes) == 0 {
+		return fmt.Errorf("environment %s lists no Proxmox node", env.Name)
+	}
+	inst, err := readInstallation(ctx, r.Client)
+	if err != nil {
+		return err
+	}
+	px, err := platformClient(ctx, r.Client, inst, &env, nil)
+	if err != nil {
+		return err
+	}
+	// The storages are shared, so any node lists every volume on them.
+	deleted, err := px.DeleteOwnedVolumes(ctx, nodes[0], storages, vmid)
+	if err != nil {
+		return err
+	}
+	if len(deleted) > 0 {
+		logf.FromContext(ctx).Info("deleted the cluster's volumes", "cluster", c.GetName(), "volumes", deleted)
+	}
+	return nil
+}
+
+// cloudConfig is the config file both Proxmox controllers read.
+func cloudConfig(comp string, tok *corev1.Secret, region string, controllerVMID int) ([]byte, error) {
+	url := strings.TrimRight(string(tok.Data["url"]), "/")
+	if !strings.HasSuffix(url, "/api2/json") {
+		url += "/api2/json"
+	}
+	features := map[string]any{"provider": "capmox"}
+	if comp == "csi" {
+		if controllerVMID == 0 {
+			return nil, fmt.Errorf("cluster has no controller VMID")
+		}
+		features["controllerVmID"] = controllerVMID // the key the plugin reads; its config.md says controllerVMID
+	}
+	return yaml.Marshal(map[string]any{
+		"features": features,
+		"clusters": []any{map[string]any{
+			"url":          url,
+			"insecure":     string(tok.Data["insecure"]) == valueTrue,
+			"token_id":     string(tok.Data["token"]),
+			"token_secret": string(tok.Data["secret"]),
+			"region":       region,
+		}},
+	})
+}
+
+func controllerPod(comp, cluster string) corev1.PodSpec {
+	kubeconfig := "/etc/kubernetes/kubeconfig"
+	restricted := &corev1.SecurityContext{
+		AllowPrivilegeEscalation: new(false),
+		ReadOnlyRootFilesystem:   new(true),
+		RunAsNonRoot:             new(true),
+		RunAsUser:                ptr.To[int64](65532),
+		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+	mounts := []corev1.VolumeMount{
+		{Name: kubeconfigVolume, MountPath: "/etc/kubernetes", ReadOnly: true},
+		{Name: "cloud-config", MountPath: "/etc/proxmox", ReadOnly: true},
+	}
+	volumes := []corev1.Volume{
+		{Name: kubeconfigVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: cluster + "-kubeconfig", Items: []corev1.KeyToPath{{Key: "value", Path: kubeconfigVolume}},
+		}}},
+		{Name: "cloud-config", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: cluster + "-proxmox-" + comp,
+		}}},
+	}
+	container := func(name, image string, args ...string) corev1.Container {
+		return corev1.Container{
+			Name: name, Image: image, Args: args, SecurityContext: restricted, VolumeMounts: mounts,
+		}
+	}
+	spec := corev1.PodSpec{
+		AutomountServiceAccountToken: new(false),
+		EnableServiceLinks:           new(false),
+		Volumes:                      volumes,
+	}
+	if comp == "ccm" {
+		spec.Containers = []corev1.Container{container("cloud-controller-manager", ImageCCM,
+			"--v=2",
+			"--cloud-provider=proxmox",
+			"--cloud-config=/etc/proxmox/config.yaml",
+			"--controllers=cloud-node,cloud-node-lifecycle",
+			"--kubeconfig="+kubeconfig,
+			"--authentication-kubeconfig="+kubeconfig,
+			"--authorization-kubeconfig="+kubeconfig,
+			"--leader-elect-resource-namespace=kube-system",
+			"--leader-elect-resource-name=cloud-controller-manager-proxmox",
+			"--secure-port=10258",
+			"--authorization-always-allow-paths=/healthz,/livez,/readyz,/metrics",
+		)}
+		return spec
+	}
+	sock := "--csi-address=unix:///csi/csi.sock"
+	common := []string{"--v=2", sock, "--kubeconfig=" + kubeconfig, "--timeout=3m",
+		"--leader-election", "--leader-election-namespace=kube-system"}
+	spec.Volumes = append(spec.Volumes, corev1.Volume{Name: "socket-dir", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+	withSock := func(ct corev1.Container) corev1.Container {
+		ct.VolumeMounts = append(append([]corev1.VolumeMount{}, ct.VolumeMounts...), corev1.VolumeMount{Name: "socket-dir", MountPath: "/csi"})
+		return ct
+	}
+	spec.Containers = []corev1.Container{
+		withSock(container("csi-controller", ImageCSI, "-v=2", sock,
+			"--cloud-config=/etc/proxmox/config.yaml", "--kubeconfig="+kubeconfig)),
+		withSock(container("csi-attacher", ImageAttacher, append(common, "--default-fstype=ext4")...)),
+		withSock(provisioner(container("csi-provisioner", ImageProvisioner, append(common, "--default-fstype=ext4",
+			"--feature-gates=Topology=true", "--enable-capacity", "--capacity-ownerref-level=-1")...))),
+		withSock(container("csi-resizer", ImageResizer, append(common, "--handle-volume-inuse-error=false")...)),
+	}
+	return spec
+}
+
+func hash(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+// provisioner publishes storage capacity in the tenant cluster: the CSIDriver
+// asks the scheduler to check it. Outside that cluster the objects get no
+// owner and live in kube-system.
+func provisioner(c corev1.Container) corev1.Container {
+	c.Env = []corev1.EnvVar{
+		{Name: "NAMESPACE", Value: "kube-system"},
+		{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}},
+	}
+	return c
+}
+
+// SetupWithManager sets up the controller with the Manager.
+func (r *ClusterControllersReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(gvkCluster)
+	return ctrl.NewControllerManagedBy(mgr).
+		For(u).
+		Owns(&appsv1.Deployment{}).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(kubeconfigToCluster)).
+		Named("cluster-controllers").
+		Complete(r)
+}
+
+// kubeconfigToCluster maps a CAPI kubeconfig Secret to its Cluster.
+func kubeconfigToCluster(_ context.Context, o client.Object) []ctrl.Request {
+	name, ok := strings.CutSuffix(o.GetName(), "-kubeconfig")
+	if !ok || o.GetLabels()[LabelClusterName] != name {
+		return nil
+	}
+	return []ctrl.Request{{NamespacedName: client.ObjectKey{Namespace: o.GetNamespace(), Name: name}}}
+}
