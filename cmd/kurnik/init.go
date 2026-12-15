@@ -1,0 +1,325 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"sigs.k8s.io/yaml"
+
+	"github.com/michalmedvecky/kurnik"
+)
+
+// Versions installed by init. Pinned: an upgrade is a kurnik release.
+var providers = []string{
+	"--core", "cluster-api:v1.15.0",
+	"--bootstrap", "kubeadm:v1.15.0",
+	"--control-plane", "kubeadm:v1.15.0",
+	"--infrastructure", "proxmox:v0.9.2",
+	"--ipam", "in-cluster:v1.1.1",
+	"--addon", "helm:v0.6.6",
+}
+
+type initOptions struct {
+	environment   string
+	tokenFile     string
+	kindName      string
+	operatorImage string
+	capmoxImage   string
+	loadImages    bool
+}
+
+func runInit(args []string) error {
+	o := initOptions{}
+	flags := flag.NewFlagSet("init", flag.ContinueOnError)
+	flags.StringVar(&o.environment, "environment", "",
+		"file with the ProxmoxEnvironment to create (required)")
+	flags.StringVar(&o.tokenFile, "token-file", "",
+		"file with the platform's Proxmox API token, one line: user@realm!name=secret (required)")
+	flags.StringVar(&o.kindName, "kind-cluster", "kurnik",
+		"name of the local kind cluster; created when missing")
+	flags.StringVar(&o.operatorImage, "operator-image", "ghcr.io/michalmedvecky/kurnik-operator:"+version,
+		"image of the tenant operator")
+	flags.StringVar(&o.capmoxImage, "capmox-image", "",
+		"image of the Proxmox provider, if kurnik carries patches (see PATCHES.md)")
+	flags.BoolVar(&o.loadImages, "load-images", false,
+		"load the operator and provider images from the local Docker into kind (development)")
+	flags.Usage = func() {
+		_, _ = fmt.Fprint(flags.Output(), "Usage: kurnik init --environment FILE --token-file FILE [options]\n\n")
+		flags.PrintDefaults()
+	}
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if o.environment == "" || o.tokenFile == "" {
+		flags.Usage()
+		return errors.New("--environment and --token-file are required")
+	}
+	return o.run()
+}
+
+func (o initOptions) run() error {
+	for _, tool := range []string{"docker", "kind", "kubectl", "clusterctl"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			return fmt.Errorf("%s is not on PATH; install it first (docs/install.md lists the versions)", tool)
+		}
+	}
+	env, envName, err := readEnvironment(o.environment)
+	if err != nil {
+		return err
+	}
+	tokenID, secret, err := readToken(o.tokenFile)
+	if err != nil {
+		return err
+	}
+
+	step("Local management cluster (kind %q)", o.kindName)
+	out, _ := output("kind", "get", "clusters")
+	if !containsLine(out, o.kindName) {
+		if err := run("kind", "create", "cluster", "--name", o.kindName, "--wait", "2m"); err != nil {
+			return err
+		}
+	}
+	ctx := "kind-" + o.kindName
+	kubectl := func(args ...string) error { return run("kubectl", append([]string{"--context", ctx}, args...)...) }
+	if o.loadImages {
+		for _, img := range []string{o.operatorImage, o.capmoxImage} {
+			if img != "" {
+				if err := run("kind", "load", "docker-image", "--name", o.kindName, img); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	step("Cluster API and the Proxmox provider")
+	if _, err := output("kubectl", "--context", ctx,
+		"get", "deploy", "-n", "capmox-system", "capmox-controller-manager"); err == nil {
+		fmt.Println("  already installed")
+	} else {
+		cfg, err := clusterctlConfig(o.capmoxImage)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = os.Remove(cfg) }()
+		args := make([]string, 0, 6+len(providers))
+		args = append(args, "init", "--kubeconfig-context", ctx, "--config", cfg, "--wait-providers")
+		cmd := exec.Command("clusterctl", append(args, providers...)...)
+		// Decision 0019: the provider gets no global credentials, so every
+		// cluster uses its tenant's token.
+		cmd.Env = append(os.Environ(), "PROXMOX_URL=", "PROXMOX_TOKEN=", "PROXMOX_SECRET=", "CLUSTER_TOPOLOGY=true")
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("clusterctl init: %w", err)
+		}
+	}
+
+	step("Tenant operator")
+	dir, err := os.MkdirTemp("", "kurnik-init-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	if err := os.CopyFS(dir, kurnik.Manifests); err != nil {
+		return err
+	}
+	repo, tag, _ := strings.Cut(o.operatorImage, ":")
+	overlay := fmt.Sprintf("resources: [config/default]\n"+
+		"images:\n- name: controller\n  newName: %s\n  newTag: %q\n", repo, tag)
+	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(overlay), 0o600); err != nil {
+		return err
+	}
+	if err := kubectl("apply", "--server-side", "-k", dir); err != nil {
+		return err
+	}
+	if err := kubectl("-n", "kurnik-system", "rollout", "status",
+		"deploy/kurnik-controller-manager", "--timeout=3m"); err != nil {
+		return err
+	}
+
+	step("Installation, platform token and ProxmoxEnvironment %q", envName)
+	id, err := installationID(ctx)
+	if err != nil {
+		return err
+	}
+	tokenSecret := envName + "-platform-token"
+	objs := fmt.Sprintf(`apiVersion: v1
+kind: ConfigMap
+metadata: {name: kurnik-installation, namespace: kurnik-system}
+data: {id: %q}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: %s, namespace: kurnik-system}
+stringData: {token: %q, secret: %q}
+`, id, tokenSecret, tokenID, secret)
+	if err := apply(ctx, []byte(objs)); err != nil {
+		return err
+	}
+	spec, _ := env["spec"].(map[string]any)
+	spec["credentialsRef"] = map[string]any{"name": tokenSecret}
+	b, err := yaml.Marshal(env)
+	if err != nil {
+		return err
+	}
+	if err := apply(ctx, b); err != nil {
+		return err
+	}
+
+	step("Cluster classes and add-on sets")
+	for _, root := range []string{"classes", "addons"} {
+		err := fs.WalkDir(kurnik.Manifests, root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".yaml") {
+				return err
+			}
+			return kubectl("apply", "-n", "kurnik-system", "-f", filepath.Join(dir, p))
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	step("Waiting for ProxmoxEnvironment %q to reach Proxmox", envName)
+	if err := kubectl("wait", "proxmoxenvironment/"+envName, "--for=condition=Ready", "--timeout=2m"); err != nil {
+		_ = kubectl("get", "proxmoxenvironment", envName, "-o",
+			"jsonpath={range .status.conditions[*]}{.type}: {.message}{\"\\n\"}{end}")
+		return fmt.Errorf("the environment did not become ready; the message above says why")
+	}
+	fmt.Printf(`
+kurnik is installed (installation %s). Next:
+  kubectl --context %s apply -f tenant.yaml     # a Tenant in environment %q
+  kubectl --context %s apply -f cluster.yaml    # a Cluster in the tenant's namespace
+`, id, ctx, envName, ctx)
+	return nil
+}
+
+func readEnvironment(path string) (map[string]any, string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", err
+	}
+	var env map[string]any
+	if err := yaml.Unmarshal(b, &env); err != nil {
+		return nil, "", fmt.Errorf("%s: %w", path, err)
+	}
+	if env["kind"] != "ProxmoxEnvironment" {
+		return nil, "", fmt.Errorf("%s must hold one ProxmoxEnvironment, found kind %v", path, env["kind"])
+	}
+	meta, _ := env["metadata"].(map[string]any)
+	name, _ := meta["name"].(string)
+	if _, ok := env["spec"].(map[string]any); !ok || name == "" {
+		return nil, "", fmt.Errorf("%s: the ProxmoxEnvironment needs metadata.name and spec", path)
+	}
+	return env, name, nil
+}
+
+func readToken(path string) (string, string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", err
+	}
+	id, secret, ok := strings.Cut(strings.TrimSpace(string(b)), "=")
+	if !ok || !strings.Contains(id, "!") || secret == "" {
+		return "", "", fmt.Errorf("%s must hold one line user@realm!tokenname=secret", path)
+	}
+	return id, secret, nil
+}
+
+// installationID keeps an existing ID, or makes a new one: five lower-case
+// letters and digits, the prefix of every Proxmox object kurnik creates.
+func installationID(ctx string) (string, error) {
+	out, err := output("kubectl", "--context", ctx, "-n", "kurnik-system",
+		"get", "configmap", "kurnik-installation", "-o", "jsonpath={.data.id}")
+	if err == nil && len(strings.TrimSpace(out)) == 5 {
+		return strings.TrimSpace(out), nil
+	}
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, 5)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return string(b), nil
+}
+
+func clusterctlConfig(capmoxImage string) (string, error) {
+	f, err := os.CreateTemp("", "clusterctl-*.yaml")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	if capmoxImage != "" {
+		repo, tag, _ := strings.Cut(capmoxImage, ":")
+		i := strings.LastIndex(repo, "/")
+		if i < 0 {
+			return "", fmt.Errorf("--capmox-image %q needs a repository path, "+
+				"such as registry.example.com/capmox:tag", capmoxImage)
+		}
+		_, err = fmt.Fprintf(f, "images:\n  infrastructure-proxmox:\n"+
+			"    repository: %q\n    name: %q\n    tag: %q\n", repo[:i], repo[i+1:], tag)
+	}
+	return f.Name(), err
+}
+
+func apply(ctx string, manifest []byte) error {
+	cmd := exec.Command("kubectl", "--context", ctx, "apply", "--server-side", "-f", "-")
+	cmd.Stdin = bytes.NewReader(manifest)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+func step(format string, a ...any) {
+	fmt.Printf("\n%s ▸ %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, a...))
+}
+
+func run(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+func output(name string, args ...string) (string, error) {
+	b, err := exec.Command(name, args...).Output()
+	return string(b), err
+}
+
+func containsLine(s, line string) bool {
+	for l := range strings.SplitSeq(s, "\n") {
+		if strings.TrimSpace(l) == line {
+			return true
+		}
+	}
+	return false
+}
