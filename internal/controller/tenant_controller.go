@@ -35,6 +35,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
@@ -427,8 +428,19 @@ func setCond(conds *[]metav1.Condition, gen int64, typ string, ok bool, reason, 
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	// CAPMOX owns the credentials Secret while clusters use it, and the
+	// garbage collector deletes it with the tenant's last cluster (spike
+	// S3a): write it again at once, not at the next periodic reconcile.
+	secretToTenant := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []ctrl.Request {
+		t := o.GetLabels()[LabelTenant]
+		if t == "" || o.GetNamespace() != TenantNamespace(t) {
+			return nil
+		}
+		return []ctrl.Request{{NamespacedName: client.ObjectKey{Name: t}}}
+	})
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&kurnikv1.Tenant{}).
+		Watches(&corev1.Secret{}, secretToTenant).
 		Named("tenant").
 		Complete(r)
 }
