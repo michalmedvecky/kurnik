@@ -1,0 +1,8 @@
+# addons
+
+Add-on sets (team 1): Cluster API add-on provider `HelmChartProxy` objects
+labelled `kurnik.run/addon-set: <class release>`. The operator copies them into
+each tenant namespace; a cluster gets the set of its class release. The PoC
+set installs Cilium (kube-proxy replacement, L2 announcements), the
+LoadBalancer address pool from the cluster's claimed addresses, and the node
+half of the Proxmox CSI plugin with the default StorageClass.
