@@ -58,6 +58,9 @@ func (ClusterPause) Handle(_ context.Context, req admission.Request) admission.R
 	if strings.HasPrefix(u.GetName(), "kurnik-") || strings.HasPrefix(u.GetName(), "proxmox-") {
 		return admission.Denied("cluster names starting with kurnik- or proxmox- are reserved for the platform; choose another name")
 	}
+	if msg := classNamespace(u); msg != "" {
+		return admission.Denied(msg)
+	}
 	if len(u.GetName()) > 32 {
 		return admission.Denied("a cluster name has at most 32 characters, because VM names and tags are derived from it")
 	}
@@ -112,6 +115,9 @@ func checkUpdate(req admission.Request) admission.Response {
 	}
 	if k := changedPlatformAnnotation(oldU.GetAnnotations(), newU.GetAnnotations()); k != "" {
 		return admission.Denied("annotation " + k + " is set by the platform only; leave it as it is")
+	}
+	if msg := classNamespace(newU); msg != "" {
+		return admission.Denied(msg)
 	}
 	oldVar, newVar := kurnikVariable(oldU), kurnikVariable(newU)
 	restore := oldVar != nil && newVar == nil
@@ -170,6 +176,18 @@ func kurnikVariable(u *unstructured.Unstructured) any {
 	return nil
 }
 
+// ClassNamespace is where the platform's ClusterClasses live.
+const ClassNamespace = "kurnik-system"
+
+// classNamespace refuses a class from anywhere but the platform's namespace:
+// only the platform's classes apply its values.
+func classNamespace(u *unstructured.Unstructured) string {
+	if ns, _, _ := unstructured.NestedString(u.Object, "spec", "topology", "classRef", "namespace"); ns != ClassNamespace {
+		return "use a class of the platform: spec.topology.classRef.namespace must be " + ClassNamespace
+	}
+	return ""
+}
+
 // overrideLists returns the paths of every per-part variable override list:
 // the control plane's and each worker pool's (Cluster API v1beta2).
 func overrideLists(u *unstructured.Unstructured) [][]string {
@@ -222,9 +240,21 @@ func stripOverrides(u *unstructured.Unstructured) {
 		}
 		return kept
 	}
+	// Cluster API requires at least one override when the list is there:
+	// an emptied list is removed, and so is a variables block left empty.
+	set := func(obj map[string]any, l []any, path ...string) {
+		if len(l) > 0 {
+			_ = unstructured.SetNestedSlice(obj, l, path...)
+			return
+		}
+		unstructured.RemoveNestedField(obj, path...)
+		if v, found, _ := unstructured.NestedMap(obj, path[:len(path)-1]...); found && len(v) == 0 {
+			unstructured.RemoveNestedField(obj, path[:len(path)-1]...)
+		}
+	}
 	cp := []string{"spec", "topology", "controlPlane", "variables", "overrides"}
 	if l, found, _ := unstructured.NestedSlice(u.Object, cp...); found {
-		_ = unstructured.SetNestedSlice(u.Object, drop(l), cp...)
+		set(u.Object, drop(l), cp...)
 	}
 	mds, found, _ := unstructured.NestedSlice(u.Object, "spec", "topology", "workers", "machineDeployments")
 	if !found {
@@ -236,7 +266,7 @@ func stripOverrides(u *unstructured.Unstructured) {
 			continue
 		}
 		if l, found, _ := unstructured.NestedSlice(md, "variables", "overrides"); found {
-			_ = unstructured.SetNestedSlice(md, drop(l), "variables", "overrides")
+			set(md, drop(l), "variables", "overrides")
 			mds[i] = md
 		}
 	}

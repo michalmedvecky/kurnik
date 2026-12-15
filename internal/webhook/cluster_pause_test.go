@@ -42,7 +42,7 @@ func cluster(ann map[string]string, paused bool, vars ...map[string]any) map[str
 		"metadata":   map[string]any{"name": "web", "namespace": "tenant-a", "annotations": a},
 		"spec": map[string]any{
 			"paused":   paused,
-			"topology": map[string]any{"variables": vs},
+			"topology": map[string]any{"variables": vs, "classRef": map[string]any{"name": "standard-v0.1.0", "namespace": "kurnik-system"}},
 		},
 	}
 }
@@ -139,6 +139,9 @@ func TestOverridesOfKurnikVariable(t *testing.T) {
 			if left := kurnikOverrides(u); len(left) > 0 {
 				t.Fatalf("override not stripped: %v", left)
 			}
+			if _, found, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "topology", "controlPlane", "variables"); found {
+				t.Fatal("an empty variables block was left on the control plane")
+			}
 		})
 	}
 	t.Run("other overrides pass", func(t *testing.T) {
@@ -148,4 +151,13 @@ func TestOverridesOfKurnikVariable(t *testing.T) {
 			t.Fatalf("refused: %v", r.Result)
 		}
 	})
+}
+
+func TestClassFromElsewhereIsRefused(t *testing.T) {
+	granted := map[string]string{"kurnik.run/granted": "true"}
+	other := cluster(granted, false)
+	other["spec"].(map[string]any)["topology"].(map[string]any)["classRef"] = map[string]any{"name": "standard-v0.1.0", "namespace": "tenant-b"}
+	if r := update(t, cluster(granted, false), other); r.Allowed {
+		t.Fatal("a class from another namespace was allowed")
+	}
 }
