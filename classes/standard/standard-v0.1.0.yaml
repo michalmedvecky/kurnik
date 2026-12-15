@@ -57,8 +57,11 @@ spec:
           - { type: Ready, status: Unknown, timeoutSeconds: 300 }
           - { type: Ready, status: "False", timeoutSeconds: 300 }
         remediation:
+          # Not 40%: 40% of a two-node pool is 0.8, so one dead
+          # node would never be replaced (spike S1). Storm protection for
+          # large pools is an open point of the class contract.
           triggerIf:
-            unhealthyLessThanOrEqualTo: "40%"
+            unhealthyLessThanOrEqualTo: "100%"
   variables:
   - name: controlPlaneSize
     required: false
