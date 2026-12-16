@@ -9,7 +9,8 @@ will move it onto Proxmox. Everything here may still change.
 On Proxmox VE 9.2 or later:
 
 - An API token for kurnik, `user@realm!name` and its secret. In the PoC it
-  needs `Administrator`. kurnik's guard refuses calls on objects outside
+  needs `Administrator` (among others, Sys.Modify on `/` for the datacenter
+  firewall's ipsets and security groups). kurnik's guard refuses calls on objects outside
   what the `ProxmoxEnvironment` below allows (VMIDs, pools, zone, kurnik's
   own users, roles and storages); it checks object names, not every
   parameter, so it is a safety net, not a privilege boundary.
@@ -270,25 +271,33 @@ cluster.
 Each tenant has its own network, and tenants do not reach each other's nodes,
 API servers or load balancer addresses. kurnik keeps, on Proxmox:
 
-- an ipset `kurnik-<installation ID>-tenants` with every tenant's subnet, and
-  one `kurnik-<installation ID>-<tenant>` with the tenant's own;
+- an ipset `kurnik-<installation ID>-_tenants` with every tenant's subnet,
+  and one `kurnik-<installation ID>-<tenant>` with the tenant's own;
 - a security group per tenant that accepts traffic from the tenant's own
   subnet and drops traffic from every other tenant subnet;
 - on every node VM of the tenant, the VM firewall on with that group as its
-  only rule. Anything else, such as the management cluster or users of a
-  load balancer address, gets through.
+  only rule, and the IP filter on (the VM's ipset `ipfilter-net0` holds the
+  tenant subnet), so a node cannot send from an address outside it. Anything
+  else, such as the management cluster or users of a load balancer address,
+  gets through.
+
+The tenant's condition `Isolated` says whether this is in force; it is False
+while the datacenter firewall is off.
 
 A node starts closed (its template's firewall drops inbound traffic) and opens
 when kurnik has written its rules, a few seconds after the clone. The event
 `FirewallWritten` on the node's ProxmoxMachine records it; `FirewallFailed`
-says why not:
+says why not, and `FirewallFlagMissing` that the provider did not set the
+firewall flag on the network device (kurnik then sets it):
 
 ```shell
 kubectl -n tenant-team-a get events --field-selector reason=FirewallFailed
 ```
 
 kurnik checks the firewall rules every ten minutes and puts back what was
-changed. Tenant networks still reach the Proxmox API through their gateway;
+changed. A template imported before kurnik closed templates is open: its
+clones accept traffic until kurnik writes their rules. Re-import it, or turn
+its firewall on with inbound policy DROP (VM, Firewall, Options). Tenant networks still reach the Proxmox API through their gateway;
 block that with a host firewall rule on the nodes.
 
 ## Quota

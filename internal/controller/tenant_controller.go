@@ -163,7 +163,9 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	if err := px.EnsureTenantFirewall(ctx, plan); err != nil {
 		return r.fail(ctx, &t, "NetworkReady", "FirewallError",
-			fmt.Errorf("writing the tenant's firewall group and ipsets: %w", err))
+			fmt.Errorf("writing the tenant's security group and ipsets on Proxmox: %w; the tenant's nodes stay "+
+				"closed to inbound traffic until this works; check that the platform token may change the "+
+				"datacenter firewall (Sys.Modify on /)", err))
 	}
 	for comp, tok := range st.NewTokens {
 		if err := r.writeTokenSecret(ctx, &t, ns, comp, tok, &env); err != nil {
@@ -198,6 +200,13 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	t.Status.Proxmox.BootstrapStorage = plan.BootstrapStorage()
 	setCond(&t.Status.Conditions, t.Generation, "ProxmoxReady", true, "Ready", "pool, user, tokens, ACLs and bootstrap storage exist")
 	setCond(&t.Status.Conditions, t.Generation, "NetworkReady", true, "Ready", "network "+st.Bridge+" and address pools exist")
+	if c := meta.FindStatusCondition(env.Status.Conditions, ConditionFirewallOn); c != nil && c.Status == metav1.ConditionFalse {
+		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, false, c.Reason,
+			"The tenant's firewall rules are written but not enforced: "+c.Message)
+	} else {
+		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, true, "FirewallRules",
+			"other tenants' subnets are dropped by security group "+plan.FirewallGroup())
+	}
 	setCond(&t.Status.Conditions, t.Generation, "Ready", true, "Ready", "")
 	if err := r.Status().Update(ctx, &t); err != nil {
 		return ctrl.Result{}, err

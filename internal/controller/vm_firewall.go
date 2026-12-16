@@ -84,17 +84,35 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	group := proxmox.TenantPlan{Prefix: inst.Prefix(), Tenant: t.Name}.FirewallGroup()
-	changed, err := px.EnsureVMFirewall(ctx, node, int(vmid), group)
+	// Only a VMID of the tenant's own range: a stale object must not put
+	// another tenant's VM behind this tenant's group.
+	if rng := t.Status.Proxmox.MachineVMIDs; rng == nil || int(vmid) < rng.Start || int(vmid) > rng.End {
+		r.Recorder.Eventf(pm, corev1.EventTypeWarning, "FirewallFailed",
+			"VM %d is outside tenant %s's VMID range %v; kurnik leaves its firewall alone", vmid, t.Name, rng)
+		return ctrl.Result{}, nil
+	}
+	if len(t.Spec.Network.Subnets) == 0 {
+		return ctrl.Result{}, nil
+	}
+	v := proxmox.VMFirewall{Node: node, VMID: int(vmid), Subnet: t.Spec.Network.Subnets[0].CIDR,
+		Group: proxmox.TenantPlan{Prefix: inst.Prefix(), Tenant: t.Name}.FirewallGroup()}
+	changed, nicFlag, err := px.EnsureVMFirewall(ctx, v)
 	if err != nil {
 		r.Recorder.Eventf(pm, corev1.EventTypeWarning, "FirewallFailed",
-			"VM %d stays closed to inbound traffic until its firewall is written: %v", vmid, err)
+			"VM %d stays closed to inbound traffic until its firewall is written: %v. "+
+				"If the security group is missing, see the condition NetworkReady of tenant %s.", vmid, err, t.Name)
 		return ctrl.Result{}, fmt.Errorf("firewall of VM %d: %w", vmid, err)
 	}
-	if changed {
-		logf.FromContext(ctx).Info("VM firewall written", "vmid", vmid, "group", group)
+	if nicFlag {
+		r.Recorder.Eventf(pm, corev1.EventTypeWarning, "FirewallFlagMissing",
+			"net0 of VM %d lacked the firewall flag, so no rule applied to it; kurnik set it. The Proxmox "+
+				"provider should set it: run it with kurnik's patch 0002 and run kurnik init again (PATCHES.md).", vmid)
+	}
+	if len(changed) > 0 {
+		logf.FromContext(ctx).Info("VM firewall written", "vmid", vmid, "group", v.Group, "changed", changed)
 		r.Recorder.Eventf(pm, corev1.EventTypeNormal, "FirewallWritten",
-			"VM %d is behind security group %s of tenant %s", vmid, group, t.Name)
+			"VM %d is behind security group %s of tenant %s, with the IP filter on (changed: %v)",
+			vmid, v.Group, t.Name, changed)
 	}
 	// Again later, to put back what someone changed on Proxmox.
 	return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil

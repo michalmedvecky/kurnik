@@ -292,6 +292,16 @@ spec:
 			t.Errorf("%s is still on Proxmox after the tenant was deleted (%v)", p, err)
 		}
 	}
+	var shared []struct{ CIDR, Comment string }
+	all := proxmox.TenantsIPSet(strings.TrimSuffix(status.Proxmox.Pool, l.tenant))
+	if err := px.Get(ctx, "/cluster/firewall/ipset/"+all, nil, &shared); err != nil && !proxmox.IsNotFound(err) {
+		t.Errorf("reading ipset %s: %v", all, err)
+	}
+	for _, e := range shared {
+		if e.Comment == "tenant "+l.tenant {
+			t.Errorf("ipset %s still holds %s of the deleted tenant", all, e.CIDR)
+		}
+	}
 }
 
 // isolationChecks checks the firewall of every VM in the tenant's pool, and
@@ -310,39 +320,61 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 		l.t.Fatalf("pool %s: %v, %d members", pool, err, len(members.Members))
 	}
 	for _, m := range members.Members {
-		base := fmt.Sprintf("/nodes/%s/qemu/%d/firewall", m.Node, m.VMID)
+		vm := fmt.Sprintf("/nodes/%s/qemu/%d", m.Node, m.VMID)
 		var opts struct {
 			Enable   int    `json:"enable"`
 			PolicyIn string `json:"policy_in"`
+			IPFilter int    `json:"ipfilter"`
 		}
 		var rules []struct{ Type, Action string }
-		_ = px.Get(ctx, base+"/options", nil, &opts)
-		_ = px.Get(ctx, base+"/rules", nil, &rules)
-		if opts.Enable != 1 || len(rules) != 1 || rules[0].Type != "group" || !strings.HasPrefix(rules[0].Action, "kurnik-") {
-			l.t.Errorf("VM %d is not behind its tenant's group: options %+v, rules %+v", m.VMID, opts, rules)
+		var ipf []struct{ CIDR string }
+		var cfg struct{ Net0 string }
+		_ = px.Get(ctx, vm+"/firewall/options", nil, &opts)
+		_ = px.Get(ctx, vm+"/firewall/rules", nil, &rules)
+		_ = px.Get(ctx, vm+"/firewall/ipset/ipfilter-net0", nil, &ipf)
+		_ = px.Get(ctx, vm+"/config", nil, &cfg)
+		if opts.Enable != 1 || opts.IPFilter != 1 || len(rules) != 1 || rules[0].Type != "group" ||
+			!strings.HasPrefix(rules[0].Action, "kurnik-") || len(ipf) != 1 || ipf[0].CIDR != l.subnet+".0/24" ||
+			!strings.Contains(cfg.Net0, "firewall=1") {
+			l.t.Errorf("VM %d is not behind its tenant's group: options %+v, rules %+v, ipfilter %+v, net0 %s",
+				m.VMID, opts, rules, ipf, cfg.Net0)
 		}
 	}
-	probe := func(name, url string) (string, error) {
-		return wl("", "run", name, "--image=nginx:1.29", "--restart=Never", "--rm", "-i", "--quiet",
+	// probe returns curl's HTTP code from a pod: 000 when nothing answered
+	// within 5 s. Anything else that fails (no pod, no image) is fatal: it
+	// would prove nothing.
+	probe := func(name, url string) string {
+		out, err := wl("", "run", name, "--image=nginx:1.29", "--restart=Never", "--rm", "-i", "--quiet",
 			"--command", "--", "curl", "-s", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}", url)
+		code := strings.TrimSpace(out)
+		if i := strings.LastIndexAny(code, "\n "); i >= 0 {
+			code = code[i+1:]
+		}
+		if len(code) != 3 {
+			l.t.Fatalf("probe of %s from a pod gave no HTTP code: %v %q", url, err, out)
+		}
+		return code
 	}
 	l.eventually("own load balancer from a pod", 3*time.Minute, func() string {
-		if out, err := probe("probe-own", "http://"+ownLB); err != nil || !strings.HasSuffix(strings.TrimSpace(out), "200") {
-			return fmt.Sprintf("%v %q", err, out)
+		if code := probe("probe-own", "http://"+ownLB); code != "200" {
+			return "HTTP " + code
 		}
 		return ""
 	})
 	foreign := os.Getenv("KURNIK_LAB_FOREIGN_ADDRESS")
 	if foreign == "" {
-		l.t.Log("KURNIK_LAB_FOREIGN_ADDRESS is not set: the probe of another tenant is skipped")
-		return
+		l.t.Fatal("KURNIK_LAB_FOREIGN_ADDRESS is not set: name a service in another tenant that answers HTTP " +
+			"(decision 0023: the suite fails when tenant isolation is not proven)")
 	}
 	if body, err := httpGet("http://" + foreign); err != nil {
 		l.t.Fatalf("KURNIK_LAB_FOREIGN_ADDRESS %s does not answer from here (%v %q); the probe would prove nothing",
 			foreign, err, body)
 	}
-	if out, err := probe("probe-foreign", "http://"+foreign); err == nil && strings.HasSuffix(strings.TrimSpace(out), "200") {
-		l.t.Errorf("a pod of tenant %s reaches %s in another tenant: %q", l.tenant, foreign, out)
+	switch code := probe("probe-foreign", "http://"+foreign); code {
+	case "000":
+		l.t.Logf("a pod of tenant %s does not reach %s in another tenant", l.tenant, foreign)
+	default:
+		l.t.Errorf("a pod of tenant %s reaches %s in another tenant: HTTP %s", l.tenant, foreign, code)
 	}
 }
 

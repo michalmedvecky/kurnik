@@ -80,6 +80,10 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 // that keep tenants apart (decision 0023).
 const ConditionFirewallOn = "FirewallOn"
 
+// ConditionIsolated on a Tenant says whether its firewall rules keep other
+// tenants out.
+const ConditionIsolated = "Isolated"
+
 func checkFirewall(ctx context.Context, px *proxmox.Client, env *kurnikv1.ProxmoxEnvironment) {
 	var opts struct {
 		Enable int `json:"enable"`

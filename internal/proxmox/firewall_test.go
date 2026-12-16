@@ -19,6 +19,7 @@ package proxmox
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -31,14 +32,31 @@ import (
 // fwFake keeps firewall state the way Proxmox does: a new rule goes to the
 // top, a group or ipset must be empty (or forced) to be deleted.
 type fwFake struct {
-	ipsets  map[string][]ipsetEntry
-	rules   map[string][]fwRule // group or "vm/<id>" -> rules
-	options map[string]url.Values
-	changes int
+	ipsets   map[string][]ipsetEntry // cluster ipsets by name, VM ipsets by "<vmid>/<name>"
+	rules    map[string][]fwRule     // group or "vm/<id>" -> rules
+	options  map[string]url.Values
+	net0     map[string]string // vmid -> net0
+	comments map[string]string // group -> comment
+	changes  int
 }
 
 func newFwFake() *fwFake {
-	return &fwFake{ipsets: map[string][]ipsetEntry{}, rules: map[string][]fwRule{}, options: map[string]url.Values{}}
+	return &fwFake{ipsets: map[string][]ipsetEntry{}, rules: map[string][]fwRule{}, options: map[string]url.Values{},
+		net0: map[string]string{}, comments: map[string]string{}}
+}
+
+// ipsetPath maps a cluster or VM ipset path to the fake's key and the rest.
+func ipsetPath(p string) (prefix, rest string, ok bool) {
+	if rest, ok := strings.CutPrefix(p, "/cluster/firewall/ipset"); ok {
+		return "", strings.TrimPrefix(rest, "/"), true
+	}
+	if r, ok := strings.CutPrefix(p, "/nodes/pve1/qemu/"); ok {
+		id, tail, _ := strings.Cut(r, "/")
+		if rest, ok := strings.CutPrefix(tail, "firewall/ipset"); ok {
+			return id + "/", strings.TrimPrefix(rest, "/"), true
+		}
+	}
+	return "", "", false
 }
 
 func (f *fwFake) rulesKey(p string) (string, bool) {
@@ -65,44 +83,46 @@ func (f *fwFake) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		f.changes++
 	}
+	pre, rest, isIPSet := ipsetPath(p)
 	switch {
-	case p == "/cluster/firewall/ipset" && r.Method == http.MethodPost:
-		f.ipsets[r.Form.Get("name")] = []ipsetEntry{}
+	case isIPSet && rest == "" && r.Method == http.MethodPost:
+		f.ipsets[pre+r.Form.Get("name")] = []ipsetEntry{}
 		reply(nil)
 	case p == "/cluster/firewall/groups" && r.Method == http.MethodPost:
 		f.rules[r.Form.Get("group")] = []fwRule{}
+		f.comments[r.Form.Get("group")] = r.Form.Get("comment")
 		reply(nil)
-	case strings.HasPrefix(p, "/cluster/firewall/ipset/"):
-		name, cidr, _ := strings.Cut(strings.TrimPrefix(p, "/cluster/firewall/ipset/"), "/")
-		entries, ok := f.ipsets[name]
-		if !ok {
-			notFound()
-			return
+	case p == "/cluster/firewall/groups":
+		var out []map[string]string
+		for g := range f.rules {
+			if !strings.HasPrefix(g, "vm/") {
+				out = append(out, map[string]string{"group": g, "comment": f.comments[g]})
+			}
 		}
-		switch {
-		case r.Method == http.MethodGet:
-			reply(entries)
-		case r.Method == http.MethodPost:
-			f.ipsets[name] = append(entries, ipsetEntry{CIDR: r.Form.Get("cidr"), Comment: r.Form.Get("comment")})
-			reply(nil)
-		case cidr != "":
-			f.ipsets[name] = slices.DeleteFunc(entries, func(e ipsetEntry) bool { return e.CIDR == cidr })
-			reply(nil)
-		case len(entries) > 0 && r.URL.Query().Get("force") != "1":
-			http.Error(w, `{"message":"IPSet is not empty"}`, http.StatusInternalServerError)
-		default:
-			delete(f.ipsets, name)
-			reply(nil)
+		reply(out)
+	case strings.HasSuffix(p, "/config"):
+		id := strings.Split(p, "/")[4]
+		if r.Method == http.MethodPut {
+			f.net0[id] = r.Form.Get("net0")
 		}
+		reply(map[string]string{"net0": f.net0[id]})
+	case isIPSet:
+		f.serveIPSet(w, r, pre, rest, reply, notFound)
 	case strings.HasSuffix(p, "/firewall/options"):
 		if r.Method == http.MethodPut {
-			f.options[p] = r.PostForm
+			o := f.options[p]
+			if o == nil {
+				o = url.Values{}
+			}
+			maps.Copy(o, r.PostForm)
+			f.options[p] = o
 			reply(nil)
 			return
 		}
 		o := f.options[p]
 		e, _ := strconv.Atoi(o.Get("enable"))
-		reply(map[string]any{"enable": e, "policy_in": o.Get("policy_in")})
+		ipf, _ := strconv.Atoi(o.Get("ipfilter"))
+		reply(map[string]any{"enable": e, "policy_in": o.Get("policy_in"), "ipfilter": ipf})
 	default:
 		key, ok := f.rulesKey(p)
 		if !ok {
@@ -146,6 +166,32 @@ func (f *fwFake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (f *fwFake) serveIPSet(w http.ResponseWriter, r *http.Request, pre, rest string, reply func(any),
+	notFound func()) {
+	name, cidr, _ := strings.Cut(rest, "/")
+	name = pre + name
+	entries, ok := f.ipsets[name]
+	if !ok {
+		notFound()
+		return
+	}
+	switch {
+	case r.Method == http.MethodGet:
+		reply(entries)
+	case r.Method == http.MethodPost:
+		f.ipsets[name] = append(entries, ipsetEntry{CIDR: r.Form.Get("cidr"), Comment: r.Form.Get("comment")})
+		reply(nil)
+	case cidr != "":
+		f.ipsets[name] = slices.DeleteFunc(entries, func(e ipsetEntry) bool { return e.CIDR == cidr })
+		reply(nil)
+	case len(entries) > 0 && r.URL.Query().Get("force") != "1":
+		http.Error(w, `{"message":"IPSet is not empty"}`, http.StatusInternalServerError)
+	default:
+		delete(f.ipsets, name)
+		reply(nil)
+	}
+}
+
 func fwClient(t *testing.T, f *fwFake) *Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
@@ -175,13 +221,13 @@ func TestTenantFirewall(t *testing.T) {
 	}
 	want := []fwRule{
 		{Pos: 0, Type: "in", Action: "ACCEPT", Source: "+kurnik-x7k2p-team-a", Enable: 1},
-		{Pos: 1, Type: "in", Action: "DROP", Source: "+kurnik-x7k2p-tenants", Enable: 1},
+		{Pos: 1, Type: "in", Action: "DROP", Source: "+kurnik-x7k2p-_tenants", Enable: 1},
 	}
 	var got []fwRule
 	if err := c.Get(ctx, pathFwGroups+a.FirewallGroup(), nil, &got); err != nil || !slices.Equal(got, want) {
 		t.Fatalf("group rules = %+v, %v", got, err)
 	}
-	if n := len(f.ipsets["kurnik-x7k2p-tenants"]); n != 2 {
+	if n := len(f.ipsets["kurnik-x7k2p-_tenants"]); n != 2 {
 		t.Errorf("tenants ipset has %d entries", n)
 	}
 	// Reconciling an unchanged tenant changes nothing.
@@ -200,7 +246,7 @@ func TestTenantFirewall(t *testing.T) {
 	if e := f.ipsets["kurnik-x7k2p-team-a"]; len(e) != 1 || e[0].CIDR != a.SubnetCIDR {
 		t.Errorf("team-a ipset = %+v", e)
 	}
-	if e := f.ipsets["kurnik-x7k2p-tenants"]; len(e) != 2 {
+	if e := f.ipsets["kurnik-x7k2p-_tenants"]; len(e) != 2 {
 		t.Errorf("tenants ipset = %+v", e)
 	}
 	// Deleting one tenant keeps the other's; deleting the last removes all.
@@ -210,7 +256,7 @@ func TestTenantFirewall(t *testing.T) {
 	if _, ok := f.rules[a.FirewallGroup()]; ok {
 		t.Error("team-a group stays")
 	}
-	if e := f.ipsets["kurnik-x7k2p-tenants"]; len(e) != 1 || e[0].CIDR != b.SubnetCIDR {
+	if e := f.ipsets["kurnik-x7k2p-_tenants"]; len(e) != 1 || e[0].CIDR != b.SubnetCIDR {
 		t.Errorf("tenants ipset after team-a = %+v", e)
 	}
 	if err := c.DeleteTenantFirewall(ctx, b); err != nil {
@@ -229,25 +275,43 @@ func TestVMFirewall(t *testing.T) {
 	f := newFwFake()
 	c := fwClient(t, f)
 	ctx := context.Background()
-	group := fwPlan("team-a", "192.0.2.0/24").FirewallGroup()
-	// A clone of a template that carries other rules.
+	v := VMFirewall{Node: "pve1", VMID: 104001, Group: fwPlan("team-a", "192.0.2.0/24").FirewallGroup(),
+		Subnet: "192.0.2.0/24"}
+	// A clone of a closed template that carries a stray rule, with a NIC
+	// without the firewall flag.
 	f.rules["vm/104001"] = []fwRule{{Type: "in", Action: "ACCEPT", Enable: 1}}
-	changed, err := c.EnsureVMFirewall(ctx, "pve1", 104001, group)
-	if err != nil || !changed {
-		t.Fatalf("changed=%v err=%v", changed, err)
+	f.options["/nodes/pve1/qemu/104001/firewall/options"] = url.Values{"enable": {"1"}, "policy_in": {"DROP"}}
+	f.net0["104001"] = "virtio=BC:24:11:00:00:01,bridge=kx7k0001,firewall=0"
+	changed, nicFlag, err := c.EnsureVMFirewall(ctx, v)
+	if err != nil || !nicFlag || len(changed) != 4 {
+		t.Fatalf("changed=%v nicFlag=%v err=%v", changed, nicFlag, err)
 	}
-	if r := f.rules["vm/104001"]; len(r) != 1 || r[0].Type != "group" || r[0].Action != group {
+	if r := f.rules["vm/104001"]; len(r) != 1 || r[0].Type != "group" || r[0].Action != v.Group {
 		t.Errorf("VM rules = %+v", r)
 	}
+	if e := f.ipsets["104001/ipfilter-net0"]; len(e) != 1 || e[0].CIDR != v.Subnet {
+		t.Errorf("ipfilter-net0 = %+v", e)
+	}
+	if n := f.net0["104001"]; n != "virtio=BC:24:11:00:00:01,bridge=kx7k0001,firewall=1" {
+		t.Errorf("net0 = %s", n)
+	}
 	o := f.options["/nodes/pve1/qemu/104001/firewall/options"]
-	if o.Get("enable") != "1" || o.Get("policy_in") != "ACCEPT" {
+	if o.Get("enable") != "1" || o.Get("policy_in") != "ACCEPT" || o.Get("ipfilter") != "1" {
 		t.Errorf("VM options = %v", o)
 	}
-	changed, err = c.EnsureVMFirewall(ctx, "pve1", 104001, group)
-	if err != nil || changed {
-		t.Errorf("second run: changed=%v err=%v", changed, err)
+	changed, nicFlag, err = c.EnsureVMFirewall(ctx, v)
+	if err != nil || len(changed) != 0 || nicFlag {
+		t.Errorf("second run: changed=%v nicFlag=%v err=%v", changed, nicFlag, err)
 	}
-	if _, err := c.EnsureVMFirewall(ctx, "pve1", 2001, group); err == nil {
+	// Drift on an open VM: it is closed while the rules are put back.
+	f.rules["vm/104001"] = nil
+	before := len(f.options)
+	changed, _, err = c.EnsureVMFirewall(ctx, v)
+	if err != nil || !slices.Equal(changed, []string{"rules", "options"}) || len(f.options) != before {
+		t.Errorf("drift: changed=%v err=%v", changed, err)
+	}
+	v.VMID = 2001
+	if _, _, err := c.EnsureVMFirewall(ctx, v); err == nil {
 		t.Error("a VM outside the range was changed")
 	}
 }

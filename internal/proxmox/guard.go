@@ -128,15 +128,26 @@ func (g *Guard) whyQemu(id string, params url.Values) string {
 	return g.whyFwRule(params)
 }
 
-// whyFwRule refuses a firewall rule that refers to a security group or an
-// ipset of someone else.
+// whyFwRule refuses a firewall request that renames an object to or from a
+// name that is not the installation's, or a rule that refers to a security
+// group, ipset or alias of someone else.
 func (g *Guard) whyFwRule(params url.Values) string {
-	if params.Get(paramType) == ruleGroup && !g.ownName(params.Get("action")) {
-		return fmt.Sprintf("security group %q is not this installation's", params.Get("action"))
+	if r := params.Get("rename"); r != "" && !g.ownName(r) {
+		return fmt.Sprintf("renaming %q is not this installation's to do", r)
+	}
+	switch a := params.Get("action"); {
+	case a == "" || a == policyAccept || a == policyDrop || a == "REJECT":
+	case !g.ownName(a):
+		return fmt.Sprintf("security group %q is not this installation's", a)
 	}
 	for _, k := range []string{"source", "dest"} {
-		if v := params.Get(k); strings.HasPrefix(v, "+") && !g.ownName(strings.TrimPrefix(strings.TrimPrefix(v, "+"), "dc/")) {
-			return fmt.Sprintf("ipset %q is not this installation's", v)
+		v := params.Get(k)
+		if v == "" || strings.ContainsAny(v[:1], "0123456789") || strings.Contains(v, ":") && !strings.HasPrefix(v, "+") {
+			continue // addresses
+		}
+		name := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(v, "+"), "dc/"), "guest/")
+		if !g.ownName(name) {
+			return fmt.Sprintf("ipset or alias %q is not this installation's", v)
 		}
 	}
 	return ""
@@ -207,7 +218,7 @@ func (g *Guard) why(method, p string, params url.Values) string {
 	if m := reFwGroup.FindStringSubmatch(p); m != nil {
 		name := m[2]
 		if name == "" {
-			name = params.Get(map[string]string{paramGroups: ruleGroup, "ipset": "name"}[m[1]])
+			name = params.Get(map[string]string{paramGroups: ruleGroup, "ipset": paramName}[m[1]])
 		}
 		if !g.ownName(name) {
 			return fmt.Sprintf("firewall %s %q is not this installation's", m[1], name)
