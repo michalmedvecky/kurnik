@@ -83,6 +83,11 @@ func runInit(args []string) error {
 		flags.Usage()
 		return errors.New("--environment and --token-file are required")
 	}
+	if o.capmoxImage != "" {
+		if _, _, _, err := splitImage(o.capmoxImage); err != nil {
+			return err
+		}
+	}
 	return o.run()
 }
 
@@ -289,16 +294,45 @@ func clusterctlConfig(capmoxImage string) (string, error) {
 	}
 	defer func() { _ = f.Close() }()
 	if capmoxImage != "" {
-		repo, tag, _ := strings.Cut(capmoxImage, ":")
-		i := strings.LastIndex(repo, "/")
-		if i < 0 {
-			return "", fmt.Errorf("--capmox-image %q needs a repository path, "+
-				"such as registry.example.com/capmox:tag", capmoxImage)
+		repo, name, tag, err := splitImage(capmoxImage)
+		if err != nil {
+			return "", err
 		}
 		_, err = fmt.Fprintf(f, "images:\n  infrastructure-proxmox:\n"+
-			"    repository: %q\n    name: %q\n    tag: %q\n", repo[:i], repo[i+1:], tag)
+			"    repository: %q\n    name: %q\n    tag: %q\n", repo, name, tag)
+		if err != nil {
+			return "", err
+		}
 	}
-	return f.Name(), err
+	return f.Name(), nil
+}
+
+// splitImage splits an image reference into what clusterctl's image override
+// takes: repository, name and tag. A name without a repository, such as a
+// local image capmox:v1, is a Docker Hub library image, which is also where
+// kind load puts it.
+func splitImage(ref string) (repo, name, tag string, err error) {
+	if ref == "" || strings.ContainsAny(ref, "@ \t") {
+		return "", "", "", fmt.Errorf("--capmox-image %q is not an image reference "+
+			"of the form [registry/path/]name:tag", ref)
+	}
+	path := ref
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		path, tag = ref[:i], ref[i+1:]
+	}
+	if tag == "" {
+		return "", "", "", fmt.Errorf("--capmox-image %q needs a tag, such as %s:v0.9.2-kurnik.1",
+			ref, strings.TrimSuffix(path, ":"))
+	}
+	repo, name = "docker.io/library", path
+	if i := strings.LastIndex(path, "/"); i >= 0 {
+		repo, name = path[:i], path[i+1:]
+	}
+	if repo == "" || name == "" {
+		return "", "", "", fmt.Errorf("--capmox-image %q is not an image reference "+
+			"of the form [registry/path/]name:tag", ref)
+	}
+	return repo, name, tag, nil
 }
 
 func apply(ctx string, manifest []byte) error {
