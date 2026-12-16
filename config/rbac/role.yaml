@@ -75,6 +75,7 @@ rules:
   - machinepools
   verbs:
   - get
+  - list
 - apiGroups:
   - ipam.cluster.x-k8s.io
   resources:

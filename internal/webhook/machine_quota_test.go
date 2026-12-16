@@ -57,6 +57,10 @@ func TestMachineQuota(t *testing.T) {
 	pool := map[string]any{"apiVersion": "cluster.x-k8s.io/v1beta2", "kind": "MachinePool",
 		"metadata": map[string]any{"name": "mp", "namespace": "tenant-a"}, "spec": map[string]any{"replicas": int64(1)}}
 	unowned := machineDeployment(false, "web", "pool-1", 1)
+	copyOf := machineDeployment(true, "web", "pool-1", 1)
+	copyOf["metadata"].(map[string]any)["name"] = "copy"
+	moved := machineDeployment(true, "web", "pool-1", 1)
+	moved["metadata"].(map[string]any)["name"] = "web-auto-x"
 
 	cases := []struct {
 		name     string
@@ -66,11 +70,11 @@ func TestMachineQuota(t *testing.T) {
 	}{
 		{"topology creates a pool", admissionv1.Create, nil, machineDeployment(true, "web", "pool-1", 2), ""},
 		{"replicas over the pool", admissionv1.Update, machineDeployment(true, "web", "pool-1", 2),
-			machineDeployment(true, "web", "pool-1", 3), reasonOverQuota},
+			machineDeployment(true, "web", "pool-1", 3), reasonOverPoolMaximum},
 		{"autoscaler within its maximum", admissionv1.Update, machineDeployment(true, "web", "auto", 1),
 			machineDeployment(true, "web", "auto", 5), ""},
 		{"autoscaler past its maximum", admissionv1.Update, machineDeployment(true, "web", "auto", 5),
-			machineDeployment(true, "web", "auto", 6), reasonOverQuota},
+			machineDeployment(true, "web", "auto", 6), reasonOverPoolMaximum},
 		{"shrink", admissionv1.Update, machineDeployment(true, "web", "pool-1", 2),
 			machineDeployment(true, "web", "pool-1", 1), ""},
 		{"standalone", admissionv1.Create, nil, unowned, reasonManagedTopologyOnly},
@@ -80,6 +84,11 @@ func TestMachineQuota(t *testing.T) {
 		{"unknown pool", admissionv1.Create, nil, machineDeployment(true, "web", "nope", 1), reasonManagedTopologyOnly},
 		{"unknown cluster", admissionv1.Create, nil, machineDeployment(true, "gone", "pool-1", 1), reasonManagedTopologyOnly},
 		{"machine pool", admissionv1.Create, nil, pool, reasonManagedTopologyOnly},
+		{"copy of a pool's labels", admissionv1.Create, nil, copyOf, reasonOverPoolMaximum},
+		{"moved to another pool", admissionv1.Update, machineDeployment(true, "web", "pool-1", 1),
+			machineDeployment(true, "web", "auto", 1), ""},
+		{"moved to a pool it overfills", admissionv1.Update, machineDeployment(true, "web", "auto", 1),
+			moved, reasonOverPoolMaximum},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

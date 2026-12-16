@@ -38,6 +38,7 @@ const (
 	annotationMaxSize   = "cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"
 
 	reasonManagedTopologyOnly = "[ManagedTopologyOnly]"
+	reasonOverPoolMaximum     = "[OverPoolMaximum]"
 
 	groupCluster   = "cluster.x-k8s.io"
 	versionCluster = "v1beta2"
@@ -57,7 +58,7 @@ type MachineQuota struct {
 	Reader client.Reader
 }
 
-// +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machinedeployments;machinepools,verbs=get
+// +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machinedeployments;machinepools,verbs=get;list
 
 // +kubebuilder:webhook:path=/validate-machine-quota,mutating=false,failurePolicy=fail,sideEffects=None,groups=cluster.x-k8s.io,resources=machinedeployments;machinedeployments/scale;machinepools;machinepools/scale,verbs=create;update,versions=v1beta2,name=machine-quota.kurnik.run,admissionReviewVersions=v1
 
@@ -76,7 +77,7 @@ func (m MachineQuota) Handle(ctx context.Context, req admission.Request) admissi
 		replicas, _, _ := unstructured.NestedInt64(u.Object, "spec", "replicas")
 		var err error
 		if u, err = m.scaled(ctx, req, replicas); err != nil {
-			return admission.Errored(http.StatusInternalServerError, err)
+			return admission.Errored(http.StatusInternalServerError, retry(err))
 		}
 	}
 	if u.GetKind() == "MachinePool" {
@@ -85,13 +86,18 @@ func (m MachineQuota) Handle(ctx context.Context, req admission.Request) admissi
 			reasonManagedTopologyOnly, u.GetName()))
 	}
 	if !owned(u) {
+		if req.Operation == admissionv1.Update {
+			return admission.Denied(fmt.Sprintf("%s Keep the label %s on MachineDeployment %q: without it the "+
+				"MachineDeployment is not part of its Cluster's topology and reserves no quota.",
+				reasonManagedTopologyOnly, labelTopologyOwned, u.GetName()))
+		}
 		return admission.Denied(fmt.Sprintf("%s MachineDeployment %q is not part of a Cluster's managed topology, "+
 			"so it reserves no quota. Add it as a worker pool to the Cluster's spec.topology.workers.machineDeployments "+
 			"instead.", reasonManagedTopologyOnly, u.GetName()))
 	}
 	msg, err := m.withinCluster(ctx, req.Namespace, u)
 	if err != nil {
-		return admission.Errored(http.StatusInternalServerError, err)
+		return admission.Errored(http.StatusInternalServerError, retry(err))
 	}
 	if msg != "" {
 		return admission.Denied(msg)
@@ -120,8 +126,15 @@ func (m MachineQuota) scaled(ctx context.Context, req admission.Request, replica
 	return u, nil
 }
 
-// grew tells whether an update raises spec.replicas or removes the topology
-// label; anything else (labels, finalizers, a shrink) is not checked.
+// retry tells the user what to do about an error of the check itself.
+func retry(err error) error {
+	return fmt.Errorf("checking the worker pool's quota: %w; try again, and if it persists, ask a platform "+
+		"administrator", err)
+}
+
+// grew tells whether an update raises spec.replicas, removes the topology
+// label or moves the object to another cluster or pool; anything else
+// (finalizers, other labels, a shrink) is not checked.
 func grew(req admission.Request, u *unstructured.Unstructured) bool {
 	old := &unstructured.Unstructured{}
 	if err := old.UnmarshalJSON(req.OldObject.Raw); err != nil {
@@ -130,13 +143,20 @@ func grew(req admission.Request, u *unstructured.Unstructured) bool {
 	if owned(old) && !owned(u) {
 		return true
 	}
+	for _, l := range []string{labelClusterName, labelDeploymentName} {
+		if old.GetLabels()[l] != u.GetLabels()[l] {
+			return true
+		}
+	}
 	o, _, _ := unstructured.NestedInt64(old.Object, "spec", "replicas")
 	n, _, _ := unstructured.NestedInt64(u.Object, "spec", "replicas")
 	return n > o
 }
 
-// withinCluster compares the MachineDeployment's replicas with what its pool
-// in the Cluster's topology allows.
+// withinCluster compares the replicas of every MachineDeployment of the
+// pool, with this one at its new size, with what the pool in the Cluster's
+// topology allows. Summing them keeps a copy of a pool's labels from adding
+// machines.
 func (m MachineQuota) withinCluster(ctx context.Context, ns string, md *unstructured.Unstructured) (string, error) {
 	cluster, pool := md.GetLabels()[labelClusterName], md.GetLabels()[labelDeploymentName]
 	replicas, _, _ := unstructured.NestedInt64(md.Object, "spec", "replicas")
@@ -151,7 +171,20 @@ func (m MachineQuota) withinCluster(ctx context.Context, ns string, md *unstruct
 				"no quota. Add it as a worker pool to an existing Cluster instead.",
 				reasonManagedTopologyOnly, md.GetName(), cluster), nil
 		}
-		return "", err
+		return "", fmt.Errorf("reading Cluster %s: %w", cluster, err)
+	}
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCluster, Version: versionCluster,
+		Kind: "MachineDeploymentList"})
+	if err := m.Reader.List(ctx, list, client.InNamespace(ns),
+		client.MatchingLabels{labelClusterName: cluster, labelDeploymentName: pool}); err != nil {
+		return "", fmt.Errorf("listing the MachineDeployments of pool %s: %w", pool, err)
+	}
+	for _, other := range list.Items {
+		if other.GetName() != md.GetName() && other.GetDeletionTimestamp().IsZero() {
+			n, _, _ := unstructured.NestedInt64(other.Object, "spec", "replicas")
+			replicas += n
+		}
 	}
 	allowed, ok := poolAllowance(c, pool)
 	if !ok {
@@ -160,9 +193,9 @@ func (m MachineQuota) withinCluster(ctx context.Context, ns string, md *unstruct
 			reasonManagedTopologyOnly, md.GetName(), cluster), nil
 	}
 	if replicas > allowed {
-		return fmt.Sprintf("%s MachineDeployment %q asks for %d replicas; pool %q of Cluster %q reserves %d at most. "+
-			"Raise the pool's replicas or autoscaler maximum in the Cluster, where the tenant's quota is checked.",
-			reasonOverQuota, md.GetName(), replicas, pool, cluster, allowed), nil
+		return fmt.Sprintf("%s MachineDeployment %q would bring pool %q of Cluster %q to %d replicas; the pool "+
+			"reserves %d at most. Raise the pool's replicas or autoscaler maximum in the Cluster, where the tenant's "+
+			"quota is checked.", reasonOverPoolMaximum, md.GetName(), pool, cluster, replicas, allowed), nil
 	}
 	return "", nil
 }
