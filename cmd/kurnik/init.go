@@ -129,6 +129,11 @@ func (o initOptions) run() error {
 	if _, err := output("kubectl", "--context", ctx,
 		"get", "deploy", "-n", "capmox-system", "capmox-controller-manager"); err == nil {
 		fmt.Println("  already installed")
+		if o.capmoxImage != "" {
+			fmt.Printf("  --capmox-image is not applied to an installed provider; to change it: "+
+				"kubectl --context %s -n capmox-system set image deploy/capmox-controller-manager manager=%s\n",
+				ctx, o.capmoxImage)
+		}
 	} else {
 		cfg, err := clusterctlConfig(o.capmoxImage)
 		if err != nil {
@@ -322,7 +327,7 @@ func splitImage(ref string) (repo, name, tag string, err error) {
 	}
 	if tag == "" {
 		return "", "", "", fmt.Errorf("--capmox-image %q needs a tag, such as %s:v0.9.2-kurnik.1",
-			ref, strings.TrimSuffix(path, ":"))
+			ref, path)
 	}
 	repo, name = "docker.io/library", path
 	if i := strings.LastIndex(path, "/"); i >= 0 {
