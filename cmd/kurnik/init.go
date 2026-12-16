@@ -358,15 +358,20 @@ func installationID(ctx string) (string, error) {
 		return id, nil
 	}
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
-	b := make([]byte, 5)
-	for i := range b {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
-		if err != nil {
-			return "", err
+	for {
+		b := make([]byte, 5)
+		for i := range b {
+			n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
+			if err != nil {
+				return "", err
+			}
+			b[i] = alphabet[n.Int64()]
 		}
-		b[i] = alphabet[n.Int64()]
+		// "image": kurnik-image- is the prefix of kurnik image import's uploads.
+		if string(b) != "image" {
+			return string(b), nil
+		}
 	}
-	return string(b), nil
 }
 
 func clusterctlConfig(capmoxImage string) (string, error) {

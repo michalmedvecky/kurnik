@@ -26,11 +26,13 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
@@ -90,7 +92,9 @@ func runImage(args []string) error {
 	if !reKubeVersion.MatchString(o.version) {
 		return fmt.Errorf("--kubernetes-version %q is not of the form v1.36.7", o.version)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
 	defer cancel()
 	return o.run(ctx)
 }
@@ -178,22 +182,22 @@ func (o imageOptions) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	px.Guard = &proxmox.Guard{Prefix: imagePrefix, VMIDMin: 1, VMIDMax: 0, TemplateVMID: o.vmid,
+	// The guard of this run allows only what image import does, on files
+	// named with this run's own prefix (the VMID is free, so no other run
+	// uses it).
+	prefix := fmt.Sprintf("%s%d-", imagePrefix, o.vmid)
+	px.Guard = &proxmox.Guard{Prefix: prefix, TemplateVMID: o.vmid,
 		TemplatePool: env.templatePool, SharedStorage: []string{importStorage}}
 	if err := ensureTemplatePool(ctx, px, env.templatePool); err != nil {
 		return err
 	}
-	volume, err := o.upload(ctx, px, node, importStorage)
-	if err != nil {
-		return err
-	}
+	filename := prefix + "ubuntu-2404-kube-" + o.version + ".qcow2"
+	volume := importStorage + ":import/" + filename
 	if !o.keepUpload {
-		defer func() {
-			if err := px.Delete(ctx, "/nodes/"+node+"/storage/"+importStorage+"/content/"+url.PathEscape(volume),
-				nil, nil); err != nil {
-				fmt.Fprintf(os.Stderr, "  the upload %s stays: %v\n", volume, err)
-			}
-		}()
+		defer o.deleteUpload(ctx, px, node, importStorage, volume)
+	}
+	if err := o.upload(ctx, px, node, importStorage, filename); err != nil {
+		return err
 	}
 	if err := o.createTemplate(ctx, px, env, node, volume); err != nil {
 		return err
@@ -221,6 +225,10 @@ func (o imageOptions) target(ctx context.Context, px *proxmox.Client, env imageE
 		}
 	}
 	if o.node != "" {
+		if len(env.nodes) > 0 && !slices.Contains(env.nodes, o.node) {
+			return "", fmt.Errorf("--node %s is not one of the environment's nodes (%s)", o.node,
+				strings.Join(env.nodes, ", "))
+		}
 		return o.node, nil
 	}
 	if len(env.nodes) > 0 {
@@ -248,31 +256,44 @@ func ensureTemplatePool(ctx context.Context, px *proxmox.Client, pool string) er
 	return nil
 }
 
-// upload sends the image, as qcow2, to the import storage and returns its
-// volume ID.
-func (o imageOptions) upload(ctx context.Context, px *proxmox.Client, node, importStorage string) (string, error) {
-	file, cleanup, err := qcow2(o.file)
+// upload sends the image, as qcow2, to the import storage.
+func (o imageOptions) upload(ctx context.Context, px *proxmox.Client, node, importStorage, filename string) error {
+	file, cleanup, err := toQcow2(o.file)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer cleanup()
-	filename := imagePrefix + "ubuntu-2404-kube-" + o.version + ".qcow2"
 	step("Uploading %s to %s on %s", filepath.Base(o.file), importStorage, node)
 	f, err := os.Open(file)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
 	if err != nil {
-		return "", err
+		return err
 	}
 	upid, err := px.Upload(ctx, node, importStorage, "import", filename, f, fi.Size())
 	if err != nil {
-		return "", err
+		return err
 	}
-	return importStorage + ":import/" + filename, px.WaitTask(ctx, upid)
+	return px.WaitTask(ctx, upid)
 }
+
+// deleteUpload removes the uploaded image, also after a failure or an
+// interrupt: it does not use the run's deadline.
+func (o imageOptions) deleteUpload(ctx context.Context, px *proxmox.Client, node, importStorage, volume string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	path := "/nodes/" + url.PathEscape(node) + "/storage/" + url.PathEscape(importStorage) + "/content/" +
+		url.PathEscape(volume)
+	if err := px.Delete(ctx, path, nil, nil); err != nil && !proxmox.IsNotFound(err) {
+		fmt.Fprintf(os.Stderr, "  the upload %s stays; delete it in Proxmox: %v\n", volume, err)
+	}
+}
+
+// toQcow2 is qcow2; tests replace it.
+var toQcow2 = qcow2
 
 // createTemplate makes the template from the uploaded volume, without a
 // network device (the provider adds the tenant's), and tags it.
@@ -280,7 +301,7 @@ func (o imageOptions) createTemplate(ctx context.Context, px *proxmox.Client, en
 	tag := "kube-" + o.version
 	step("Template %d on %s", o.vmid, env.storage[0])
 	var task string
-	if err := px.Post(ctx, "/nodes/"+node+"/qemu", url.Values{
+	if err := px.Post(ctx, "/nodes/"+url.PathEscape(node)+"/qemu", url.Values{
 		"vmid": {strconv.Itoa(o.vmid)}, "name": {"kurnik-ubuntu-2404-" + tag}, "pool": {env.templatePool},
 		"memory": {"2048"}, "cores": {"2"}, "cpu": {"host"}, "ostype": {"l26"}, "agent": {"enabled=1"},
 		"serial0": {"socket"}, "scsihw": {"virtio-scsi-single"}, "boot": {"order=scsi0"},
@@ -290,11 +311,21 @@ func (o imageOptions) createTemplate(ctx context.Context, px *proxmox.Client, en
 		return err
 	}
 	if err := px.WaitTask(ctx, task); err != nil {
-		return err
+		return fmt.Errorf("creating VM %d: %w; if Proxmox shows VM %d, delete it and run again", o.vmid, err, o.vmid)
 	}
+	if err := o.finishTemplate(ctx, px, node); err != nil {
+		return fmt.Errorf("VM %d was created but is not a template: %w; delete VM %d in Proxmox and run again",
+			o.vmid, err, o.vmid)
+	}
+	return nil
+}
+
+// finishTemplate tags the VM and makes it a template.
+func (o imageOptions) finishTemplate(ctx context.Context, px *proxmox.Client, node string) error {
+	tag := "kube-" + o.version
 	// Tags after creation: a token with rights on the pool only cannot
 	// set them at creation (decision 0020).
-	vm := "/nodes/" + node + "/qemu/" + strconv.Itoa(o.vmid)
+	vm := "/nodes/" + url.PathEscape(node) + "/qemu/" + strconv.Itoa(o.vmid)
 	if err := px.Put(ctx, vm+"/config", url.Values{"tags": {tagNodeImage + ";" + tag}}, nil); err != nil {
 		return err
 	}

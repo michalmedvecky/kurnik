@@ -34,3 +34,4 @@ kubeconfig
 .env.*
 *.pem
 *.key
+/kurnik

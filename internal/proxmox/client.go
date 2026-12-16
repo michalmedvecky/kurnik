@@ -198,7 +198,7 @@ func (c *Client) Upload(ctx context.Context, node, storage, content, filename st
 	if c.Guard == nil {
 		return "", errors.New("proxmox client without a guard refuses every change")
 	}
-	if err := c.Guard.Check(http.MethodPost, path, url.Values{"filename": {filename}}); err != nil {
+	if err := c.Guard.Check(http.MethodPost, path, url.Values{"filename": {filename}, "content": {content}}); err != nil {
 		return "", err
 	}
 	var head bytes.Buffer

@@ -79,10 +79,19 @@ kurnik image import --environment environment.yaml --token-file token \
 ```
 
 It compresses the image (with `qemu-img`, when installed), uploads it,
-creates the template in the environment's template pool on its first storage,
-tags it `kurnik-node-image` and `kube-v1.36.7`, and deletes the upload. It
-refuses a VMID in use or inside `vmidRange`, and a second template for the
-same version: delete the old one first.
+creates the template `kurnik-ubuntu-2404-kube-v1.36.7` in the environment's
+template pool on its first storage, tags it `kurnik-node-image` and
+`kube-v1.36.7`, and deletes the upload. It refuses a VMID in use or inside
+`vmidRange`, and a second template for the same version: delete the old one
+first. If it stops after creating the VM, it says so; delete that VM in
+Proxmox and run it again.
+
+The token needs, besides what `kurnik init` needs: Datastore.AllocateTemplate
+on the import storage (to upload), Datastore.AllocateSpace on the first
+storage (for the disk), VM.Allocate and VM.Config.Options on
+`/pool/<templatePool>` (to create and tag the VM; tags may need more,
+depending on the datacenter's tag settings), and Pool.Allocate on `/` when the
+template pool does not exist yet.
 
 ## Install
 
@@ -307,6 +316,11 @@ kurnik uninstall --yes
 ```
 
 It deletes every cluster (their VMs and volumes), then every tenant (their
-Proxmox pools, users, tokens and networks), then the kind cluster. Node
-templates and the template pool stay. If a cluster or tenant cannot go, it
-stops and says so; run it again once that is fixed.
+Proxmox pools, users, tokens and networks), then the kind cluster. If a
+cluster or tenant cannot go, it stops and says which command shows why; run
+it again once that is fixed.
+
+On Proxmox, the node templates and the template pool stay, and so do the
+installation's four roles, `kurnik-<installation ID>-*` (the ID is in the
+`kurnik init` output, and `kurnik uninstall` prints it at the end). Delete the
+roles in Datacenter, Permissions, Roles if you will not install kurnik again.

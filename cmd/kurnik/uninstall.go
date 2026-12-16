@@ -20,6 +20,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os/exec"
 	"strings"
 )
 
@@ -48,56 +49,84 @@ func runUninstall(args []string) error {
 	return o.run()
 }
 
+// The commands uninstall runs; tests replace them.
+var (
+	uninstallRun    = run
+	uninstallOutput = output
+)
+
+// list returns namespace/name of every object of kind; a kind whose CRD is
+// not installed (an interrupted kurnik init) has none.
+func (o uninstallOptions) list(ctx, kind string, all bool) ([]string, error) {
+	args := []string{flagContext, ctx, "get", kind, "--ignore-not-found",
+		"-o", `jsonpath={range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{"\n"}{end}`}
+	if all {
+		args = append(args, "-A")
+	}
+	out, err := uninstallOutput("kubectl", args...)
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && strings.Contains(string(ee.Stderr), "doesn't have a resource type") {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("listing %s in %s: %w; check that the cluster answers: kubectl %s %s get nodes",
+			kind, ctx, err, flagContext, ctx)
+	}
+	return strings.Fields(out), nil
+}
+
 func (o uninstallOptions) run() error {
-	out, _ := output("kind", "get", "clusters")
+	out, err := uninstallOutput("kind", "get", "clusters")
+	if err != nil {
+		return fmt.Errorf("kind get clusters: %w; is kind installed and Docker running?", err)
+	}
 	if !containsLine(out, o.kindName) {
 		return fmt.Errorf("there is no kind cluster %q; nothing to uninstall", o.kindName)
 	}
 	ctx := "kind-" + o.kindName
-	list := func(kind string, all bool) ([]string, error) {
-		args := []string{flagContext, ctx, "get", kind, "--ignore-not-found",
-			"-o", `jsonpath={range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{"\n"}{end}`}
-		if all {
-			args = append(args, "-A")
-		}
-		out, err := output("kubectl", args...)
-		if err != nil {
-			return nil, fmt.Errorf("listing %s: %w", kind, err)
-		}
-		return strings.Fields(out), nil
-	}
-	clusters, err := list("clusters.cluster.x-k8s.io", true)
+	clusters, err := o.list(ctx, "clusters.cluster.x-k8s.io", true)
 	if err != nil {
 		return err
 	}
-	tenants, err := list("tenants.kurnik.run", false)
+	tenants, err := o.list(ctx, "tenants.kurnik.run", false)
 	if err != nil {
 		return err
 	}
+	id, _ := uninstallOutput("kubectl", flagContext, ctx, "-n", "kurnik-system", "get", "configmap",
+		"kurnik-installation", "--ignore-not-found", "-o", "jsonpath={.data.id}")
+	id = strings.TrimSpace(id)
 	fmt.Printf("kurnik uninstall deletes, in this order:\n  clusters: %s\n  tenants:  %s\n  the kind cluster %q\n",
 		orNone(clusters), orNone(tenants), o.kindName)
 	if !o.yes {
 		fmt.Println("\nNothing was deleted. Run again with --yes to delete.")
 		return nil
 	}
-	kubectl := func(args ...string) error { return run("kubectl", append([]string{flagContext, ctx}, args...)...) }
+	kubectl := func(args ...string) error {
+		return uninstallRun("kubectl", append([]string{flagContext, ctx}, args...)...)
+	}
 	if len(clusters) > 0 {
-		step("Deleting %d clusters (their VMs and volumes)", len(clusters))
+		step("Deleting the clusters (%d), with their VMs and volumes", len(clusters))
 		if err := kubectl("delete", "clusters.cluster.x-k8s.io", "--all", "-A", "--wait=true", "--timeout=30m"); err != nil {
-			return fmt.Errorf("%w; the clusters' conditions say why, run kurnik uninstall again when they are gone", err)
+			return fmt.Errorf("%w; see why with: kubectl %s %s describe clusters -A; "+
+				"run kurnik uninstall again when they are gone", err, flagContext, ctx)
 		}
 	}
 	if len(tenants) > 0 {
-		step("Deleting %d tenants (their Proxmox pools, users, tokens and networks)", len(tenants))
+		step("Deleting the tenants (%d), with their Proxmox pools, users, tokens and networks", len(tenants))
 		if err := kubectl("delete", "tenants.kurnik.run", "--all", "--wait=true", "--timeout=15m"); err != nil {
-			return fmt.Errorf("%w; the tenants' conditions say why, run kurnik uninstall again when they are gone", err)
+			return fmt.Errorf("%w; see why with: kubectl %s %s describe tenants; "+
+				"run kurnik uninstall again when they are gone", err, flagContext, ctx)
 		}
 	}
 	step("Deleting the kind cluster %q", o.kindName)
-	if err := run("kind", "delete", "cluster", "--name", o.kindName); err != nil {
+	if err := uninstallRun("kind", "delete", "cluster", "--name", o.kindName); err != nil {
 		return err
 	}
-	fmt.Println("\nkurnik is uninstalled. Node templates and the template pool stay on Proxmox.")
+	fmt.Println("\nkurnik is uninstalled. On Proxmox, the node templates and their pool stay.")
+	if id != "" {
+		fmt.Printf("So do the installation's roles, kurnik-%s-*: delete them in Datacenter, Permissions, Roles\n"+
+			"if you do not install kurnik again.\n", id)
+	}
 	return nil
 }
 
