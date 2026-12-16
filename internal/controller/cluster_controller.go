@@ -188,7 +188,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		"dnsServers":            toAny(dns),
 		"allowedNodes":          toAny(nodes),
 		"storage":               toAny(t.Spec.Storage),
-		"tags":                  toAny([]string{"kurnik-" + inst.ID}),
+		"tags":                  toAny([]string{installationTag(inst.ID)}),
 	}
 	if err := setVariable(c, "kurnik", value); err != nil {
 		return ctrl.Result{}, err

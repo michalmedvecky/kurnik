@@ -112,6 +112,21 @@ type TenantUsage struct {
 	// Reserved is the sum of what the tenant's granted clusters reserve, the
 	// number admission decides with.
 	Reserved Quota `json:"reserved"`
+	// Measured is what exists on Proxmox for the tenant: vCPUs and memory of
+	// the VMs in its pool, and the size of the volumes in its VMID range on
+	// its storages (spec 3.3, item 5).
+	// +optional
+	Measured *MeasuredUsage `json:"measured,omitempty"`
+	// MeasuredTime is when Measured was read.
+	// +optional
+	MeasuredTime *metav1.Time `json:"measuredTime,omitempty"`
+}
+
+// MeasuredUsage is what runs on Proxmox, in the units of the quota.
+type MeasuredUsage struct {
+	VCPUs     int `json:"vcpus"`
+	MemoryGiB int `json:"memoryGiB"`
+	DiskGiB   int `json:"diskGiB"`
 }
 
 // TenantStatus is what the operator made and measured.

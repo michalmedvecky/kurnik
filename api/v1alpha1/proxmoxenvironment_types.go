@@ -94,6 +94,24 @@ type ProxmoxEnvironmentStatus struct {
 	ProxmoxCluster string `json:"proxmoxCluster,omitempty"`
 	// +optional
 	Nodes []string `json:"nodes,omitempty"`
+	// NodeResources is the capacity of each node and what this
+	// installation's VMs take of it (console contract, C3). For platform
+	// administrators; it names no tenant.
+	// +optional
+	NodeResources []NodeResources `json:"nodeResources,omitempty"`
+}
+
+// NodeResources is one Proxmox node's capacity and allocation.
+type NodeResources struct {
+	Name   string `json:"name"`
+	Online bool   `json:"online"`
+	VCPUs  int    `json:"vcpus"`
+	// MemoryGiB is rounded down.
+	MemoryGiB int `json:"memoryGiB"`
+	// AllocatedVCPUs and AllocatedMemoryGiB sum the VMs of this installation
+	// on the node, running or not, templates excluded.
+	AllocatedVCPUs     int `json:"allocatedVCPUs"`
+	AllocatedMemoryGiB int `json:"allocatedMemoryGiB"`
 }
 
 // +kubebuilder:object:root=true

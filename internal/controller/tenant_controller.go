@@ -176,6 +176,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	t.Status.Namespace = ns
+	measureTenant(ctx, px, &env, &t, plan.Pool())
 	if t.Status.Usage == nil {
 		// The cluster controller keeps it from here on; a tenant without
 		// clusters reserves nothing.

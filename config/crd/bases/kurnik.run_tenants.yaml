@@ -313,6 +313,27 @@ spec:
                 description: TenantUsage is what the tenant takes from its quota (console
                   contract, C1).
                 properties:
+                  measured:
+                    description: |-
+                      Measured is what exists on Proxmox for the tenant: vCPUs and memory of
+                      the VMs in its pool, and the size of the volumes in its VMID range on
+                      its storages (spec 3.3, item 5).
+                    properties:
+                      diskGiB:
+                        type: integer
+                      memoryGiB:
+                        type: integer
+                      vcpus:
+                        type: integer
+                    required:
+                    - diskGiB
+                    - memoryGiB
+                    - vcpus
+                    type: object
+                  measuredTime:
+                    description: MeasuredTime is when Measured was read.
+                    format: date-time
+                    type: string
                   reserved:
                     description: |-
                       Reserved is the sum of what the tenant's granted clusters reserve, the

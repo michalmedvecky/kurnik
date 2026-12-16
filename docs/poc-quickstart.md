@@ -217,7 +217,12 @@ kubectl get tenant team-a -o jsonpath='{.status.usage.reserved}'
 ```
 
 `status.clusters` lists each cluster, what it reserves and why it waits, if
-it does. Tenant owners can read their own tenant, and the cluster classes in
+it does. `status.usage.measured` is what really exists on Proxmox for the
+tenant (vCPUs and memory of its VMs, size of its volumes), read every ten
+minutes; it is lower than the reservation while clusters are below their
+maximum. A platform administrator sees each Proxmox node's capacity and what
+kurnik's VMs take of it in `kubectl get proxmoxenvironment -o yaml`, under
+`status.nodeResources`. Tenant owners can read their own tenant, and the cluster classes in
 `kurnik-system`.
 
 - **Creating** a cluster that does not fit is accepted: the cluster waits,
