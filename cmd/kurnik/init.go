@@ -220,8 +220,8 @@ func (o initOptions) run() error {
 	overlay := fmt.Sprintf("resources: [config/default]\n"+
 		"images:\n- name: controller\n  newName: %s\n  newTag: %q\n"+
 		"patches:\n- target: {kind: Deployment, name: kurnik-controller-manager}\n  patch: |-\n"+
-		"    - op: add\n      path: /spec/template/spec/containers/0/args/-\n      value: --volume-guard-image=%s\n",
-		repo, tag, o.operatorImage)
+		"    - op: add\n      path: /spec/template/spec/containers/0/args/-\n      value: %q\n",
+		repo, tag, "--volume-guard-image="+o.operatorImage)
 	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(overlay), 0o600); err != nil {
 		return err
 	}

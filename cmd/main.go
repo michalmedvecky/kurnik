@@ -206,6 +206,7 @@ func main() {
 	}
 	if err := (&controller.ClusterControllersReconciler{
 		Client: mgr.GetClient(), VolumeGuardImage: volumeGuardImage,
+		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "cluster-controllers")
 		os.Exit(1)

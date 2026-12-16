@@ -91,6 +91,31 @@ func (n *next) GetCapacity(context.Context, *csi.GetCapacityRequest, ...grpc.Cal
 	return &csi.GetCapacityResponse{}, nil
 }
 
+func (n *next) ControllerExpandVolume(context.Context, *csi.ControllerExpandVolumeRequest, ...grpc.CallOption) (*csi.ControllerExpandVolumeResponse, error) {
+	n.calls = append(n.calls, "ControllerExpandVolume")
+	return &csi.ControllerExpandVolumeResponse{}, nil
+}
+
+func (n *next) ControllerModifyVolume(context.Context, *csi.ControllerModifyVolumeRequest, ...grpc.CallOption) (*csi.ControllerModifyVolumeResponse, error) {
+	n.calls = append(n.calls, "ControllerModifyVolume")
+	return &csi.ControllerModifyVolumeResponse{}, nil
+}
+
+func (n *next) ControllerGetVolume(context.Context, *csi.ControllerGetVolumeRequest, ...grpc.CallOption) (*csi.ControllerGetVolumeResponse, error) {
+	n.calls = append(n.calls, "ControllerGetVolume")
+	return &csi.ControllerGetVolumeResponse{}, nil
+}
+
+func (n *next) ValidateVolumeCapabilities(context.Context, *csi.ValidateVolumeCapabilitiesRequest, ...grpc.CallOption) (*csi.ValidateVolumeCapabilitiesResponse, error) {
+	n.calls = append(n.calls, "ValidateVolumeCapabilities")
+	return &csi.ValidateVolumeCapabilitiesResponse{}, nil
+}
+
+func (n *next) DeleteSnapshot(context.Context, *csi.DeleteSnapshotRequest, ...grpc.CallOption) (*csi.DeleteSnapshotResponse, error) {
+	n.calls = append(n.calls, "DeleteSnapshot")
+	return &csi.DeleteSnapshotResponse{}, nil
+}
+
 func TestController(t *testing.T) {
 	ctx := context.Background()
 	own, foreign := "lab//san/vm-7150-pvc-1", "lab//san/vm-7200-pvc-1"
@@ -158,6 +183,58 @@ func TestController(t *testing.T) {
 			_, err := c.GetCapacity(ctx, &csi.GetCapacityRequest{Parameters: map[string]string{"storage": "local-lvm"}})
 			return err
 		}, false},
+		{"create without a storage (the plugin refuses it)", func(c *Controller) error {
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{})
+			return err
+		}, true},
+		{"create with replication", func(c *Controller) error {
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Parameters: map[string]string{"storage": "san", "replicate": "true"}})
+			return err
+		}, false},
+		{"create with a resize", func(c *Controller) error {
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Parameters: map[string]string{"storage": "san", "resizeSizeBytes": "1"}})
+			return err
+		}, false},
+		{"create with a separator in a value", func(c *Controller) error {
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Parameters: map[string]string{"storage": "san", "cache": "none,file=x"}})
+			return err
+		}, false},
+		{"snapshot onto another storage", func(c *Controller) error {
+			_, err := c.CreateSnapshot(ctx, &csi.CreateSnapshotRequest{SourceVolumeId: own, Parameters: map[string]string{"storage": "local-lvm"}})
+			return err
+		}, false},
+		{"expand own", func(c *Controller) error {
+			_, err := c.ControllerExpandVolume(ctx, &csi.ControllerExpandVolumeRequest{VolumeId: own})
+			return err
+		}, true},
+		{"expand foreign", func(c *Controller) error {
+			_, err := c.ControllerExpandVolume(ctx, &csi.ControllerExpandVolumeRequest{VolumeId: foreign})
+			return err
+		}, false},
+		{"modify foreign", func(c *Controller) error {
+			_, err := c.ControllerModifyVolume(ctx, &csi.ControllerModifyVolumeRequest{VolumeId: foreign})
+			return err
+		}, false},
+		{"modify own", func(c *Controller) error {
+			_, err := c.ControllerModifyVolume(ctx, &csi.ControllerModifyVolumeRequest{VolumeId: own})
+			return err
+		}, true},
+		{"get foreign", func(c *Controller) error {
+			_, err := c.ControllerGetVolume(ctx, &csi.ControllerGetVolumeRequest{VolumeId: foreign})
+			return err
+		}, false},
+		{"validate foreign", func(c *Controller) error {
+			_, err := c.ValidateVolumeCapabilities(ctx, &csi.ValidateVolumeCapabilitiesRequest{VolumeId: foreign})
+			return err
+		}, false},
+		{"delete foreign snapshot", func(c *Controller) error {
+			_, err := c.DeleteSnapshot(ctx, &csi.DeleteSnapshotRequest{SnapshotId: foreign})
+			return err
+		}, false},
+		{"delete own snapshot", func(c *Controller) error {
+			_, err := c.DeleteSnapshot(ctx, &csi.DeleteSnapshotRequest{SnapshotId: own})
+			return err
+		}, true},
 		{"unknown call", func(c *Controller) error {
 			_, err := c.ListVolumes(ctx, &csi.ListVolumesRequest{})
 			if status.Code(err) != codes.Unimplemented {

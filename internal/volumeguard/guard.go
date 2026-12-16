@@ -28,6 +28,7 @@ package volumeguard
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strconv"
@@ -83,8 +84,26 @@ func (p Policy) storage(name string) error {
 	return nil
 }
 
-// params checks the storage a StorageClass names, if it names one.
+// refusedParams are StorageClass parameters a tenant may not set:
+// replication makes the plugin create disks named after other VMIDs, and the
+// resize keys are the plugin's own, set on a restore, which grow a volume
+// when it is attached.
+var refusedParams = []string{"replicate", "replicateSchedule", "replicateZones", "resizeRequired", "resizeSizeBytes"}
+
+// params checks the storage a StorageClass names, if it names one, and
+// refuses what would reach past it. Values go into Proxmox option strings,
+// so they may not carry a separator.
 func (p Policy) params(params map[string]string) error {
+	for k, v := range params {
+		if slices.Contains(refusedParams, k) {
+			return status.Errorf(codes.InvalidArgument, "the StorageClass parameter %s is not allowed by kurnik's volume guard; "+
+				"remove it from the StorageClass", k)
+		}
+		if strings.ContainsAny(v, ",=;\n") {
+			return status.Errorf(codes.InvalidArgument, "the StorageClass parameter %s=%q holds a separator (, = ;) and is "+
+				"refused by kurnik's volume guard", k, v)
+		}
+	}
 	if s, ok := params[ParamStorage]; ok {
 		return p.storage(s)
 	}
@@ -142,7 +161,9 @@ func (c *Controller) ControllerPublishVolume(ctx context.Context, r *csi.Control
 // it answers the detach itself: the refused attachment and its
 // PersistentVolume can then go, and the plugin never sees the foreign ID.
 func (c *Controller) ControllerUnpublishVolume(ctx context.Context, r *csi.ControllerUnpublishVolumeRequest) (*csi.ControllerUnpublishVolumeResponse, error) {
-	if c.Policy.Owns(r.GetVolumeId()) != nil {
+	if err := c.Policy.Owns(r.GetVolumeId()); err != nil {
+		slog.Info("detach of a volume that is not this cluster's answered without the plugin",
+			"volume", r.GetVolumeId(), "node", r.GetNodeId(), "reason", err)
 		return &csi.ControllerUnpublishVolumeResponse{}, nil
 	}
 	return c.Next.ControllerUnpublishVolume(ctx, r)

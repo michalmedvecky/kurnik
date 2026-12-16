@@ -29,14 +29,18 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/yaml"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
@@ -62,6 +66,7 @@ type ClusterControllersReconciler struct {
 	// VolumeGuardImage is the image of the volume guard, which sits in
 	// front of each CSI controller (decision 0011).
 	VolumeGuardImage string
+	Recorder         record.EventRecorder
 }
 
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
@@ -109,7 +114,16 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 	variable(vars, "kurnik", &kv)
 	controllerVMID, _ := strconv.Atoi(ann[AnnotationControllerVMID])
 	if r.VolumeGuardImage == "" {
-		return ctrl.Result{}, fmt.Errorf("the operator runs without --volume-guard-image, so it starts no CSI controller")
+		r.event(c, "VolumeGuardMissing", "kurnik starts no CSI controller for this cluster, so its volumes are not "+
+			"provisioned: the operator runs without --volume-guard-image. Install with kurnik init, which sets it.")
+		return ctrl.Result{}, nil
+	}
+	// The guard is the boundary between clusters' volumes, so it checks
+	// the VMID like the cleanup does, not only the webhook.
+	if cr := t.Status.Proxmox.ControllerVMIDs; cr == nil || controllerVMID < cr.Start || controllerVMID > cr.End {
+		r.event(c, "VolumeGuardMissing", fmt.Sprintf("kurnik starts no CSI controller for this cluster: its controller "+
+			"VMID %d is not one of tenant %s's; see the annotation %s", controllerVMID, t.Name, AnnotationControllerVMID))
+		return ctrl.Result{}, nil
 	}
 	var env kurnikv1.ProxmoxEnvironment
 	if err := r.Get(ctx, client.ObjectKey{Name: t.Spec.EnvironmentName}, &env); err != nil {
@@ -241,6 +255,13 @@ func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *uns
 	return nil
 }
 
+func (r *ClusterControllersReconciler) event(c *unstructured.Unstructured, reason, msg string) {
+	logf.Log.Info(msg, "cluster", c.GetName(), "namespace", c.GetNamespace())
+	if r.Recorder != nil {
+		r.Recorder.Event(c, corev1.EventTypeWarning, reason, msg)
+	}
+}
+
 // tenantStorages are the tenant's storages that its environment also
 // lists: never what a Cluster, which its owner may edit, says.
 func tenantStorages(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment) []string {
@@ -343,8 +364,10 @@ func controllerPod(comp, cluster string, guard guardSpec) corev1.PodSpec {
 		corev1.Volume{Name: "plugin-dir", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 	socketMount := corev1.VolumeMount{Name: "socket-dir", MountPath: "/csi"}
 	pluginMount := corev1.VolumeMount{Name: "plugin-dir", MountPath: "/plugin"}
+	// The sidecars talk to the tenant cluster and the guard: they get the
+	// kubeconfig and the socket, not the Proxmox token.
 	withSock := func(ct corev1.Container) corev1.Container {
-		ct.VolumeMounts = append(append([]corev1.VolumeMount{}, ct.VolumeMounts...), socketMount)
+		ct.VolumeMounts = []corev1.VolumeMount{mounts[0], socketMount}
 		return ct
 	}
 	plugin := container("csi-controller", ImageCSI, "-v=2", "--csi-address=unix:///plugin/csi.sock",
@@ -357,6 +380,11 @@ func controllerPod(comp, cluster string, guard guardSpec) corev1.PodSpec {
 			Args: []string{"--listen=/csi/csi.sock", "--upstream=unix:///plugin/csi.sock",
 				"--controller-vmid=" + strconv.Itoa(guard.VMID), "--storages=" + strings.Join(guard.Storages, ",")},
 			SecurityContext: restricted, VolumeMounts: []corev1.VolumeMount{socketMount, pluginMount},
+			Resources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"),
+					corev1.ResourceMemory: resource.MustParse("16Mi")},
+				Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("64Mi")},
+			},
 		},
 		withSock(container("csi-attacher", ImageAttacher, append(common, "--default-fstype=ext4")...)),
 		withSock(provisioner(container("csi-provisioner", ImageProvisioner, append(common, "--default-fstype=ext4",
@@ -386,12 +414,38 @@ func provisioner(c corev1.Container) corev1.Container {
 func (r *ClusterControllersReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(gvkCluster)
+	// The volume guard's storages come from the Tenant and the
+	// environment: a change there reaches the guards at once.
 	return ctrl.NewControllerManagedBy(mgr).
 		For(u).
 		Owns(&appsv1.Deployment{}).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(kubeconfigToCluster)).
+		Watches(&kurnikv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.clustersOf),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&kurnikv1.ProxmoxEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.clustersOf),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("cluster-controllers").
 		Complete(r)
+}
+
+// clustersOf lists the Clusters of a Tenant, or of every tenant for an
+// environment.
+func (r *ClusterControllersReconciler) clustersOf(ctx context.Context, o client.Object) []ctrl.Request {
+	l := &unstructured.UnstructuredList{}
+	l.SetGroupVersionKind(gvkCluster.GroupVersion().WithKind("ClusterList"))
+	opts := []client.ListOption{client.HasLabels{LabelTenant}}
+	if _, ok := o.(*kurnikv1.Tenant); ok {
+		opts = []client.ListOption{client.InNamespace(TenantNamespace(o.GetName())), client.MatchingLabels{LabelTenant: o.GetName()}}
+	}
+	if err := r.List(ctx, l, opts...); err != nil {
+		logf.FromContext(ctx).Error(err, "listing clusters")
+		return nil
+	}
+	reqs := make([]ctrl.Request, 0, len(l.Items))
+	for _, c := range l.Items {
+		reqs = append(reqs, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&c)})
+	}
+	return reqs
 }
 
 // kubeconfigToCluster maps a CAPI kubeconfig Secret to its Cluster.

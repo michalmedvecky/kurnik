@@ -105,7 +105,7 @@ func TestCSIBehindVolumeGuard(t *testing.T) {
 				t.Errorf("volume guard: image %s, args %s, mounts %v", c.Image, args, mounts)
 			}
 		default:
-			if has("plugin-dir") || !has("socket-dir") || !strings.Contains(args, "--csi-address=unix:///csi/csi.sock") {
+			if has("plugin-dir") || has("cloud-config") || !has("socket-dir") || !strings.Contains(args, "--csi-address=unix:///csi/csi.sock") {
 				t.Errorf("%s reaches the CSI controller past the guard: args %s, mounts %v", c.Name, args, mounts)
 			}
 		}

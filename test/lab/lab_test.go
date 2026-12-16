@@ -494,10 +494,38 @@ spec:
 		}
 		return ""
 	})
+	// A StorageClass that names a storage outside the tenant's provisions
+	// nothing.
+	sc := `apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: e2e-foreign-storage}
+provisioner: csi.proxmox.sinextra.dev
+parameters: {storage: kurnik-e2e-not-the-tenants}
+volumeBindingMode: Immediate
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: e2e-foreign-storage}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}, storageClassName: e2e-foreign-storage}
+`
+	if out, err := wl(sc, "apply", "-f", "-"); err != nil {
+		l.t.Fatalf("foreign storage class: %v\n%s", err, out)
+	}
+	l.eventually("the volume guard refuses another storage", 3*time.Minute, func() string {
+		out, _ := wl("", "get", "events", "--field-selector", "involvedObject.name=e2e-foreign-storage",
+			"-o", "jsonpath={.items[*].message}")
+		if !strings.Contains(out, "is not one of this tenant's storages") {
+			return fmt.Sprintf("events %q", out)
+		}
+		return ""
+	})
+	if out, err := wl("", "delete", "pvc,sc", "e2e-foreign-storage", "--wait=true", "--timeout=3m"); err != nil {
+		l.t.Errorf("deleting the foreign storage class: %v\n%s", err, out)
+	}
 	if out, err := wl("", "delete", "pod,pvc", "e2e-foreign", "--wait=true", "--timeout=3m"); err != nil {
 		l.t.Errorf("deleting the foreign volume's pod and claim: %v\n%s", err, out)
 	}
-	// The guard passes the detach through, so the refused attachment goes.
+	// The guard answers the detach of a volume it refused, so the attachment goes.
 	l.eventually("the refused attachment is gone", 10*time.Minute, func() string {
 		out, _ := wl("", "get", "volumeattachment", "-o",
 			`jsonpath={range .items[?(@.spec.source.persistentVolumeName=="e2e-foreign")]}{.metadata.name}{end}`)
