@@ -356,11 +356,11 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 		// The pause first: kubectl run -i can miss what the pod prints
 		// before it attaches.
 		args = append(args, "--command", "--", "sh", "-c",
-			`sleep 2; curl -s -m 5 -o /dev/null -w "%{http_code}" "$0"`, url)
+			`sleep 2; curl -s -m 5 -o /dev/null -w "code=%{http_code}\n" "$0"; true`, url)
 		out, err := wl("", args...)
-		code := strings.TrimSpace(out)
-		if i := strings.LastIndexAny(code, "\n "); i >= 0 {
-			code = code[i+1:]
+		code := ""
+		if _, after, ok := strings.Cut(out, "code="); ok && len(after) >= 3 {
+			code = after[:3]
 		}
 		if len(code) != 3 {
 			l.t.Fatalf("probe of %s from a pod gave no HTTP code: %v %q", url, err, out)
