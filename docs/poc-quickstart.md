@@ -15,14 +15,72 @@ On Proxmox VE 9.2 or later:
   parameter, so it is a safety net, not a privilege boundary.
 - A block of free VMIDs, for example `7000-7999`.
 - An SDN zone of type Simple for the tenant networks, for example `kurnik`.
-- A shared storage for disks, for example `san`.
+- A shared storage for disks, for example `shared`.
 - A pool holding node templates, for example `kurnik-images`. A template is
   an Ubuntu 24.04 image built with image-builder's `qemu` cloud-image target,
   with `qemu-guest-agent`, **without a network device**, tagged
   `kurnik-node-image` and `kube-v<Kubernetes version>`.
 
-On the workstation: Docker, `kind`, `kubectl`, `clusterctl` v1.15, and a route
-to the tenant networks (the SDN zone's subnets) through a Proxmox node.
+On the workstation: Docker, `kind`, `kubectl`, `clusterctl` v1.15, Go 1.26 or
+later, and a route to the tenant networks (the SDN zone's subnets) through a
+Proxmox node.
+
+## Build kurnik
+
+Nothing is published yet, so build the CLI, the operator image and the patched
+Proxmox provider image from source:
+
+```shell
+git clone https://github.com/michalmedvecky/kurnik ~/src/kurnik && cd ~/src/kurnik
+go build -o ~/.local/bin/kurnik ./cmd/kurnik
+make docker-build IMG=kurnik-operator:dev
+```
+
+kurnik carries one patch against the Proxmox provider (CAPMOX), listed in
+[PATCHES.md](../PATCHES.md); without it, clusters on Proxmox VE 9.2.31 and
+later can get the same VMID. Build that image from the release with the patch
+applied:
+
+```shell
+git clone --branch v0.9.2 https://github.com/ionos-cloud/cluster-api-provider-proxmox ~/src/capmox
+git -C ~/src/capmox apply ~/src/kurnik/patches/capmox-v0.9.2/*.patch
+docker build -t capmox:v0.9.2-kurnik.1 ~/src/capmox
+```
+
+## Node templates
+
+kurnik clones nodes from a template per Kubernetes version. Until
+`kurnik image` exists, build and import one by hand.
+
+Build the image with [image-builder](https://github.com/kubernetes-sigs/image-builder)'s
+`qemu` cloud-image target on a machine with KVM
+([decision 0020](../dev-docs/decisions/0020-node-images-from-cloud-image.md)),
+adding `qemu-guest-agent`; without the agent the provider waits forever:
+
+```shell
+git clone https://github.com/kubernetes-sigs/image-builder ~/src/image-builder
+cd ~/src/image-builder/images/capi
+export PACKER_FLAGS="--var kubernetes_semver=v1.36.7 --var kubernetes_series=v1.36 \
+  --var kubernetes_deb_version=1.36.7-1.1 --var kubernetes_rpm_version=1.36.7 \
+  --var accelerator=kvm --var disk_size=20480 --var extra_debs=qemu-guest-agent \
+  --var output_directory=$HOME/images/kube-v1.36.7"
+make build-qemu-ubuntu-2404-cloudimg
+```
+
+The image is `~/images/kube-v1.36.7/ubuntu-2404-kube-v1.36.7`. Copy it to a
+Proxmox node, for example to `/root/`, and turn it into a template there, as
+root. Use a free VMID from your block but outside the `vmidRange` you give
+kurnik below (clusters get VMIDs from that range), the template pool and the
+shared storage; give it no network device (the provider adds the tenant's)
+and both tags:
+
+```shell
+qm create 7001 --name ubuntu-2404-kube-v1.36.7 --pool kurnik-images \
+  --memory 2048 --cores 2 --cpu host --ostype l26 --agent enabled=1 --serial0 socket \
+  --scsihw virtio-scsi-single --scsi0 shared:0,import-from=/root/ubuntu-2404-kube-v1.36.7 \
+  --boot order=scsi0 --tags 'kurnik-node-image;kube-v1.36.7'
+qm template 7001
+```
 
 ## Install
 
@@ -40,19 +98,32 @@ spec:
     insecureSkipVerify: true        # or caBundle: <PEM>
   nodes: [pve1]
   templatePool: kurnik-images
-  storage: [san]
+  storage: [shared]
   network:
     zone: kurnik
     dnsServers: [192.0.2.53]
   vmidRange: { start: 7300, end: 7999 }
 ```
 
-Put the token in a file readable only by you, one line
-`user@realm!name=secret`, and run:
+Keep the VMIDs of templates outside `vmidRange`. Put the token in a file
+readable only by you, one line `user@realm!name=secret`, and run:
 
 ```shell
-kurnik init --environment environment.yaml --token-file token
+kurnik init --environment environment.yaml --token-file token \
+  --operator-image kurnik-operator:dev \
+  --capmox-image capmox:v0.9.2-kurnik.1 --load-images
 ```
+
+`--load-images` copies the two images you built from Docker into the
+management cluster; with published images, the three image flags will go.
+When `kurnik init` ends, check:
+
+```shell
+kubectl get proxmoxenvironment,clusterclass -A
+```
+
+The environment shows `READY True` and the Proxmox version; the class
+`standard-v0.1.0` is ready.
 
 `kurnik init` creates the kind cluster `kurnik`, installs Cluster API, the
 Proxmox provider (without credentials of its own: every cluster uses its
@@ -80,12 +151,15 @@ spec:
       addresses: [198.51.100.20-198.51.100.99]
       loadBalancerAddresses: [198.51.100.200-198.51.100.219]
     snat: true
-  storage: [san]
+  storage: [shared]
   owners: [group:team-a-admins]
 ```
 
 `kubectl apply -f tenant.yaml`, then wait for `kubectl get tenant team-a` to
-show `Ready`. The tenant's namespace is `tenant-team-a`. A cluster:
+show `Ready`. The tenant's namespace is `tenant-team-a`; its Proxmox pool is
+`kurnik-<installation>-team-a`, where `<installation>` is a short ID that
+`kurnik init` chose, so two installations on one Proxmox do not collide. A
+cluster:
 
 ```yaml
 apiVersion: cluster.x-k8s.io/v1beta2
@@ -104,8 +178,9 @@ spec:
 ```
 
 kurnik checks the cluster against the tenant's quota, gives it an API address
-and load balancer addresses, and starts it. If it does not fit, the cluster
-stays paused and says why:
+and load balancer addresses, and starts it. Watch it come up, in about ten
+minutes, with `clusterctl describe cluster web -n tenant-team-a`. If it does
+not fit, the cluster stays paused and says why:
 
 ```shell
 kubectl -n tenant-team-a get cluster web -o jsonpath='{.metadata.annotations.kurnik\.run/refused}'
@@ -113,9 +188,18 @@ kubectl -n tenant-team-a get cluster web -o jsonpath='{.metadata.annotations.kur
 
 The kubeconfig is in the Secret `web-kubeconfig`, key `value`; in the PoC
 only the platform's administrator can read it (tenant owners have no read
-on Secrets yet), so hand it to the tenant. The cluster
-comes with Cilium, a `LoadBalancer` implementation on the tenant's addresses
-and the default StorageClass `kurnik-default` on the tenant's storage.
+on Secrets yet), so hand it to the tenant:
+
+```shell
+kubectl -n tenant-team-a get secret web-kubeconfig -o jsonpath='{.data.value}' | base64 -d > web.kubeconfig
+KUBECONFIG=web.kubeconfig kubectl get nodes
+```
+
+The cluster comes with Cilium, a `LoadBalancer` implementation on the
+tenant's addresses and the default StorageClass `kurnik-default` on the
+tenant's storage. A `LoadBalancer` service gets its address at once and
+answers a few seconds later, once a node announces it; the address does not
+answer ping.
 
 Deleting the cluster deletes its VMs and volumes. Deleting the tenant deletes
 its Proxmox pool, user, tokens and network; it waits until the tenant has no
