@@ -130,9 +130,8 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		return ctrl.Result{}, err
 	}
 
-	if inst.OIDCErr != nil && !topologyVariableSet(c, "oidc") {
-		return r.refuse(ctx, c, "IdentityProviderInvalid", "the installation's identity provider is not usable: "+
-			inst.OIDCErr.Error()+"; a platform administrator corrects it with kurnik init --oidc-...", time.Minute)
+	if msg := oidcRefusal(c, inst); msg != "" {
+		return r.refuse(ctx, c, "IdentityProviderInvalid", msg, time.Minute)
 	}
 	// Quota: the worst case of this cluster plus what is granted already.
 	want, err := worstCase(c)
@@ -236,6 +235,16 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	r.Recorder.Eventf(c, corev1.EventTypeNormal, "Granted", "quota reserved (%s), API address %s, controller VMID %d", reserved, endpoint, controllerVMID)
 	log.Info("cluster granted", "cluster", req.NamespacedName, "endpoint", endpoint)
 	return ctrl.Result{}, nil
+}
+
+// oidcRefusal says why a cluster that would get the installation's identity
+// provider cannot be granted while the provider's settings are wrong.
+func oidcRefusal(c *unstructured.Unstructured, inst Installation) string {
+	if inst.OIDCErr == nil || topologyVariableSet(c, "oidc") {
+		return ""
+	}
+	return "the installation's identity provider is not usable: " + inst.OIDCErr.Error() +
+		"; a platform administrator corrects it with kurnik init --oidc-..."
 }
 
 // topologyVariableSet tells whether the cluster sets the named variable.
