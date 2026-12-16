@@ -137,7 +137,14 @@ kubernetes`. Options: `--oidc-username-claim` (default `email`),
 `--oidc-groups-claim` (default `groups`) and `--oidc-ca-file` when the
 issuer's certificate is not from a public authority. Every cluster created
 afterwards trusts the provider; clusters created before keep the admin
-kubeconfig only. The clusters' API servers must reach the issuer.
+kubeconfig only. The clusters' API servers must reach the issuer. To add or
+change the provider later, run `kurnik init` again with the same options and
+the `--oidc-*` ones; it keeps what exists.
+
+All tenants' clusters trust the one provider, so the username and groups
+claims must be set by the provider's administrator, never by its users:
+whoever is in the group `team-a-admins` there is `cluster-admin` in every
+cluster of a tenant owned by `group:team-a-admins`.
 
 ## A tenant and a cluster
 
@@ -208,10 +215,15 @@ kubectl config set-cluster web --server "$(kubectl -n tenant-team-a get configma
 kubectl config set-credentials web-oidc --exec-api-version client.authentication.k8s.io/v1 \
   --exec-command kubectl --exec-arg oidc-login,get-token \
   --exec-arg --oidc-issuer-url="$(kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.oidcIssuerURL}')" \
-  --exec-arg --oidc-client-id="$(kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.oidcClientID}')"
+  --exec-arg --oidc-client-id="$(kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.oidcClientID}')" \
+  --exec-arg --oidc-extra-scope=email,--oidc-extra-scope=groups
 kubectl config set-context web --cluster web --user web-oidc
 kubectl --context web get nodes
 ```
+
+The extra scopes ask the provider to put the e-mail and the groups into the
+token; add `--exec-arg --oidc-client-secret=...` if your provider treats
+the client as confidential.
 
 The admin kubeconfig is in the Secret `web-kubeconfig`, key `value`, for
 break-glass use; only the platform's administrator can read it:

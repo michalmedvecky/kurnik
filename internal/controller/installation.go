@@ -59,6 +59,10 @@ type Installation struct {
 	ID string
 	// OIDC is the installation's identity provider, or nil.
 	OIDC *OIDC
+	// OIDCErr says why the identity provider's settings cannot be used. It
+	// stops new grants, not the rest of the operator (a tenant's deletion,
+	// for one).
+	OIDCErr error
 }
 
 // OIDC is the identity provider workload clusters trust (console contract
@@ -134,10 +138,7 @@ func readInstallation(ctx context.Context, c client.Client) (Installation, error
 		return Installation{}, fmt.Errorf("ConfigMap %s/%s: id %q is not five lower-case letters and digits", SystemNamespace, InstallationConfigMap, id)
 	}
 	o, err := readOIDC(cm.Data)
-	if err != nil {
-		return Installation{}, err
-	}
-	return Installation{ID: id, OIDC: o}, nil
+	return Installation{ID: id, OIDC: o, OIDCErr: err}, nil
 }
 
 // platformClient returns a Proxmox client with the platform token of env,

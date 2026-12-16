@@ -65,9 +65,12 @@ var gvkClusterResourceSet = schema.GroupVersionKind{Group: "addons.cluster.x-k8s
 // granted cluster of the tenant, under the installation's OIDC prefix
 // (decided by the product owner on 2026-12-16; decision 0025). Cluster API
 // applies the binding through a ClusterResourceSet and keeps it in step
-// with the owners. Without an identity provider there is nothing to bind,
-// so both objects are removed.
+// with the owners. Without an identity provider both objects are removed;
+// what Cluster API applied stays in the clusters.
 func ensureWorkloadOwners(ctx context.Context, c client.Client, t *kurnikv1.Tenant, ns string, inst Installation) error {
+	if inst.OIDCErr != nil {
+		return nil // left as it is until the setting is corrected; grants say why
+	}
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: ownersName}}
 	crs := &unstructured.Unstructured{}
 	crs.SetGroupVersionKind(gvkClusterResourceSet)

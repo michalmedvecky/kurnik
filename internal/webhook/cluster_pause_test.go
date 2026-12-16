@@ -19,6 +19,7 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
@@ -160,5 +161,22 @@ func TestClassFromElsewhereIsRefused(t *testing.T) {
 	other["spec"].(map[string]any)["topology"].(map[string]any)["classRef"] = map[string]any{"name": "standard-v0.1.0", "namespace": "tenant-b"}
 	if r := update(t, cluster(granted, false), other); r.Allowed {
 		t.Fatal("a class from another namespace was allowed")
+	}
+}
+
+func TestPlatformOIDCIsRestored(t *testing.T) {
+	kv := map[string]any{"name": "kurnik", "value": map[string]any{"vmidRange": map[string]any{"start": int64(7300), "end": int64(7389)}}}
+	oidc := map[string]any{"name": "oidc", "value": map[string]any{"issuerURL": "https://idp.example", "clientID": "k"}}
+	platform := map[string]string{"kurnik.run/granted": "true", "kurnik.run/oidc": "platform"}
+	own := map[string]string{"kurnik.run/granted": "true"}
+
+	r := update(t, cluster(platform, false, kv, oidc), cluster(platform, false))
+	if !r.Allowed || !strings.Contains(string(mustJSON(t, r.Patches)), "idp.example") ||
+		!strings.Contains(string(mustJSON(t, r.Patches)), "vmidRange") {
+		t.Fatalf("the platform's oidc and kurnik were not put back: %v %v", r.Result, r.Patches)
+	}
+	// An owner's own oidc is theirs to drop.
+	if r := update(t, cluster(own, false, kv, oidc), cluster(own, false, kv)); !r.Allowed || len(r.Patches) > 0 {
+		t.Fatalf("an owner's oidc was put back: %v %v", r.Result, r.Patches)
 	}
 }
