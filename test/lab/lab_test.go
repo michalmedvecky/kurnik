@@ -149,13 +149,13 @@ func TestTenantClusterLifecycle(t *testing.T) {
 	px := l.proxmoxReader()
 	t.Logf("tenant %s", l.tenant)
 
-	// 1. A tenant.
+	// 1. A tenant, with 10 GiB of disk beyond what its cluster reserves, for volumes.
 	l.must(fmt.Sprintf(`apiVersion: kurnik.run/v1alpha1
 kind: Tenant
 metadata: {name: %[1]s}
 spec:
   environmentName: %[2]s
-  quota: {vcpus: 12, memoryGiB: 24, diskGiB: 200, clusters: 1}
+  quota: {vcpus: 12, memoryGiB: 24, diskGiB: 210, clusters: 1}
   owners: ["group:%[1]s-owners"]
   network:
     subnets:
