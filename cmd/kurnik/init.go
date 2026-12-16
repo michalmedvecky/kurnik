@@ -216,8 +216,12 @@ func (o initOptions) run() error {
 		return err
 	}
 	repo, tag, _ := strings.Cut(o.operatorImage, ":")
+	// The volume guard runs from the operator's image.
 	overlay := fmt.Sprintf("resources: [config/default]\n"+
-		"images:\n- name: controller\n  newName: %s\n  newTag: %q\n", repo, tag)
+		"images:\n- name: controller\n  newName: %s\n  newTag: %q\n"+
+		"patches:\n- target: {kind: Deployment, name: kurnik-controller-manager}\n  patch: |-\n"+
+		"    - op: add\n      path: /spec/template/spec/containers/0/args/-\n      value: --volume-guard-image=%s\n",
+		repo, tag, o.operatorImage)
 	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(overlay), 0o600); err != nil {
 		return err
 	}

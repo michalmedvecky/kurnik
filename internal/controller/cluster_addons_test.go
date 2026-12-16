@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -62,7 +63,7 @@ func TestCloudConfig(t *testing.T) {
 
 func TestControllerPodsUseClusterKubeconfig(t *testing.T) {
 	for _, comp := range []string{"ccm", "csi"} {
-		spec := controllerPod(comp, "web")
+		spec := controllerPod(comp, "web", guardSpec{Image: "kurnik-operator:test", VMID: 7150, Storages: []string{"san", "nfs"}})
 		if spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken {
 			t.Errorf("%s: the management cluster's service account token is mounted", comp)
 		}
@@ -70,10 +71,47 @@ func TestControllerPodsUseClusterKubeconfig(t *testing.T) {
 			t.Errorf("%s: volumes = %+v", comp, spec.Volumes)
 		}
 		for _, c := range spec.Containers {
+			if c.Name == "volume-guard" {
+				continue
+			}
 			if !strings.Contains(strings.Join(c.Args, " "), "kubeconfig=/etc/kubernetes/kubeconfig") {
 				t.Errorf("%s/%s does not talk to the tenant cluster: %v", comp, c.Name, c.Args)
 			}
 		}
+	}
+}
+
+// The sidecars reach the CSI controller only through the volume guard,
+// which holds no credentials.
+func TestCSIBehindVolumeGuard(t *testing.T) {
+	spec := controllerPod("csi", "web", guardSpec{Image: "kurnik-operator:test", VMID: 7150, Storages: []string{"san", "nfs"}})
+	seen := map[string]bool{}
+	for _, c := range spec.Containers {
+		seen[c.Name] = true
+		args := strings.Join(c.Args, " ")
+		mounts := make([]string, 0, len(c.VolumeMounts))
+		for _, m := range c.VolumeMounts {
+			mounts = append(mounts, m.Name)
+		}
+		has := func(n string) bool { return slices.Contains(mounts, n) }
+		switch c.Name {
+		case "csi-controller":
+			if !strings.Contains(args, "--csi-address=unix:///plugin/csi.sock") || !has("plugin-dir") || has("socket-dir") {
+				t.Errorf("CSI controller: args %s, mounts %v", args, mounts)
+			}
+		case "volume-guard":
+			if c.Image != "kurnik-operator:test" || !has("plugin-dir") || !has("socket-dir") || len(mounts) != 2 ||
+				!strings.Contains(args, "--controller-vmid=7150") || !strings.Contains(args, "--storages=san,nfs") {
+				t.Errorf("volume guard: image %s, args %s, mounts %v", c.Image, args, mounts)
+			}
+		default:
+			if has("plugin-dir") || !has("socket-dir") || !strings.Contains(args, "--csi-address=unix:///csi/csi.sock") {
+				t.Errorf("%s reaches the CSI controller past the guard: args %s, mounts %v", c.Name, args, mounts)
+			}
+		}
+	}
+	if !seen["volume-guard"] || !seen["csi-controller"] {
+		t.Errorf("containers: %v", seen)
 	}
 }
 

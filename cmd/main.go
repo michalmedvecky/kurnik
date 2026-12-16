@@ -62,12 +62,15 @@ func main() {
 	var webhookPort int
 	var enableLeaderElection bool
 	var probeAddr string
+	var volumeGuardImage string
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
+	flag.StringVar(&volumeGuardImage, "volume-guard-image", "",
+		"Image of the volume guard put in front of each CSI controller; kurnik init sets it to the operator's image.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
@@ -201,7 +204,9 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "cluster-grant")
 		os.Exit(1)
 	}
-	if err := (&controller.ClusterControllersReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&controller.ClusterControllersReconciler{
+		Client: mgr.GetClient(), VolumeGuardImage: volumeGuardImage,
+	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "cluster-controllers")
 		os.Exit(1)
 	}
