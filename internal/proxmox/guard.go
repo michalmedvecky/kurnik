@@ -57,7 +57,7 @@ type Guard struct {
 	// TemplateVMID, when set, switches the guard to what `kurnik image`
 	// needs and nothing else (whyImage): create TemplatePool, upload a file
 	// named with Prefix to a SharedStorage and delete it again, create this
-	// VMID in TemplatePool, tag it and make it a template.
+	// VMID in TemplatePool, tag it, close its firewall and make it a template.
 	TemplateVMID int
 }
 
@@ -73,6 +73,8 @@ const (
 	paramUsers    = "users"
 	paramComment  = "comment"
 	contentImport = "import"
+	paramType     = "type"
+	paramGroups   = "groups"
 )
 
 var (
@@ -84,6 +86,7 @@ var (
 	reUpload  = regexp.MustCompile(`^/nodes/[a-z0-9-]+/storage/([a-z0-9-]+)/upload$`)
 	reContent = regexp.MustCompile(`^/nodes/[a-z0-9-]+/storage/([a-z0-9-]+)/content(?:/(.+))?$`)
 	reVolVMID = regexp.MustCompile(`(?:^|[:/])(?:vm|base)-(\d+)-|user-data-(\d+)\.iso$`)
+	reFwGroup = regexp.MustCompile(`^/cluster/firewall/(groups|ipset)(?:/([^/]+)(?:/.+)?)?$`)
 	reSubject = regexp.MustCompile(`^([a-z0-9-]+)(@[a-z0-9]+)?(![a-z0-9-]+)?$`)
 )
 
@@ -121,6 +124,20 @@ func (g *Guard) whyQemu(id string, params url.Values) string {
 	}
 	if pool := params.Get("pool"); pool != "" && !g.ownName(pool) {
 		return fmt.Sprintf("pool %q is not this installation's", pool)
+	}
+	return g.whyFwRule(params)
+}
+
+// whyFwRule refuses a firewall rule that refers to a security group or an
+// ipset of someone else.
+func (g *Guard) whyFwRule(params url.Values) string {
+	if params.Get(paramType) == ruleGroup && !g.ownName(params.Get("action")) {
+		return fmt.Sprintf("security group %q is not this installation's", params.Get("action"))
+	}
+	for _, k := range []string{"source", "dest"} {
+		if v := params.Get(k); strings.HasPrefix(v, "+") && !g.ownName(strings.TrimPrefix(strings.TrimPrefix(v, "+"), "dc/")) {
+			return fmt.Sprintf("ipset %q is not this installation's", v)
+		}
 	}
 	return ""
 }
@@ -161,7 +178,7 @@ func (g *Guard) why(method, p string, params url.Values) string {
 	if m := reAccess.FindStringSubmatch(p); m != nil {
 		name := m[2]
 		if name == "" {
-			name = params.Get(map[string]string{paramUsers: "userid", "groups": "groupid", "roles": "roleid"}[m[1]])
+			name = params.Get(map[string]string{paramUsers: "userid", paramGroups: "groupid", "roles": "roleid"}[m[1]])
 		}
 		if !g.ownName(name) {
 			return fmt.Sprintf("%s %q is not this installation's", strings.TrimSuffix(m[1], "s"), name)
@@ -186,6 +203,16 @@ func (g *Guard) why(method, p string, params url.Values) string {
 	}
 	if m := reVnet.FindStringSubmatch(p); m != nil {
 		return g.whyVnet(m[1], params)
+	}
+	if m := reFwGroup.FindStringSubmatch(p); m != nil {
+		name := m[2]
+		if name == "" {
+			name = params.Get(map[string]string{paramGroups: ruleGroup, "ipset": "name"}[m[1]])
+		}
+		if !g.ownName(name) {
+			return fmt.Sprintf("firewall %s %q is not this installation's", m[1], name)
+		}
+		return g.whyFwRule(params)
 	}
 	if p == "/cluster/sdn" && method == http.MethodPut {
 		// Applying the SDN configuration: the caller checks first that no
@@ -237,7 +264,7 @@ func (g *Guard) whyStorageFile(p string, params url.Values) (why string, ok bool
 // everything else, whatever the names.
 func (g *Guard) whyImage(method, p string, params url.Values) string {
 	vmid := strconv.Itoa(g.TemplateVMID)
-	vm := regexp.MustCompile(`^/nodes/[a-z0-9-]+/qemu/` + vmid + `(/config|/template)$`)
+	vm := regexp.MustCompile(`^/nodes/[a-z0-9-]+/qemu/` + vmid + `(/config|/template|/firewall/options)$`)
 	switch {
 	case method == http.MethodPost && p == "/pools":
 		if params.Get("poolid") != g.TemplatePool {
@@ -262,7 +289,11 @@ func (g *Guard) whyImage(method, p string, params url.Values) string {
 		if m[1] == "/config" && method == http.MethodPut && len(params) == 1 && params.Has("tags") {
 			return ""
 		}
-		return fmt.Sprintf("only tags and the template flag may change on VMID %s", vmid)
+		if m[1] == "/firewall/options" && method == http.MethodPut && len(params) == 2 &&
+			params.Get("enable") == "1" && params.Get("policy_in") == "DROP" {
+			return ""
+		}
+		return fmt.Sprintf("only tags, a closed firewall and the template flag may change on VMID %s", vmid)
 	case method == http.MethodPost && reUpload.MatchString(p),
 		method == http.MethodDelete && reContent.MatchString(p):
 		why, _ := g.whyStorageFile(p, params)
@@ -279,7 +310,7 @@ func (g *Guard) whyImage(method, p string, params url.Values) string {
 
 func (g *Guard) whyACL(params url.Values) string {
 	subjects := 0
-	for _, k := range []string{paramUsers, "tokens", "groups"} {
+	for _, k := range []string{paramUsers, "tokens", paramGroups} {
 		for _, s := range splitList(params.Get(k)) {
 			subjects++
 			m := reSubject.FindStringSubmatch(s)

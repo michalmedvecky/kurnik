@@ -251,6 +251,10 @@ spec:
 		t.Errorf("LoadBalancer address %s is not from the tenant's range", lb)
 	}
 
+	// 4a. Tenant isolation: every node behind the tenant's firewall group,
+	// the tenant reaches itself and not another tenant.
+	l.isolationChecks(ctx, px, status.Proxmox.Pool, lb, wl)
+
 	// 5. Deleting the cluster leaves nothing in the tenant's pool or on the storage.
 	vmid := l.jsonpath("-n", l.ns, "get", "cluster", "app",
 		"-o", `jsonpath={.metadata.annotations.kurnik\.run/controller-vmid}`)
@@ -282,10 +286,63 @@ spec:
 	l.must("", "delete", "tenant", l.tenant, "--wait=true", "--timeout=10m")
 	tenantDeleted = true
 	for _, p := range []string{"/pools/" + status.Proxmox.Pool, "/access/users/" + status.Proxmox.User,
-		"/storage/" + status.Proxmox.BootstrapStorage, "/cluster/sdn/vnets/" + status.Proxmox.Vnet} {
+		"/storage/" + status.Proxmox.BootstrapStorage, "/cluster/sdn/vnets/" + status.Proxmox.Vnet,
+		"/cluster/firewall/ipset/" + status.Proxmox.Pool} {
 		if err := px.Get(ctx, p, nil, nil); !proxmox.IsNotFound(err) {
 			t.Errorf("%s is still on Proxmox after the tenant was deleted (%v)", p, err)
 		}
+	}
+}
+
+// isolationChecks checks the firewall of every VM in the tenant's pool, and
+// probes from a pod: the tenant's own load balancer answers, and the
+// address KURNIK_LAB_FOREIGN_ADDRESS, a service in another tenant that
+// answers HTTP, does not.
+func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, ownLB string,
+	wl func(string, ...string) (string, error)) {
+	var members struct {
+		Members []struct {
+			VMID int    `json:"vmid"`
+			Node string `json:"node"`
+		} `json:"members"`
+	}
+	if err := px.Get(ctx, "/pools/"+pool, nil, &members); err != nil || len(members.Members) == 0 {
+		l.t.Fatalf("pool %s: %v, %d members", pool, err, len(members.Members))
+	}
+	for _, m := range members.Members {
+		base := fmt.Sprintf("/nodes/%s/qemu/%d/firewall", m.Node, m.VMID)
+		var opts struct {
+			Enable   int    `json:"enable"`
+			PolicyIn string `json:"policy_in"`
+		}
+		var rules []struct{ Type, Action string }
+		_ = px.Get(ctx, base+"/options", nil, &opts)
+		_ = px.Get(ctx, base+"/rules", nil, &rules)
+		if opts.Enable != 1 || len(rules) != 1 || rules[0].Type != "group" || !strings.HasPrefix(rules[0].Action, "kurnik-") {
+			l.t.Errorf("VM %d is not behind its tenant's group: options %+v, rules %+v", m.VMID, opts, rules)
+		}
+	}
+	probe := func(name, url string) (string, error) {
+		return wl("", "run", name, "--image=nginx:1.29", "--restart=Never", "--rm", "-i", "--quiet",
+			"--command", "--", "curl", "-s", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}", url)
+	}
+	l.eventually("own load balancer from a pod", 3*time.Minute, func() string {
+		if out, err := probe("probe-own", "http://"+ownLB); err != nil || !strings.HasSuffix(strings.TrimSpace(out), "200") {
+			return fmt.Sprintf("%v %q", err, out)
+		}
+		return ""
+	})
+	foreign := os.Getenv("KURNIK_LAB_FOREIGN_ADDRESS")
+	if foreign == "" {
+		l.t.Log("KURNIK_LAB_FOREIGN_ADDRESS is not set: the probe of another tenant is skipped")
+		return
+	}
+	if body, err := httpGet("http://" + foreign); err != nil {
+		l.t.Fatalf("KURNIK_LAB_FOREIGN_ADDRESS %s does not answer from here (%v %q); the probe would prove nothing",
+			foreign, err, body)
+	}
+	if out, err := probe("probe-foreign", "http://"+foreign); err == nil && strings.HasSuffix(strings.TrimSpace(out), "200") {
+		l.t.Errorf("a pod of tenant %s reaches %s in another tenant: %q", l.tenant, foreign, out)
 	}
 }
 

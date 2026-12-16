@@ -334,6 +334,7 @@ spec:
             - name: net0
               bridge: {{ .kurnik.network.bridge }}
               model: virtio
+              firewall: true
               defaultIPv4: false
               defaultIPv6: false
               ipPoolRef:

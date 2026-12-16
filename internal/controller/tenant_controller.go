@@ -161,6 +161,10 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		return r.fail(ctx, &t, "ProxmoxReady", reason, err)
 	}
+	if err := px.EnsureTenantFirewall(ctx, plan); err != nil {
+		return r.fail(ctx, &t, "NetworkReady", "FirewallError",
+			fmt.Errorf("writing the tenant's firewall group and ipsets: %w", err))
+	}
 	for comp, tok := range st.NewTokens {
 		if err := r.writeTokenSecret(ctx, &t, ns, comp, tok, &env); err != nil {
 			return ctrl.Result{}, err

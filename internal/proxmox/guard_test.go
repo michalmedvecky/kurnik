@@ -125,6 +125,9 @@ func TestGuardTemplate(t *testing.T) {
 		{"another VMID", "POST", "/nodes/pve1/qemu", v("vmid", "7002", "pool", "kurnik-templates"), false},
 		{"make it a template", "POST", "/nodes/pve1/qemu/7001/template", nil, true},
 		{"tag it", "PUT", "/nodes/pve1/qemu/7001/config", v("tags", "a;b"), true},
+		{"close its firewall", "PUT", "/nodes/pve1/qemu/7001/firewall/options", v("enable", "1", "policy_in", "DROP"), true},
+		{"open its firewall", "PUT", "/nodes/pve1/qemu/7001/firewall/options", v("enable", "0", "policy_in", "DROP"), false},
+		{"accept inbound", "PUT", "/nodes/pve1/qemu/7001/firewall/options", v("enable", "1", "policy_in", "ACCEPT"), false},
 		{"change its network", "PUT", "/nodes/pve1/qemu/7001/config", v("net0", "virtio,bridge=vmbr9"), false},
 		{"tags and more", "PUT", "/nodes/pve1/qemu/7001/config", v("tags", "a", "net0", "x"), false},
 		{"delete the VM", "DELETE", "/nodes/pve1/qemu/7001", v("purge", "1"), false},
@@ -162,5 +165,42 @@ func TestGuardTemplate(t *testing.T) {
 	}
 	if op.Check("POST", "/pools", v("poolid", "kurnik-templates")) == nil {
 		t.Error("operator guard allowed creating the template pool")
+	}
+}
+
+func TestGuardFirewall(t *testing.T) {
+	g := testGuard()
+	cases := []struct {
+		name, method, path string
+		params             url.Values
+		allow              bool
+	}{
+		{"create own ipset", "POST", "/cluster/firewall/ipset", v("name", "kurnik-x7k2p-tenants"), true},
+		{"create foreign ipset", "POST", "/cluster/firewall/ipset", v("name", "dev-app"), false},
+		{"add to own ipset", "POST", "/cluster/firewall/ipset/kurnik-x7k2p-a", v("cidr", "192.0.2.0/24"), true},
+		{"remove from own ipset", "DELETE", "/cluster/firewall/ipset/kurnik-x7k2p-a/192.0.2.0%2F24", nil, true},
+		{"add to foreign ipset", "POST", "/cluster/firewall/ipset/dev-app", v("cidr", "192.0.2.0/24"), false},
+		{"delete foreign ipset", "DELETE", "/cluster/firewall/ipset/dev-app", v("force", "1"), false},
+		{"create own group", "POST", "/cluster/firewall/groups", v("group", "kurnik-x7k2p-abcde"), true},
+		{"create foreign group", "POST", "/cluster/firewall/groups", v("group", "dev"), false},
+		{"own rule", "POST", "/cluster/firewall/groups/kurnik-x7k2p-abcde",
+			v("type", "in", "action", "DROP", "source", "+kurnik-x7k2p-tenants"), true},
+		{"rule on a foreign ipset", "POST", "/cluster/firewall/groups/kurnik-x7k2p-abcde",
+			v("type", "in", "action", "ACCEPT", "source", "+dc/dev-app"), false},
+		{"rule in a foreign group", "POST", "/cluster/firewall/groups/dev", v("type", "in", "action", "ACCEPT"), false},
+		{"delete a foreign group rule", "DELETE", "/cluster/firewall/groups/dev/0", nil, false},
+		{"own VM uses own group", "POST", "/nodes/pve1/qemu/104001/firewall/rules",
+			v("type", "group", "action", "kurnik-x7k2p-abcde"), true},
+		{"own VM uses a foreign group", "POST", "/nodes/pve1/qemu/104001/firewall/rules",
+			v("type", "group", "action", "dev"), false},
+		{"own VM options", "PUT", "/nodes/pve1/qemu/104001/firewall/options", v("enable", "1"), true},
+		{"foreign VM options", "PUT", "/nodes/pve1/qemu/2001/firewall/options", v("enable", "0"), false},
+		{"datacenter options", "PUT", "/cluster/firewall/options", v("enable", "0"), false},
+		{"node options", "PUT", "/nodes/pve1/firewall/options", v("enable", "0"), false},
+	}
+	for _, c := range cases {
+		if err := g.Check(c.method, c.path, c.params); (err == nil) != c.allow {
+			t.Errorf("%s: allow=%v, err=%v", c.name, c.allow, err)
+		}
 	}
 }

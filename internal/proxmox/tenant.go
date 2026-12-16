@@ -289,7 +289,7 @@ func samePrivs(a, b string) bool {
 
 func (c *Client) ensureBootstrapStorage(ctx context.Context, p TenantPlan, comment string) error {
 	params := url.Values{
-		"storage": {p.BootstrapStorage()}, "type": {"dir"},
+		"storage": {p.BootstrapStorage()}, paramType: {"dir"},
 		"path":    {strings.TrimRight(p.BootstrapDir, "/") + "/" + p.Pool()},
 		"content": {"iso"}, "mkdir": {"1"}, "create-base-path": {"1"},
 	}
@@ -324,7 +324,7 @@ func (c *Client) ensureVnet(ctx context.Context, p TenantPlan, comment string) e
 		return err
 	}
 	if len(subnets) == 0 {
-		params := url.Values{"type": {"subnet"}, "subnet": {p.SubnetCIDR}, "gateway": {p.Gateway}}
+		params := url.Values{paramType: {"subnet"}, "subnet": {p.SubnetCIDR}, "gateway": {p.Gateway}}
 		if p.SNAT {
 			params.Set("snat", "1")
 		}
@@ -455,6 +455,9 @@ func (c *Client) DeleteTenant(ctx context.Context, p TenantPlan) error {
 	}
 	if len(vms) > 0 {
 		return fmt.Errorf("%w: %v", ErrPoolNotEmpty, vms)
+	}
+	if err := c.DeleteTenantFirewall(ctx, p); err != nil {
+		return err
 	}
 	// Bootstrap ISOs left behind (CAPMOX removes its own; check anyway).
 	if err := c.deleteStorageContent(ctx, p); err != nil {
