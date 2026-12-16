@@ -130,7 +130,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		return ctrl.Result{}, err
 	}
 
-	if inst.OIDCErr != nil {
+	if inst.OIDCErr != nil && !topologyVariableSet(c, "oidc") {
 		return r.refuse(ctx, c, "IdentityProviderInvalid", "the installation's identity provider is not usable: "+
 			inst.OIDCErr.Error()+"; a platform administrator corrects it with kurnik init --oidc-...", time.Minute)
 	}
@@ -236,6 +236,14 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	r.Recorder.Eventf(c, corev1.EventTypeNormal, "Granted", "quota reserved (%s), API address %s, controller VMID %d", reserved, endpoint, controllerVMID)
 	log.Info("cluster granted", "cluster", req.NamespacedName, "endpoint", endpoint)
 	return ctrl.Result{}, nil
+}
+
+// topologyVariableSet tells whether the cluster sets the named variable.
+func topologyVariableSet(c *unstructured.Unstructured, name string) bool {
+	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+	var v any
+	variable(vars, name, &v)
+	return v != nil
 }
 
 // setPlatformOIDC gives a new cluster the installation's identity provider

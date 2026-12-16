@@ -42,6 +42,9 @@ variable `oidc` from the installation's identity provider, and that the owners' 
 - **Kept on apply.** The operator marks an `oidc` it set with the annotation `kurnik.run/oidc:
   platform`. When a client-side apply of the owner's file drops the variable, the webhook puts
   it back, as it does with `kurnik`; otherwise the control plane would roll without sign-in.
+  An owner who replaces it with their own `oidc` takes it over: the mark goes, and their
+  variable is theirs to change or drop. An owner opts out of the installation's provider only
+  by setting their own.
 - **Access ConfigMap.** `<cluster>-access` holds `server`, `ca.crt` and, when the cluster trusts
   a provider, `oidcIssuerURL` and `oidcClientID`. Owners may read ConfigMaps in their
   namespace, so nothing kurnik or an add-on puts there may hold a secret; secrets go in

@@ -175,6 +175,12 @@ func TestPlatformOIDCIsRestored(t *testing.T) {
 		!strings.Contains(string(mustJSON(t, r.Patches)), "vmidRange") {
 		t.Fatalf("the platform's oidc and kurnik were not put back: %v %v", r.Result, r.Patches)
 	}
+	// Replacing the platform's oidc makes it the owner's: the mark goes.
+	mine := map[string]any{"name": "oidc", "value": map[string]any{"issuerURL": "https://own.example", "clientID": "k"}}
+	r = update(t, cluster(platform, false, kv, oidc), cluster(platform, false, kv, mine))
+	if !r.Allowed || !strings.Contains(string(mustJSON(t, r.Patches)), "kurnik.run~1oidc") {
+		t.Fatalf("the platform mark stayed on an owner's oidc: %v %v", r.Result, r.Patches)
+	}
 	// An owner's own oidc is theirs to drop.
 	if r := update(t, cluster(own, false, kv, oidc), cluster(own, false, kv)); !r.Allowed || len(r.Patches) > 0 {
 		t.Fatalf("an owner's oidc was put back: %v %v", r.Result, r.Patches)

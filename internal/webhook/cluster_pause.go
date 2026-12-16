@@ -147,8 +147,18 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 	// The platform's oidc goes back too: without it the control plane would
 	// roll without sign-in, and the owners could not reach their cluster.
 	var oldOIDC any
-	if oldU.GetAnnotations()[controller.AnnotationOIDC] == "platform" && topologyVariable(newU, "oidc") == nil {
-		oldOIDC = topologyVariable(oldU, "oidc")
+	ownOIDC := false
+	if oldU.GetAnnotations()[controller.AnnotationOIDC] == "platform" {
+		switch n := topologyVariable(newU, "oidc"); {
+		case n == nil:
+			oldOIDC = topologyVariable(oldU, "oidc")
+		case !reflect.DeepEqual(n, topologyVariable(oldU, "oidc")):
+			// The owner chose their own provider: it is theirs from now on.
+			ownOIDC = true
+			ann := newU.GetAnnotations()
+			delete(ann, controller.AnnotationOIDC)
+			newU.SetAnnotations(ann)
+		}
 	}
 	if !restore && !reflect.DeepEqual(oldVar, newVar) {
 		return admission.Denied("the topology variable kurnik is set by the platform only; leave it as it is")
@@ -173,7 +183,7 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 	if denied != "" {
 		return admission.Denied(denied)
 	}
-	if !restore && oldOIDC == nil && raise == "" {
+	if !restore && oldOIDC == nil && !ownOIDC && raise == "" {
 		return admission.Allowed("")
 	}
 	if raise != "" {

@@ -216,14 +216,15 @@ kubectl config set-credentials web-oidc --exec-api-version client.authentication
   --exec-command kubectl --exec-arg oidc-login,get-token \
   --exec-arg --oidc-issuer-url="$(kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.oidcIssuerURL}')" \
   --exec-arg --oidc-client-id="$(kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.oidcClientID}')" \
-  --exec-arg --oidc-extra-scope=email,--oidc-extra-scope=groups
+  --exec-arg --oidc-extra-scope=email --exec-arg --oidc-extra-scope=groups
 kubectl config set-context web --cluster web --user web-oidc
 kubectl --context web get nodes
 ```
 
 The extra scopes ask the provider to put the e-mail and the groups into the
-token; add `--exec-arg --oidc-client-secret=...` if your provider treats
-the client as confidential.
+token (leave out `groups` where the provider has no such scope); add
+`--exec-arg --oidc-client-secret=...` if your provider treats the client as
+confidential.
 
 The admin kubeconfig is in the Secret `web-kubeconfig`, key `value`, for
 break-glass use; only the platform's administrator can read it:
