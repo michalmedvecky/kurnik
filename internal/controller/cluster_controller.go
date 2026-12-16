@@ -193,6 +193,15 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	if err := setVariable(c, "kurnik", value); err != nil {
 		return ctrl.Result{}, err
 	}
+	// Console contract C7: a new cluster trusts the installation's identity
+	// provider, unless its owner chose another.
+	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+	var own map[string]any
+	if variable(vars, "oidc", &own); own == nil && inst.OIDC != nil {
+		if err := setVariable(c, "oidc", inst.OIDC.Variable()); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	reserved, _ := json.Marshal(want)
 	ann := c.GetAnnotations()
 	if ann == nil {

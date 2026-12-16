@@ -176,6 +176,9 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.ensureOwnerRBAC(ctx, &t, ns); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := ensureWorkloadOwners(ctx, r.Client, &t, ns, inst); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	t.Status.Namespace = ns
 	if t.Status.Usage == nil {
@@ -406,6 +409,9 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 			{APIGroups: []string{groupCAPI}, Resources: []string{"machines", "machinedeployments", "machinesets"},
 				Verbs: read},
 			{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: read},
+			// Console contract C7: <cluster>-access. The namespace holds no
+			// ConfigMap with a secret in it.
+			{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: read},
 		}
 		return nil
 	}); err != nil {

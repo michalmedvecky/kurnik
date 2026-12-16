@@ -160,6 +160,11 @@ variable `oidc` from the installation's identity provider, and the owners'
 group gets `cluster-admin` in the workload cluster. Team 1 adds the variable
 to the classes (`standard-v0.1.0` has none yet).
 
+Implemented ([decision 0025](../decisions/0025-oidc-for-workload-clusters.md)):
+the keys of `<cluster>-access` are `server`, `ca.crt`, `oidcIssuerURL` and
+`oidcClientID`; the last two only when the cluster trusts a provider. User
+and group names in a workload cluster are prefixed with `oidc:`.
+
 ## 5. Quota answered by the API server
 
 The console asks before it writes: it sends the `Cluster` with

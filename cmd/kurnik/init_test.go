@@ -41,3 +41,24 @@ func TestSplitImage(t *testing.T) {
 		}
 	}
 }
+
+func TestOIDCOptions(t *testing.T) {
+	if d, err := (oidcOptions{}).data(); err != nil || len(d) != 0 {
+		t.Fatalf("no provider: %v %v", d, err)
+	}
+	d, err := oidcOptions{issuerURL: "https://idp.example", clientID: "kubernetes", groupsClaim: "roles"}.data()
+	if err != nil || d["oidcIssuerURL"] != "https://idp.example" || d["oidcGroupsClaim"] != "roles" ||
+		d["oidcUsernameClaim"] != "" {
+		t.Fatalf("data = %v, %v", d, err)
+	}
+	for _, bad := range []oidcOptions{
+		{issuerURL: "http://idp.example", clientID: "k"},
+		{issuerURL: "https://idp.example"},
+		{groupsClaim: "roles"},
+		{issuerURL: "https://idp.example", clientID: "k", caFile: "/nonexistent"},
+	} {
+		if _, err := bad.data(); err == nil {
+			t.Errorf("%+v was accepted", bad)
+		}
+	}
+}

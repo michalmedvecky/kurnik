@@ -57,6 +57,65 @@ var reInstallationID = regexp.MustCompile(`^[a-z0-9]{5}$`)
 // Installation is what every reconcile needs to know about this installation.
 type Installation struct {
 	ID string
+	// OIDC is the installation's identity provider, or nil.
+	OIDC *OIDC
+}
+
+// OIDC is the identity provider workload clusters trust (console contract
+// C7). The operator gives it to every new cluster as the class variable oidc.
+type OIDC struct {
+	IssuerURL     string
+	ClientID      string
+	UsernameClaim string
+	GroupsClaim   string
+	// CA is the PEM certificate the issuer's TLS certificate chains to, when
+	// it is not a public one.
+	CA string
+}
+
+// OIDCPrefix starts every user and group name a workload cluster takes
+// from the identity provider, so no token can name a built-in group such as
+// system:masters (decision 0025).
+const OIDCPrefix = "oidc:"
+
+// Keys of the installation ConfigMap that configure OIDC.
+const (
+	KeyOIDCIssuerURL     = "oidcIssuerURL"
+	KeyOIDCClientID      = "oidcClientID"
+	KeyOIDCUsernameClaim = "oidcUsernameClaim"
+	KeyOIDCGroupsClaim   = "oidcGroupsClaim"
+	KeyOIDCCA            = "oidcCA"
+)
+
+// Variable is the value of the class variable oidc.
+func (o OIDC) Variable() map[string]any {
+	v := map[string]any{"issuerURL": o.IssuerURL, "clientID": o.ClientID,
+		"usernameClaim": o.UsernameClaim, "groupsClaim": o.GroupsClaim,
+		"usernamePrefix": OIDCPrefix, "groupsPrefix": OIDCPrefix}
+	if o.CA != "" {
+		v["ca"] = o.CA
+	}
+	return v
+}
+
+func readOIDC(data map[string]string) (*OIDC, error) {
+	issuer, clientID := data[KeyOIDCIssuerURL], data[KeyOIDCClientID]
+	if issuer == "" && clientID == "" {
+		return nil, nil
+	}
+	if !strings.HasPrefix(issuer, "https://") || clientID == "" {
+		return nil, fmt.Errorf("ConfigMap %s/%s: %s must be an https:// URL and %s must be set, or neither",
+			SystemNamespace, InstallationConfigMap, KeyOIDCIssuerURL, KeyOIDCClientID)
+	}
+	o := &OIDC{IssuerURL: issuer, ClientID: clientID, UsernameClaim: data[KeyOIDCUsernameClaim],
+		GroupsClaim: data[KeyOIDCGroupsClaim], CA: data[KeyOIDCCA]}
+	if o.UsernameClaim == "" {
+		o.UsernameClaim = "email"
+	}
+	if o.GroupsClaim == "" {
+		o.GroupsClaim = "groups"
+	}
+	return o, nil
 }
 
 // Prefix of every Proxmox object of the installation.
@@ -74,7 +133,11 @@ func readInstallation(ctx context.Context, c client.Client) (Installation, error
 	if !reInstallationID.MatchString(id) {
 		return Installation{}, fmt.Errorf("ConfigMap %s/%s: id %q is not five lower-case letters and digits", SystemNamespace, InstallationConfigMap, id)
 	}
-	return Installation{ID: id}, nil
+	o, err := readOIDC(cm.Data)
+	if err != nil {
+		return Installation{}, err
+	}
+	return Installation{ID: id, OIDC: o}, nil
 }
 
 // platformClient returns a Proxmox client with the platform token of env,

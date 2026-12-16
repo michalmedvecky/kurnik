@@ -28,6 +28,7 @@ rules:
 - apiGroups:
   - addons.cluster.x-k8s.io
   resources:
+  - clusterresourcesets
   - helmchartproxies
   verbs:
   - create

@@ -91,6 +91,23 @@ spec:
           vcpus: { type: integer, minimum: 1, maximum: 64, default: 4 }
           memoryGiB: { type: integer, minimum: 1, maximum: 512, default: 8 }
           diskGiB: { type: integer, minimum: 20, maximum: 2000, default: 60 }
+  - name: oidc
+    # Sign-in to the cluster's API through an OpenID Connect provider (spec 8,
+    # console contract C7). The operator sets it on a new cluster from the
+    # installation's identity provider unless the cluster sets its own.
+    required: false
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [issuerURL, clientID]
+        properties:
+          issuerURL: { type: string, pattern: '^https://', description: "issuer URL of the provider" }
+          clientID: { type: string, minLength: 1 }
+          usernameClaim: { type: string, default: email }
+          groupsClaim: { type: string, default: groups }
+          usernamePrefix: { type: string, default: "oidc:", description: "starts every user name taken from a token" }
+          groupsPrefix: { type: string, default: "oidc:", description: "starts every group name taken from a token" }
+          ca: { type: string, description: "PEM certificate the issuer's TLS certificate chains to, if not a public one" }
   - name: kurnik
     # Written by the platform (contract section 4). Not required: the
     # admission webhook pauses every new Cluster and strips this variable, and
@@ -203,6 +220,52 @@ spec:
                 volumes:
                 - name: kubeconfig
                   hostPath: { path: /etc/kubernetes/admin.conf, type: FileOrCreate }
+  - name: oidc
+    description: The API server trusts the OpenID Connect provider of the variable oidc.
+    enabledIf: '{{ if .oidc }}true{{ end }}'
+    definitions:
+    - selector:
+        apiVersion: controlplane.cluster.x-k8s.io/v1beta2
+        kind: KubeadmControlPlaneTemplate
+        matchResources: { controlPlane: true }
+      jsonPatches:
+      - op: add
+        path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
+        valueFrom: { template: '{name: oidc-issuer-url, value: {{ .oidc.issuerURL | quote }}}' }
+      - op: add
+        path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
+        valueFrom: { template: '{name: oidc-client-id, value: {{ .oidc.clientID | quote }}}' }
+      - op: add
+        path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
+        valueFrom: { template: '{name: oidc-username-claim, value: {{ .oidc.usernameClaim | quote }}}' }
+      - op: add
+        path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
+        valueFrom: { template: '{name: oidc-groups-claim, value: {{ .oidc.groupsClaim | quote }}}' }
+      - op: add
+        path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
+        valueFrom: { template: '{name: oidc-username-prefix, value: {{ .oidc.usernamePrefix | quote }}}' }
+      - op: add
+        path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
+        valueFrom: { template: '{name: oidc-groups-prefix, value: {{ .oidc.groupsPrefix | quote }}}' }
+  - name: oidc-ca
+    description: The API server trusts the provider's own certificate authority.
+    enabledIf: '{{ if and .oidc .oidc.ca }}true{{ end }}'
+    definitions:
+    - selector:
+        apiVersion: controlplane.cluster.x-k8s.io/v1beta2
+        kind: KubeadmControlPlaneTemplate
+        matchResources: { controlPlane: true }
+      jsonPatches:
+      - op: add
+        path: /spec/template/spec/kubeadmConfigSpec/files/-
+        valueFrom:
+          template: |
+            path: /etc/kubernetes/pki/oidc-ca.crt
+            permissions: "0644"
+            content: {{ .oidc.ca | quote }}
+      - op: add
+        path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
+        value: { name: oidc-ca-file, value: /etc/kubernetes/pki/oidc-ca.crt }
   - name: node-ip
     description: >-
       kubelet announces the node's address (the source of its default route), so
