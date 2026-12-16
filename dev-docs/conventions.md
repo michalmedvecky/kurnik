@@ -137,8 +137,10 @@ platform's: users may set only the keys a contract names.
   apart from tenant names) and `kurnik-<id>-<tenant>`;
   security group `kurnik-<id>-<5 characters of a hash of the tenant>`, as
   group names have at most 18 characters, with the tenant in its comment.
-  Every tenant VM's firewall has that group as its only rule. A VM ipset
-  `ipfilter-net0` is not kept: Proxmox filters on it whenever it exists.
+  Every tenant VM's firewall has that group as its only rule, and its VM
+  ipset `ipfilter-net0` holds the tenant subnet (decision 0026). A cluster
+  with native routing has no `ipfilter-net0`: Proxmox filters on it whenever
+  it exists.
 - What other components create (VMs and their disks by CAPMOX, volumes by
   the CSI plugin, bootstrap images) cannot carry the ID in its name. It
   belongs to the installation because it sits in a pool or a VMID range that

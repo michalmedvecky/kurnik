@@ -279,11 +279,23 @@ API servers or load balancer addresses. kurnik keeps, on Proxmox:
   only rule. Anything else, such as the management cluster or users of a
   load balancer address, gets through.
 
-The rules look at source addresses. A tenant controls its own nodes, so it
-can send packets with a forged source address from outside the tenant
-subnets, one way, to another tenant's nodes. Proxmox's IP filter would stop
-that, but in Cilium's native routing mode pods send from pod addresses that
-every tenant shares, so it cannot be turned on yet.
+The rules look at source addresses, so each node VM also has Proxmox's IP
+filter on: it may send only from its tenant's subnet (the VM ipset
+`ipfilter-net0`). That works because Cilium runs in tunnel mode (VXLAN), where
+every packet a node sends carries the node's own address.
+
+A cluster can route pod traffic natively instead, with the class variable
+`nativeRouting: true`. Its pods then send from pod addresses, which are the
+same in every tenant, so its nodes get no IP filter and could send packets
+with a forged source address to other tenants' nodes. kurnik refuses it with
+`[NativeRoutingNotAllowed]` unless an admin allows it for the tenant:
+
+```shell
+kubectl annotate tenant team-a kurnik.run/allow-native-routing=true
+```
+
+Switching a running cluster between the modes interrupts pod traffic between
+its nodes for a minute or two, while Cilium restarts.
 
 The tenant's condition `Isolated` says whether this is in force; it is False
 while the datacenter firewall is off.

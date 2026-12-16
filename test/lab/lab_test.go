@@ -324,16 +324,25 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 		var opts struct {
 			Enable   int    `json:"enable"`
 			PolicyIn string `json:"policy_in"`
+			IPFilter int    `json:"ipfilter"`
 		}
 		var rules []struct{ Type, Action string }
 		var cfg struct{ Net0 string }
+		var filter []struct{ CIDR string }
 		_ = px.Get(ctx, vm+"/firewall/options", nil, &opts)
 		_ = px.Get(ctx, vm+"/firewall/rules", nil, &rules)
 		_ = px.Get(ctx, vm+"/config", nil, &cfg)
+		_ = px.Get(ctx, vm+"/firewall/ipset/ipfilter-net0", nil, &filter)
 		if opts.Enable != 1 || opts.PolicyIn != "ACCEPT" || len(rules) != 1 || rules[0].Type != "group" ||
 			!strings.HasPrefix(rules[0].Action, "kurnik-") || !strings.Contains(cfg.Net0, "firewall=1") {
 			l.t.Errorf("VM %d is not behind its tenant's group: options %+v, rules %+v, net0 %s",
 				m.VMID, opts, rules, cfg.Net0)
+		}
+		// The cluster tunnels (the default), so the VM may send from its
+		// tenant's subnet only.
+		if opts.IPFilter != 1 || len(filter) != 1 || filter[0].CIDR != os.Getenv("KURNIK_LAB_SUBNET") {
+			l.t.Errorf("VM %d may send from other addresses than %s: ipfilter %d, ipfilter-net0 %+v",
+				m.VMID, os.Getenv("KURNIK_LAB_SUBNET"), opts.IPFilter, filter)
 		}
 	}
 	// probe returns curl's HTTP code from a pod, on node when it is set: 000 when nothing answered

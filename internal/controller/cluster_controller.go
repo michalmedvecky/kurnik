@@ -52,7 +52,12 @@ const (
 	AnnotationPausedByPlatform = "kurnik.run/paused-by-platform"
 	// AnnotationOIDC marks a variable oidc the platform set; the webhook puts
 	// it back when an apply of the owner's file drops it.
-	AnnotationOIDC           = "kurnik.run/oidc"
+	AnnotationOIDC = "kurnik.run/oidc"
+	// AnnotationAllowNativeRouting on a Tenant, set by an admin, lets the
+	// tenant's clusters set the class variable nativeRouting (decision 0026).
+	AnnotationAllowNativeRouting = "kurnik.run/allow-native-routing"
+	// VariableNativeRouting is the class variable that turns the tunnel off.
+	VariableNativeRouting    = "nativeRouting"
 	defaultLoadBalancerCount = 2
 )
 

@@ -27,7 +27,9 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
@@ -94,10 +96,19 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if len(t.Spec.Network.Subnets) == 0 {
 		return ctrl.Result{}, nil
 	}
-	// No source filter yet: in native routing mode pods send from pod
-	// addresses, which are the same in every tenant (see the docs).
+	native, err := r.nativeRouting(ctx, pm)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	v := proxmox.VMFirewall{Node: node, VMID: int(vmid),
 		Group: proxmox.TenantPlan{Prefix: inst.Prefix(), Tenant: t.Name}.FirewallGroup()}
+	if !native {
+		// In a tunnel every packet leaves with the node's address, so the VM
+		// may send from its tenant's subnet only (decision 0026). In native
+		// routing pods send from pod addresses, the same in every tenant,
+		// and no filter can tell them apart.
+		v.Sources = []string{t.Spec.Network.Subnets[0].CIDR}
+	}
 	changed, nicFlag, err := px.EnsureVMFirewall(ctx, v)
 	if err != nil {
 		r.Recorder.Eventf(pm, corev1.EventTypeWarning, "FirewallFailed",
@@ -120,9 +131,52 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
 }
 
-// SetupWithManager sets up the controller with the Manager.
+// nativeRouting reports whether the machine's Cluster sets the variable
+// nativeRouting. A machine whose Cluster is gone gets the filter.
+func (r *VMFirewallReconciler) nativeRouting(ctx context.Context, pm *unstructured.Unstructured) (bool, error) {
+	name := pm.GetLabels()[LabelClusterName]
+	if name == "" {
+		return false, nil
+	}
+	c := &unstructured.Unstructured{}
+	c.SetGroupVersionKind(gvkCluster)
+	if err := r.Get(ctx, client.ObjectKey{Namespace: pm.GetNamespace(), Name: name}, c); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+	for _, v := range vars {
+		if m, ok := v.(map[string]any); ok && m["name"] == VariableNativeRouting {
+			b, _ := m["value"].(bool)
+			return b, nil
+		}
+	}
+	return false, nil
+}
+
+// SetupWithManager sets up the controller with the Manager. A change of a
+// Cluster reaches its machines at once, so a switch of routing mode turns
+// the filter on or off with it.
 func (r *VMFirewallReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	pm := &unstructured.Unstructured{}
 	pm.SetGroupVersionKind(gvkProxmoxMachine)
-	return ctrl.NewControllerManagedBy(mgr).For(pm).Named("vmfirewall").Complete(r)
+	c := &unstructured.Unstructured{}
+	c.SetGroupVersionKind(gvkCluster)
+	return ctrl.NewControllerManagedBy(mgr).For(pm).Named("vmfirewall").
+		Watches(c, handler.EnqueueRequestsFromMapFunc(r.machinesOf)).Complete(r)
+}
+
+// machinesOf lists the ProxmoxMachines of a Cluster.
+func (r *VMFirewallReconciler) machinesOf(ctx context.Context, c client.Object) []reconcile.Request {
+	l := &unstructured.UnstructuredList{}
+	l.SetGroupVersionKind(gvkProxmoxMachine.GroupVersion().WithKind("ProxmoxMachineList"))
+	if err := r.List(ctx, l, client.InNamespace(c.GetNamespace()),
+		client.MatchingLabels{LabelClusterName: c.GetName()}); err != nil {
+		logf.FromContext(ctx).Error(err, "listing the machines of a cluster", "cluster", c.GetName())
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(l.Items))
+	for _, m := range l.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&m)})
+	}
+	return reqs
 }
