@@ -52,20 +52,21 @@ rules:
 - apiGroups:
   - cluster.x-k8s.io
   resources:
+  - clusterclasses
+  - machines
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - cluster.x-k8s.io
+  resources:
   - clusters
   verbs:
   - get
   - list
   - patch
   - update
-  - watch
-- apiGroups:
-  - cluster.x-k8s.io
-  resources:
-  - machines
-  verbs:
-  - get
-  - list
   - watch
 - apiGroups:
   - ipam.cluster.x-k8s.io
@@ -107,6 +108,19 @@ rules:
   - tenants/finalizers
   verbs:
   - update
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resources:
+  - clusterrolebindings
+  - clusterroles
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
 - apiGroups:
   - rbac.authorization.k8s.io
   resources:

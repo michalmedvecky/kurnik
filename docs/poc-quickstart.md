@@ -204,3 +204,30 @@ answer ping.
 Deleting the cluster deletes its VMs and volumes. Deleting the tenant deletes
 its Proxmox pool, user, tokens and network; it waits until the tenant has no
 cluster.
+
+## Quota
+
+A cluster reserves quota for its largest size: the control plane and every
+node pool at its replicas or its autoscaler maximum, whichever is larger,
+plus one extra machine of each for upgrades. See what a tenant has reserved:
+
+```shell
+kubectl get tenant team-a
+kubectl get tenant team-a -o jsonpath='{.status.usage.reserved}'
+```
+
+`status.clusters` lists each cluster, what it reserves and why it waits, if
+it does. Tenant owners can read their own tenant, and the cluster classes in
+`kurnik-system`.
+
+- **Creating** a cluster that does not fit is accepted: the cluster waits,
+  paused, until the quota allows it, and starts on its own then. `kubectl`
+  prints warnings that say what it reserves and whether it will wait.
+- **Growing** a running cluster (more replicas, a larger autoscaler maximum,
+  larger nodes) is refused at once when it does not fit, with what is left.
+- **Shrinking** is always allowed. The quota comes back once the smaller
+  cluster has replaced its machines.
+- Two clusters that grow at the same moment can each fit alone and together
+  pass the quota. kurnik then sets the tenant's condition `WithinQuota` to
+  `False` and refuses every further growth until the tenant is within its
+  quota again, by shrinking or deleting a cluster or by a larger quota.

@@ -57,8 +57,9 @@ func update(t *testing.T, oldObj, newObj map[string]any) admission.Response {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return ClusterPause{}.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+	return testPause(t).Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
 		Operation: admissionv1.Update,
+		Namespace: "tenant-a",
 		OldObject: runtime.RawExtension{Raw: o},
 		Object:    runtime.RawExtension{Raw: n},
 	}})
@@ -128,8 +129,8 @@ func TestOverridesOfKurnikVariable(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := ClusterPause{}.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
-				Operation: admissionv1.Create, Object: runtime.RawExtension{Raw: raw},
+			r := testPause(t).Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+				Operation: admissionv1.Create, Namespace: "tenant-a", Object: runtime.RawExtension{Raw: raw},
 			}})
 			if !r.Allowed {
 				t.Fatalf("create refused: %v", r.Result)

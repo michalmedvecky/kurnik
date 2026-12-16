@@ -32,9 +32,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 )
@@ -77,9 +80,9 @@ type ClusterReconciler struct {
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
-// Reconcile grants one Cluster.
+// Reconcile grants one Cluster, then writes what the tenant's clusters
+// reserve into the Tenant's status.
 func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
 	var ns corev1.Namespace
 	if err := r.Get(ctx, client.ObjectKey{Name: req.Namespace}, &ns); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -88,6 +91,15 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if tenantName == "" || TenantNamespace(tenantName) != req.Namespace {
 		return ctrl.Result{}, nil
 	}
+	res, err := r.grant(ctx, req, tenantName)
+	if uerr := r.writeUsage(ctx, tenantName, req.Namespace); uerr != nil && err == nil {
+		return ctrl.Result{}, uerr
+	}
+	return res, err
+}
+
+func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantName string) (ctrl.Result, error) {
+	log := logf.FromContext(ctx)
 	c := &unstructured.Unstructured{}
 	c.SetGroupVersionKind(gvkCluster)
 	if err := r.Get(ctx, req.NamespacedName, c); err != nil {
@@ -97,7 +109,7 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, r.releaseRefused(ctx, c)
 	}
 	if c.GetAnnotations()[AnnotationGranted] == valueTrue {
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.lowerReservation(ctx, c)
 	}
 	var t kurnikv1.Tenant
 	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
@@ -210,6 +222,54 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	r.Recorder.Eventf(c, corev1.EventTypeNormal, "Granted", "quota reserved (%s), API address %s, controller VMID %d", reserved, endpoint, controllerVMID)
 	log.Info("cluster granted", "cluster", req.NamespacedName, "endpoint", endpoint)
 	return ctrl.Result{}, nil
+}
+
+// lowerReservation gives back quota after a shrink (console contract, C6):
+// once the cluster has reached its smaller size, its reservation drops to
+// its new worst case. Growth is raised by the admission webhook instead.
+func (r *ClusterReconciler) lowerReservation(ctx context.Context, c *unstructured.Unstructured) error {
+	reserved, ok := Reservation(c)
+	if !ok || !settled(c) {
+		return nil
+	}
+	want, err := worstCase(c)
+	if err != nil || want == reserved || Exceeds(want, reserved) {
+		return nil
+	}
+	b, _ := json.Marshal(want)
+	// The optimistic lock fails the patch when the cluster changed since it
+	// was read (a growth back, a raise by the webhook); the retry then reads
+	// the new generation, which is not settled.
+	patch := client.MergeFromWithOptions(c.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	ann := c.GetAnnotations()
+	ann[AnnotationReserved] = string(b)
+	c.SetAnnotations(ann)
+	if err := r.Patch(ctx, c, patch); err != nil {
+		return err
+	}
+	r.Recorder.Eventf(c, corev1.EventTypeNormal, "ReservationLowered", "quota reserved lowered to %s after the cluster shrank", b)
+	return nil
+}
+
+// settled reports whether Cluster API has brought the cluster to its
+// current spec: control plane and workers at their desired replicas, all of
+// them up to date, so no larger machine of the old spec is left.
+func settled(c *unstructured.Unstructured) bool {
+	if g, _, _ := unstructured.NestedInt64(c.Object, "status", "observedGeneration"); g != c.GetGeneration() {
+		return false
+	}
+	if _, found, _ := unstructured.NestedMap(c.Object, "status", "controlPlane"); !found {
+		return false
+	}
+	for _, part := range []string{"controlPlane", "workers"} {
+		desired, _, _ := unstructured.NestedInt64(c.Object, "status", part, "desiredReplicas")
+		have, _, _ := unstructured.NestedInt64(c.Object, "status", part, "replicas")
+		upToDate, _, _ := unstructured.NestedInt64(c.Object, "status", part, "upToDateReplicas")
+		if have != desired || upToDate != desired {
+			return false
+		}
+	}
+	return true
 }
 
 // releaseRefused unpauses a Cluster being deleted that the platform paused
@@ -400,7 +460,10 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 	for _, m := range mds {
 		md, _ := m.(map[string]any)
 		n := 1
-		if r, ok := md["replicas"].(int64); ok {
+		switch r := md["replicas"].(type) {
+		case int64:
+			n = int(r)
+		case float64: // decoded by encoding/json rather than the API machinery
 			n = int(r)
 		}
 		if meta, ok := md["metadata"].(map[string]any); ok {
@@ -449,6 +512,10 @@ func (r *ClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	u.SetGroupVersionKind(gvkCluster)
 	return ctrl.NewControllerManagedBy(mgr).
 		For(u).
+		// A changed quota may let a waiting cluster in, and changes whether
+		// the tenant is within it.
+		Watches(&kurnikv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfTenant),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("cluster-grant").
 		Complete(r)
 }
