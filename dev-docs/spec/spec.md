@@ -217,6 +217,9 @@ Proxmox has no hard quota on a pool. So the limit is enforced where requests ent
 4. The Proxmox tokens are the backstop: they can act only on the tenant's pool, storage and VMID range. They live only
    in the management cluster, for every class: no component that holds one runs in a workload cluster.
 5. The operator measures what each tenant really uses on Proxmox and reports the difference to the admitted amounts.
+6. Growth of a running cluster is checked at admission. Two growths admitted at the same moment may together exceed the
+   quota; this is accepted and bounded: the tenant's `WithinQuota` condition turns `False` and every further growth is
+   refused until the sum is back under the quota (decided 2026-12-16, console contract C6).
 
 Tenant status shows used and reserved amounts; the same numbers are Prometheus metrics.
 
@@ -466,7 +469,7 @@ tests on every pull request; the hardware run covers storage, HA and performance
 ## 13a. Release 0.2: console and managed monitoring
 
 Decided 2026-12-09: both are part of the product, in the release after 0.1. This section fixes the intent and what 0.1
-must not block; the design is written when 0.1 is close. Nothing here was verified against a running system and the
+must not block. The console is built alongside 0.1 (decision 0024); monitoring is designed when 0.1 is close. Nothing here was verified against a running system and the
 candidates named are **(unverified)**.
 
 **Web console**
@@ -478,7 +481,8 @@ candidates named are **(unverified)**.
 - Sign-in through OIDC, mapped to tenant owners.
 - Dashboards inside the console: cluster health, node pools and autoscaling, usage against quota, storage.
 - An operator view comes second: fleet, versions, tenants, capacity of the Proxmox clusters.
-- Build on an existing base or write it: decided by a spike at the start of 0.2 (candidate base: Headlamp with a plugin).
+- Base: Headlamp with a kurnik plugin (decision 0024).
+- In English, localisable: every string in a message catalogue; platform messages are translated by their stable reason.
 
 **Managed monitoring**
 - Each tenant gets metrics, alerts and dashboards for its clusters without installing anything: collection is part of
@@ -492,6 +496,7 @@ candidates named are **(unverified)**.
 
 **What 0.1 must already do for this**
 - Everything the console needs is in object status and conditions, never only in logs or metrics.
+- The additions of the console contract (`dev-docs/contracts/console-api.md`, decision 0024).
 - Quota usage and cluster state are exposed per tenant (section 9), with labels that a multi-tenant backend can use.
 - Tenant owners are subjects of an identity provider from the start (section 3.1), so OIDC sign-in needs no migration.
 

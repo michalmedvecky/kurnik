@@ -244,8 +244,10 @@ pool "default" or ask a platform administrator to raise the tenant's quota.
 - One refusal lists every rule the request breaks, not only the first.
 - A message never contains a secret. A message a tenant owner can read
   never contains a fact about another tenant (not its name, not its usage,
-  not the free space of a shared storage). Messages on `Tenant` and
+  not the free space of a shared storage). Messages on
   `ProxmoxEnvironment` are for platform administrators and may name tenants.
+  Messages on a `Tenant` are read by its owners too (console contract, C4)
+  and name no other tenant.
 - The same condition gives the same message in the webhook, the condition
   and the CLI. Message texts live in one place per component, so a tech
   writer can review them.

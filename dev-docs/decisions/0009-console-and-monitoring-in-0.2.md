@@ -1,6 +1,8 @@
 # 0009 Web console and managed monitoring are part of the product, in 0.2
 
-Status: accepted. Decided by the product owner on 2026-12-09.
+Status: accepted. Decided by the product owner on 2026-12-09. Amended by
+[decision 0024](0024-console-built-alongside-0.1.md): the console's base is
+Headlamp, chosen during 0.1 without a spike.
 
 ## Context
 
