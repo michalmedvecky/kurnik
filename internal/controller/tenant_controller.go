@@ -33,10 +33,12 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
@@ -176,13 +178,13 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	t.Status.Namespace = ns
-	measureTenant(ctx, px, &env, &t, plan.Pool())
 	if t.Status.Usage == nil {
 		// The cluster controller keeps it from here on; a tenant without
 		// clusters reserves nothing.
 		t.Status.Usage = &kurnikv1.TenantUsage{}
 		setCond(&t.Status.Conditions, t.Generation, ConditionWithinQuota, true, "WithinQuota", "")
 	}
+	measureTenant(ctx, px, &env, &t, plan.Pool(), time.Now())
 	t.Status.Proxmox.Pool = plan.Pool()
 	t.Status.Proxmox.User = plan.User()
 	t.Status.Proxmox.Vnet = st.Bridge
@@ -512,8 +514,11 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return []ctrl.Request{{NamespacedName: client.ObjectKey{Name: t}}}
 	})
+	// Spec changes only: the controller's own status writes, and the
+	// cluster controller's usage patches, do not need Proxmox calls. It
+	// requeues itself every ten minutes for the measurement.
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&kurnikv1.Tenant{}).
+		For(&kurnikv1.Tenant{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.Secret{}, secretToTenant).
 		Named("tenant").
 		Complete(r)

@@ -43,10 +43,15 @@ func TestResources(t *testing.T) {
 		{"type":"node","node":"pve1","status":"offline","maxcpu":32,"maxmem":137438953472},
 		{"type":"qemu","vmid":7301,"node":"pve1","pool":"p","maxcpu":4,"maxmem":8589934592,"tags":"kurnik-abcde;web"},
 		{"type":"qemu","vmid":7001,"node":"pve1","template":1,"maxcpu":2,"maxmem":2147483648},
-		{"type":"storage","storage":"san","node":"pve1"}]`})
-	nodes, vms, err := c.Resources(context.Background())
+		{"type":"storage","storage":"san","node":"pve1","shared":1},
+		{"type":"storage","storage":"local","node":"pve1","shared":0}]`})
+	res, err := c.Resources(context.Background())
 	if err != nil {
 		t.Fatal(err)
+	}
+	nodes, vms := res.Nodes, res.VMs
+	if !res.Shared["san"] || res.Shared["local"] {
+		t.Fatalf("shared = %v", res.Shared)
 	}
 	if len(nodes) != 2 || nodes[0].Name != "pve1" || nodes[0].Online || !nodes[1].Online || nodes[1].CPUs != 64 {
 		t.Fatalf("nodes = %+v", nodes)
@@ -63,17 +68,31 @@ func TestVolumeBytes(t *testing.T) {
 		{"volid":"san:vm-2000-disk-0","vmid":2000,"size":5000}]`
 	c := fakeProxmox(t, map[string]string{
 		"/api2/json/nodes/pve1/storage/san/content":   san,
-		"/api2/json/nodes/pve2/storage/san/content":   san, // shared: the same volumes again
-		"/api2/json/nodes/pve2/storage/local/content": `[{"volid":"local:vm-7302-disk-0","vmid":7302,"size":1}]`,
+		"/api2/json/nodes/pve2/storage/san/content":   san, // shared: read from one node only
+		"/api2/json/nodes/pve1/storage/local/content": `[{"volid":"local:vm-7302-disk-0","vmid":7302,"size":1}]`,
+		"/api2/json/nodes/pve2/storage/local/content": `[{"volid":"local:vm-7303-disk-0","vmid":7303,"size":2}]`,
 	})
-	got, err := c.VolumeBytes(context.Background(), []string{"pve1", "pve2"}, []string{"san", "local"}, 7300, 7399)
+	shared := map[string]bool{"san": true}
+	ctx := context.Background()
+	got, err := c.VolumeBytes(ctx, []string{"pve1", "pve2"}, []string{"san", "local"}, shared, 7300, 7399)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != 111 {
-		t.Fatalf("bytes = %d, want 111: shared volumes once, foreign VMIDs left out, a storage missing on one node skipped", got)
+	if got != 113 {
+		t.Fatalf("bytes = %d, want 113: shared once, local from every node, foreign VMIDs left out", got)
 	}
-	if _, err := c.VolumeBytes(context.Background(), []string{"pve1"}, []string{"nowhere"}, 7300, 7399); err == nil {
-		t.Fatal("a storage no node can list was not an error")
+	// A shared storage is read from the next node when one fails.
+	if got, err := c.VolumeBytes(ctx, []string{"pve3", "pve1"}, []string{"san"}, shared, 7300, 7399); err != nil || got != 110 {
+		t.Fatalf("shared via the second node: %d, %v", got, err)
+	}
+	// A local storage a node cannot list is an error, not a silent gap.
+	if _, err := c.VolumeBytes(ctx, []string{"pve1", "pve3"}, []string{"local"}, shared, 7300, 7399); err == nil {
+		t.Fatal("a node that could not list a local storage was ignored")
+	}
+	if _, err := c.VolumeBytes(ctx, []string{"pve3"}, []string{"san"}, shared, 7300, 7399); err == nil {
+		t.Fatal("a shared storage no node can list was not an error")
+	}
+	if _, err := c.VolumeBytes(ctx, nil, []string{"san"}, shared, 7300, 7399); err == nil {
+		t.Fatal("no nodes was not an error")
 	}
 }

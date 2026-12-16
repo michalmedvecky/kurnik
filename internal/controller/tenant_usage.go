@@ -56,7 +56,11 @@ func (r *ClusterReconciler) writeUsage(ctx context.Context, tenantName, ns strin
 		}
 		before := t.DeepCopy()
 		t.Status.Clusters = clusters
-		t.Status.Usage = &kurnikv1.TenantUsage{Reserved: reserved}
+		if t.Status.Usage == nil {
+			t.Status.Usage = &kurnikv1.TenantUsage{}
+		}
+		// Only reserved: measured belongs to the tenant controller.
+		t.Status.Usage.Reserved = reserved
 		ok, msg := withinQuota(t.Name, reserved, t.Spec.Quota)
 		reason := "WithinQuota"
 		if !ok {

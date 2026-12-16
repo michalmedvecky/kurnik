@@ -20,8 +20,11 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
@@ -74,38 +77,59 @@ func poolUsage(vms []proxmox.VMResource, pool string) (int, int64) {
 
 func ceilDiv(a, b int64) int64 { return (a + b - 1) / b }
 
+// measureInterval is how often a tenant's usage is read from Proxmox at
+// most; the tenant controller requeues every ten minutes.
+const measureInterval = 5 * time.Minute
+
 // measureTenant reads what runs on Proxmox for the tenant into its status
-// and sets UsageMeasured. A failure keeps the last measurement.
-func measureTenant(ctx context.Context, px *proxmox.Client, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant, pool string) {
+// and sets UsageMeasured. It reads at most once per measureInterval, and a
+// failure keeps the last measurement.
+func measureTenant(ctx context.Context, px *proxmox.Client, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant, pool string, now time.Time) {
 	if t.Status.Usage == nil {
 		t.Status.Usage = &kurnikv1.TenantUsage{}
 	}
+	u := t.Status.Usage
+	if u.MeasuredTime != nil && now.Sub(u.MeasuredTime.Time) < measureInterval &&
+		meta.IsStatusConditionTrue(t.Status.Conditions, ConditionUsageMeasured) {
+		return
+	}
 	fail := func(err error) {
+		logf.FromContext(ctx).Error(err, "measuring tenant usage", "tenant", t.Name)
+		// The Proxmox error names nodes and storages; owners read this
+		// message, so it stays general (console contract, section 3).
 		setCond(&t.Status.Conditions, t.Generation, ConditionUsageMeasured, false, "MeasurementFailed",
-			fmt.Sprintf("What tenant %q uses on Proxmox could not be read: %v. The reserved amounts still apply; "+
-				"a platform administrator can check the platform token's access.", t.Name, err))
+			fmt.Sprintf("What tenant %q uses on Proxmox could not be read, so the measured usage is from %s. "+
+				"The reserved amounts still apply; a platform administrator can find the cause in the operator's log.",
+				t.Name, measuredWhen(u.MeasuredTime)))
 	}
 	rng := t.Status.Proxmox.VMIDRange
 	if rng == nil {
 		return
 	}
-	_, vms, err := px.Resources(ctx)
+	res, err := px.Resources(ctx)
 	if err != nil {
 		fail(err)
 		return
 	}
-	cpus, mem := poolUsage(vms, pool)
+	cpus, mem := poolUsage(res.VMs, pool)
 	nodes := env.Spec.Nodes
 	if len(nodes) == 0 {
 		nodes = env.Status.Nodes
 	}
-	disk, err := px.VolumeBytes(ctx, nodes, t.Spec.Storage, rng.Start, rng.End)
+	disk, err := px.VolumeBytes(ctx, nodes, t.Spec.Storage, res.Shared, rng.Start, rng.End)
 	if err != nil {
 		fail(err)
 		return
 	}
-	now := metav1.Now()
-	t.Status.Usage.Measured = &kurnikv1.MeasuredUsage{VCPUs: cpus, MemoryGiB: int(ceilDiv(mem, gib)), DiskGiB: int(ceilDiv(disk, gib))}
-	t.Status.Usage.MeasuredTime = &now
+	at := metav1.NewTime(now)
+	u.Measured = &kurnikv1.MeasuredUsage{VCPUs: cpus, MemoryGiB: int(ceilDiv(mem, gib)), DiskGiB: int(ceilDiv(disk, gib))}
+	u.MeasuredTime = &at
 	setCond(&t.Status.Conditions, t.Generation, ConditionUsageMeasured, true, "Measured", "")
+}
+
+func measuredWhen(t *metav1.Time) string {
+	if t == nil {
+		return "no earlier time"
+	}
+	return t.UTC().Format(time.RFC3339)
 }

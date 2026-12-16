@@ -60,10 +60,14 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	env.Status.ProxmoxVersion = version
 	env.Status.ProxmoxCluster = cluster
 	env.Status.Nodes = nodes
-	if pxNodes, vms, err := px.Resources(ctx); err == nil {
-		env.Status.NodeResources = nodeResources(pxNodes, vms, installationTag(inst.ID), env.Spec.Nodes)
+	if res, err := px.Resources(ctx); err == nil {
+		env.Status.NodeResources = nodeResources(res.Nodes, res.VMs, installationTag(inst.ID), env.Spec.Nodes)
+		setCond(&env.Status.Conditions, env.Generation, "NodeResourcesRead", true, "Read", "")
 	} else {
 		logf.FromContext(ctx).Error(err, "reading node capacity", "environment", env.Name)
+		setCond(&env.Status.Conditions, env.Generation, "NodeResourcesRead", false, "ReadFailed",
+			fmt.Sprintf("Node capacity could not be read from %s, so status.nodeResources is from an earlier read: %v. "+
+				"Check that the platform token may read /cluster/resources.", env.Spec.Endpoint.URLs[0], err))
 	}
 	setCond(&env.Status.Conditions, env.Generation, "CredentialsValid", true, "Valid", "")
 	setCond(&env.Status.Conditions, env.Generation, "Ready", true, "Ready", "")

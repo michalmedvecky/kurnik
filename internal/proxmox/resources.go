@@ -18,6 +18,7 @@ package proxmox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -43,8 +44,16 @@ type VMResource struct {
 	Tags        []string
 }
 
-// Resources lists the cluster's nodes and VMs in one call.
-func (c *Client) Resources(ctx context.Context) ([]NodeResource, []VMResource, error) {
+// ClusterResources is what /cluster/resources reports.
+type ClusterResources struct {
+	Nodes []NodeResource
+	VMs   []VMResource
+	// Shared tells, per storage ID, whether every node sees the same content.
+	Shared map[string]bool
+}
+
+// Resources lists the cluster's nodes, VMs and storages in one call.
+func (c *Client) Resources(ctx context.Context) (*ClusterResources, error) {
 	var all []struct {
 		Type     string `json:"type"`
 		Node     string `json:"node"`
@@ -55,12 +64,15 @@ func (c *Client) Resources(ctx context.Context) ([]NodeResource, []VMResource, e
 		Pool     string `json:"pool"`
 		Template int    `json:"template"`
 		Tags     string `json:"tags"`
+		Storage  string `json:"storage"`
+		Shared   int    `json:"shared"`
 	}
 	if err := c.Get(ctx, "/cluster/resources", nil, &all); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var nodes []NodeResource
 	var vms []VMResource
+	shared := map[string]bool{}
 	for _, r := range all {
 		switch r.Type {
 		case "node":
@@ -72,43 +84,49 @@ func (c *Client) Resources(ctx context.Context) ([]NodeResource, []VMResource, e
 			}
 			vms = append(vms, VMResource{VMID: r.VMID, Node: r.Node, Pool: r.Pool, Template: r.Template == 1,
 				CPUs: r.MaxCPU, MemoryBytes: r.MaxMem, Tags: tags})
+		case "storage":
+			shared[r.Storage] = r.Shared == 1
 		}
 	}
 	slices.SortFunc(nodes, func(a, b NodeResource) int { return strings.Compare(a.Name, b.Name) })
-	return nodes, vms, nil
+	return &ClusterResources{Nodes: nodes, VMs: vms, Shared: shared}, nil
 }
 
 // VolumeBytes sums the sizes of the volumes on the given storages whose
-// owner VMID lies in [first, last], as seen from the given nodes. A volume
-// on a shared storage is seen from every node and counted once. A storage
-// that no node can list is an error; one that some nodes lack is not.
-func (c *Client) VolumeBytes(ctx context.Context, nodes, storages []string, first, last int) (int64, error) {
-	seen := map[string]bool{}
+// owner VMID lies in [first, last]. A shared storage is listed from the
+// first node that answers; any other storage from every node, and a node
+// that cannot list it is an error, so nothing is left out silently.
+func (c *Client) VolumeBytes(ctx context.Context, nodes, storages []string, shared map[string]bool, first, last int) (int64, error) {
+	if len(nodes) == 0 {
+		return 0, errors.New("no Proxmox node to read volumes from")
+	}
 	var total int64
 	for _, s := range storages {
 		var lastErr error
-		listed := false
 		for _, n := range nodes {
 			var content []struct {
-				VolID string `json:"volid"`
-				VMID  int    `json:"vmid"`
-				Size  int64  `json:"size"`
+				VMID int   `json:"vmid"`
+				Size int64 `json:"size"`
 			}
 			if err := c.Get(ctx, "/nodes/"+url.PathEscape(n)+"/storage/"+url.PathEscape(s)+"/content", nil, &content); err != nil {
+				if !shared[s] {
+					return 0, fmt.Errorf("listing storage %s on node %s: %w", s, n, err)
+				}
 				lastErr = err
 				continue
 			}
-			listed = true
+			lastErr = nil
 			for _, v := range content {
-				if v.VMID < first || v.VMID > last || seen[v.VolID] {
-					continue
+				if v.VMID >= first && v.VMID <= last {
+					total += v.Size
 				}
-				seen[v.VolID] = true
-				total += v.Size
+			}
+			if shared[s] {
+				break
 			}
 		}
-		if !listed && lastErr != nil {
-			return 0, fmt.Errorf("listing storage %s: %w", s, lastErr)
+		if lastErr != nil {
+			return 0, fmt.Errorf("listing shared storage %s: %w", s, lastErr)
 		}
 	}
 	return total, nil
