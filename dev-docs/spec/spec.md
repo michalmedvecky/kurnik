@@ -217,6 +217,9 @@ Proxmox has no hard quota on a pool. So the limit is enforced where requests ent
 4. The Proxmox tokens are the backstop: they can act only on the tenant's pool, storage and VMID range. They live only
    in the management cluster, for every class: no component that holds one runs in a workload cluster.
 5. The operator measures what each tenant really uses on Proxmox and reports the difference to the admitted amounts.
+6. Growth of a running cluster is checked at admission. Two growths admitted at the same moment may together exceed the
+   quota; this is accepted and bounded: the tenant's `WithinQuota` condition turns `False` and every further growth is
+   refused until the sum is back under the quota (decided 2026-12-16, console contract C6).
 
 Tenant status shows used and reserved amounts; the same numbers are Prometheus metrics.
 
@@ -478,8 +481,7 @@ candidates named are **(unverified)**.
 - Sign-in through OIDC, mapped to tenant owners.
 - Dashboards inside the console: cluster health, node pools and autoscaling, usage against quota, storage.
 - An operator view comes second: fleet, versions, tenants, capacity of the Proxmox clusters.
-- Build on an existing base or write it: decided by a spike during 0.1 (candidate base: Headlamp with a plugin;
-  decision 0024).
+- Base: Headlamp with a kurnik plugin (decision 0024).
 - In English, localisable: every string in a message catalogue; platform messages are translated by their stable reason.
 
 **Managed monitoring**

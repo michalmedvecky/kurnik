@@ -3,8 +3,8 @@
 Status: accepted. Decided by the product owner on 2026-12-16 (parallel work and
 English with localisation). The contract it points to is a draft: its items
 for the product owner (section 9 of the contract) are decided with it.
-Amends [decision 0009](0009-console-and-monitoring-in-0.2.md) on when the
-console's base spike runs.
+Amends [decision 0009](0009-console-and-monitoring-in-0.2.md): the console's
+base is chosen now, without a spike.
 
 ## Context
 
@@ -36,17 +36,17 @@ objects.
 5. The console is in English and localisable from the first line: all its
    strings in a message catalogue; platform messages are translated by
    their stable reason.
-6. The base (Headlamp with a plugin, or a standalone app) is chosen by a
-   spike now instead of at the start of 0.2.
+6. The base is Headlamp with a kurnik plugin (decided by the product owner
+   on 2026-12-16). No spike for the base; the plugin's first milestone
+   shows where Headlamp falls short.
 
 ## Consequences
 
-- Team 4 owns the console, its fixtures and its CI, and runs the base
-  spike.
+- Team 4 owns the console (the Headlamp plugin), its fixtures and its CI.
 - Team 2 adds C1 to C4, C6 and C7 to the tenant operator in 0.1; team 1
   adds C5 to the classes and C8 with the class `hosted`. Both keep the
   contract's fields stable.
-- Order of console work: the spike; read-only screens (they rest on Cluster
+- Order of console work: the plugin skeleton with sign-in; read-only screens (they rest on Cluster
   API types); the wizard and node pools once the cluster class contract
   ([pull request 16](https://github.com/michalmedvecky/kurnik/pull/16)) is
   approved; the administrator screens once the `kurnik.run` API contract

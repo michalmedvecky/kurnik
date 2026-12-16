@@ -87,7 +87,7 @@ contribute a part. Every package becomes one or more issues labelled
 | W21 | `kurnik init` | P1 | 1, 2, 5 | Management cluster from an empty Proxmox: class `standard`, three control-plane nodes, its own pool and scoped tokens; prerequisites check with messages that say what to do |
 | W17 | `kurnik bundle` and `load` | P5 | 5 | Install and upgrade with egress blocked |
 | W18 | User docs and docs site | P5-P6 | all | Default path first; example GitOps repository; dashboards |
-| W26 | Web console | from P2; ships in 0.2 | 1, 2, 5 | Base spike, fixtures on kind, read-only screens, then the create-cluster wizard and node pools against the [console contract](contracts/console-api.md); in English, localisable ([decision 0024](decisions/0024-console-built-alongside-0.1.md)) |
+| W26 | Web console | from P2; ships in 0.2 | 1, 2, 5 | Headlamp plugin, fixtures on kind, read-only screens, then the create-cluster wizard and node pools against the [console contract](contracts/console-api.md); in English, localisable ([decision 0024](decisions/0024-console-built-alongside-0.1.md)) |
 | W22 | Governance files | P6 | | Contribution guide, code of conduct, security policy reviewed for a public project |
 
 ## 3. Contracts and their order
@@ -128,8 +128,8 @@ and RBAC) and managed monitoring per tenant (team 1, with 2 for isolation and
 quota, 5 for the test suite); see spec section 13a and
 [decision 0009](decisions/0009-console-and-monitoring-in-0.2.md). The
 console is built alongside 0.1 and ships in 0.2
-([decision 0024](decisions/0024-console-built-alongside-0.1.md)): its base
-spike runs now, and 0.1 implements the additions of the
+([decision 0024](decisions/0024-console-built-alongside-0.1.md)): its base is
+Headlamp with a plugin, and 0.1 implements the additions of the
 [console contract](contracts/console-api.md). Work packages for monitoring
 are written after its spike at the start of 0.2. During 0.1 every team keeps
 the rules of "What 0.1 must already do for this".

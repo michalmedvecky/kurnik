@@ -149,8 +149,12 @@ read Secrets, and `<cluster>-ca` holds the CA key next to its certificate.
 So the operator writes a `ConfigMap` `<cluster>-access` in the tenant
 namespace with the API address, the CA certificate (never the key) and the
 OIDC issuer and client ID of the cluster, and the owner `Role` may read it.
-The console and the CLI build a kubeconfig from it. Depends on the open
-point on OIDC in section 9.
+The console and the CLI build a kubeconfig from it.
+
+Decided by the product owner on 2026-12-16: the operator fills the class
+variable `oidc` from the installation's identity provider, and the owners'
+group gets `cluster-admin` in the workload cluster. Team 1 adds the variable
+to the classes (`standard-v0.1.0` has none yet).
 
 ## 5. Quota answered by the API server
 
@@ -177,10 +181,11 @@ The console asks before it writes: it sends the `Cluster` with
 - **Shrinks:** the operator lowers `kurnik.run/reserved` once the
   `MachineDeployment`s have reached the smaller size, not at admission.
 - **The race:** two growths admitted at the same moment may each fit and
-  together exceed the quota. This is accepted and bounded: the operator sums
-  `kurnik.run/reserved` again on every change, sets `WithinQuota` to `False`
-  on the `Tenant` while the sum is over, and admission refuses every further
-  growth of that tenant until it is under again.
+  together exceed the quota. This is accepted and bounded (decided by the
+  product owner on 2026-12-16): the operator sums `kurnik.run/reserved`
+  again on every change, sets `WithinQuota` to `False` on the `Tenant` while
+  the sum is over, and admission refuses every further growth of that tenant
+  until it is under again. The user docs on quota (W18) and spec 3.3 say so.
 - Spec 3.3 item 1 keeps its scope: the same check also runs on
   `MachineDeployment` and `MachinePool`, which the console never writes.
 - Every warning and refusal starts with its stable reason in brackets, for
@@ -225,13 +230,14 @@ carries numbers has them in a fixed order that a translation can reuse.
 | C6 | W8 | P2 |
 | C5 | W5 with W8 | P2 |
 | C8 | W13 | P4 |
-| Console base spike, fixtures, read-only screens | W26 (new, team 4) | from now, ships in 0.2 |
+| Headlamp plugin skeleton, fixtures, read-only screens | W26 (new, team 4) | from now, ships in 0.2 |
 
 ## 9. Open points
 
 | Point | Who decides |
 | --- | --- |
 | C4 and C5 widen what a tenant owner can read (own `Tenant`, `ClusterClass`es in `kurnik-system`) | product owner |
-| OIDC for workload clusters: `standard-v0.1.0` has no `oidc` variable yet. Proposal: the operator fills it from the installation's identity provider, and the owners' group gets cluster-admin in the workload cluster | product owner, team 1 |
-| C6 bounds the race of concurrent growths instead of closing it | product owner, team 2 |
-| Base of the console: Headlamp with a plugin, or a standalone app | team 4, product owner (spike, decision 0024) |
+
+Decided on 2026-12-16 by the product owner: OIDC for workload clusters
+(C7), the bounded race of concurrent growths (C6), and Headlamp as the base
+of the console (decision 0024).
