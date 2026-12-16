@@ -64,7 +64,8 @@ contribute a part. Every package becomes one or more issues labelled
 | S8 | Spike: a vnet per tenant | P0 | 1 | Report: privileges, firewall level, CAPMOX on a new vnet |
 | W6 | APIs `ProxmoxEnvironment` and `Tenant` | P2 | 1, 4 | `kurnik.run/v1alpha1` contract in `contracts/` |
 | W7 | Tenant operator | P2 | 3, 4 | Pool, user, three tokens, ACLs, VMID range, namespace, RBAC (owners write `Cluster` only), address pools with claims per cluster, usage status; the management cluster adopted as the system tenant |
-| W8 | Quota and policy webhooks | P2 | 1 | Every over-quota request refused with a clear message; clusters without a managed topology and foreign credential references refused; fuzzed |
+| W8 | Quota and policy webhooks | P2 | 1 | Every over-quota request refused with a clear message; growth checked at admission and warnings on create (C6 of the console contract); clusters without a managed topology and foreign credential references refused; fuzzed |
+| W25 | Console API additions | P2 | 1, 4 | C1 to C4 and C7 of the [console contract](contracts/console-api.md): usage and cluster entries in `Tenant` status, node resources of an environment, owners read their own `Tenant`, an access `ConfigMap` per cluster |
 | W9 | Tenant networks | P2 | 3 | Vnet, subnet and firewall per tenant; two tenants cannot reach each other |
 | W14 | Tenant isolation in the management cluster | P4 | 1 | Network policies, limits and Pod Security between hosted control planes |
 
@@ -86,6 +87,7 @@ contribute a part. Every package becomes one or more issues labelled
 | W21 | `kurnik init` | P1 | 1, 2, 5 | Management cluster from an empty Proxmox: class `standard`, three control-plane nodes, its own pool and scoped tokens; prerequisites check with messages that say what to do |
 | W17 | `kurnik bundle` and `load` | P5 | 5 | Install and upgrade with egress blocked |
 | W18 | User docs and docs site | P5-P6 | all | Default path first; example GitOps repository; dashboards |
+| W26 | Web console | from P2; ships in 0.2 | 1, 2, 5 | Base spike, fixtures on kind, read-only screens, then the create-cluster wizard and node pools against the [console contract](contracts/console-api.md); in English, localisable ([decision 0024](decisions/0024-console-built-alongside-0.1.md)) |
 | W22 | Governance files | P6 | | Contribution guide, code of conduct, security policy reviewed for a public project |
 
 ## 3. Contracts and their order
@@ -95,6 +97,7 @@ contribute a part. Every package becomes one or more issues labelled
 | Cluster class contract (classes, variables, guarantees) | 1 | 2, 3, 4 | P1 |
 | `kurnik.run` API (`ProxmoxEnvironment`, `Tenant`) | 2 | 1, 3, 4 | start of P2 |
 | Proxmox privileges per component | 2 | 1, 3 | end of P0 |
+| Console API (`console-api.md`) | 4 | 1, 2 | start of P2 |
 | Bundle format | 4 | 5 | P5 |
 | Compatibility matrix | 5 | all | P1, updated per release |
 
@@ -123,9 +126,13 @@ contribute a part. Every package becomes one or more issues labelled
 Release 0.2 adds the customer-oriented web console (team 4, with 2 for sign-in
 and RBAC) and managed monitoring per tenant (team 1, with 2 for isolation and
 quota, 5 for the test suite); see spec section 13a and
-[decision 0009](decisions/0009-console-and-monitoring-in-0.2.md). No work
-packages yet: they are written after two spikes at the start of 0.2. During
-0.1 every team keeps the three rules of "What 0.1 must already do for this".
+[decision 0009](decisions/0009-console-and-monitoring-in-0.2.md). The
+console is built alongside 0.1 and ships in 0.2
+([decision 0024](decisions/0024-console-built-alongside-0.1.md)): its base
+spike runs now, and 0.1 implements the additions of the
+[console contract](contracts/console-api.md). Work packages for monitoring
+are written after its spike at the start of 0.2. During 0.1 every team keeps
+the rules of "What 0.1 must already do for this".
 
 ## 7. Risks
 

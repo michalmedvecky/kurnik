@@ -1,0 +1,237 @@
+# Contract: what the web console reads and writes
+
+Status: **draft**. Owner: team 4 (the console is its consumer). Providers:
+team 2 (tenant operator, webhooks, RBAC) and team 1 (cluster classes).
+Becomes binding when the leads of teams 1, 2 and 4 approve it; the product
+owner approves it too, because it adds to a public API and widens what a
+tenant owner can read ([AGENTS.md](../../AGENTS.md)). Follows
+[decision 0024](../decisions/0024-console-built-alongside-0.1.md) and spec
+section 13a.
+
+The console ships in 0.2. This contract fixes, already in 0.1, everything
+the console needs from the management cluster's API, so that the console is
+built in parallel and 0.2 needs no migration. Sections 4 and 5 are the work
+0.1 has to do for it (work packages W25 and W8); section 9 lists what is
+still open.
+
+## 1. Rules
+
+1. The console is a client of the management cluster's Kubernetes API and
+   nothing else. It signs the user in through OIDC as a public client with
+   PKCE and calls the API with the user's own token. It keeps no state,
+   holds no credential of its own and has no privilege a user lacks with
+   `kubectl`.
+2. Everything the console shows is in an object's `spec`, `status`,
+   conditions, events or admission responses. Nothing only in logs or
+   metrics (spec 13a).
+3. The console writes only the objects and fields in section 2. Every write
+   is the same object a GitOps repository would hold, and the console shows
+   it to the user before it is sent.
+4. The console never computes a rule the platform enforces (quota, allowed
+   classes, versions, storage). It sends the object with a server-side dry
+   run and shows what the platform answers (section 5).
+5. A field, condition type, reason or annotation this contract lists is not
+   renamed or removed without changing this contract first.
+
+## 2. What the console writes
+
+| Who | Object | Fields |
+| --- | --- | --- |
+| Tenant owner | `Cluster` (`cluster.x-k8s.io/v1beta2`) in `tenant-<tenant>`: create, update, delete | `metadata.name`; `spec.topology.classRef.name`; `spec.topology.classRef.namespace`, always `kurnik-system`; `spec.topology.version`; `spec.topology.controlPlane.replicas`; variable `controlPlaneSize`; `spec.topology.workers.machineDeployments[]`: `class`, `name`, `replicas`, the autoscaler annotations `cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size` and `-max-size`, the override of `workerSize` |
+| Platform administrator | `Tenant` (`kurnik.run/v1alpha1`) | the whole `spec` |
+| Platform administrator | `ProxmoxEnvironment` | nothing in the first console; read only |
+
+The console never writes the variable `kurnik`, an annotation `kurnik.run/*`,
+a provider object (`ProxmoxCluster`, `ProxmoxMachine`, templates) or a
+`MachineDeployment` directly. The admission webhook already refuses most of
+this from a tenant owner; the console does not offer it.
+
+## 3. What the console reads today
+
+| Screen | Object and fields | Who can read it on main |
+| --- | --- | --- |
+| Cluster list and detail | `Cluster` spec and `status.conditions`; annotations `kurnik.run/granted`, `kurnik.run/reserved`, `kurnik.run/refused` | owners, administrators |
+| Node pools | `MachineDeployment` `status.replicas`, `status.readyReplicas`, `status.conditions` | owners, administrators |
+| Nodes | `Machine` `status.nodeRef`, `status.phase`, `status.conditions`, `spec.infrastructureRef` | owners, administrators |
+| Problems, history | `Event`s on the `Cluster` and its machines, with the operator's reasons | owners, administrators |
+| Tenant | `Tenant` spec, `status.conditions`, `status.namespace`, `status.proxmox` | administrators (owners with C4) |
+| Environment | `ProxmoxEnvironment` spec, `status.proxmoxVersion`, `status.nodes`, conditions | administrators |
+
+Tenant owners do not see VMIDs or Proxmox node names: they cannot read
+`ProxmoxMachine`, and a `Machine`'s `providerID` holds the VM's SMBIOS UUID,
+not its VMID. Administrators read `ProxmoxMachine` for diagnostics.
+
+## 4. Additions to the API (team 2 unless stated)
+
+C1 to C5 and C7 add fields or objects and change no behaviour. C6 changes
+admission (section 5).
+
+**C1 `Tenant.status.usage`.** What the tenant has reserved and what runs,
+with the keys of `spec.quota`:
+
+```yaml
+status:
+  usage:
+    reserved: { vcpus: 106, memoryGiB: 212, diskGiB: 1600, clusters: 3 }  # sum of kurnik.run/reserved of the granted clusters
+    measured: { vcpus: 44, memoryGiB: 88, diskGiB: 720 }                  # what runs on Proxmox (spec 3.3, item 5)
+    measuredTime: "2026-12-16T14:05:00Z"
+```
+
+`reserved` is the number the grant and admission decide with. A failed
+measurement sets the condition `UsageMeasured` to `False`.
+
+**C2 `Tenant.status.clusters`, filled.** The field is declared and never
+written today. Each entry gets:
+
+```yaml
+- name: prod
+  granted: true
+  reserved: { vcpus: 68, memoryGiB: 136, diskGiB: 1000 }
+  reason: OverQuota                     # the last refusal, whether or not the cluster is granted; empty when none is pending
+  message: Cluster "prod" needs ...     # conventions section 7
+```
+
+A granted cluster can carry a refusal, for example a growth refused after
+it was admitted (section 5). Owners read this only with C4; without it they
+have the annotation `kurnik.run/refused` and the Warning event, which stay.
+
+**C3 `ProxmoxEnvironment.status.nodeResources`.** A new list next to
+`status.nodes` (which stays a list of names, read by the controllers):
+
+```yaml
+status:
+  nodeResources:
+    - name: pve1
+      online: true
+      vcpus: 64
+      memoryGiB: 256
+      allocatedVCPUs: 40        # by VMs of this installation, from /cluster/resources?type=vm
+      allocatedMemoryGiB: 168
+```
+
+Read from `/cluster/resources?type=node` and `?type=vm`. For administrators
+only; it names no tenant.
+
+**C4 Owners read their own `Tenant`.** `Tenant` is cluster-scoped and the
+owner `Role` is namespaced, so owners cannot read it today. The operator
+creates per tenant a `ClusterRole` `kurnik:tenant-reader:<tenant>` with
+`get`, `list`, `watch` on `tenants` and `resourceNames: [<tenant>]`, and a
+`ClusterRoleBinding` of the same name to `spec.owners`; both carry an owner
+reference to the `Tenant` and go with it. `list` and `watch` work only with
+`fieldSelector=metadata.name=<tenant>`, so the console asks that way.
+
+What owners gain: their tenant's whole `spec` (quota, network, storage,
+owners), `status.conditions`, `status.namespace`, `status.proxmox` (Proxmox
+user, pool, vnet, VMID ranges), `status.clusters` and `status.usage`. So a
+message on a `Tenant` no longer names another tenant: conventions section 7
+changes with this contract. Widens what a tenant can read: needs the product
+owner.
+
+**C5 Offered classes and versions (team 1, with team 2).** The console and
+the webhook (spec 3.3, item 2) need one list of the classes and Kubernetes
+versions a release offers. Proposal:
+
+- every `ClusterClass` in `kurnik-system` carries the labels
+  `kurnik.run/class-family` (`standard`, `standard-ha`, `hosted`) and
+  `kurnik.run/release`, and the annotation `kurnik.run/kubernetes-versions`
+  (comma-separated, recommended first);
+- tenant owners may `get`, `list`, `watch` `clusterclasses` in
+  `kurnik-system` (needs the product owner, as C4);
+- the webhook refuses a version not in the class's list when the version or
+  the class changes; an update that keeps both is not checked, so a cluster
+  on a version a newer release dropped can still be scaled;
+- the console reads the size limits for its forms from the class's variable
+  schema (`controlPlaneSize`, `workerSize`).
+
+**C7 Access to a workload cluster.** Spec 8 decides OIDC through class
+variables, with the admin kubeconfig for break-glass only. Owners cannot
+read Secrets, and `<cluster>-ca` holds the CA key next to its certificate.
+So the operator writes a `ConfigMap` `<cluster>-access` in the tenant
+namespace with the API address, the CA certificate (never the key) and the
+OIDC issuer and client ID of the cluster, and the owner `Role` may read it.
+The console and the CLI build a kubeconfig from it. Depends on the open
+point on OIDC in section 9.
+
+## 5. Quota answered by the API server
+
+The console asks before it writes: it sends the `Cluster` with
+`dryRun=All` and shows the warnings or the refusal it gets back.
+
+**C6 Quota at admission (team 2, W8).**
+
+- **Create** keeps today's behaviour: an over-quota `Cluster` is admitted,
+  paused and granted when quota frees up, so a GitOps apply waits instead of
+  failing. The webhook adds an admission warning with what the cluster
+  reserves and what the tenant has left, and one that says the cluster will
+  wait when it does not fit. A dry run returns both.
+- **Growth** of a granted cluster (more replicas, a larger maximum, a larger
+  size, more pools) is refused at admission when the tenant's reserved total
+  plus the growth exceeds the quota, with the message of conventions
+  section 7. Today growth is never checked (PoC report, finding 6). When it
+  fits, the mutating webhook raises the cluster's `kurnik.run/reserved` in
+  the same request.
+- **Everything else is allowed:** deletion, a change that does not raise the
+  cluster's worst case (a shrink, also after an administrator lowered the
+  quota), and changes by platform controllers, exempted by `matchConditions`
+  as the pause webhook already does.
+- **Shrinks:** the operator lowers `kurnik.run/reserved` once the
+  `MachineDeployment`s have reached the smaller size, not at admission.
+- **The race:** two growths admitted at the same moment may each fit and
+  together exceed the quota. This is accepted and bounded: the operator sums
+  `kurnik.run/reserved` again on every change, sets `WithinQuota` to `False`
+  on the `Tenant` while the sum is over, and admission refuses every further
+  growth of that tenant until it is under again.
+- Spec 3.3 item 1 keeps its scope: the same check also runs on
+  `MachineDeployment` and `MachinePool`, which the console never writes.
+- Every warning and refusal starts with its stable reason in brackets, for
+  example `[OverQuota]`, so a console can tell them apart and translate
+  them (section 6).
+- The webhook declares `sideEffects: None`, so a dry run reaches it.
+
+**C8 Hosted clusters (team 1, with team 2).** Spec 4a charges a hosted
+cluster a fixed amount for its control plane; `worstCase` today charges
+`replicas + 1` control-plane VMs for every class. The amount and where it is
+set (a class variable or the environment) are decided with the class
+`hosted` (W13); the console shows it through the warnings of C6.
+
+## 6. Messages and localisation
+
+The console is written in English and is localisable: every string of the
+console is in a message catalogue, English is the source.
+
+Messages from the platform (admission warnings and refusals, conditions,
+events, `Tenant.status.clusters[].message`) are English. A localised console
+translates a message by its stable reason when it has a translation and
+shows the English text otherwise. So every refusal and condition the
+console shows has a reason (conventions section 2), and a message that
+carries numbers has them in a fixed order that a translation can reuse.
+
+## 7. Developing the console without Proxmox
+
+- **Fixtures**: a set of `Tenant`, `ProxmoxEnvironment`, `Cluster`,
+  `MachineDeployment`, `Machine` and `Event` objects with filled statuses,
+  applied to a kind cluster that has the CRDs of kurnik and Cluster API.
+  Owned by team 4, kept in step with this contract.
+- **Live clusters** without Proxmox: Cluster API's Docker provider (CAPD)
+  in the same kind cluster, with a test class shaped like `standard`.
+- CI for the console uses only these; the Proxmox lab is used for the
+  release run.
+
+## 8. Order
+
+| Item | Work package | Phase |
+| --- | --- | --- |
+| C1, C2, C3, C4, C7 | W25 (new, team 2) | P2 |
+| C6 | W8 | P2 |
+| C5 | W5 with W8 | P2 |
+| C8 | W13 | P4 |
+| Console base spike, fixtures, read-only screens | W26 (new, team 4) | from now, ships in 0.2 |
+
+## 9. Open points
+
+| Point | Who decides |
+| --- | --- |
+| C4 and C5 widen what a tenant owner can read (own `Tenant`, `ClusterClass`es in `kurnik-system`) | product owner |
+| OIDC for workload clusters: `standard-v0.1.0` has no `oidc` variable yet. Proposal: the operator fills it from the installation's identity provider, and the owners' group gets cluster-admin in the workload cluster | product owner, team 1 |
+| C6 bounds the race of concurrent growths instead of closing it | product owner, team 2 |
+| Base of the console: Headlamp with a plugin, or a standalone app | team 4, product owner (spike, decision 0024) |
