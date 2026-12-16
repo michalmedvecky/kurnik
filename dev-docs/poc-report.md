@@ -68,8 +68,8 @@ Each has a fix in this branch, a decision record or a line in the S-reports.
 - The cloud controller needs `Sys.Audit` on `/`; the CSI controller needs `VM.Config.Disk` on its
   controller VMIDs; the provisioner needs `--enable-capacity` (S2, S3).
 - The CSI config key is `controllerVmID`; a wrong key falls back silently to VMID 9999 (S2;
-  upstream docs fixed in
-  [sergelogvinov/proxmox-csi-plugin#719](https://github.com/sergelogvinov/proxmox-csi-plugin/issues/719)).
+  reported upstream in
+  [sergelogvinov/proxmox-csi-plugin#719](https://github.com/sergelogvinov/proxmox-csi-plugin/issues/719), closed).
 - The worker health check never replaced a dead node in a two-node pool (40% limit); now 100% (S1).
 - Clusters refused by quota could not be deleted while paused; the operator unpauses them (e2e).
 - Found in review of the PoC code, fixed and tested (unit tests; the webhook also live on the lab,
