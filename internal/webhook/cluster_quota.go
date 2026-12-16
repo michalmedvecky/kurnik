@@ -87,14 +87,20 @@ func (p ClusterPause) checkGrowth(ctx context.Context, ns string, oldU, newU *un
 	}
 	want, err := controller.WorstCase(newU)
 	if err != nil {
-		return "", fmt.Sprintf("%s Cluster %q: %s.", reasonInvalidTopology, newU.GetName(), err), nil
+		return "", fmt.Sprintf("%s Cluster %q: %s. Correct spec.topology and apply it again.",
+			reasonInvalidTopology, newU.GetName(), err), nil
 	}
 	if !controller.Exceeds(want, reserved) {
 		return "", "", nil
 	}
 	t, err := p.tenantOf(ctx, ns)
-	if err != nil || t == nil {
+	if err != nil {
 		return "", "", err
+	}
+	if t == nil {
+		// A granted cluster always has a tenant: fail closed.
+		return "", fmt.Sprintf("%s Cluster %q cannot grow: the tenant of namespace %q was not found. "+
+			"Ask a platform administrator to check the tenant.", reasonOverQuota, newU.GetName(), ns), nil
 	}
 	if meta.IsStatusConditionFalse(t.Status.Conditions, controller.ConditionWithinQuota) {
 		return "", fmt.Sprintf("%s Cluster %q cannot grow while tenant %q has reserved more than its quota, "+
@@ -131,7 +137,8 @@ func (p ClusterPause) createWarnings(ctx context.Context, ns string, u *unstruct
 	}
 	want, err := controller.WorstCase(u)
 	if err != nil {
-		return []string{fmt.Sprintf("%s Cluster %q will not start: %s.", reasonInvalidTopology, u.GetName(), err)}, nil
+		return []string{fmt.Sprintf("%s Cluster %q will not start: %s. Correct spec.topology and apply it again.",
+			reasonInvalidTopology, u.GetName(), err)}, nil
 	}
 	others, err := p.reservedByOthers(ctx, ns, u.GetName())
 	if err != nil {

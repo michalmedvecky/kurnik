@@ -36,9 +36,9 @@ import (
 )
 
 // testPause is the webhook over a tenant "a" with a large quota.
-func testPause(t *testing.T, objs ...client.Object) ClusterPause {
+func testPause(t *testing.T) ClusterPause {
 	t.Helper()
-	return quotaPause(t, kurnikv1.Quota{VCPUs: 1000, MemoryGiB: 1000, DiskGiB: 10000, Clusters: 10}, nil, objs...)
+	return quotaPause(t, kurnikv1.Quota{VCPUs: 1000, MemoryGiB: 1000, DiskGiB: 10000, Clusters: 10}, nil)
 }
 
 func quotaPause(t *testing.T, quota kurnikv1.Quota, conds []metav1.Condition, objs ...client.Object) ClusterPause {
@@ -188,4 +188,33 @@ func TestQuotaFailsClosedWithoutReader(t *testing.T) {
 	if r.Allowed {
 		t.Fatal("growth allowed without a way to check the quota")
 	}
+}
+
+func TestCreateRefusesPlatformAnnotations(t *testing.T) {
+	c := sized("web", 1, "")
+	c["metadata"].(map[string]any)["annotations"] = map[string]any{"kurnik.run/refused": "OverQuota: forged"}
+	if r := handle(t, testPause(t), admissionv1.Create, nil, c); r.Allowed {
+		t.Fatal("a cluster created with kurnik.run/refused was allowed")
+	}
+}
+
+func TestGrowthWithoutTenantIsRefused(t *testing.T) {
+	p := testPause(t)
+	r := p.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Operation: admissionv1.Update, Namespace: "tenant-gone",
+		OldObject: runtime.RawExtension{Raw: mustJSON(t, sized("web", 2, reservation(2)))},
+		Object:    runtime.RawExtension{Raw: mustJSON(t, sized("web", 4, reservation(2)))},
+	}})
+	if r.Allowed {
+		t.Fatal("growth of a cluster without a tenant was allowed")
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

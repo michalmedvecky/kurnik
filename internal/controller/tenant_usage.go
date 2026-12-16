@@ -25,11 +25,11 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 )
@@ -124,7 +124,8 @@ func (r *ClusterReconciler) clustersOfTenant(ctx context.Context, o client.Objec
 	all := &unstructured.UnstructuredList{}
 	all.SetGroupVersionKind(gvkCluster)
 	ns := TenantNamespace(o.GetName())
-	if err := r.List(ctx, all, client.InNamespace(ns)); err != nil && !apierrors.IsNotFound(err) {
+	if err := r.List(ctx, all, client.InNamespace(ns)); err != nil {
+		logf.FromContext(ctx).Error(err, "listing the clusters of a changed tenant", "tenant", o.GetName())
 		return nil
 	}
 	out := make([]ctrl.Request, 0, len(all.Items))

@@ -277,8 +277,35 @@ func TestLowerReservationAfterShrink(t *testing.T) {
 	if got := reserved(); !strings.Contains(got, `"vcpus":24`) {
 		t.Fatalf("lowered on an old status: %s", got)
 	}
+	// Settled, but the cluster changed on the server since it was read (it
+	// grew back): the stale copy must not lower the reservation.
 	status(4, 2)
-	if err := r.lowerReservation(ctx, c.DeepCopy()); err != nil {
+	stale := &unstructured.Unstructured{}
+	stale.SetGroupVersionKind(gvkCluster)
+	if err := cl.Get(ctx, client.ObjectKeyFromObject(c), stale); err != nil {
+		t.Fatal(err)
+	}
+	_ = unstructured.SetNestedField(stale.Object, c.Object["status"], "status")
+	newer := stale.DeepCopy()
+	newer.SetLabels(map[string]string{"changed": "yes"})
+	if err := cl.Update(ctx, newer); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.lowerReservation(ctx, stale); err == nil {
+		t.Fatal("a stale copy patched the reservation")
+	}
+	if got := reserved(); !strings.Contains(got, `"vcpus":24`) {
+		t.Fatalf("lowered from a stale copy: %s", got)
+	}
+
+	fresh := &unstructured.Unstructured{}
+	fresh.SetGroupVersionKind(gvkCluster)
+	if err := cl.Get(ctx, client.ObjectKeyFromObject(c), fresh); err != nil {
+		t.Fatal(err)
+	}
+	_ = unstructured.SetNestedField(fresh.Object, c.Object["status"], "status")
+	fresh.SetGeneration(4)
+	if err := r.lowerReservation(ctx, fresh); err != nil {
 		t.Fatal(err)
 	}
 	if got := reserved(); !strings.Contains(got, `"vcpus":16`) {

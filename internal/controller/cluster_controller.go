@@ -237,7 +237,10 @@ func (r *ClusterReconciler) lowerReservation(ctx context.Context, c *unstructure
 		return nil
 	}
 	b, _ := json.Marshal(want)
-	patch := client.MergeFrom(c.DeepCopy())
+	// The optimistic lock fails the patch when the cluster changed since it
+	// was read (a growth back, a raise by the webhook); the retry then reads
+	// the new generation, which is not settled.
+	patch := client.MergeFromWithOptions(c.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	ann := c.GetAnnotations()
 	ann[AnnotationReserved] = string(b)
 	c.SetAnnotations(ann)

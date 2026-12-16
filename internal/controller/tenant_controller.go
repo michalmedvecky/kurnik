@@ -81,7 +81,10 @@ type TenantReconciler struct {
 // +kubebuilder:rbac:groups=kurnik.run,resources=tenants/status;proxmoxenvironments/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=kurnik.run,resources=tenants/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=namespaces;secrets;configmaps,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings;clusterroles;clusterrolebindings,verbs=get;list;watch;create;update;patch;delete;bind;escalate
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete;bind;escalate
+// Cluster-scoped RBAC without bind or escalate: the operator holds what the
+// tenant-reader roles grant, so it can write them without either.
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles;clusterrolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusterclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=ipam.cluster.x-k8s.io,resources=inclusterippools;ipaddressclaims;ipaddresses,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=addons.cluster.x-k8s.io,resources=helmchartproxies,verbs=get;list;watch;create;update;patch;delete
@@ -455,7 +458,8 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 }
 
 // classReaderName is the Role in the system namespace that reads the
-// cluster classes, bound once per tenant to its owners.
+// cluster classes, bound once per tenant to its owners. It has no owner and
+// stays after the last tenant; it grants nothing without a binding.
 const classReaderName = "kurnik:clusterclass-reader"
 
 // tenantReaderName names the cluster-scoped objects that let a tenant's

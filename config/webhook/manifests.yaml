@@ -13,6 +13,7 @@ webhooks:
       path: /mutate-cluster-pause
   failurePolicy: Fail
   name: cluster-pause.kurnik.run
+  reinvocationPolicy: Never
   rules:
   - apiGroups:
     - cluster.x-k8s.io

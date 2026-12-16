@@ -52,7 +52,9 @@ type ClusterPause struct {
 	Reader client.Reader
 }
 
-// +kubebuilder:webhook:path=/mutate-cluster-pause,mutating=true,failurePolicy=fail,sideEffects=None,groups=cluster.x-k8s.io,resources=clusters,verbs=create;update,versions=v1beta2,name=cluster-pause.kurnik.run,admissionReviewVersions=v1
+// The webhook is not reinvoked (reinvocationPolicy Never, the default): on
+// reinvocation checkUpdate would refuse its own raise of kurnik.run/reserved.
+// +kubebuilder:webhook:path=/mutate-cluster-pause,reinvocationPolicy=Never,mutating=true,failurePolicy=fail,sideEffects=None,groups=cluster.x-k8s.io,resources=clusters,verbs=create;update,versions=v1beta2,name=cluster-pause.kurnik.run,admissionReviewVersions=v1
 
 // Handle answers one admission request.
 func (p ClusterPause) Handle(ctx context.Context, req admission.Request) admission.Response {
@@ -86,8 +88,8 @@ func (p ClusterPause) Handle(ctx context.Context, req admission.Request) admissi
 		u.SetAnnotations(ann)
 	}
 	for k := range u.GetAnnotations() {
-		if k == "kurnik.run/granted" || k == "kurnik.run/reserved" || k == "kurnik.run/controller-vmid" {
-			return admission.Denied("annotation " + k + " is set by the platform only")
+		if strings.HasPrefix(k, platformPrefix) && k != "kurnik.run/paused-by-platform" {
+			return admission.Denied("annotation " + k + " is set by the platform only; remove it from the cluster")
 		}
 	}
 	vars, _, _ := unstructured.NestedSlice(u.Object, "spec", "topology", "variables")
