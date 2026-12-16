@@ -536,9 +536,32 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Spec changes only: the controller's own status writes, and the
 	// cluster controller's usage patches, do not need Proxmox calls. It
 	// requeues itself every ten minutes for the measurement.
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&kurnikv1.Tenant{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.Secret{}, secretToTenant).
-		Named("tenant").
-		Complete(r)
+		Named("tenant")
+	// A new release's add-on set reaches the tenants' copies at once, not
+	// at the next periodic reconcile. Only where the add-on provider is
+	// installed.
+	if _, err := mgr.GetRESTMapper().RESTMapping(gvkHelmChartProx.GroupKind(), gvkHelmChartProx.Version); err == nil {
+		hcp := &unstructured.Unstructured{}
+		hcp.SetGroupVersionKind(gvkHelmChartProx)
+		inSystem := predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetNamespace() == SystemNamespace })
+		b = b.Watches(hcp, handler.EnqueueRequestsFromMapFunc(r.allTenants), builder.WithPredicates(inSystem))
+	}
+	return b.Complete(r)
+}
+
+// allTenants lists every Tenant.
+func (r *TenantReconciler) allTenants(ctx context.Context, _ client.Object) []ctrl.Request {
+	var l kurnikv1.TenantList
+	if err := r.List(ctx, &l); err != nil {
+		logf.FromContext(ctx).Error(err, "listing tenants")
+		return nil
+	}
+	reqs := make([]ctrl.Request, 0, len(l.Items))
+	for _, t := range l.Items {
+		reqs = append(reqs, ctrl.Request{NamespacedName: client.ObjectKey{Name: t.Name}})
+	}
+	return reqs
 }
