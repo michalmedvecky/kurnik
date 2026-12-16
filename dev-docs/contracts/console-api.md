@@ -129,7 +129,7 @@ changes with this contract. Widens what a tenant can read: approved by the produ
 
 **C5 Offered classes and versions (team 1, with team 2).** The console and
 the webhook (spec 3.3, item 2) need one list of the classes and Kubernetes
-versions a release offers. Proposal:
+versions a release offers. Agreed (teams 1, 2 and 4):
 
 - every `ClusterClass` in `kurnik-system` carries the labels
   `kurnik.run/class-family` (`standard`, `standard-ha`, `hosted`) and
@@ -142,6 +142,10 @@ versions a release offers. Proposal:
   on a version a newer release dropped can still be scaled;
 - the console reads the size limits for its forms from the class's variable
   schema (`controlPlaneSize`, `workerSize`).
+
+Implemented: the refusals start with `[UnsupportedVersion]`, or
+`[ClassNotFound]` when the class does not exist in `kurnik-system`. A class
+without the annotation offers any version.
 
 **C7 Access to a workload cluster.** Spec 8 decides OIDC through class
 variables, with the admin kubeconfig for break-glass only. Owners cannot

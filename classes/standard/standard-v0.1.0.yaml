@@ -8,6 +8,14 @@ kind: ClusterClass
 metadata:
   name: standard-v0.1.0
   namespace: kurnik-system
+  labels:
+    kurnik.run/class-family: standard
+    kurnik.run/release: v0.1.0
+  annotations:
+    # The Kubernetes versions this class offers, recommended first. The
+    # operator's webhook refuses any other when a cluster is created or its
+    # version or class changes (console contract C5).
+    kurnik.run/kubernetes-versions: v1.36.7,v1.36.8
 spec:
   controlPlane:
     templateRef:
