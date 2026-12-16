@@ -131,6 +131,21 @@ tenant's token), the IPAM and Helm add-on providers and the tenant operator,
 stores the token, creates the environment and applies the cluster classes. It
 ends when the environment has reached Proxmox; if it cannot, it prints why.
 
+To let tenant owners sign in to their clusters with your OpenID Connect
+provider, add `--oidc-issuer-url https://idp.example.com --oidc-client-id
+kubernetes`. Options: `--oidc-username-claim` (default `email`),
+`--oidc-groups-claim` (default `groups`) and `--oidc-ca-file` when the
+issuer's certificate is not from a public authority. Every cluster created
+afterwards trusts the provider; clusters created before keep the admin
+kubeconfig only. The clusters' API servers must reach the issuer. To add or
+change the provider later, run `kurnik init` again with the same options and
+the `--oidc-*` ones; it keeps what exists.
+
+All tenants' clusters trust the one provider, so the username and groups
+claims must be set by the provider's administrator, never by its users:
+whoever is in the group `team-a-admins` there is `cluster-admin` in every
+cluster of a tenant owned by `group:team-a-admins`.
+
 ## A tenant and a cluster
 
 A tenant is a team with its own Proxmox pool, tokens, VMIDs, network and
@@ -186,9 +201,33 @@ not fit, the cluster stays paused and says why:
 kubectl -n tenant-team-a get cluster web -o jsonpath='{.metadata.annotations.kurnik\.run/refused}'
 ```
 
-The kubeconfig is in the Secret `web-kubeconfig`, key `value`; in the PoC
-only the platform's administrator can read it (tenant owners have no read
-on Secrets yet), so hand it to the tenant:
+With an identity provider, the tenant's owners are `cluster-admin` in the
+cluster under their provider names with the prefix `oidc:`: the owner
+`group:team-a-admins` is the group `oidc:team-a-admins`. What a kubeconfig
+needs is in the ConfigMap `web-access`, which owners can read: `server`,
+`ca.crt`, `oidcIssuerURL` and `oidcClientID`. With the
+[kubelogin](https://github.com/int128/kubelogin) plugin:
+
+```shell
+kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.ca\.crt}' > web-ca.crt
+kubectl config set-cluster web --server "$(kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.server}')" \
+  --certificate-authority web-ca.crt --embed-certs
+kubectl config set-credentials web-oidc --exec-api-version client.authentication.k8s.io/v1 \
+  --exec-command kubectl --exec-arg oidc-login,get-token \
+  --exec-arg --oidc-issuer-url="$(kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.oidcIssuerURL}')" \
+  --exec-arg --oidc-client-id="$(kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.oidcClientID}')" \
+  --exec-arg --oidc-extra-scope=email --exec-arg --oidc-extra-scope=groups
+kubectl config set-context web --cluster web --user web-oidc
+kubectl --context web get nodes
+```
+
+The extra scopes ask the provider to put the e-mail and the groups into the
+token (leave out `groups` where the provider has no such scope); add
+`--exec-arg --oidc-client-secret=...` if your provider treats the client as
+confidential.
+
+The admin kubeconfig is in the Secret `web-kubeconfig`, key `value`, for
+break-glass use; only the platform's administrator can read it:
 
 ```shell
 kubectl -n tenant-team-a get secret web-kubeconfig -o jsonpath='{.data.value}' | base64 -d > web.kubeconfig

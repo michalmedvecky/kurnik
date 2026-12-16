@@ -157,8 +157,16 @@ The console and the CLI build a kubeconfig from it.
 
 Decided by the product owner on 2026-12-16: the operator fills the class
 variable `oidc` from the installation's identity provider, and the owners'
-group gets `cluster-admin` in the workload cluster. Team 1 adds the variable
-to the classes (`standard-v0.1.0` has none yet).
+group gets `cluster-admin` in the workload cluster. The classes carry the
+variable `oidc`.
+
+Implemented ([decision 0025](../decisions/0025-oidc-for-workload-clusters.md)):
+the keys of `<cluster>-access` are `server`, `ca.crt`, `oidcIssuerURL` and
+`oidcClientID`; the last two only when the cluster trusts a provider. User
+and group names in a workload cluster are prefixed with `oidc:`. Owners read
+every ConfigMap in their namespace, so no ConfigMap there may hold a secret.
+A cluster can set its own `oidc`; the console marks an issuer in
+`<cluster>-access` that is not the installation's.
 
 ## 5. Quota answered by the API server
 

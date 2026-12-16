@@ -144,6 +144,22 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 	}
 	oldVar, newVar := kurnikVariable(oldU), kurnikVariable(newU)
 	restore := oldVar != nil && newVar == nil
+	// The platform's oidc goes back too: without it the control plane would
+	// roll without sign-in, and the owners could not reach their cluster.
+	var oldOIDC any
+	ownOIDC := false
+	if oldU.GetAnnotations()[controller.AnnotationOIDC] == "platform" {
+		switch n := topologyVariable(newU, "oidc"); {
+		case n == nil:
+			oldOIDC = topologyVariable(oldU, "oidc")
+		case !reflect.DeepEqual(n, topologyVariable(oldU, "oidc")):
+			// The owner chose their own provider: it is theirs from now on.
+			ownOIDC = true
+			ann := newU.GetAnnotations()
+			delete(ann, controller.AnnotationOIDC)
+			newU.SetAnnotations(ann)
+		}
+	}
 	if !restore && !reflect.DeepEqual(oldVar, newVar) {
 		return admission.Denied("the topology variable kurnik is set by the platform only; leave it as it is")
 	}
@@ -167,7 +183,7 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 	if denied != "" {
 		return admission.Denied(denied)
 	}
-	if !restore && raise == "" {
+	if !restore && oldOIDC == nil && !ownOIDC && raise == "" {
 		return admission.Allowed("")
 	}
 	if raise != "" {
@@ -175,19 +191,19 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 		ann[controller.AnnotationReserved] = raise
 		newU.SetAnnotations(ann)
 	}
-	if !restore {
-		out, err := json.Marshal(newU.Object)
-		if err != nil {
+	// A client-side apply of the user's own file replaces the whole list of
+	// variables and so drops the platform's: put them back.
+	vars, _, _ := unstructured.NestedSlice(newU.Object, "spec", "topology", "variables")
+	if restore {
+		vars = append(vars, map[string]any{"name": kurnikVar, "value": oldVar})
+	}
+	if oldOIDC != nil {
+		vars = append(vars, map[string]any{"name": "oidc", "value": oldOIDC})
+	}
+	if restore || oldOIDC != nil {
+		if err := unstructured.SetNestedSlice(newU.Object, vars, "spec", "topology", "variables"); err != nil {
 			return admission.Errored(http.StatusInternalServerError, err)
 		}
-		return admission.PatchResponseFromRaw(req.Object.Raw, out)
-	}
-	// A client-side apply of the user's own file replaces the whole list of
-	// variables and so drops the platform's: put it back.
-	vars, _, _ := unstructured.NestedSlice(newU.Object, "spec", "topology", "variables")
-	vars = append(vars, map[string]any{"name": kurnikVar, "value": oldVar})
-	if err := unstructured.SetNestedSlice(newU.Object, vars, "spec", "topology", "variables"); err != nil {
-		return admission.Errored(http.StatusInternalServerError, err)
 	}
 	out, err := json.Marshal(newU.Object)
 	if err != nil {
@@ -213,10 +229,13 @@ func changedPlatformAnnotation(oldA, newA map[string]string) string {
 }
 
 // kurnikVariable returns the value of the topology variable kurnik, or nil.
-func kurnikVariable(u *unstructured.Unstructured) any {
+func kurnikVariable(u *unstructured.Unstructured) any { return topologyVariable(u, kurnikVar) }
+
+// topologyVariable returns the value of a topology variable, or nil.
+func topologyVariable(u *unstructured.Unstructured, name string) any {
 	vars, _, _ := unstructured.NestedSlice(u.Object, "spec", "topology", "variables")
 	for _, v := range vars {
-		if m, ok := v.(map[string]any); ok && m["name"] == kurnikVar {
+		if m, ok := v.(map[string]any); ok && m["name"] == name {
 			return m["value"]
 		}
 	}

@@ -52,6 +52,45 @@ type initOptions struct {
 	operatorImage string
 	capmoxImage   string
 	loadImages    bool
+	oidc          oidcOptions
+}
+
+// oidcOptions is the identity provider workload clusters trust (console
+// contract C7), stored in the installation ConfigMap.
+type oidcOptions struct {
+	issuerURL, clientID, usernameClaim, groupsClaim, caFile string
+}
+
+// data returns the installation ConfigMap keys, or an error for an
+// incomplete setting.
+func (o oidcOptions) data() (map[string]string, error) {
+	if o.issuerURL == "" && o.clientID == "" {
+		if o.usernameClaim != "" || o.groupsClaim != "" || o.caFile != "" {
+			return nil, errors.New("the --oidc-* options need --oidc-issuer-url and --oidc-client-id")
+		}
+		return map[string]string{}, nil
+	}
+	if !strings.HasPrefix(o.issuerURL, "https://") || o.clientID == "" {
+		return nil, errors.New("--oidc-issuer-url must be an https:// URL, and --oidc-client-id is needed with it")
+	}
+	d := map[string]string{"oidcIssuerURL": o.issuerURL, "oidcClientID": o.clientID}
+	if o.usernameClaim != "" {
+		d["oidcUsernameClaim"] = o.usernameClaim
+	}
+	if o.groupsClaim != "" {
+		d["oidcGroupsClaim"] = o.groupsClaim
+	}
+	if o.caFile != "" {
+		b, err := os.ReadFile(o.caFile)
+		if err != nil {
+			return nil, err
+		}
+		if !strings.Contains(string(b), "-----BEGIN CERTIFICATE-----") {
+			return nil, fmt.Errorf("%s holds no PEM certificate", o.caFile)
+		}
+		d["oidcCA"] = string(b)
+	}
+	return d, nil
 }
 
 func runInit(args []string) error {
@@ -69,6 +108,13 @@ func runInit(args []string) error {
 		"image of the Proxmox provider, if kurnik carries patches (see PATCHES.md)")
 	flags.BoolVar(&o.loadImages, "load-images", false,
 		"load the operator and provider images from the local Docker into kind (development)")
+	flags.StringVar(&o.oidc.issuerURL, "oidc-issuer-url", "",
+		"OpenID Connect issuer that workload clusters trust for sign-in (optional)")
+	flags.StringVar(&o.oidc.clientID, "oidc-client-id", "", "client ID of the clusters at the issuer")
+	flags.StringVar(&o.oidc.usernameClaim, "oidc-username-claim", "", "token claim with the user name (default email)")
+	flags.StringVar(&o.oidc.groupsClaim, "oidc-groups-claim", "", "token claim with the groups (default groups)")
+	flags.StringVar(&o.oidc.caFile, "oidc-ca-file", "",
+		"PEM file with the CA of the issuer's TLS certificate, if it is not a public one")
 	flags.Usage = func() {
 		_, _ = fmt.Fprint(flags.Output(), "Usage: kurnik init --environment FILE --token-file FILE [options]\n\n")
 		flags.PrintDefaults()
@@ -87,6 +133,9 @@ func runInit(args []string) error {
 		if _, _, _, err := splitImage(o.capmoxImage); err != nil {
 			return err
 		}
+	}
+	if _, err := o.oidc.data(); err != nil {
+		return err
 	}
 	return o.run()
 }
@@ -181,17 +230,11 @@ func (o initOptions) run() error {
 		return err
 	}
 	tokenSecret := envName + "-platform-token"
-	objs := fmt.Sprintf(`apiVersion: v1
-kind: ConfigMap
-metadata: {name: kurnik-installation, namespace: kurnik-system}
-data: {id: %q}
----
-apiVersion: v1
-kind: Secret
-metadata: {name: %s, namespace: kurnik-system}
-stringData: {token: %q, secret: %q}
-`, id, tokenSecret, tokenID, secret)
-	if err := apply(ctx, []byte(objs)); err != nil {
+	objs, err := o.installationObjects(id, tokenSecret, tokenID, secret)
+	if err != nil {
+		return err
+	}
+	if err := apply(ctx, objs); err != nil {
 		return err
 	}
 	spec, _ := env["spec"].(map[string]any)
@@ -205,16 +248,8 @@ stringData: {token: %q, secret: %q}
 	}
 
 	step("Cluster classes and add-on sets")
-	for _, root := range []string{"classes", "addons"} {
-		err := fs.WalkDir(kurnik.Manifests, root, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".yaml") {
-				return err
-			}
-			return kubectl("apply", "-n", "kurnik-system", "-f", filepath.Join(dir, p))
-		})
-		if err != nil {
-			return err
-		}
+	if err := applyClasses(kubectl, dir); err != nil {
+		return err
 	}
 
 	step("Waiting for ProxmoxEnvironment %q to reach Proxmox", envName)
@@ -229,6 +264,43 @@ kurnik is installed (installation %s). Next:
   kubectl --context %s apply -f cluster.yaml    # a Cluster in the tenant's namespace
 `, id, ctx, envName, ctx)
 	return nil
+}
+
+// applyClasses applies the cluster classes and add-on sets, unpacked in dir.
+func applyClasses(kubectl func(...string) error, dir string) error {
+	for _, root := range []string{"classes", "addons"} {
+		err := fs.WalkDir(kurnik.Manifests, root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".yaml") {
+				return err
+			}
+			return kubectl("apply", "-n", "kurnik-system", "-f", filepath.Join(dir, p))
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// installationObjects is the installation ConfigMap, with the identity
+// provider, and the Secret with the platform token.
+func (o initOptions) installationObjects(id, tokenSecret, tokenID, secret string) ([]byte, error) {
+	data, err := o.oidc.data()
+	if err != nil {
+		return nil, err
+	}
+	data["id"] = id
+	installation, err := yaml.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "kurnik-installation", "namespace": "kurnik-system"}, "data": data})
+	if err != nil {
+		return nil, err
+	}
+	return fmt.Appendf(installation, `---
+apiVersion: v1
+kind: Secret
+metadata: {name: %s, namespace: kurnik-system}
+stringData: {token: %q, secret: %q}
+`, tokenSecret, tokenID, secret), nil
 }
 
 func readEnvironment(path string) (map[string]any, string, error) {

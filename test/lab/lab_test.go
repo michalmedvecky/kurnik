@@ -155,6 +155,7 @@ metadata: {name: %[1]s}
 spec:
   environmentName: %[2]s
   quota: {vcpus: 12, memoryGiB: 24, diskGiB: 200, clusters: 1}
+  owners: ["group:%[1]s-owners"]
   network:
     subnets:
     - cidr: %[3]s.0/24
@@ -225,6 +226,11 @@ spec:
 		return ""
 	})
 
+	// 3a. What the tenant's owners see and may do, and quota at admission.
+	l.ownerAndQuotaChecks("app")
+	// 3b. With an identity provider: sign-in settings and the owners' binding.
+	l.oidcChecks("app", wl)
+
 	// 4. A workload with a volume behind a LoadBalancer.
 	if out, err := wl(smokeYAML, "apply", "-f", "-"); err != nil {
 		t.Fatalf("smoke workload: %v\n%s", err, out)
@@ -281,6 +287,115 @@ spec:
 			t.Errorf("%s is still on Proxmox after the tenant was deleted (%v)", p, err)
 		}
 	}
+}
+
+// ownerAndQuotaChecks runs against a running cluster that fills the
+// tenant's quota (1 control plane, 1 worker of 4 vCPUs: 12 of 12 vCPUs).
+// Owners act through impersonation; nothing here changes the cluster.
+func (l *lab) ownerAndQuotaChecks(cluster string) {
+	t := l.t
+	t.Helper()
+	owner := []string{"--as", "e2e-owner", "--as-group", l.tenant + "-owners"}
+	can := func(want string, args ...string) {
+		t.Helper()
+		out := l.jsonpath(append(append([]string{"auth", "can-i"}, args...), owner...)...)
+		// The answer is the last line; kubectl may warn above it.
+		got := out[strings.LastIndex(out, "\n")+1:]
+		if got != want {
+			t.Errorf("owner can-i %s: %s, want %s", strings.Join(args, " "), got, want)
+		}
+	}
+	// Console contract C4, C5, C7: their own Tenant, the classes, the
+	// access ConfigMap; not Secrets, other tenants or the environment.
+	can("yes", "get", "tenant/"+l.tenant)
+	can("no", "list", "tenants")
+	can("yes", "list", "clusterclasses", "-n", "kurnik-system")
+	can("yes", "get", "configmap/"+cluster+"-access", "-n", l.ns)
+	can("no", "get", "secrets", "-n", l.ns)
+	can("no", "get", "proxmoxenvironments")
+	can("no", "patch", "machinedeployments", "-n", l.ns)
+
+	l.eventually("access ConfigMap", 5*time.Minute, func() string {
+		server := l.jsonpath("-n", l.ns, "get", "configmap", cluster+"-access", "-o", "jsonpath={.data.server}")
+		ca := l.jsonpath("-n", l.ns, "get", "configmap", cluster+"-access", "-o", `jsonpath={.data.ca\.crt}`)
+		if !strings.HasPrefix(server, "https://"+l.subnet+".") || !strings.Contains(ca, "BEGIN CERTIFICATE") {
+			return fmt.Sprintf("server %q, CA %d bytes", server, len(ca))
+		}
+		return ""
+	})
+
+	// Console contract C1, C6: the reservation and the measured usage.
+	if r := l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.status.usage.reserved.vcpus}"); r != "12" {
+		t.Errorf("reserved vCPUs = %q, want 12", r)
+	}
+	l.eventually("measured usage", 15*time.Minute, func() string {
+		if v := l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.status.usage.measured.vcpus}"); v == "" || v == "0" {
+			return "measured vCPUs " + v
+		}
+		return ""
+	})
+
+	refused := func(what, reason string, args ...string) {
+		t.Helper()
+		out, err := l.kubectl("", append(args, "--dry-run=server")...)
+		if err == nil || !strings.Contains(out, reason) {
+			t.Errorf("%s: want %s, got %v\n%s", what, reason, err, out)
+		}
+	}
+	growth := `[{"op":"replace","path":"/spec/topology/workers/machineDeployments/0/replicas","value":2}]`
+	refused("growth past the quota", "[OverQuota]",
+		append([]string{"-n", l.ns, "patch", "cluster", cluster, "--type", "json", "-p", growth}, owner...)...)
+	refused("a version the class does not offer", "[UnsupportedVersion]",
+		append([]string{"-n", l.ns, "patch", "cluster", cluster, "--type", "merge",
+			"-p", `{"spec":{"topology":{"version":"v1.0.0"}}}`}, owner...)...)
+	md := l.jsonpath("-n", l.ns, "get", "machinedeployments", "-l", "cluster.x-k8s.io/cluster-name="+cluster,
+		"-o", "jsonpath={.items[0].metadata.name}")
+	refused("a MachineDeployment scaled past its pool", "[OverPoolMaximum]",
+		"-n", l.ns, "scale", "machinedeployment", md, "--replicas=3")
+	if out, err := l.kubectl("", "-n", l.ns, "scale", "machinedeployment", md, "--replicas=1", "--dry-run=server"); err != nil {
+		t.Errorf("scaling within the pool was refused: %v\n%s", err, out)
+	}
+}
+
+// oidcChecks runs when the installation has an identity provider (decision
+// 0025): the cluster's API server trusts it with the oidc: prefixes, the
+// access ConfigMap names it, and the owners are cluster-admin in the
+// cluster. The issuer need not answer for these checks.
+func (l *lab) oidcChecks(cluster string, wl func(string, ...string) (string, error)) {
+	t := l.t
+	t.Helper()
+	issuer := l.jsonpath("-n", "kurnik-system", "get", "configmap", "kurnik-installation",
+		"-o", "jsonpath={.data.oidcIssuerURL}")
+	if issuer == "" {
+		t.Log("the installation has no identity provider: OIDC not checked")
+		return
+	}
+	args := l.jsonpath("-n", l.ns, "get", "kubeadmcontrolplane", "-l", "cluster.x-k8s.io/cluster-name="+cluster,
+		"-o", "jsonpath={.items[0].spec.kubeadmConfigSpec.clusterConfiguration.apiServer.extraArgs}")
+	for _, want := range []string{`"oidc-issuer-url","value":"` + issuer + `"`,
+		`"oidc-username-prefix","value":"oidc:"`, `"oidc-groups-prefix","value":"oidc:"`} {
+		if !strings.Contains(args, want) {
+			t.Errorf("API server arguments lack %s: %s", want, args)
+		}
+	}
+	if got := l.jsonpath("-n", l.ns, "get", "configmap", cluster+"-access",
+		"-o", "jsonpath={.data.oidcIssuerURL}"); got != issuer {
+		t.Errorf("access ConfigMap names issuer %q, want %q", got, issuer)
+	}
+	// Applying the owner's file again, which has no oidc, keeps the platform's.
+	out, err := l.kubectl(fmt.Sprintf(clusterYAML, cluster, l.ns, 1), "apply", "--dry-run=server", "-f", "-",
+		"-o", "jsonpath={.spec.topology.variables[*].name}")
+	if err != nil || !strings.Contains(out, "oidc") {
+		t.Errorf("re-applying the cluster's file drops oidc: %v %s", err, out)
+	}
+	l.eventually("owners are cluster-admin in the cluster", 5*time.Minute, func() string {
+		out, _ := wl("", "get", "clusterrolebinding", "kurnik:tenant-owners",
+			"-o", "jsonpath={.roleRef.name} {.subjects[*].name}")
+		if out != "cluster-admin oidc:"+l.tenant+"-owners" {
+			return "binding: " + out
+		}
+		return ""
+	})
 }
 
 const clusterYAML = `apiVersion: cluster.x-k8s.io/v1beta2

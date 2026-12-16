@@ -205,6 +205,10 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "cluster-controllers")
 		os.Exit(1)
 	}
+	if err := (&controller.ClusterAccessReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "cluster-access")
+		os.Exit(1)
+	}
 	if webhookPort >= 0 {
 		pause := kwebhook.ClusterPause{Reader: mgr.GetAPIReader()}
 		mgr.GetWebhookServer().Register("/mutate-cluster-pause", &webhook.Admission{Handler: pause})

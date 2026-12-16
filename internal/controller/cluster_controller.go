@@ -50,7 +50,10 @@ const (
 	AnnotationRefused        = "kurnik.run/refused"
 	// AnnotationPausedByPlatform marks a pause set by the admission webhook.
 	AnnotationPausedByPlatform = "kurnik.run/paused-by-platform"
-	defaultLoadBalancerCount   = 2
+	// AnnotationOIDC marks a variable oidc the platform set; the webhook puts
+	// it back when an apply of the owner's file drops it.
+	AnnotationOIDC           = "kurnik.run/oidc"
+	defaultLoadBalancerCount = 2
 )
 
 var (
@@ -127,6 +130,9 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		return ctrl.Result{}, err
 	}
 
+	if msg := oidcRefusal(c, inst); msg != "" {
+		return r.refuse(ctx, c, "IdentityProviderInvalid", msg, time.Minute)
+	}
 	// Quota: the worst case of this cluster plus what is granted already.
 	want, err := worstCase(c)
 	if err != nil {
@@ -193,6 +199,10 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	if err := setVariable(c, "kurnik", value); err != nil {
 		return ctrl.Result{}, err
 	}
+	platformOIDC, err := setPlatformOIDC(c, inst)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	reserved, _ := json.Marshal(want)
 	ann := c.GetAnnotations()
 	if ann == nil {
@@ -201,6 +211,9 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	ann[AnnotationGranted] = valueTrue
 	ann[AnnotationReserved] = string(reserved)
 	ann[AnnotationControllerVMID] = strconv.Itoa(controllerVMID)
+	if platformOIDC {
+		ann[AnnotationOIDC] = "platform"
+	}
 	delete(ann, AnnotationRefused)
 	c.SetAnnotations(ann)
 	labels := c.GetLabels()
@@ -222,6 +235,36 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	r.Recorder.Eventf(c, corev1.EventTypeNormal, "Granted", "quota reserved (%s), API address %s, controller VMID %d", reserved, endpoint, controllerVMID)
 	log.Info("cluster granted", "cluster", req.NamespacedName, "endpoint", endpoint)
 	return ctrl.Result{}, nil
+}
+
+// oidcRefusal says why a cluster that would get the installation's identity
+// provider cannot be granted while the provider's settings are wrong.
+func oidcRefusal(c *unstructured.Unstructured, inst Installation) string {
+	if inst.OIDCErr == nil || topologyVariableSet(c, "oidc") {
+		return ""
+	}
+	return "the installation's identity provider is not usable: " + inst.OIDCErr.Error() +
+		"; a platform administrator corrects it with kurnik init --oidc-..."
+}
+
+// topologyVariableSet tells whether the cluster sets the named variable.
+func topologyVariableSet(c *unstructured.Unstructured, name string) bool {
+	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+	var v any
+	variable(vars, name, &v)
+	return v != nil
+}
+
+// setPlatformOIDC gives a new cluster the installation's identity provider
+// (console contract C7), unless its owner chose another, and tells whether
+// it did.
+func setPlatformOIDC(c *unstructured.Unstructured, inst Installation) (bool, error) {
+	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+	var own map[string]any
+	if variable(vars, "oidc", &own); own != nil || inst.OIDC == nil {
+		return false, nil
+	}
+	return true, setVariable(c, "oidc", inst.OIDC.Variable())
 }
 
 // lowerReservation gives back quota after a shrink (console contract, C6):
