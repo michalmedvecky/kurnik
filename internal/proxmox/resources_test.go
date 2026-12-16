@@ -50,7 +50,7 @@ func TestResources(t *testing.T) {
 		t.Fatal(err)
 	}
 	nodes, vms := res.Nodes, res.VMs
-	if !res.Shared["san"] || res.Shared["local"] {
+	if !res.Shared["san"] || res.Shared["local"] || len(res.StorageNodes["local"]) != 1 {
 		t.Fatalf("shared = %v", res.Shared)
 	}
 	if len(nodes) != 2 || nodes[0].Name != "pve1" || nodes[0].Online || !nodes[1].Online || nodes[1].CPUs != 64 {
@@ -72,9 +72,13 @@ func TestVolumeBytes(t *testing.T) {
 		"/api2/json/nodes/pve1/storage/local/content": `[{"volid":"local:vm-7302-disk-0","vmid":7302,"size":1}]`,
 		"/api2/json/nodes/pve2/storage/local/content": `[{"volid":"local:vm-7303-disk-0","vmid":7303,"size":2}]`,
 	})
-	shared := map[string]bool{"san": true}
+	res := &ClusterResources{
+		Shared:       map[string]bool{"san": true},
+		StorageNodes: map[string][]string{"local": {"pve1", "pve2", "pve3"}, "pve1only": {"pve1"}},
+	}
+	c2 := fakeProxmox(t, map[string]string{"/api2/json/nodes/pve1/storage/pve1only/content": `[{"vmid":7304,"size":4}]`})
 	ctx := context.Background()
-	got, err := c.VolumeBytes(ctx, []string{"pve1", "pve2"}, []string{"san", "local"}, shared, 7300, 7399)
+	got, err := c.VolumeBytes(ctx, []string{"pve1", "pve2"}, []string{"san", "local"}, res, 7300, 7399)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,17 +86,21 @@ func TestVolumeBytes(t *testing.T) {
 		t.Fatalf("bytes = %d, want 113: shared once, local from every node, foreign VMIDs left out", got)
 	}
 	// A shared storage is read from the next node when one fails.
-	if got, err := c.VolumeBytes(ctx, []string{"pve3", "pve1"}, []string{"san"}, shared, 7300, 7399); err != nil || got != 110 {
+	if got, err := c.VolumeBytes(ctx, []string{"pve3", "pve1"}, []string{"san"}, res, 7300, 7399); err != nil || got != 110 {
 		t.Fatalf("shared via the second node: %d, %v", got, err)
 	}
 	// A local storage a node cannot list is an error, not a silent gap.
-	if _, err := c.VolumeBytes(ctx, []string{"pve1", "pve3"}, []string{"local"}, shared, 7300, 7399); err == nil {
+	if _, err := c.VolumeBytes(ctx, []string{"pve1", "pve3"}, []string{"local"}, res, 7300, 7399); err == nil {
 		t.Fatal("a node that could not list a local storage was ignored")
 	}
-	if _, err := c.VolumeBytes(ctx, []string{"pve3"}, []string{"san"}, shared, 7300, 7399); err == nil {
+	if _, err := c.VolumeBytes(ctx, []string{"pve3"}, []string{"san"}, res, 7300, 7399); err == nil {
 		t.Fatal("a shared storage no node can list was not an error")
 	}
-	if _, err := c.VolumeBytes(ctx, nil, []string{"san"}, shared, 7300, 7399); err == nil {
+	// A local storage configured on some nodes only is read from those.
+	if got, err := c2.VolumeBytes(ctx, []string{"pve1", "pve2"}, []string{"pve1only"}, res, 7300, 7399); err != nil || got != 4 {
+		t.Fatalf("storage on one node: %d, %v", got, err)
+	}
+	if _, err := c.VolumeBytes(ctx, nil, []string{"san"}, res, 7300, 7399); err == nil {
 		t.Fatal("no nodes was not an error")
 	}
 }

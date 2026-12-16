@@ -50,6 +50,9 @@ type ClusterResources struct {
 	VMs   []VMResource
 	// Shared tells, per storage ID, whether every node sees the same content.
 	Shared map[string]bool
+	// StorageNodes lists, per storage ID, the nodes the storage is
+	// configured on, whatever its state there.
+	StorageNodes map[string][]string
 }
 
 // Resources lists the cluster's nodes, VMs and storages in one call.
@@ -73,6 +76,7 @@ func (c *Client) Resources(ctx context.Context) (*ClusterResources, error) {
 	var nodes []NodeResource
 	var vms []VMResource
 	shared := map[string]bool{}
+	storageNodes := map[string][]string{}
 	for _, r := range all {
 		switch r.Type {
 		case "node":
@@ -86,24 +90,33 @@ func (c *Client) Resources(ctx context.Context) (*ClusterResources, error) {
 				CPUs: r.MaxCPU, MemoryBytes: r.MaxMem, Tags: tags})
 		case "storage":
 			shared[r.Storage] = r.Shared == 1
+			storageNodes[r.Storage] = append(storageNodes[r.Storage], r.Node)
 		}
 	}
 	slices.SortFunc(nodes, func(a, b NodeResource) int { return strings.Compare(a.Name, b.Name) })
-	return &ClusterResources{Nodes: nodes, VMs: vms, Shared: shared}, nil
+	return &ClusterResources{Nodes: nodes, VMs: vms, Shared: shared, StorageNodes: storageNodes}, nil
 }
 
 // VolumeBytes sums the sizes of the volumes on the given storages whose
-// owner VMID lies in [first, last]. A shared storage is listed from the
-// first node that answers; any other storage from every node, and a node
-// that cannot list it is an error, so nothing is left out silently.
-func (c *Client) VolumeBytes(ctx context.Context, nodes, storages []string, shared map[string]bool, first, last int) (int64, error) {
+// owner VMID lies in [first, last], as res describes the storages. A shared
+// storage is listed from the first node that answers. Any other storage is
+// listed from every given node it is configured on, and such a node that
+// cannot list it, offline for example, is an error, so nothing is left out
+// silently.
+func (c *Client) VolumeBytes(ctx context.Context, nodes, storages []string, res *ClusterResources,
+	first, last int) (int64, error) {
 	if len(nodes) == 0 {
 		return 0, errors.New("no Proxmox node to read volumes from")
 	}
+	shared := res.Shared
 	var total int64
 	for _, s := range storages {
+		on := nodes
+		if !shared[s] {
+			on = slices.DeleteFunc(slices.Clone(nodes), func(n string) bool { return !slices.Contains(res.StorageNodes[s], n) })
+		}
 		var lastErr error
-		for _, n := range nodes {
+		for _, n := range on {
 			var content []struct {
 				VMID int   `json:"vmid"`
 				Size int64 `json:"size"`

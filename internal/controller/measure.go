@@ -116,7 +116,7 @@ func measureTenant(ctx context.Context, px *proxmox.Client, env *kurnikv1.Proxmo
 	if len(nodes) == 0 {
 		nodes = env.Status.Nodes
 	}
-	disk, err := px.VolumeBytes(ctx, nodes, t.Spec.Storage, res.Shared, rng.Start, rng.End)
+	disk, err := px.VolumeBytes(ctx, nodes, t.Spec.Storage, res, rng.Start, rng.End)
 	if err != nil {
 		fail(err)
 		return
