@@ -68,7 +68,7 @@ func (p ClusterPause) checkVersion(ctx context.Context, oldU, newU *unstructured
 				"kubectl get clusterclasses -n %s and set spec.topology.classRef.name to one of them.",
 				reasonClassNotFound, class, ClassNamespace), nil
 		}
-		return "", err
+		return "", fmt.Errorf("reading class %s to check its Kubernetes versions: %w", class, err)
 	}
 	offered := OfferedVersions(cc.GetAnnotations())
 	if offered == nil {

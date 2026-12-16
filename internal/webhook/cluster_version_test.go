@@ -17,11 +17,14 @@ limitations under the License.
 package webhook
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 )
@@ -73,6 +76,8 @@ func TestVersionCheck(t *testing.T) {
 			versioned("standard-v0.2.0", "v1.37.0", 1, false), reasonUnsupportedVersion},
 		{"scale on a dropped version", admissionv1.Update, versioned("standard-v0.2.0", "v1.35.0", 1, false),
 			versioned("standard-v0.2.0", "v1.35.0", 2, false), ""},
+		{"class and version change together", admissionv1.Update, versioned("open", "v1.35.0", 1, false),
+			versioned("standard-v0.2.0", "v1.36.8", 1, false), ""},
 		{"class change keeps a dropped version", admissionv1.Update, versioned("open", "v1.35.0", 1, false),
 			versioned("standard-v0.2.0", "v1.35.0", 1, false), reasonUnsupportedVersion},
 	}
@@ -90,4 +95,17 @@ func TestVersionCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVersionCheckFailsClosed(t *testing.T) {
+	r := handle(t, ClusterPause{Reader: failingReader{}}, admissionv1.Create, nil, versioned("standard-v0.2.0", "v1.36.7", 1, true))
+	if r.Allowed || r.Result.Code != 500 {
+		t.Fatalf("a failed read was not an error: %v", r.Result)
+	}
+}
+
+type failingReader struct{ client.Reader }
+
+func (failingReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	return errors.New("unreachable")
 }

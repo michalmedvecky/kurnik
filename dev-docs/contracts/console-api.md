@@ -129,7 +129,7 @@ changes with this contract. Widens what a tenant can read: approved by the produ
 
 **C5 Offered classes and versions (team 1, with team 2).** The console and
 the webhook (spec 3.3, item 2) need one list of the classes and Kubernetes
-versions a release offers. Proposal:
+versions a release offers. Agreed (teams 1, 2 and 4):
 
 - every `ClusterClass` in `kurnik-system` carries the labels
   `kurnik.run/class-family` (`standard`, `standard-ha`, `hosted`) and

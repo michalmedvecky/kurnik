@@ -248,6 +248,6 @@ kubectl get clusterclasses -n kurnik-system -o \
 
 A cluster on a version its class does not offer is refused with
 `[UnsupportedVersion]` when it is created, upgraded or moved to another
-class. A cluster already on a version that a newer class dropped can still
-be scaled; upgrade it to an offered version when you can. Each offered
-version needs its node image on Proxmox.
+class. A cluster on a version its class no longer offers can still be
+scaled; moving it to another version or class needs an offered version.
+Each version needs its node image on Proxmox: this guide builds v1.36.7.

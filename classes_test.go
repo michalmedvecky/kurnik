@@ -17,13 +17,17 @@ limitations under the License.
 package kurnik
 
 import (
+	"errors"
+	"io"
 	"io/fs"
 	"path"
-	"strings"
+	"slices"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+
+	"github.com/michalmedvecky/kurnik/internal/webhook"
 )
 
 // TestClassesCarryTheirOffer checks that every ClusterClass carries what the
@@ -43,6 +47,9 @@ func TestClassesCarryTheirOffer(t *testing.T) {
 		for {
 			u := &unstructured.Unstructured{}
 			if err := dec.Decode(&u.Object); err != nil {
+				if !errors.Is(err, io.EOF) {
+					t.Errorf("%s: %v", p, err)
+				}
 				break
 			}
 			if u.GetKind() != "ClusterClass" {
@@ -50,13 +57,14 @@ func TestClassesCarryTheirOffer(t *testing.T) {
 			}
 			found++
 			l, a := u.GetLabels(), u.GetAnnotations()
-			if l["kurnik.run/class-family"] == "" || !strings.HasPrefix(u.GetName(), l["kurnik.run/class-family"]+"-") {
-				t.Errorf("%s: %s has no or a wrong kurnik.run/class-family", p, u.GetName())
+			family, release := l["kurnik.run/class-family"], l["kurnik.run/release"]
+			if release == "" || u.GetName() != family+"-"+release {
+				t.Errorf("%s: %s is not named <kurnik.run/class-family>-<kurnik.run/release>", p, u.GetName())
 			}
-			if r := l["kurnik.run/release"]; r == "" || !strings.HasSuffix(u.GetName(), "-"+r) {
-				t.Errorf("%s: %s has no or a wrong kurnik.run/release", p, u.GetName())
+			if !slices.Contains([]string{"standard", "standard-ha", "hosted"}, family) {
+				t.Errorf("%s: %s has an unknown kurnik.run/class-family %q", p, u.GetName(), family)
 			}
-			if a["kurnik.run/kubernetes-versions"] == "" {
+			if len(webhook.OfferedVersions(a)) == 0 {
 				t.Errorf("%s: %s offers no kurnik.run/kubernetes-versions", p, u.GetName())
 			}
 		}
