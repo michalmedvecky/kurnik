@@ -353,7 +353,10 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 		if node != "" {
 			args = append(args, `--overrides={"spec":{"nodeName":"`+node+`","tolerations":[{"operator":"Exists"}]}}`)
 		}
-		args = append(args, "--command", "--", "curl", "-s", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}", url)
+		// The pause first: kubectl run -i can miss what the pod prints
+		// before it attaches.
+		args = append(args, "--command", "--", "sh", "-c",
+			`sleep 2; curl -s -m 5 -o /dev/null -w "%{http_code}" "$0"`, url)
 		out, err := wl("", args...)
 		code := strings.TrimSpace(out)
 		if i := strings.LastIndexAny(code, "\n "); i >= 0 {
