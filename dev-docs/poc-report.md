@@ -61,12 +61,15 @@ Each has a fix in this branch, a decision record or a line in the S-reports.
 - CAPMOX uses a cluster's own credentials only when its global credentials are empty
   (decision [0019](decisions/0019-capmox-without-global-credentials.md)).
 - CAPMOX garbage-collects a tenant's shared credentials Secret with the last cluster; the operator
-  writes it again (S3a).
+  writes it again (S3a; upstream
+  [ionos-cloud/cluster-api-provider-proxmox#1001](https://github.com/ionos-cloud/cluster-api-provider-proxmox/issues/1001)).
 - Templates must have no network device, or tenants cannot clone them (S3).
 - Nodes need `--node-ip`, or the control plane cannot grow past one node (S1, class patch).
 - The cloud controller needs `Sys.Audit` on `/`; the CSI controller needs `VM.Config.Disk` on its
   controller VMIDs; the provisioner needs `--enable-capacity` (S2, S3).
-- The CSI config key is `controllerVmID`; a wrong key falls back silently to VMID 9999 (S2).
+- The CSI config key is `controllerVmID`; a wrong key falls back silently to VMID 9999 (S2;
+  reported upstream in
+  [sergelogvinov/proxmox-csi-plugin#719](https://github.com/sergelogvinov/proxmox-csi-plugin/issues/719), closed).
 - The worker health check never replaced a dead node in a two-node pool (40% limit); now 100% (S1).
 - Clusters refused by quota could not be deleted while paused; the operator unpauses them (e2e).
 - Found in review of the PoC code, fixed and tested (unit tests; the webhook also live on the lab,
@@ -117,6 +120,9 @@ an administrator).
 1. Decide findings 1-4 (above); I propose the contract and spec changes once decided.
 2. Update the draft contracts (pull requests 15-17, 19) with the spike results: privileges found,
    the Secret owned by the operator, controller VMIDs, the quota-on-update rule.
-3. Open upstream issues (CAPMOX: Secret garbage collection, cross-namespace `credentialsRef`,
-   destroy race; Proxmox CSI: the `controllerVmID` docs).
+3. Upstream reports, filed 2026-12-16: CAPMOX Secret garbage collection
+   ([#1001](https://github.com/ionos-cloud/cluster-api-provider-proxmox/issues/1001)); Proxmox
+   CSI `controllerVmID` docs ([#719](https://github.com/sergelogvinov/proxmox-csi-plugin/issues/719),
+   closed); cross-namespace `credentialsRef` as a private security report to CAPMOX. Still to
+   open: the CAPMOX destroy race (S1).
 4. P1: the management cluster on Proxmox with `clusterctl move`, sonobuoy, upgrade under load.
