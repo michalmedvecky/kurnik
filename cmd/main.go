@@ -208,6 +208,8 @@ func main() {
 	if webhookPort >= 0 {
 		pause := kwebhook.ClusterPause{Reader: mgr.GetAPIReader()}
 		mgr.GetWebhookServer().Register("/mutate-cluster-pause", &webhook.Admission{Handler: pause})
+		mgr.GetWebhookServer().Register("/validate-machine-quota",
+			&webhook.Admission{Handler: kwebhook.MachineQuota{Reader: mgr.GetAPIReader()}})
 	}
 	_ = admission.Allowed
 	// +kubebuilder:scaffold:builder

@@ -7,3 +7,6 @@ patches:
 - path: scope_patch.yaml
   target:
     kind: MutatingWebhookConfiguration
+- path: scope_patch.yaml
+  target:
+    kind: ValidatingWebhookConfiguration

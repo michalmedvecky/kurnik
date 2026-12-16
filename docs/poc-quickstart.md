@@ -232,6 +232,11 @@ kurnik's VMs take of it in `kubectl get proxmoxenvironment -o yaml`, under
   larger nodes) is refused at once when it does not fit, with what is left.
 - **Shrinking** is always allowed. The quota comes back once the smaller
   cluster has replaced its machines.
+- **Worker pools** are changed only through their `Cluster`. A
+  `MachineDeployment` that no `Cluster` topology owns, any `MachinePool`, or
+  more replicas than the pool's replicas or autoscaler maximum in its
+  `Cluster` is refused, also for a platform administrator; the autoscaler
+  scales freely up to that maximum.
 - Two clusters that grow at the same moment can each fit alone and together
   pass the quota. kurnik then sets the tenant's condition `WithinQuota` to
   `False` and refuses every further growth until the tenant is within its

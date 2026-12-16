@@ -69,6 +69,13 @@ rules:
   - update
   - watch
 - apiGroups:
+  - cluster.x-k8s.io
+  resources:
+  - machinedeployments
+  - machinepools
+  verbs:
+  - get
+- apiGroups:
   - ipam.cluster.x-k8s.io
   resources:
   - inclusterippools

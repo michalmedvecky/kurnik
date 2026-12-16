@@ -61,7 +61,7 @@ func (p ClusterPause) checkVersion(ctx context.Context, oldU, newU *unstructured
 		return "", fmt.Errorf("no reader to look up class %s", class)
 	}
 	cc := &unstructured.Unstructured{}
-	cc.SetGroupVersionKind(schema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: "v1beta2", Kind: "ClusterClass"})
+	cc.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCluster, Version: versionCluster, Kind: "ClusterClass"})
 	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: ClassNamespace, Name: class}, cc); err != nil {
 		if apierrors.IsNotFound(err) {
 			return fmt.Sprintf("%s Class %q does not exist. List the offered classes with "+
