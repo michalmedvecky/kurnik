@@ -44,8 +44,12 @@ spec:
     externalIPs:
       enabled: true
     k8sClientRateLimit: { qps: 20, burst: 40 }
+    # Restart the agents when their configuration changes, such as the
+    # routing mode; they read it only at start.
+    rollOutCiliumPods: true
     operator:
       replicas: 1
+      rollOutPods: true
     hubble:
       enabled: false
 ---
