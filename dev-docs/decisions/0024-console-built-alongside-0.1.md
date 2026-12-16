@@ -1,8 +1,8 @@
 # 0024 The web console is built alongside 0.1 and ships in 0.2
 
 Status: accepted. Decided by the product owner on 2026-12-16 (parallel work and
-English with localisation). The contract it points to is a draft: its items
-for the product owner (section 9 of the contract) are decided with it.
+English with localisation). The product owner also decided the contract's
+open points the same day (section 9 of the contract).
 Amends [decision 0009](0009-console-and-monitoring-in-0.2.md): the console's
 base is chosen now, without a spike.
 
@@ -52,5 +52,5 @@ objects.
   approved; the administrator screens once the `kurnik.run` API contract
   ([pull request 15](https://github.com/michalmedvecky/kurnik/pull/15)) is
   approved.
-- C4 and C5 widen what a tenant owner can read; the product owner approves
-  them with the contract.
+- C4 and C5 widen what a tenant owner can read (own `Tenant`, cluster
+  classes); approved by the product owner on 2026-12-16.

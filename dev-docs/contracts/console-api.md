@@ -11,8 +11,8 @@ section 13a.
 The console ships in 0.2. This contract fixes, already in 0.1, everything
 the console needs from the management cluster's API, so that the console is
 built in parallel and 0.2 needs no migration. Sections 4 and 5 are the work
-0.1 has to do for it (work packages W25 and W8); section 9 lists what is
-still open.
+0.1 has to do for it (work packages W25 and W8); section 9 records what
+the product owner decided.
 
 ## 1. Rules
 
@@ -124,8 +124,8 @@ What owners gain: their tenant's whole `spec` (quota, network, storage,
 owners), `status.conditions`, `status.namespace`, `status.proxmox` (Proxmox
 user, pool, vnet, VMID ranges), `status.clusters` and `status.usage`. So a
 message on a `Tenant` no longer names another tenant: conventions section 7
-changes with this contract. Widens what a tenant can read: needs the product
-owner.
+changes with this contract. Widens what a tenant can read: approved by the product owner on
+2026-12-16.
 
 **C5 Offered classes and versions (team 1, with team 2).** The console and
 the webhook (spec 3.3, item 2) need one list of the classes and Kubernetes
@@ -136,7 +136,7 @@ versions a release offers. Proposal:
   `kurnik.run/release`, and the annotation `kurnik.run/kubernetes-versions`
   (comma-separated, recommended first);
 - tenant owners may `get`, `list`, `watch` `clusterclasses` in
-  `kurnik-system` (needs the product owner, as C4);
+  `kurnik-system` (approved, as C4);
 - the webhook refuses a version not in the class's list when the version or
   the class changes; an update that keeps both is not checked, so a cluster
   on a version a newer release dropped can still be scaled;
@@ -232,12 +232,10 @@ carries numbers has them in a fixed order that a translation can reuse.
 | C8 | W13 | P4 |
 | Headlamp plugin skeleton, fixtures, read-only screens | W26 (new, team 4) | from now, ships in 0.2 |
 
-## 9. Open points
+## 9. Decisions of the product owner
 
-| Point | Who decides |
-| --- | --- |
-| C4 and C5 widen what a tenant owner can read (own `Tenant`, `ClusterClass`es in `kurnik-system`) | product owner |
-
-Decided on 2026-12-16 by the product owner: OIDC for workload clusters
-(C7), the bounded race of concurrent growths (C6), and Headlamp as the base
-of the console (decision 0024).
+Decided on 2026-12-16 by the product owner: tenant owners may read their own
+`Tenant` and the `ClusterClass`es in `kurnik-system` (C4, C5); OIDC for
+workload clusters as in C7; the bounded race of concurrent growths (C6),
+documented; Headlamp as the base of the console (decision 0024). The
+contract becomes binding when the leads of teams 1, 2 and 4 approve it.
