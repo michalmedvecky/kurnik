@@ -547,7 +547,7 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		hcp := &unstructured.Unstructured{}
 		hcp.SetGroupVersionKind(gvkHelmChartProx)
 		inSystem := predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetNamespace() == SystemNamespace })
-		b = b.Watches(hcp, handler.EnqueueRequestsFromMapFunc(r.allTenants), builder.WithPredicates(inSystem))
+		b = b.Watches(hcp, handler.EnqueueRequestsFromMapFunc(r.allTenants), builder.WithPredicates(inSystem, predicate.GenerationChangedPredicate{}))
 	}
 	return b.Complete(r)
 }

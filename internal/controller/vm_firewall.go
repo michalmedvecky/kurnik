@@ -26,8 +26,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -162,7 +164,8 @@ func (r *VMFirewallReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	c := &unstructured.Unstructured{}
 	c.SetGroupVersionKind(gvkCluster)
 	return ctrl.NewControllerManagedBy(mgr).For(pm).Named("vmfirewall").
-		Watches(c, handler.EnqueueRequestsFromMapFunc(r.machinesOf)).Complete(r)
+		Watches(c, handler.EnqueueRequestsFromMapFunc(r.machinesOf),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).Complete(r)
 }
 
 // machinesOf lists the ProxmoxMachines of a Cluster.
