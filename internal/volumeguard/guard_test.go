@@ -76,6 +76,11 @@ func (n *next) ControllerPublishVolume(context.Context, *csi.ControllerPublishVo
 	return &csi.ControllerPublishVolumeResponse{}, nil
 }
 
+func (n *next) ControllerUnpublishVolume(context.Context, *csi.ControllerUnpublishVolumeRequest, ...grpc.CallOption) (*csi.ControllerUnpublishVolumeResponse, error) {
+	n.calls = append(n.calls, "ControllerUnpublishVolume")
+	return &csi.ControllerUnpublishVolumeResponse{}, nil
+}
+
 func (n *next) CreateSnapshot(context.Context, *csi.CreateSnapshotRequest, ...grpc.CallOption) (*csi.CreateSnapshotResponse, error) {
 	n.calls = append(n.calls, "CreateSnapshot")
 	return &csi.CreateSnapshotResponse{}, nil
@@ -141,6 +146,10 @@ func TestController(t *testing.T) {
 			_, err := c.ControllerPublishVolume(ctx, &csi.ControllerPublishVolumeRequest{VolumeId: own, NodeId: "n"})
 			return err
 		}, true},
+		{"detach own", func(c *Controller) error {
+			_, err := c.ControllerUnpublishVolume(ctx, &csi.ControllerUnpublishVolumeRequest{VolumeId: own, NodeId: "n"})
+			return err
+		}, true},
 		{"snapshot of foreign", func(c *Controller) error {
 			_, err := c.CreateSnapshot(ctx, &csi.CreateSnapshotRequest{SourceVolumeId: foreign})
 			return err
@@ -156,6 +165,12 @@ func TestController(t *testing.T) {
 			}
 			return err
 		}, false},
+	}
+	// A foreign volume's detach succeeds without reaching the plugin.
+	n := &next{}
+	if _, err := (&Controller{Policy: policy, Next: n}).ControllerUnpublishVolume(ctx,
+		&csi.ControllerUnpublishVolumeRequest{VolumeId: foreign, NodeId: "n"}); err != nil || len(n.calls) != 0 {
+		t.Errorf("detach of a foreign volume: %v, calls %v", err, n.calls)
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

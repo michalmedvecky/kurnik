@@ -18,7 +18,8 @@ What it checks, per call:
 | CreateSnapshot | the source volume is the cluster's, the storage the tenant's |
 | DeleteSnapshot | the snapshot is the cluster's |
 | GetCapacity | the storage is the tenant's |
-| ControllerUnpublishVolume, ControllerGetCapabilities, Identity | passed through |
+| ControllerUnpublishVolume | the cluster's volume is passed through; another one is answered by the guard, as it was never attached |
+| ControllerGetCapabilities, Identity | passed through |
 | anything else | refused (Unimplemented) |
 
 A volume or snapshot is the cluster's when its ID is

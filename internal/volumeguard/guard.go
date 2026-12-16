@@ -137,10 +137,14 @@ func (c *Controller) ControllerPublishVolume(ctx context.Context, r *csi.Control
 	return c.Next.ControllerPublishVolume(ctx, r)
 }
 
-// ControllerUnpublishVolume passes through: it only detaches a disk from
-// one of the tenant's own VMs, which the CSI token is limited to. Refusing it
-// would leave a refused attachment, and its PersistentVolume, stuck.
+// ControllerUnpublishVolume detaches only the cluster's volumes. Another
+// volume was never attached by this cluster, as the guard refused that, so
+// it answers the detach itself: the refused attachment and its
+// PersistentVolume can then go, and the plugin never sees the foreign ID.
 func (c *Controller) ControllerUnpublishVolume(ctx context.Context, r *csi.ControllerUnpublishVolumeRequest) (*csi.ControllerUnpublishVolumeResponse, error) {
+	if c.Policy.Owns(r.GetVolumeId()) != nil {
+		return &csi.ControllerUnpublishVolumeResponse{}, nil
+	}
 	return c.Next.ControllerUnpublishVolume(ctx, r)
 }
 
