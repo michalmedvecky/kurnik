@@ -116,7 +116,7 @@ type Controller struct {
 	Policy Policy
 	// Quota bounds the disk; nil only in tests of the ownership checks.
 	Quota interface {
-		Check(ctx context.Context, id string, size int64) error
+		Check(ctx context.Context, a Ask) (release func(), err error)
 	}
 	Next csi.ControllerClient
 }
@@ -125,11 +125,23 @@ type Controller struct {
 // to when it attaches it (after a restore from a smaller snapshot).
 const ParamResizeSizeBytes = "resizeSizeBytes"
 
-func (c *Controller) checkQuota(ctx context.Context, id string, size int64) error {
+// checkQuota holds the ask until release, which the caller defers.
+func (c *Controller) checkQuota(ctx context.Context, a Ask) (release func(), err error) {
 	if c.Quota == nil {
-		return nil
+		return func() {}, nil
 	}
-	return c.Quota.Check(ctx, id, size)
+	return c.Quota.Check(ctx, a)
+}
+
+// target is the disk a create or snapshot called name makes: the plugin
+// names it after the controller VMID.
+func (c *Controller) target(name string) string {
+	return fmt.Sprintf("vm-%d-%s", c.Policy.VMID, name)
+}
+
+// diskOfID is the disk part of a CSI volume ID.
+func diskOfID(id string) string {
+	return diskOf(volID(id))
 }
 
 // requested is the size a capacity range asks for.
@@ -148,6 +160,7 @@ func (c *Controller) CreateVolume(ctx context.Context, r *csi.CreateVolumeReques
 	if err := c.Policy.params(r.GetParameters()); err != nil {
 		return nil, err
 	}
+	var source string
 	if src := r.GetVolumeContentSource(); src != nil {
 		var id string
 		switch {
@@ -161,14 +174,20 @@ func (c *Controller) CreateVolume(ctx context.Context, r *csi.CreateVolumeReques
 		if err := c.Policy.Owns(id); err != nil {
 			return nil, err
 		}
+		source = id
 	}
 	size, err := requested(r.GetCapacityRange())
 	if err != nil {
 		return nil, err
 	}
-	if err := c.checkQuota(ctx, "", size); err != nil {
+	if r.GetName() == "" {
+		return nil, status.Error(codes.InvalidArgument, "a volume needs a name")
+	}
+	release, err := c.checkQuota(ctx, Ask{Target: c.target(r.GetName()), Size: size, Source: source})
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return c.Next.CreateVolume(ctx, r)
 }
 
@@ -193,9 +212,11 @@ func (c *Controller) ControllerPublishVolume(ctx context.Context, r *csi.Control
 		if err != nil || size < 0 {
 			return nil, status.Errorf(codes.InvalidArgument, "volume attribute %s=%q is not a size", ParamResizeSizeBytes, v)
 		}
-		if err := c.checkQuota(ctx, r.GetVolumeId(), size); err != nil {
+		release, err := c.checkQuota(ctx, Ask{Target: diskOfID(r.GetVolumeId()), Size: size})
+		if err != nil {
 			return nil, err
 		}
+		defer release()
 	}
 	return c.Next.ControllerPublishVolume(ctx, r)
 }
@@ -242,6 +263,15 @@ func (c *Controller) CreateSnapshot(ctx context.Context, r *csi.CreateSnapshotRe
 	if err := c.Policy.params(r.GetParameters()); err != nil {
 		return nil, err
 	}
+	if r.GetName() == "" {
+		return nil, status.Error(codes.InvalidArgument, "a snapshot needs a name")
+	}
+	// The plugin copies the whole volume, so a snapshot takes its size.
+	release, err := c.checkQuota(ctx, Ask{Target: c.target(r.GetName()), Source: r.GetSourceVolumeId()})
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return c.Next.CreateSnapshot(ctx, r)
 }
 
@@ -262,9 +292,11 @@ func (c *Controller) ControllerExpandVolume(ctx context.Context, r *csi.Controll
 	if err != nil {
 		return nil, err
 	}
-	if err := c.checkQuota(ctx, r.GetVolumeId(), size); err != nil {
+	release, err := c.checkQuota(ctx, Ask{Target: diskOfID(r.GetVolumeId()), Size: size})
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return c.Next.ControllerExpandVolume(ctx, r)
 }
 

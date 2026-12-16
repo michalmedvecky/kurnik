@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -132,6 +133,11 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 	nodes := env.Spec.Nodes
 	if len(nodes) == 0 {
 		nodes = env.Status.Nodes
+	}
+	if len(nodes) == 0 {
+		r.event(c, "VolumeGuardMissing", "kurnik starts no CSI controller for this cluster yet: environment "+
+			env.Name+" lists no Proxmox node, so the volume guard could not count the tenant's volumes")
+		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 	guard := guardSpec{Image: r.VolumeGuardImage, VMID: controllerVMID, Storages: tenantStorages(&t, &env),
 		Tenant: t.Name, Controllers: *t.Status.Proxmox.ControllerVMIDs, Nodes: nodes}
@@ -447,10 +453,18 @@ func (r *ClusterControllersReconciler) SetupWithManager(mgr ctrl.Manager) error 
 		Watches(&kurnikv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.clustersOf),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&kurnikv1.ProxmoxEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.clustersOf),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, nodesChanged))).
 		Named("cluster-controllers").
 		Complete(r)
 }
+
+// nodesChanged passes an environment whose list of nodes changed: the
+// volume guards read volumes on each.
+var nodesChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+	o, ok1 := e.ObjectOld.(*kurnikv1.ProxmoxEnvironment)
+	n, ok2 := e.ObjectNew.(*kurnikv1.ProxmoxEnvironment)
+	return ok1 && ok2 && !slices.Equal(o.Status.Nodes, n.Status.Nodes)
+}}
 
 // clustersOf lists the Clusters of a Tenant, or of every tenant for an
 // environment.

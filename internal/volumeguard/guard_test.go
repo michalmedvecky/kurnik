@@ -135,25 +135,25 @@ func TestController(t *testing.T) {
 		passed bool
 	}{
 		{"create on own storage", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"}})
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"}})
 			return err
 		}, true},
 		{"create on another storage", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "local-lvm"}})
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "local-lvm"}})
 			return err
 		}, false},
 		{"create from own snapshot", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
 				VolumeContentSource: snap(own)})
 			return err
 		}, true},
 		{"create from foreign snapshot", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
 				VolumeContentSource: snap(foreign)})
 			return err
 		}, false},
 		{"clone of foreign volume", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
 				VolumeContentSource: clone(foreign)})
 			return err
 		}, false},
@@ -178,7 +178,7 @@ func TestController(t *testing.T) {
 			return err
 		}, true},
 		{"snapshot of foreign", func(c *Controller) error {
-			_, err := c.CreateSnapshot(ctx, &csi.CreateSnapshotRequest{SourceVolumeId: foreign})
+			_, err := c.CreateSnapshot(ctx, &csi.CreateSnapshotRequest{Name: "snap", SourceVolumeId: foreign})
 			return err
 		}, false},
 		{"capacity of another storage", func(c *Controller) error {
@@ -186,23 +186,23 @@ func TestController(t *testing.T) {
 			return err
 		}, false},
 		{"create without a storage (the plugin refuses it)", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB})
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB})
 			return err
 		}, true},
 		{"create with replication", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san", "replicate": "true"}})
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san", "replicate": "true"}})
 			return err
 		}, false},
 		{"create with a resize", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san", "resizeSizeBytes": "1"}})
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san", "resizeSizeBytes": "1"}})
 			return err
 		}, false},
 		{"create with a separator in a value", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san", "cache": "none,file=x"}})
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san", "cache": "none,file=x"}})
 			return err
 		}, false},
 		{"snapshot onto another storage", func(c *Controller) error {
-			_, err := c.CreateSnapshot(ctx, &csi.CreateSnapshotRequest{SourceVolumeId: own, Parameters: map[string]string{"storage": "local-lvm"}})
+			_, err := c.CreateSnapshot(ctx, &csi.CreateSnapshotRequest{Name: "snap", SourceVolumeId: own, Parameters: map[string]string{"storage": "local-lvm"}})
 			return err
 		}, false},
 		{"expand own", func(c *Controller) error {

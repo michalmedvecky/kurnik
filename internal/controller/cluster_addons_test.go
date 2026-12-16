@@ -84,7 +84,7 @@ func TestControllerPodsUseClusterKubeconfig(t *testing.T) {
 }
 
 // The sidecars reach the CSI controller only through the volume guard,
-// which holds no credentials.
+// which reads Proxmox with the CSI token but changes nothing.
 func TestCSIBehindVolumeGuard(t *testing.T) {
 	spec := controllerPod("csi", "web", guardSpec{Image: "kurnik-operator:test", VMID: 7150, Storages: []string{"san", "nfs"},
 		Tenant: "a", Controllers: kurnikv1.Range{Start: 7150, End: 7159}, Nodes: []string{"pve1"}})

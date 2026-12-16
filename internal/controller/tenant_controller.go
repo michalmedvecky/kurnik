@@ -448,7 +448,17 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 	}); err != nil {
 		return err
 	}
-	// The volume guards of the tenant's clusters read its quota too.
+	crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: tenantReaderName(t.Name)}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, crb, func() error {
+		crb.Labels = tenantLabels(t)
+		crb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindClusterRole, Name: reader.Name}
+		crb.Subjects = subjects
+		return controllerutil.SetOwnerReference(t, crb, r.Scheme())
+	}); err != nil {
+		return err
+	}
+	// The volume guards of the tenant's clusters read its quota with their
+	// own binding to the same role (decision 0011).
 	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: VolumeGuardServiceAccount}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, sa, func() error {
 		sa.Labels = tenantLabels(t)
@@ -457,12 +467,12 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 	}); err != nil {
 		return err
 	}
-	crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: tenantReaderName(t.Name)}}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, crb, func() error {
-		crb.Labels = tenantLabels(t)
-		crb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: reader.Name}
-		crb.Subjects = append(subjects, rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: ns, Name: sa.Name})
-		return controllerutil.SetOwnerReference(t, crb, r.Scheme())
+	gb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "kurnik:volume-guard:" + t.Name}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, gb, func() error {
+		gb.Labels = tenantLabels(t)
+		gb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindClusterRole, Name: reader.Name}
+		gb.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: ns, Name: sa.Name}}
+		return controllerutil.SetOwnerReference(t, gb, r.Scheme())
 	}); err != nil {
 		return err
 	}
@@ -485,12 +495,14 @@ const classReaderName = "kurnik:clusterclass-reader"
 // owners read it.
 func tenantReaderName(tenant string) string { return "kurnik:tenant-reader:" + tenant }
 
-// ownerSubjects turns Tenant owners (`group:<name>`, `user:<name>`) into
-// RBAC subjects; other forms are skipped.
 // VolumeGuardServiceAccount is the volume guards' identity in a tenant
 // namespace: it may read the tenant and nothing else.
 const VolumeGuardServiceAccount = "kurnik-volume-guard"
 
+const kindClusterRole = "ClusterRole"
+
+// ownerSubjects turns Tenant owners (`group:<name>`, `user:<name>`) into
+// RBAC subjects; other forms are skipped.
 func ownerSubjects(owners []string) []rbacv1.Subject {
 	var out []rbacv1.Subject
 	for _, o := range owners {
