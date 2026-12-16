@@ -26,6 +26,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+var oneGiB = &csi.CapacityRange{RequiredBytes: 1 << 30}
+
 var policy = Policy{VMID: 7150, Storages: []string{"san", "nfs"}}
 
 func TestOwns(t *testing.T) {
@@ -133,25 +135,25 @@ func TestController(t *testing.T) {
 		passed bool
 	}{
 		{"create on own storage", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Parameters: map[string]string{"storage": "san"}})
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"}})
 			return err
 		}, true},
 		{"create on another storage", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Parameters: map[string]string{"storage": "local-lvm"}})
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "local-lvm"}})
 			return err
 		}, false},
 		{"create from own snapshot", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Parameters: map[string]string{"storage": "san"},
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
 				VolumeContentSource: snap(own)})
 			return err
 		}, true},
 		{"create from foreign snapshot", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Parameters: map[string]string{"storage": "san"},
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
 				VolumeContentSource: snap(foreign)})
 			return err
 		}, false},
 		{"clone of foreign volume", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Parameters: map[string]string{"storage": "san"},
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
 				VolumeContentSource: clone(foreign)})
 			return err
 		}, false},
@@ -184,19 +186,19 @@ func TestController(t *testing.T) {
 			return err
 		}, false},
 		{"create without a storage (the plugin refuses it)", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{})
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB})
 			return err
 		}, true},
 		{"create with replication", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Parameters: map[string]string{"storage": "san", "replicate": "true"}})
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san", "replicate": "true"}})
 			return err
 		}, false},
 		{"create with a resize", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Parameters: map[string]string{"storage": "san", "resizeSizeBytes": "1"}})
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san", "resizeSizeBytes": "1"}})
 			return err
 		}, false},
 		{"create with a separator in a value", func(c *Controller) error {
-			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Parameters: map[string]string{"storage": "san", "cache": "none,file=x"}})
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san", "cache": "none,file=x"}})
 			return err
 		}, false},
 		{"snapshot onto another storage", func(c *Controller) error {
@@ -204,11 +206,11 @@ func TestController(t *testing.T) {
 			return err
 		}, false},
 		{"expand own", func(c *Controller) error {
-			_, err := c.ControllerExpandVolume(ctx, &csi.ControllerExpandVolumeRequest{VolumeId: own})
+			_, err := c.ControllerExpandVolume(ctx, &csi.ControllerExpandVolumeRequest{CapacityRange: oneGiB, VolumeId: own})
 			return err
 		}, true},
 		{"expand foreign", func(c *Controller) error {
-			_, err := c.ControllerExpandVolume(ctx, &csi.ControllerExpandVolumeRequest{VolumeId: foreign})
+			_, err := c.ControllerExpandVolume(ctx, &csi.ControllerExpandVolumeRequest{CapacityRange: oneGiB, VolumeId: foreign})
 			return err
 		}, false},
 		{"modify foreign", func(c *Controller) error {

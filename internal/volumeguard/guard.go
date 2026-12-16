@@ -114,7 +114,33 @@ func (p Policy) params(params map[string]string) error {
 type Controller struct {
 	csi.UnimplementedControllerServer
 	Policy Policy
-	Next   csi.ControllerClient
+	// Quota bounds the disk; nil only in tests of the ownership checks.
+	Quota interface {
+		Check(ctx context.Context, id string, size int64) error
+	}
+	Next csi.ControllerClient
+}
+
+// ParamResizeSizeBytes is the volume context key the plugin grows a volume
+// to when it attaches it (after a restore from a smaller snapshot).
+const ParamResizeSizeBytes = "resizeSizeBytes"
+
+func (c *Controller) checkQuota(ctx context.Context, id string, size int64) error {
+	if c.Quota == nil {
+		return nil
+	}
+	return c.Quota.Check(ctx, id, size)
+}
+
+// requested is the size a capacity range asks for.
+func requested(r *csi.CapacityRange) (int64, error) {
+	if n := r.GetRequiredBytes(); n > 0 {
+		return n, nil
+	}
+	if n := r.GetLimitBytes(); n > 0 {
+		return n, nil
+	}
+	return 0, status.Error(codes.InvalidArgument, "kurnik's volume guard needs a volume size, and the request has none")
 }
 
 // CreateVolume checks the storage and the source of the new volume.
@@ -136,6 +162,13 @@ func (c *Controller) CreateVolume(ctx context.Context, r *csi.CreateVolumeReques
 			return nil, err
 		}
 	}
+	size, err := requested(r.GetCapacityRange())
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkQuota(ctx, "", size); err != nil {
+		return nil, err
+	}
 	return c.Next.CreateVolume(ctx, r)
 }
 
@@ -152,6 +185,17 @@ func (c *Controller) DeleteVolume(ctx context.Context, r *csi.DeleteVolumeReques
 func (c *Controller) ControllerPublishVolume(ctx context.Context, r *csi.ControllerPublishVolumeRequest) (*csi.ControllerPublishVolumeResponse, error) {
 	if err := c.Policy.Owns(r.GetVolumeId()); err != nil {
 		return nil, err
+	}
+	// The volume context is the PersistentVolume's, which the tenant
+	// writes: a resize there is checked like an expansion.
+	if v, ok := r.GetVolumeContext()[ParamResizeSizeBytes]; ok {
+		size, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || size < 0 {
+			return nil, status.Errorf(codes.InvalidArgument, "volume attribute %s=%q is not a size", ParamResizeSizeBytes, v)
+		}
+		if err := c.checkQuota(ctx, r.GetVolumeId(), size); err != nil {
+			return nil, err
+		}
 	}
 	return c.Next.ControllerPublishVolume(ctx, r)
 }
@@ -212,6 +256,13 @@ func (c *Controller) DeleteSnapshot(ctx context.Context, r *csi.DeleteSnapshotRe
 // ControllerExpandVolume checks the volume.
 func (c *Controller) ControllerExpandVolume(ctx context.Context, r *csi.ControllerExpandVolumeRequest) (*csi.ControllerExpandVolumeResponse, error) {
 	if err := c.Policy.Owns(r.GetVolumeId()); err != nil {
+		return nil, err
+	}
+	size, err := requested(r.GetCapacityRange())
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkQuota(ctx, r.GetVolumeId(), size); err != nil {
 		return nil, err
 	}
 	return c.Next.ControllerExpandVolume(ctx, r)

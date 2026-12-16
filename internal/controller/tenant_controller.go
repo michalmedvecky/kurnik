@@ -80,6 +80,7 @@ type TenantReconciler struct {
 }
 
 // +kubebuilder:rbac:groups=kurnik.run,resources=tenants;proxmoxenvironments,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=kurnik.run,resources=tenants/status;proxmoxenvironments/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=kurnik.run,resources=tenants/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=namespaces;secrets;configmaps,verbs=get;list;watch;create;update;patch;delete
@@ -447,11 +448,20 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 	}); err != nil {
 		return err
 	}
+	// The volume guards of the tenant's clusters read its quota too.
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: VolumeGuardServiceAccount}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, sa, func() error {
+		sa.Labels = tenantLabels(t)
+		sa.AutomountServiceAccountToken = new(false)
+		return nil
+	}); err != nil {
+		return err
+	}
 	crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: tenantReaderName(t.Name)}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, crb, func() error {
 		crb.Labels = tenantLabels(t)
 		crb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: reader.Name}
-		crb.Subjects = subjects
+		crb.Subjects = append(subjects, rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: ns, Name: sa.Name})
 		return controllerutil.SetOwnerReference(t, crb, r.Scheme())
 	}); err != nil {
 		return err
@@ -477,6 +487,10 @@ func tenantReaderName(tenant string) string { return "kurnik:tenant-reader:" + t
 
 // ownerSubjects turns Tenant owners (`group:<name>`, `user:<name>`) into
 // RBAC subjects; other forms are skipped.
+// VolumeGuardServiceAccount is the volume guards' identity in a tenant
+// namespace: it may read the tenant and nothing else.
+const VolumeGuardServiceAccount = "kurnik-volume-guard"
+
 func ownerSubjects(owners []string) []rbacv1.Subject {
 	var out []rbacv1.Subject
 	for _, o := range owners {

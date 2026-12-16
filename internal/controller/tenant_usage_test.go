@@ -198,8 +198,9 @@ func TestOwnerReadAccess(t *testing.T) {
 	if err := cl.Get(ctx, client.ObjectKey{Name: "kurnik:tenant-reader:team-a"}, &crb); err != nil {
 		t.Fatal(err)
 	}
-	if len(crb.Subjects) != 2 || crb.Subjects[0].Kind != "Group" || crb.Subjects[1].Kind != "User" {
-		t.Fatalf("subjects = %+v, want the group and the user only", crb.Subjects)
+	if len(crb.Subjects) != 3 || crb.Subjects[0].Kind != "Group" || crb.Subjects[1].Kind != "User" ||
+		crb.Subjects[2] != (rbacv1.Subject{Kind: "ServiceAccount", Namespace: "tenant-team-a", Name: VolumeGuardServiceAccount}) {
+		t.Fatalf("subjects = %+v, want the group, the user and the volume guard only", crb.Subjects)
 	}
 	if len(crb.OwnerReferences) != 1 || crb.OwnerReferences[0].UID != "u1" {
 		t.Errorf("binding owner = %+v, want the Tenant", crb.OwnerReferences)
@@ -228,8 +229,8 @@ func TestOwnerReadAccess(t *testing.T) {
 	if err := cl.Get(ctx, client.ObjectKey{Name: "kurnik:tenant-reader:team-a"}, &crb); err != nil {
 		t.Fatal(err)
 	}
-	if len(crb.Subjects) != 0 {
-		t.Fatalf("subjects after removing the owners = %+v", crb.Subjects)
+	if len(crb.Subjects) != 1 || crb.Subjects[0].Kind != "ServiceAccount" {
+		t.Fatalf("subjects after removing the owners = %+v, want the volume guard only", crb.Subjects)
 	}
 }
 
