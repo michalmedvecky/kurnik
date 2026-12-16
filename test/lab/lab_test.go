@@ -497,7 +497,16 @@ spec:
 	if out, err := wl("", "delete", "pod,pvc", "e2e-foreign", "--wait=true", "--timeout=3m"); err != nil {
 		l.t.Errorf("deleting the foreign volume's pod and claim: %v\n%s", err, out)
 	}
+	// The guard passes the detach through, so the refused attachment goes.
+	l.eventually("the refused attachment is gone", 10*time.Minute, func() string {
+		out, _ := wl("", "get", "volumeattachment", "-o",
+			`jsonpath={range .items[?(@.spec.source.persistentVolumeName=="e2e-foreign")]}{.metadata.name}{end}`)
+		if out != "" {
+			return "VolumeAttachment " + out
+		}
+		return ""
+	})
 	if out, err := wl("", "delete", "pv", "e2e-foreign", "--wait=true", "--timeout=3m"); err != nil {
-		l.t.Errorf("deleting the foreign PersistentVolume (stuck if the guard refuses the detach): %v\n%s", err, out)
+		l.t.Errorf("deleting the foreign PersistentVolume: %v\n%s", err, out)
 	}
 }
