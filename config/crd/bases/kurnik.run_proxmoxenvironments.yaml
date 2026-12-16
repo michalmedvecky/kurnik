@@ -207,6 +207,39 @@ spec:
                   - type
                   type: object
                 type: array
+              nodeResources:
+                description: |-
+                  NodeResources is the capacity of each node and what this
+                  installation's VMs take of it (console contract, C3). For platform
+                  administrators; it names no tenant.
+                items:
+                  description: NodeResources is one Proxmox node's capacity and allocation.
+                  properties:
+                    allocatedMemoryGiB:
+                      type: integer
+                    allocatedVCPUs:
+                      description: |-
+                        AllocatedVCPUs and AllocatedMemoryGiB sum the VMs of this installation
+                        on the node, running or not, templates excluded.
+                      type: integer
+                    memoryGiB:
+                      description: MemoryGiB is rounded down.
+                      type: integer
+                    name:
+                      type: string
+                    online:
+                      type: boolean
+                    vcpus:
+                      type: integer
+                  required:
+                  - allocatedMemoryGiB
+                  - allocatedVCPUs
+                  - memoryGiB
+                  - name
+                  - online
+                  - vcpus
+                  type: object
+                type: array
               nodes:
                 items:
                   type: string

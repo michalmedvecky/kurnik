@@ -23,6 +23,7 @@ import (
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 )
@@ -59,6 +60,15 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	env.Status.ProxmoxVersion = version
 	env.Status.ProxmoxCluster = cluster
 	env.Status.Nodes = nodes
+	if res, err := px.Resources(ctx); err == nil {
+		env.Status.NodeResources = nodeResources(res.Nodes, res.VMs, installationTag(inst.ID), env.Spec.Nodes)
+		setCond(&env.Status.Conditions, env.Generation, "NodeResourcesRead", true, "Read", "")
+	} else {
+		logf.FromContext(ctx).Error(err, "reading node capacity", "environment", env.Name)
+		setCond(&env.Status.Conditions, env.Generation, "NodeResourcesRead", false, "ReadFailed",
+			fmt.Sprintf("Node capacity could not be read from %s, so status.nodeResources is from an earlier read: %v. "+
+				"Check that the platform token may read /cluster/resources.", env.Spec.Endpoint.URLs[0], err))
+	}
 	setCond(&env.Status.Conditions, env.Generation, "CredentialsValid", true, "Valid", "")
 	setCond(&env.Status.Conditions, env.Generation, "Ready", true, "Ready", "")
 	return ctrl.Result{RequeueAfter: 5 * time.Minute}, r.Status().Update(ctx, &env)
