@@ -103,6 +103,11 @@ func (p ClusterPause) Handle(ctx context.Context, req admission.Request) admissi
 	if len(vars) > 0 {
 		_ = unstructured.SetNestedSlice(u.Object, kept, "spec", "topology", "variables")
 	}
+	if denied, err := p.checkVersion(ctx, nil, u); err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	} else if denied != "" {
+		return admission.Denied(denied)
+	}
 	stripOverrides(u)
 	out, err := json.Marshal(u.Object)
 	if err != nil {
@@ -149,6 +154,11 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 	newPaused, _, _ := unstructured.NestedBool(newU.Object, "spec", "paused")
 	if oldPaused && !newPaused && oldU.GetAnnotations()[platformPrefix+"granted"] != "true" {
 		return admission.Denied("this cluster is paused until the platform grants it; see its conditions for why it is waiting")
+	}
+	if denied, err := p.checkVersion(ctx, oldU, newU); err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	} else if denied != "" {
+		return admission.Denied(denied)
 	}
 	raise, denied, err := p.checkGrowth(ctx, req.Namespace, oldU, newU)
 	if err != nil {

@@ -143,6 +143,10 @@ versions a release offers. Proposal:
 - the console reads the size limits for its forms from the class's variable
   schema (`controlPlaneSize`, `workerSize`).
 
+Implemented: the refusals start with `[UnsupportedVersion]`, or
+`[ClassNotFound]` when the class does not exist in `kurnik-system`. A class
+without the annotation offers any version.
+
 **C7 Access to a workload cluster.** Spec 8 decides OIDC through class
 variables, with the admin kubeconfig for break-glass only. Owners cannot
 read Secrets, and `<cluster>-ca` holds the CA key next to its certificate.

@@ -236,3 +236,18 @@ kurnik's VMs take of it in `kubectl get proxmoxenvironment -o yaml`, under
   pass the quota. kurnik then sets the tenant's condition `WithinQuota` to
   `False` and refuses every further growth until the tenant is within its
   quota again, by shrinking or deleting a cluster or by a larger quota.
+
+## Classes and Kubernetes versions
+
+Each class says which Kubernetes versions it offers, recommended first:
+
+```shell
+kubectl get clusterclasses -n kurnik-system -o \
+  custom-columns='NAME:.metadata.name,FAMILY:.metadata.labels.kurnik\.run/class-family,VERSIONS:.metadata.annotations.kurnik\.run/kubernetes-versions'
+```
+
+A cluster on a version its class does not offer is refused with
+`[UnsupportedVersion]` when it is created, upgraded or moved to another
+class. A cluster already on a version that a newer class dropped can still
+be scaled; upgrade it to an offered version when you can. Each offered
+version needs its node image on Proxmox.
