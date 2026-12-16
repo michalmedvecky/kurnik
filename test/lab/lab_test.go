@@ -522,6 +522,34 @@ spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}, stor
 	if out, err := wl("", "delete", "pvc,sc", "e2e-foreign-storage", "--wait=true", "--timeout=3m"); err != nil {
 		l.t.Errorf("deleting the foreign storage class: %v\n%s", err, out)
 	}
+
+	// A claim larger than the tenant's whole quota is refused, and says so.
+	big := `apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: e2e-over-quota}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 100000Gi}}, storageClassName: kurnik-default}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: e2e-over-quota}
+spec:
+  containers: [{name: c, image: nginx:1.29, volumeMounts: [{name: v, mountPath: /data}]}]
+  volumes: [{name: v, persistentVolumeClaim: {claimName: e2e-over-quota}}]
+`
+	if out, err := wl(big, "apply", "-f", "-"); err != nil {
+		l.t.Fatalf("claim over the quota: %v\n%s", err, out)
+	}
+	l.eventually("the volume guard refuses a claim over the quota", 3*time.Minute, func() string {
+		out, _ := wl("", "get", "events", "--field-selector", "involvedObject.name=e2e-over-quota",
+			"-o", "jsonpath={.items[*].message}")
+		if !strings.Contains(out, "ResourceExhausted") || !strings.Contains(out, "diskGiB") {
+			return fmt.Sprintf("events %q", out)
+		}
+		return ""
+	})
+	if out, err := wl("", "delete", "pod,pvc", "e2e-over-quota", "--wait=true", "--timeout=3m"); err != nil {
+		l.t.Errorf("deleting the claim over the quota: %v\n%s", err, out)
+	}
 	if out, err := wl("", "delete", "pod,pvc", "e2e-foreign", "--wait=true", "--timeout=3m"); err != nil {
 		l.t.Errorf("deleting the foreign volume's pod and claim: %v\n%s", err, out)
 	}
