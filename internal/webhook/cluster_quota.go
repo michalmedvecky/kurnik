@@ -39,6 +39,7 @@ const (
 	reasonOverQuota       = "[OverQuota]"
 	reasonReservation     = "[Reservation]"
 	reasonInvalidTopology = "[InvalidTopology]"
+	reasonTenantNotFound  = "[TenantNotFound]"
 )
 
 // tenantOf returns the Tenant whose namespace ns is, or nil when ns belongs
@@ -100,7 +101,7 @@ func (p ClusterPause) checkGrowth(ctx context.Context, ns string, oldU, newU *un
 	if t == nil {
 		// A granted cluster always has a tenant: fail closed.
 		return "", fmt.Sprintf("%s Cluster %q cannot grow: the tenant of namespace %q was not found. "+
-			"Ask a platform administrator to check the tenant.", reasonOverQuota, newU.GetName(), ns), nil
+			"Ask a platform administrator to check the tenant.", reasonTenantNotFound, newU.GetName(), ns), nil
 	}
 	if meta.IsStatusConditionFalse(t.Status.Conditions, controller.ConditionWithinQuota) {
 		return "", fmt.Sprintf("%s Cluster %q cannot grow while tenant %q has reserved more than its quota, "+
