@@ -273,6 +273,10 @@ much is left:
 KUBECONFIG=web.kubeconfig kubectl describe pvc <claim>
 ```
 
+To count volumes on a storage that is local to each node, kurnik reads it on
+every node; while one of the environment's nodes cannot be read, new and
+growing volumes of the tenant wait (`Unavailable`).
+
 A deleted claim's volume stays on Proxmox, as the PersistentVolume shows
 `Released`, until its cluster is deleted.
 

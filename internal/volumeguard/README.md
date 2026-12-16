@@ -51,6 +51,6 @@ and says what is left and what to do.
 The guard reads the Tenant with the service account `kurnik-volume-guard` of
 the tenant namespace, bound to read that Tenant only
 (`kurnik:volume-guard:<tenant>`), and Proxmox with the CSI token through a
-client that refuses every change. Within one guard, calls are serialised
-from check to answer. Guards of two clusters of a tenant that grow at the
+client that refuses every change. Within one guard, checks are decided one
+at a time, and what a check allows counts until the plugin answers. Guards of two clusters of a tenant that grow at the
 same moment can together pass the quota, the race spec 3.3 item 6 accepts.
