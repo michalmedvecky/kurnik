@@ -27,6 +27,14 @@ spec:
     - jsonPath: .status.proxmox.vnet
       name: Vnet
       type: string
+    - description: vCPUs reserved by granted clusters
+      jsonPath: .status.usage.reserved.vcpus
+      name: Reserved vCPUs
+      type: integer
+    - description: vCPU quota
+      jsonPath: .spec.quota.vcpus
+      name: Quota vCPUs
+      type: integer
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -156,14 +164,43 @@ spec:
             properties:
               clusters:
                 items:
-                  description: TenantClusterStatus is one cluster of the tenant.
+                  description: TenantClusterStatus is one cluster of the tenant (console
+                    contract, C2).
                   properties:
                     controllerVMID:
                       type: integer
                     granted:
+                      description: Granted is true once the cluster's quota is reserved
+                        and it may start.
                       type: boolean
+                    message:
+                      description: Message of the pending refusal, for people.
+                      type: string
                     name:
                       type: string
+                    reason:
+                      description: |-
+                        Reason of the cluster's pending refusal, granted or not; empty when
+                        none is pending.
+                      type: string
+                    reserved:
+                      description: Reserved is what the cluster takes from the quota;
+                        set when granted.
+                      properties:
+                        clusters:
+                          type: integer
+                        diskGiB:
+                          type: integer
+                        memoryGiB:
+                          type: integer
+                        vcpus:
+                          type: integer
+                      required:
+                      - clusters
+                      - diskGiB
+                      - memoryGiB
+                      - vcpus
+                      type: object
                   required:
                   - granted
                   - name
@@ -271,6 +308,32 @@ spec:
                     type: object
                   vnet:
                     type: string
+                type: object
+              usage:
+                description: TenantUsage is what the tenant takes from its quota (console
+                  contract, C1).
+                properties:
+                  reserved:
+                    description: |-
+                      Reserved is the sum of what the tenant's granted clusters reserve, the
+                      number admission decides with.
+                    properties:
+                      clusters:
+                        type: integer
+                      diskGiB:
+                        type: integer
+                      memoryGiB:
+                        type: integer
+                      vcpus:
+                        type: integer
+                    required:
+                    - clusters
+                    - diskGiB
+                    - memoryGiB
+                    - vcpus
+                    type: object
+                required:
+                - reserved
                 type: object
             type: object
         required:

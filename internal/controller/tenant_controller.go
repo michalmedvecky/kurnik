@@ -81,7 +81,8 @@ type TenantReconciler struct {
 // +kubebuilder:rbac:groups=kurnik.run,resources=tenants/status;proxmoxenvironments/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=kurnik.run,resources=tenants/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=namespaces;secrets;configmaps,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete;bind;escalate
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings;clusterroles;clusterrolebindings,verbs=get;list;watch;create;update;patch;delete;bind;escalate
+// +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusterclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=ipam.cluster.x-k8s.io,resources=inclusterippools;ipaddressclaims;ipaddresses,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=addons.cluster.x-k8s.io,resources=helmchartproxies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters,verbs=get;list;watch;update;patch
@@ -172,6 +173,12 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	t.Status.Namespace = ns
+	if t.Status.Usage == nil {
+		// The cluster controller keeps it from here on; a tenant without
+		// clusters reserves nothing.
+		t.Status.Usage = &kurnikv1.TenantUsage{}
+		setCond(&t.Status.Conditions, t.Generation, ConditionWithinQuota, true, "WithinQuota", "")
+	}
 	t.Status.Proxmox.Pool = plan.Pool()
 	t.Status.Proxmox.User = plan.User()
 	t.Status.Proxmox.Vnet = st.Bridge
@@ -398,25 +405,76 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 	}); err != nil {
 		return err
 	}
-	if len(t.Spec.Owners) == 0 {
-		return nil
+	// Console contract C4: owners read their own Tenant, and C5: the
+	// cluster classes they can choose from. Both go with the Tenant.
+	reader := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: tenantReaderName(t.Name)}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, reader, func() error {
+		reader.Labels = tenantLabels(t)
+		reader.Rules = []rbacv1.PolicyRule{{APIGroups: []string{kurnikv1.GroupVersion.Group},
+			Resources: []string{"tenants"}, ResourceNames: []string{t.Name}, Verbs: read}}
+		return controllerutil.SetOwnerReference(t, reader, r.Scheme())
+	}); err != nil {
+		return err
 	}
-	rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "kurnik:tenant-owner"}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, rb, func() error {
-		rb.Labels = tenantLabels(t)
-		rb.RoleRef = rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: role.Name}
-		rb.Subjects = nil
-		for _, o := range t.Spec.Owners {
-			kind, name, _ := strings.Cut(o, ":")
-			k := map[string]string{"group": "Group", "user": "User"}[kind]
-			if k == "" {
-				continue
-			}
-			rb.Subjects = append(rb.Subjects, rbacv1.Subject{APIGroup: "rbac.authorization.k8s.io", Kind: k, Name: name})
-		}
+	classes := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: classReaderName}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, classes, func() error {
+		classes.Rules = []rbacv1.PolicyRule{{APIGroups: []string{groupCAPI}, Resources: []string{"clusterclasses"}, Verbs: read}}
 		return nil
+	}); err != nil {
+		return err
+	}
+	// Bindings are written also without owners, so removing an owner
+	// removes their access.
+	subjects := ownerSubjects(t.Spec.Owners)
+	rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "kurnik:tenant-owner"}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, rb, func() error {
+		rb.Labels = tenantLabels(t)
+		rb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name}
+		rb.Subjects = subjects
+		return nil
+	}); err != nil {
+		return err
+	}
+	crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: tenantReaderName(t.Name)}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, crb, func() error {
+		crb.Labels = tenantLabels(t)
+		crb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: reader.Name}
+		crb.Subjects = subjects
+		return controllerutil.SetOwnerReference(t, crb, r.Scheme())
+	}); err != nil {
+		return err
+	}
+	classesRB := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: tenantReaderName(t.Name)}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, classesRB, func() error {
+		classesRB.Labels = tenantLabels(t)
+		classesRB.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: classReaderName}
+		classesRB.Subjects = subjects
+		return controllerutil.SetOwnerReference(t, classesRB, r.Scheme())
 	})
 	return err
+}
+
+// classReaderName is the Role in the system namespace that reads the
+// cluster classes, bound once per tenant to its owners.
+const classReaderName = "kurnik:clusterclass-reader"
+
+// tenantReaderName names the cluster-scoped objects that let a tenant's
+// owners read it.
+func tenantReaderName(tenant string) string { return "kurnik:tenant-reader:" + tenant }
+
+// ownerSubjects turns Tenant owners (`group:<name>`, `user:<name>`) into
+// RBAC subjects; other forms are skipped.
+func ownerSubjects(owners []string) []rbacv1.Subject {
+	var out []rbacv1.Subject
+	for _, o := range owners {
+		kind, name, _ := strings.Cut(o, ":")
+		k := map[string]string{"group": "Group", "user": "User"}[kind]
+		if k == "" || name == "" {
+			continue
+		}
+		out = append(out, rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: k, Name: name})
+	}
+	return out
 }
 
 func (r *TenantReconciler) fail(ctx context.Context, t *kurnikv1.Tenant, cond, reason string, err error) (ctrl.Result, error) {

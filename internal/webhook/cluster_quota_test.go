@@ -1,0 +1,191 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package webhook
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	admissionv1 "k8s.io/api/admission/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+)
+
+// testPause is the webhook over a tenant "a" with a large quota.
+func testPause(t *testing.T, objs ...client.Object) ClusterPause {
+	t.Helper()
+	return quotaPause(t, kurnikv1.Quota{VCPUs: 1000, MemoryGiB: 1000, DiskGiB: 10000, Clusters: 10}, nil, objs...)
+}
+
+func quotaPause(t *testing.T, quota kurnikv1.Quota, conds []metav1.Condition, objs ...client.Object) ClusterPause {
+	t.Helper()
+	s := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+	if err := kurnikv1.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a", Labels: map[string]string{"kurnik.run/tenant": "a"}}}
+	tenant := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "a"},
+		Spec: kurnikv1.TenantSpec{Quota: quota}, Status: kurnikv1.TenantStatus{Conditions: conds}}
+	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(append([]client.Object{ns, tenant}, objs...)...).Build()
+	return ClusterPause{Reader: cl}
+}
+
+// sized is a cluster with one control plane and one pool of n workers, at
+// the class defaults (2 and 4 vCPUs), granted with the given reservation.
+func sized(name string, workers int64, reserved string) map[string]any {
+	ann := map[string]string{}
+	if reserved != "" {
+		ann["kurnik.run/granted"] = "true"
+		ann["kurnik.run/reserved"] = reserved
+	}
+	c := cluster(ann, false)
+	c["metadata"].(map[string]any)["name"] = name
+	topo := c["spec"].(map[string]any)["topology"].(map[string]any)
+	topo["controlPlane"] = map[string]any{"replicas": int64(1)}
+	topo["workers"] = map[string]any{"machineDeployments": []any{
+		map[string]any{"name": "pool-1", "class": "worker", "replicas": workers},
+	}}
+	return c
+}
+
+// Worst case of sized(n): control plane 2x(2/4/40), pool (n+1)x(4/8/60).
+func reservation(workers int) string {
+	b, _ := json.Marshal(kurnikv1.Quota{VCPUs: 4 + 4*(workers+1), MemoryGiB: 8 + 8*(workers+1),
+		DiskGiB: 80 + 60*(workers+1), Clusters: 1})
+	return string(b)
+}
+
+func handle(t *testing.T, p ClusterPause, op admissionv1.Operation, oldObj, newObj map[string]any) admission.Response {
+	t.Helper()
+	req := admissionv1.AdmissionRequest{Operation: op, Namespace: "tenant-a"}
+	if oldObj != nil {
+		b, _ := json.Marshal(oldObj)
+		req.OldObject = runtime.RawExtension{Raw: b}
+	}
+	b, _ := json.Marshal(newObj)
+	req.Object = runtime.RawExtension{Raw: b}
+	return p.Handle(context.Background(), admission.Request{AdmissionRequest: req})
+}
+
+func reservedPatch(r admission.Response) string {
+	for _, p := range r.Patches {
+		if strings.HasSuffix(p.Path, "kurnik.run~1reserved") {
+			s, _ := p.Value.(string)
+			return s
+		}
+	}
+	return ""
+}
+
+func TestGrowthWithinQuotaRaisesReservation(t *testing.T) {
+	// 2 workers reserve 16 vCPUs; 4 workers reserve 24. Quota 30.
+	p := quotaPause(t, kurnikv1.Quota{VCPUs: 30, MemoryGiB: 100, DiskGiB: 1000, Clusters: 2}, nil)
+	r := handle(t, p, admissionv1.Update, sized("web", 2, reservation(2)), sized("web", 4, reservation(2)))
+	if !r.Allowed {
+		t.Fatalf("refused: %v", r.Result)
+	}
+	var got kurnikv1.Quota
+	if err := json.Unmarshal([]byte(reservedPatch(r)), &got); err != nil || got.VCPUs != 24 {
+		t.Fatalf("reservation patch = %q, want 24 vCPUs", reservedPatch(r))
+	}
+}
+
+func TestGrowthOverQuotaIsRefused(t *testing.T) {
+	// Another cluster reserves 16; web grows from 16 to 24; quota 30.
+	other := &unstructured.Unstructured{Object: sized("api", 2, reservation(2))}
+	p := quotaPause(t, kurnikv1.Quota{VCPUs: 30, MemoryGiB: 1000, DiskGiB: 10000, Clusters: 2}, nil, other)
+	r := handle(t, p, admissionv1.Update, sized("web", 2, reservation(2)), sized("web", 4, reservation(2)))
+	if r.Allowed {
+		t.Fatal("growth past the quota was allowed")
+	}
+	msg := r.Result.Message
+	for _, want := range []string{"[OverQuota]", `Cluster "web" cannot grow`, "24 vCPUs", "at most 14 vCPUs (quota 30, other clusters 16)", "raise the tenant's quota"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message %q lacks %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "api") {
+		t.Errorf("message %q names another cluster", msg)
+	}
+}
+
+func TestShrinkAndOtherChangesPass(t *testing.T) {
+	// Quota below even the current reservation: only growth is refused.
+	p := quotaPause(t, kurnikv1.Quota{VCPUs: 1, MemoryGiB: 1, DiskGiB: 1, Clusters: 0}, nil)
+	r := handle(t, p, admissionv1.Update, sized("web", 4, reservation(4)), sized("web", 2, reservation(4)))
+	if !r.Allowed || reservedPatch(r) != "" {
+		t.Fatalf("shrink: allowed %v, patch %q (%v)", r.Allowed, reservedPatch(r), r.Result)
+	}
+	r = handle(t, p, admissionv1.Update, sized("web", 4, reservation(4)), sized("web", 4, reservation(4)))
+	if !r.Allowed {
+		t.Fatalf("unchanged size refused: %v", r.Result)
+	}
+	// Not granted yet: the grant decides, not admission.
+	r = handle(t, p, admissionv1.Update, sized("web", 2, ""), sized("web", 40, ""))
+	if !r.Allowed {
+		t.Fatalf("waiting cluster refused: %v", r.Result)
+	}
+}
+
+func TestNoGrowthWhileTenantIsOverQuota(t *testing.T) {
+	over := []metav1.Condition{{Type: "WithinQuota", Status: metav1.ConditionFalse, Reason: "OverQuota", LastTransitionTime: metav1.Now()}}
+	p := quotaPause(t, kurnikv1.Quota{VCPUs: 1000, MemoryGiB: 1000, DiskGiB: 10000, Clusters: 10}, over)
+	r := handle(t, p, admissionv1.Update, sized("web", 2, reservation(2)), sized("web", 3, reservation(2)))
+	if r.Allowed || !strings.HasPrefix(r.Result.Message, "[OverQuota]") {
+		t.Fatalf("growth while over the quota: allowed %v, %q", r.Allowed, r.Result.Message)
+	}
+	r = handle(t, p, admissionv1.Update, sized("web", 2, reservation(2)), sized("web", 1, reservation(2)))
+	if !r.Allowed {
+		t.Fatalf("shrink while over the quota refused: %v", r.Result)
+	}
+}
+
+func TestCreateWarnings(t *testing.T) {
+	p := quotaPause(t, kurnikv1.Quota{VCPUs: 20, MemoryGiB: 100, DiskGiB: 1000, Clusters: 2}, nil)
+	r := handle(t, p, admissionv1.Create, nil, sized("web", 2, ""))
+	if !r.Allowed || len(r.Warnings) != 1 || !strings.HasPrefix(r.Warnings[0], "[Reservation]") ||
+		!strings.Contains(r.Warnings[0], "16 vCPUs") || !strings.Contains(r.Warnings[0], "20 vCPUs") {
+		t.Fatalf("fits: allowed %v, warnings %q", r.Allowed, r.Warnings)
+	}
+	r = handle(t, p, admissionv1.Create, nil, sized("big", 10, ""))
+	if !r.Allowed {
+		t.Fatalf("an over-quota create is admitted and waits, but was refused: %v", r.Result)
+	}
+	if len(r.Warnings) != 2 || !strings.HasPrefix(r.Warnings[1], "[OverQuota]") || !strings.Contains(r.Warnings[1], "will wait") {
+		t.Fatalf("does not fit: warnings %q", r.Warnings)
+	}
+}
+
+func TestQuotaFailsClosedWithoutReader(t *testing.T) {
+	r := handle(t, ClusterPause{}, admissionv1.Update, sized("web", 2, reservation(2)), sized("web", 4, reservation(2)))
+	if r.Allowed {
+		t.Fatal("growth allowed without a way to check the quota")
+	}
+}

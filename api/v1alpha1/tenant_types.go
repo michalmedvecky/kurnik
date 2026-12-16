@@ -88,11 +88,30 @@ type TenantProxmoxStatus struct {
 	ControllerVMIDs  *Range `json:"controllerVMIDs,omitempty"`
 }
 
-// TenantClusterStatus is one cluster of the tenant.
+// TenantClusterStatus is one cluster of the tenant (console contract, C2).
 type TenantClusterStatus struct {
-	Name           string `json:"name"`
-	ControllerVMID int    `json:"controllerVMID,omitempty"`
-	Granted        bool   `json:"granted"`
+	Name string `json:"name"`
+	// +optional
+	ControllerVMID int `json:"controllerVMID,omitempty"`
+	// Granted is true once the cluster's quota is reserved and it may start.
+	Granted bool `json:"granted"`
+	// Reserved is what the cluster takes from the quota; set when granted.
+	// +optional
+	Reserved *Quota `json:"reserved,omitempty"`
+	// Reason of the cluster's pending refusal, granted or not; empty when
+	// none is pending.
+	// +optional
+	Reason string `json:"reason,omitempty"`
+	// Message of the pending refusal, for people.
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+// TenantUsage is what the tenant takes from its quota (console contract, C1).
+type TenantUsage struct {
+	// Reserved is the sum of what the tenant's granted clusters reserve, the
+	// number admission decides with.
+	Reserved Quota `json:"reserved"`
 }
 
 // TenantStatus is what the operator made and measured.
@@ -105,6 +124,8 @@ type TenantStatus struct {
 	Proxmox TenantProxmoxStatus `json:"proxmox,omitempty"`
 	// +optional
 	Clusters []TenantClusterStatus `json:"clusters,omitempty"`
+	// +optional
+	Usage *TenantUsage `json:"usage,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -114,6 +135,8 @@ type TenantStatus struct {
 // +kubebuilder:printcolumn:name="Namespace",type=string,JSONPath=`.status.namespace`
 // +kubebuilder:printcolumn:name="Pool",type=string,JSONPath=`.status.proxmox.pool`
 // +kubebuilder:printcolumn:name="Vnet",type=string,JSONPath=`.status.proxmox.vnet`
+// +kubebuilder:printcolumn:name="Reserved vCPUs",type=integer,JSONPath=`.status.usage.reserved.vcpus`,description="vCPUs reserved by granted clusters"
+// +kubebuilder:printcolumn:name="Quota vCPUs",type=integer,JSONPath=`.spec.quota.vcpus`,description="vCPU quota"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // Tenant is a slice of a Proxmox environment with its own pool, tokens,

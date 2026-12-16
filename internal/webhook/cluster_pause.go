@@ -27,7 +27,10 @@ import (
 
 	admissionv1 "k8s.io/api/admission/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	"github.com/michalmedvecky/kurnik/internal/controller"
 )
 
 // ClusterPause sets spec.paused on every new Cluster in a tenant namespace
@@ -38,21 +41,30 @@ import (
 // granted. Which namespaces it sees is decided by the webhook configuration's
 // namespaceSelector; which callers (the platform's controllers) are exempt by
 // its matchConditions.
-type ClusterPause struct{}
+//
+// It also answers quota (console contract, C6): a new cluster gets warnings
+// with what it reserves and whether it will wait, and a granted cluster
+// that grows past the tenant's quota is refused; when the growth fits, its
+// reservation is raised in the same request.
+type ClusterPause struct {
+	// Reader reads Tenants, Namespaces and Clusters past the cache, so it
+	// sees reservations raised a moment ago.
+	Reader client.Reader
+}
 
 // +kubebuilder:webhook:path=/mutate-cluster-pause,mutating=true,failurePolicy=fail,sideEffects=None,groups=cluster.x-k8s.io,resources=clusters,verbs=create;update,versions=v1beta2,name=cluster-pause.kurnik.run,admissionReviewVersions=v1
 
 // Handle answers one admission request.
-func (ClusterPause) Handle(_ context.Context, req admission.Request) admission.Response {
+func (p ClusterPause) Handle(ctx context.Context, req admission.Request) admission.Response {
 	switch req.Operation {
 	case admissionv1.Create:
 	case admissionv1.Update:
-		return checkUpdate(req)
+		return p.checkUpdate(ctx, req)
 	default:
 		return admission.Allowed("")
 	}
 	u := &unstructured.Unstructured{}
-	if err := json.Unmarshal(req.Object.Raw, &u.Object); err != nil {
+	if err := u.UnmarshalJSON(req.Object.Raw); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
 	if strings.HasPrefix(u.GetName(), "kurnik-") || strings.HasPrefix(u.GetName(), "proxmox-") {
@@ -94,7 +106,11 @@ func (ClusterPause) Handle(_ context.Context, req admission.Request) admission.R
 	if err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
-	return admission.PatchResponseFromRaw(req.Object.Raw, out)
+	warnings, err := p.createWarnings(ctx, req.Namespace, u)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
+	return admission.PatchResponseFromRaw(req.Object.Raw, out).WithWarnings(warnings...)
 }
 
 const (
@@ -105,12 +121,12 @@ const (
 // checkUpdate refuses changes to what only the platform may write. Without it
 // a tenant owner, who may update its Clusters, could grant itself, move its
 // VMIDs or point the volume cleanup at another tenant's volumes.
-func checkUpdate(req admission.Request) admission.Response {
+func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) admission.Response {
 	oldU, newU := &unstructured.Unstructured{}, &unstructured.Unstructured{}
-	if err := json.Unmarshal(req.OldObject.Raw, &oldU.Object); err != nil {
+	if err := oldU.UnmarshalJSON(req.OldObject.Raw); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
-	if err := json.Unmarshal(req.Object.Raw, &newU.Object); err != nil {
+	if err := newU.UnmarshalJSON(req.Object.Raw); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
 	if k := changedPlatformAnnotation(oldU.GetAnnotations(), newU.GetAnnotations()); k != "" {
@@ -132,8 +148,27 @@ func checkUpdate(req admission.Request) admission.Response {
 	if oldPaused && !newPaused && oldU.GetAnnotations()[platformPrefix+"granted"] != "true" {
 		return admission.Denied("this cluster is paused until the platform grants it; see its conditions for why it is waiting")
 	}
-	if !restore {
+	raise, denied, err := p.checkGrowth(ctx, req.Namespace, oldU, newU)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
+	if denied != "" {
+		return admission.Denied(denied)
+	}
+	if !restore && raise == "" {
 		return admission.Allowed("")
+	}
+	if raise != "" {
+		ann := newU.GetAnnotations()
+		ann[controller.AnnotationReserved] = raise
+		newU.SetAnnotations(ann)
+	}
+	if !restore {
+		out, err := json.Marshal(newU.Object)
+		if err != nil {
+			return admission.Errored(http.StatusInternalServerError, err)
+		}
+		return admission.PatchResponseFromRaw(req.Object.Raw, out)
 	}
 	// A client-side apply of the user's own file replaces the whole list of
 	// variables and so drops the platform's: put it back.

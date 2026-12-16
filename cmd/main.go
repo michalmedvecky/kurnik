@@ -206,7 +206,8 @@ func main() {
 		os.Exit(1)
 	}
 	if webhookPort >= 0 {
-		mgr.GetWebhookServer().Register("/mutate-cluster-pause", &webhook.Admission{Handler: kwebhook.ClusterPause{}})
+		pause := kwebhook.ClusterPause{Reader: mgr.GetAPIReader()}
+		mgr.GetWebhookServer().Register("/mutate-cluster-pause", &webhook.Admission{Handler: pause})
 	}
 	_ = admission.Allowed
 	// +kubebuilder:scaffold:builder
