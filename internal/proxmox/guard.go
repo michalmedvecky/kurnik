@@ -54,6 +54,10 @@ type Guard struct {
 	Bridges []string
 	// AuditRole is the only role that may be granted on "/" and "/nodes".
 	AuditRole string
+	// TemplateVMID, when set, is the one VMID outside VMIDMin-VMIDMax that
+	// may be created, in TemplatePool only, and TemplatePool may be created:
+	// what `kurnik image` needs to turn a node image into a template.
+	TemplateVMID int
 }
 
 // RefusedError is returned for a request the guard does not allow.
@@ -75,6 +79,7 @@ var (
 	reAccess  = regexp.MustCompile(`^/access/(users|groups|roles)(?:/([^/]+))?(?:/token/([^/]+))?$`)
 	reStorage = regexp.MustCompile(`^/storage(?:/([^/]+))?$`)
 	reVnet    = regexp.MustCompile(`^/cluster/sdn/vnets(?:/([^/]+))?(?:/(subnets|firewall)(?:/.*)?)?$`)
+	reUpload  = regexp.MustCompile(`^/nodes/[a-z0-9-]+/storage/([a-z0-9-]+)/upload$`)
 	reContent = regexp.MustCompile(`^/nodes/[a-z0-9-]+/storage/([a-z0-9-]+)/content(?:/(.+))?$`)
 	reVolVMID = regexp.MustCompile(`(?:^|[:/])(?:vm|base)-(\d+)-|user-data-(\d+)\.iso$`)
 	reSubject = regexp.MustCompile(`^([a-z0-9-]+)(@[a-z0-9]+)?(![a-z0-9-]+)?$`)
@@ -105,6 +110,15 @@ func (g *Guard) ownVnet(v string) bool {
 func (g *Guard) whyQemu(id string, params url.Values) string {
 	if id == "" {
 		id = params.Get("vmid")
+	}
+	if g.TemplateVMID > 0 && id == strconv.Itoa(g.TemplateVMID) {
+		if pool := params.Get("pool"); pool != "" && pool != g.TemplatePool {
+			return fmt.Sprintf("template %s goes into pool %q, not %q", id, g.TemplatePool, pool)
+		}
+		if n := params.Get("newid"); n != "" {
+			return "a template is not cloned by kurnik image"
+		}
+		return ""
 	}
 	if !g.ownVMID(id) {
 		return fmt.Sprintf("VMID %q is outside %d-%d", id, g.VMIDMin, g.VMIDMax)
@@ -143,7 +157,7 @@ func (g *Guard) why(method, p string, params url.Values) string {
 		if id == "" {
 			id = params.Get("poolid")
 		}
-		if !g.ownName(id) {
+		if !g.ownName(id) && (g.TemplateVMID == 0 || id != g.TemplatePool || method != http.MethodPost) {
 			return fmt.Sprintf("pool %q is not this installation's", id)
 		}
 		return ""
@@ -182,9 +196,27 @@ func (g *Guard) why(method, p string, params url.Values) string {
 		// change of anyone else is pending (ApplySDN).
 		return ""
 	}
+	if why, ok := g.whyStorageFile(p, params); ok {
+		return why
+	}
+	return "this kind of change is not on the guard's allow list"
+}
+
+// whyStorageFile decides uploads and volume changes; ok is false for any
+// other path.
+func (g *Guard) whyStorageFile(p string, params url.Values) (why string, ok bool) {
+	if m := reUpload.FindStringSubmatch(p); m != nil {
+		if !slices.Contains(g.SharedStorage, m[1]) {
+			return fmt.Sprintf("storage %q is not one to upload to", m[1]), true
+		}
+		if f := params.Get("filename"); !g.ownName(f) {
+			return fmt.Sprintf("file %q is not this installation's", f), true
+		}
+		return "", true
+	}
 	if m := reContent.FindStringSubmatch(p); m != nil {
 		if !g.ownName(m[1]) && !slices.Contains(g.SharedStorage, m[1]) {
-			return fmt.Sprintf("storage %q is neither this installation's nor one of the environment's", m[1])
+			return fmt.Sprintf("storage %q is neither this installation's nor one of the environment's", m[1]), true
 		}
 		vol, _ := url.PathUnescape(m[2])
 		if vol == "" {
@@ -192,14 +224,14 @@ func (g *Guard) why(method, p string, params url.Values) string {
 		}
 		base := vol[strings.LastIndex(vol, "/")+1:]
 		if g.ownName(strings.TrimPrefix(base, m[1]+":")) {
-			return ""
+			return "", true
 		}
 		if v := reVolVMID.FindStringSubmatch(vol); v != nil && (g.ownVMID(v[1]) || g.ownVMID(v[2])) {
-			return ""
+			return "", true
 		}
-		return fmt.Sprintf("volume %q is not this installation's", vol)
+		return fmt.Sprintf("volume %q is not this installation's", vol), true
 	}
-	return "this kind of change is not on the guard's allow list"
+	return "", false
 }
 
 func (g *Guard) whyACL(params url.Values) string {

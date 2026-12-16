@@ -106,3 +106,41 @@ func TestGuardWithoutConfigRefusesEverything(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardTemplate(t *testing.T) {
+	g := &Guard{Prefix: "kurnik-image-", VMIDMin: 1, VMIDMax: 0, TemplateVMID: 7001,
+		TemplatePool: "kurnik-templates", SharedStorage: []string{"import"}}
+	cases := []struct {
+		name, method, path string
+		params             url.Values
+		allow              bool
+	}{
+		{"create the template", "POST", "/nodes/pve1/qemu", v("vmid", "7001", "pool", "kurnik-templates"), true},
+		{"template elsewhere", "POST", "/nodes/pve1/qemu", v("vmid", "7001", "pool", "dev"), false},
+		{"another VMID", "POST", "/nodes/pve1/qemu", v("vmid", "7002", "pool", "kurnik-templates"), false},
+		{"tags and template", "POST", "/nodes/pve1/qemu/7001/template", nil, true},
+		{"clone the template", "POST", "/nodes/pve1/qemu/7001/clone", v("newid", "4000"), false},
+		{"create the template pool", "POST", "/pools", v("poolid", "kurnik-templates"), true},
+		{"delete the template pool", "DELETE", "/pools/kurnik-templates", nil, false},
+		{"upload the image", "POST", "/nodes/pve1/storage/import/upload", v("filename", "kurnik-image-kube-v1.qcow2"), true},
+		{"upload a foreign name", "POST", "/nodes/pve1/storage/import/upload", v("filename", "dev.qcow2"), false},
+		{"upload elsewhere", "POST", "/nodes/pve1/storage/local/upload", v("filename", "kurnik-image-x.qcow2"), false},
+		{"delete the upload", "DELETE", "/nodes/pve1/storage/import/content/import:import/kurnik-image-kube-v1.qcow2", nil, true},
+		{"delete a foreign file", "DELETE", "/nodes/pve1/storage/import/content/import:import/dev.qcow2", nil, false},
+	}
+	for _, c := range cases {
+		if err := g.Check(c.method, c.path, c.params); (err == nil) != c.allow {
+			t.Errorf("%s: allow=%v, err=%v", c.name, c.allow, err)
+		}
+	}
+	// The operator's guard has no template VMID: none of this passes.
+	op := testGuard()
+	for _, c := range cases[:1] {
+		if op.Check(c.method, c.path, v("vmid", "7001", "pool", "kurnik-templates")) == nil {
+			t.Errorf("operator guard allowed %s", c.name)
+		}
+	}
+	if op.Check("POST", "/pools", v("poolid", "kurnik-templates")) == nil {
+		t.Error("operator guard allowed creating the template pool")
+	}
+}
