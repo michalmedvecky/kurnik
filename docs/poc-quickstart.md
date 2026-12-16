@@ -276,10 +276,14 @@ API servers or load balancer addresses. kurnik keeps, on Proxmox:
 - a security group per tenant that accepts traffic from the tenant's own
   subnet and drops traffic from every other tenant subnet;
 - on every node VM of the tenant, the VM firewall on with that group as its
-  only rule, and the IP filter on (the VM's ipset `ipfilter-net0` holds the
-  tenant subnet), so a node cannot send from an address outside it. Anything
-  else, such as the management cluster or users of a load balancer address,
-  gets through.
+  only rule. Anything else, such as the management cluster or users of a
+  load balancer address, gets through.
+
+The rules look at source addresses. A tenant controls its own nodes, so it
+can send packets with a forged source address from outside the tenant
+subnets, one way, to another tenant's nodes. Proxmox's IP filter would stop
+that, but in Cilium's native routing mode pods send from pod addresses that
+every tenant shares, so it cannot be turned on yet.
 
 The tenant's condition `Isolated` says whether this is in force; it is False
 while the datacenter firewall is off.

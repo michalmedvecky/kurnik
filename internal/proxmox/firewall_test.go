@@ -276,7 +276,7 @@ func TestVMFirewall(t *testing.T) {
 	c := fwClient(t, f)
 	ctx := context.Background()
 	v := VMFirewall{Node: "pve1", VMID: 104001, Group: fwPlan("team-a", "192.0.2.0/24").FirewallGroup(),
-		Subnet: "192.0.2.0/24"}
+		Sources: []string{"192.0.2.0/24"}}
 	// A clone of a closed template that carries a stray rule, with a NIC
 	// without the firewall flag.
 	f.rules["vm/104001"] = []fwRule{{Type: "in", Action: "ACCEPT", Enable: 1}}
@@ -289,7 +289,7 @@ func TestVMFirewall(t *testing.T) {
 	if r := f.rules["vm/104001"]; len(r) != 1 || r[0].Type != "group" || r[0].Action != v.Group {
 		t.Errorf("VM rules = %+v", r)
 	}
-	if e := f.ipsets["104001/ipfilter-net0"]; len(e) != 1 || e[0].CIDR != v.Subnet {
+	if e := f.ipsets["104001/ipfilter-net0"]; len(e) != 1 || e[0].CIDR != v.Sources[0] {
 		t.Errorf("ipfilter-net0 = %+v", e)
 	}
 	if n := f.net0["104001"]; n != "virtio=BC:24:11:00:00:01,bridge=kx7k0001,firewall=1" {
@@ -309,6 +309,17 @@ func TestVMFirewall(t *testing.T) {
 	changed, _, err = c.EnsureVMFirewall(ctx, v)
 	if err != nil || !slices.Equal(changed, []string{"rules", "options"}) || len(f.options) != before {
 		t.Errorf("drift: changed=%v err=%v", changed, err)
+	}
+	// Without sources the IP filter goes off.
+	v.Sources = nil
+	if _, _, err := c.EnsureVMFirewall(ctx, v); err != nil {
+		t.Fatal(err)
+	}
+	if o := f.options["/nodes/pve1/qemu/104001/firewall/options"]; o.Get("ipfilter") != "0" {
+		t.Errorf("ipfilter = %q", o.Get("ipfilter"))
+	}
+	if _, ok := f.ipsets["104001/ipfilter-net0"]; ok {
+		t.Error("ipfilter-net0 stays, and Proxmox filters on it whatever the option says")
 	}
 	v.VMID = 2001
 	if _, _, err := c.EnsureVMFirewall(ctx, v); err == nil {

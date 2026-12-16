@@ -37,8 +37,10 @@ import (
 //	ipset <prefix><tenant>  the tenant's own subnet
 //	group <prefix><hash>    IN ACCEPT +<prefix><tenant>, IN DROP +<prefix>_tenants
 //
-// Every VM also has the IP filter on, with its ipset ipfilter-net0 holding
-// the tenant subnet, so a tenant cannot send from another address.
+// The IP filter (ipset ipfilter-net0) is on only when the caller names the
+// source addresses a VM may use: pod traffic between nodes carries pod
+// addresses in native routing mode, so the tenant subnet alone is not
+// enough (see the tenant isolation docs).
 //
 // Proxmox enforces VM firewalls only while the datacenter firewall is on.
 
@@ -245,10 +247,11 @@ func (c *Client) DeleteTenantFirewall(ctx context.Context, p TenantPlan) error {
 
 // VMFirewall is what EnsureVMFirewall writes on one VM.
 type VMFirewall struct {
-	Node   string
-	VMID   int
-	Group  string // the tenant's security group
-	Subnet string // the tenant subnet: the only source addresses the VM may use
+	Node  string
+	VMID  int
+	Group string // the tenant's security group
+	// Sources the VM may send from; empty leaves the IP filter off.
+	Sources []string
 }
 
 // EnsureVMFirewall puts a tenant VM behind its tenant's security group, with
@@ -291,12 +294,26 @@ func (c *Client) EnsureVMFirewall(ctx context.Context, v VMFirewall) (changed []
 		}
 		changed = append(changed, "rules")
 	}
-	ipf, err := c.ensureVMIPFilter(ctx, base, v.Subnet)
-	if err != nil {
-		return changed, false, fmt.Errorf("ipset ipfilter-net0: %w", err)
-	}
-	if ipf {
-		changed = append(changed, "ipfilter-net0")
+	wantIPFilter := 0
+	if len(v.Sources) == 0 {
+		// Proxmox filters on ipfilter-net0 whenever it exists, whatever the
+		// option says.
+		err := c.Delete(ctx, base+"/ipset/ipfilter-net0", url.Values{"force": {"1"}}, nil)
+		switch {
+		case err == nil:
+			changed = append(changed, "ipfilter-net0")
+		case !IsNotFound(err):
+			return changed, false, fmt.Errorf("ipset ipfilter-net0: %w", err)
+		}
+	} else {
+		wantIPFilter = 1
+		ipf, err := c.ensureVMIPFilter(ctx, base, v.Sources)
+		if err != nil {
+			return changed, false, fmt.Errorf("ipset ipfilter-net0: %w", err)
+		}
+		if ipf {
+			changed = append(changed, "ipfilter-net0")
+		}
 	}
 	var cfg struct {
 		Net0 string `json:"net0"`
@@ -312,18 +329,18 @@ func (c *Client) EnsureVMFirewall(ctx context.Context, v VMFirewall) (changed []
 		}
 		changed = append(changed, "net0")
 	}
-	if opts.Enable == 1 && opts.PolicyIn == policyAccept && opts.IPFilter == 1 && !closed {
+	if opts.Enable == 1 && opts.PolicyIn == policyAccept && opts.IPFilter == wantIPFilter && !closed {
 		return changed, nicFlag, nil
 	}
 	if err := c.Put(ctx, base+"/options", url.Values{paramEnable: {"1"}, "policy_in": {policyAccept},
-		"ipfilter": {"1"}}, nil); err != nil {
+		"ipfilter": {strconv.Itoa(wantIPFilter)}}, nil); err != nil {
 		return changed, nicFlag, fmt.Errorf("options: %w", err)
 	}
 	return append(changed, "options"), nicFlag, nil
 }
 
-// ensureVMIPFilter makes the VM's ipset ipfilter-net0 hold exactly subnet.
-func (c *Client) ensureVMIPFilter(ctx context.Context, base, subnet string) (bool, error) {
+// ensureVMIPFilter makes the VM's ipset ipfilter-net0 hold exactly sources.
+func (c *Client) ensureVMIPFilter(ctx context.Context, base string, sources []string) (bool, error) {
 	path := base + "/ipset/ipfilter-net0"
 	var entries []ipsetEntry
 	if err := c.Get(ctx, path, nil, &entries); err != nil {
@@ -334,20 +351,22 @@ func (c *Client) ensureVMIPFilter(ctx context.Context, base, subnet string) (boo
 			return false, err
 		}
 	}
-	if len(entries) == 1 && entries[0].CIDR == subnet {
-		return false, nil
-	}
-	if !slices.ContainsFunc(entries, func(e ipsetEntry) bool { return e.CIDR == subnet }) {
-		if err := c.Post(ctx, path, url.Values{"cidr": {subnet}}, nil); err != nil {
-			return false, err
+	changed := false
+	for _, src := range sources {
+		if !slices.ContainsFunc(entries, func(e ipsetEntry) bool { return e.CIDR == src }) {
+			if err := c.Post(ctx, path, url.Values{"cidr": {src}}, nil); err != nil {
+				return false, err
+			}
+			changed = true
 		}
 	}
 	for _, e := range entries {
-		if e.CIDR != subnet {
+		if !slices.Contains(sources, e.CIDR) {
 			if err := c.Delete(ctx, path+"/"+url.PathEscape(e.CIDR), nil, nil); err != nil {
 				return false, err
 			}
+			changed = true
 		}
 	}
-	return true, nil
+	return changed, nil
 }

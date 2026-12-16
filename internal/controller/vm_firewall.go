@@ -94,7 +94,9 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if len(t.Spec.Network.Subnets) == 0 {
 		return ctrl.Result{}, nil
 	}
-	v := proxmox.VMFirewall{Node: node, VMID: int(vmid), Subnet: t.Spec.Network.Subnets[0].CIDR,
+	// No source filter yet: in native routing mode pods send from pod
+	// addresses, which are the same in every tenant (see the docs).
+	v := proxmox.VMFirewall{Node: node, VMID: int(vmid),
 		Group: proxmox.TenantPlan{Prefix: inst.Prefix(), Tenant: t.Name}.FirewallGroup()}
 	changed, nicFlag, err := px.EnsureVMFirewall(ctx, v)
 	if err != nil {
@@ -111,7 +113,7 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if len(changed) > 0 {
 		logf.FromContext(ctx).Info("VM firewall written", "vmid", vmid, "group", v.Group, "changed", changed)
 		r.Recorder.Eventf(pm, corev1.EventTypeNormal, "FirewallWritten",
-			"VM %d is behind security group %s of tenant %s, with the IP filter on (changed: %v)",
+			"VM %d is behind security group %s of tenant %s (changed: %v)",
 			vmid, v.Group, t.Name, changed)
 	}
 	// Again later, to put back what someone changed on Proxmox.

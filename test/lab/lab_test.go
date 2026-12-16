@@ -324,28 +324,28 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 		var opts struct {
 			Enable   int    `json:"enable"`
 			PolicyIn string `json:"policy_in"`
-			IPFilter int    `json:"ipfilter"`
 		}
 		var rules []struct{ Type, Action string }
-		var ipf []struct{ CIDR string }
 		var cfg struct{ Net0 string }
 		_ = px.Get(ctx, vm+"/firewall/options", nil, &opts)
 		_ = px.Get(ctx, vm+"/firewall/rules", nil, &rules)
-		_ = px.Get(ctx, vm+"/firewall/ipset/ipfilter-net0", nil, &ipf)
 		_ = px.Get(ctx, vm+"/config", nil, &cfg)
-		if opts.Enable != 1 || opts.IPFilter != 1 || len(rules) != 1 || rules[0].Type != "group" ||
-			!strings.HasPrefix(rules[0].Action, "kurnik-") || len(ipf) != 1 || ipf[0].CIDR != l.subnet+".0/24" ||
-			!strings.Contains(cfg.Net0, "firewall=1") {
-			l.t.Errorf("VM %d is not behind its tenant's group: options %+v, rules %+v, ipfilter %+v, net0 %s",
-				m.VMID, opts, rules, ipf, cfg.Net0)
+		if opts.Enable != 1 || opts.PolicyIn != "ACCEPT" || len(rules) != 1 || rules[0].Type != "group" ||
+			!strings.HasPrefix(rules[0].Action, "kurnik-") || !strings.Contains(cfg.Net0, "firewall=1") {
+			l.t.Errorf("VM %d is not behind its tenant's group: options %+v, rules %+v, net0 %s",
+				m.VMID, opts, rules, cfg.Net0)
 		}
 	}
-	// probe returns curl's HTTP code from a pod: 000 when nothing answered
+	// probe returns curl's HTTP code from a pod, on node when it is set: 000 when nothing answered
 	// within 5 s. Anything else that fails (no pod, no image) is fatal: it
 	// would prove nothing.
-	probe := func(name, url string) string {
-		out, err := wl("", "run", name, "--image=nginx:1.29", "--restart=Never", "--rm", "-i", "--quiet",
-			"--command", "--", "curl", "-s", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}", url)
+	probeOn := func(name, node, url string) string {
+		args := []string{"run", name, "--image=nginx:1.29", "--restart=Never", "--rm", "-i", "--quiet"}
+		if node != "" {
+			args = append(args, `--overrides={"spec":{"nodeName":"`+node+`","tolerations":[{"operator":"Exists"}]}}`)
+		}
+		args = append(args, "--command", "--", "curl", "-s", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}", url)
+		out, err := wl("", args...)
 		code := strings.TrimSpace(out)
 		if i := strings.LastIndexAny(code, "\n "); i >= 0 {
 			code = code[i+1:]
@@ -355,6 +355,27 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 		}
 		return code
 	}
+	probe := func(name, url string) string { return probeOn(name, "", url) }
+	// Pod to pod across nodes: the firewall must not cut a cluster's own
+	// pod network.
+	podIP, _ := wl("", "get", "pod", "-l", "app=smoke", "-o", "jsonpath={.items[0].status.podIP}")
+	podNode, _ := wl("", "get", "pod", "-l", "app=smoke", "-o", "jsonpath={.items[0].spec.nodeName}")
+	nodes, _ := wl("", "get", "nodes", "-o", "jsonpath={.items[*].metadata.name}")
+	other := ""
+	for n := range strings.FieldsSeq(nodes) {
+		if n != podNode {
+			other = n
+		}
+	}
+	if podIP == "" || other == "" {
+		l.t.Fatalf("no smoke pod address (%q) or no second node (%q)", podIP, nodes)
+	}
+	l.eventually("pod on another node from a pod", 2*time.Minute, func() string {
+		if code := probeOn("probe-pod", other, "http://"+podIP); code != "200" {
+			return fmt.Sprintf("from node %s to pod %s on %s: HTTP %s", other, podIP, podNode, code)
+		}
+		return ""
+	})
 	l.eventually("own load balancer from a pod", 3*time.Minute, func() string {
 		if code := probe("probe-own", "http://"+ownLB); code != "200" {
 			return "HTTP " + code
