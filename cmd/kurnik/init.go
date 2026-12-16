@@ -45,6 +45,11 @@ var providers = []string{
 	"--addon", "helm:v0.6.6",
 }
 
+const (
+	flagContext = "--context"
+	keyName     = "name"
+)
+
 type initOptions struct {
 	environment   string
 	tokenFile     string
@@ -163,7 +168,7 @@ func (o initOptions) run() error {
 		}
 	}
 	ctx := "kind-" + o.kindName
-	kubectl := func(args ...string) error { return run("kubectl", append([]string{"--context", ctx}, args...)...) }
+	kubectl := func(args ...string) error { return run("kubectl", append([]string{flagContext, ctx}, args...)...) }
 	if o.loadImages {
 		for _, img := range []string{o.operatorImage, o.capmoxImage} {
 			if img != "" {
@@ -175,7 +180,7 @@ func (o initOptions) run() error {
 	}
 
 	step("Cluster API and the Proxmox provider")
-	if _, err := output("kubectl", "--context", ctx,
+	if _, err := output("kubectl", flagContext, ctx,
 		"get", "deploy", "-n", "capmox-system", "capmox-controller-manager"); err == nil {
 		fmt.Println("  already installed")
 		if o.capmoxImage != "" {
@@ -238,7 +243,7 @@ func (o initOptions) run() error {
 		return err
 	}
 	spec, _ := env["spec"].(map[string]any)
-	spec["credentialsRef"] = map[string]any{"name": tokenSecret}
+	spec["credentialsRef"] = map[string]any{keyName: tokenSecret}
 	b, err := yaml.Marshal(env)
 	if err != nil {
 		return err
@@ -341,7 +346,7 @@ func installationID(ctx string) (string, error) {
 	// --ignore-not-found prints nothing for a missing ConfigMap and still
 	// fails on any other error: a new ID only when there is none, never
 	// because the API did not answer (a new ID orphans every Proxmox object).
-	out, err := output("kubectl", "--context", ctx, "-n", "kurnik-system",
+	out, err := output("kubectl", flagContext, ctx, "-n", "kurnik-system",
 		"get", "configmap", "kurnik-installation", "--ignore-not-found", "-o", "jsonpath={.data.id}")
 	if err != nil {
 		return "", fmt.Errorf("reading the installation ID: %w", err)
@@ -353,15 +358,20 @@ func installationID(ctx string) (string, error) {
 		return id, nil
 	}
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
-	b := make([]byte, 5)
-	for i := range b {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
-		if err != nil {
-			return "", err
+	for {
+		b := make([]byte, 5)
+		for i := range b {
+			n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
+			if err != nil {
+				return "", err
+			}
+			b[i] = alphabet[n.Int64()]
 		}
-		b[i] = alphabet[n.Int64()]
+		// "image": kurnik-image- is the prefix of kurnik image import's uploads.
+		if string(b) != "image" {
+			return string(b), nil
+		}
 	}
-	return string(b), nil
 }
 
 func clusterctlConfig(capmoxImage string) (string, error) {
@@ -413,7 +423,7 @@ func splitImage(ref string) (repo, name, tag string, err error) {
 }
 
 func apply(ctx string, manifest []byte) error {
-	cmd := exec.Command("kubectl", "--context", ctx, "apply", "--server-side", "-f", "-")
+	cmd := exec.Command("kubectl", flagContext, ctx, "apply", "--server-side", "-f", "-")
 	cmd.Stdin = bytes.NewReader(manifest)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()

@@ -106,3 +106,61 @@ func TestGuardWithoutConfigRefusesEverything(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardTemplate(t *testing.T) {
+	g := &Guard{Prefix: "kurnik-image-7001-", VMIDMin: 1, VMIDMax: 0, TemplateVMID: 7001,
+		TemplatePool: "kurnik-templates", SharedStorage: []string{"import"}}
+	up := "/nodes/pve1/storage/import/upload"
+	own := "/nodes/pve1/storage/import/content/" + url.PathEscape("import:import/kurnik-image-7001-kube-v1.qcow2")
+	cases := []struct {
+		name, method, path string
+		params             url.Values
+		allow              bool
+	}{
+		{"create the template", "POST", "/nodes/pve1/qemu", v("vmid", "7001", "pool", "kurnik-templates"), true},
+		{"template elsewhere", "POST", "/nodes/pve1/qemu", v("vmid", "7001", "pool", "dev"), false},
+		{"template in no pool", "POST", "/nodes/pve1/qemu", v("vmid", "7001"), false},
+		{"restore over a VM", "POST", "/nodes/pve1/qemu",
+			v("vmid", "7001", "pool", "kurnik-templates", "archive", "x", "force", "1"), false},
+		{"another VMID", "POST", "/nodes/pve1/qemu", v("vmid", "7002", "pool", "kurnik-templates"), false},
+		{"make it a template", "POST", "/nodes/pve1/qemu/7001/template", nil, true},
+		{"tag it", "PUT", "/nodes/pve1/qemu/7001/config", v("tags", "a;b"), true},
+		{"change its network", "PUT", "/nodes/pve1/qemu/7001/config", v("net0", "virtio,bridge=vmbr9"), false},
+		{"tags and more", "PUT", "/nodes/pve1/qemu/7001/config", v("tags", "a", "net0", "x"), false},
+		{"delete the VM", "DELETE", "/nodes/pve1/qemu/7001", v("purge", "1"), false},
+		{"stop the VM", "POST", "/nodes/pve1/qemu/7001/status/stop", nil, false},
+		{"migrate the VM", "POST", "/nodes/pve1/qemu/7001/migrate", v("target", "pve2"), false},
+		{"clone the template", "POST", "/nodes/pve1/qemu/7001/clone", v("newid", "4000"), false},
+		{"create the template pool", "POST", "/pools", v("poolid", "kurnik-templates"), true},
+		{"create another pool", "POST", "/pools", v("poolid", "kurnik-image-7001-x"), false},
+		{"delete the template pool", "DELETE", "/pools/kurnik-templates", nil, false},
+		{"create a prefixed user", "POST", "/access/users", v("userid", "kurnik-image-7001-x@pve"), false},
+		{"create a prefixed storage", "POST", "/storage", v("storage", "kurnik-image-7001-x"), false},
+		{"grant an ACL", "PUT", "/access/acl", v("path", "/", "users", "kurnik-image-7001-x@pve", "roles", "x"), false},
+		{"upload the image", "POST", up, v("filename", "kurnik-image-7001-kube-v1.qcow2", "content", "import"), true},
+		{"upload a snippet", "POST", up, v("filename", "kurnik-image-7001-x.yaml", "content", "snippets"), false},
+		{"upload a foreign name", "POST", up, v("filename", "dev.qcow2", "content", "import"), false},
+		{"upload another run's name", "POST", up, v("filename", "kurnik-image-7002-x.qcow2", "content", "import"), false},
+		{"upload elsewhere", "POST", "/nodes/pve1/storage/local/upload",
+			v("filename", "kurnik-image-7001-x.qcow2", "content", "import"), false},
+		{"delete the upload", "DELETE", own, nil, true},
+		{"delete a foreign file", "DELETE", "/nodes/pve1/storage/import/content/import:import/dev.qcow2", nil, false},
+		{"delete another run's upload", "DELETE",
+			"/nodes/pve1/storage/import/content/" + url.PathEscape("import:import/kurnik-image-7002-x.qcow2"), nil, false},
+	}
+	for _, c := range cases {
+		if err := g.Check(c.method, c.path, c.params); (err == nil) != c.allow {
+			t.Errorf("%s: allow=%v, err=%v", c.name, c.allow, err)
+		}
+	}
+	// The operator's guard has no template VMID: none of this passes.
+	op := testGuard()
+	for _, c := range cases[:1] {
+		if op.Check(c.method, c.path, v("vmid", "7001", "pool", "kurnik-templates")) == nil {
+			t.Errorf("operator guard allowed %s", c.name)
+		}
+	}
+	if op.Check("POST", "/pools", v("poolid", "kurnik-templates")) == nil {
+		t.Error("operator guard allowed creating the template pool")
+	}
+}

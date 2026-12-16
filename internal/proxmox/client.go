@@ -20,6 +20,7 @@ limitations under the License.
 package proxmox
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -27,8 +28,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -185,6 +188,60 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, o
 		return nil
 	}
 	return json.Unmarshal(env.Data, out)
+}
+
+// Upload sends a file of size bytes to a storage of a node, as the content
+// type content, and returns the task that stores it. The file is streamed
+// with a known length: Proxmox refuses chunked uploads.
+func (c *Client) Upload(ctx context.Context, node, storage, content, filename string, r io.Reader, size int64) (string, error) {
+	path := "/nodes/" + url.PathEscape(node) + "/storage/" + url.PathEscape(storage) + "/upload"
+	if c.Guard == nil {
+		return "", errors.New("proxmox client without a guard refuses every change")
+	}
+	if err := c.Guard.Check(http.MethodPost, path, url.Values{"filename": {filename}, "content": {content}}); err != nil {
+		return "", err
+	}
+	var head bytes.Buffer
+	mw := multipart.NewWriter(&head)
+	if err := mw.WriteField("content", content); err != nil {
+		return "", err
+	}
+	if _, err := mw.CreateFormFile("filename", filename); err != nil {
+		return "", err
+	}
+	headLen := head.Len()
+	if err := mw.Close(); err != nil {
+		return "", err
+	}
+	tail := slices.Clone(head.Bytes()[headLen:])
+	head.Truncate(headLen)
+	body := io.MultiReader(&head, io.LimitReader(r, size), bytes.NewReader(tail))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api2/json"+path, body)
+	if err != nil {
+		return "", err
+	}
+	req.ContentLength = int64(headLen) + size + int64(len(tail))
+	req.Header.Set("Authorization", "PVEAPIToken="+c.TokenID+"="+c.Secret)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	// An upload takes as long as it takes; the context bounds it.
+	hc := *c.HTTP
+	hc.Timeout = 0
+	resp, err := hc.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("proxmox upload %s: %w", filename, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode/100 != 2 {
+		return "", &APIError{Method: http.MethodPost, Path: path, Status: resp.StatusCode, Message: strings.TrimSpace(string(raw))}
+	}
+	var env struct {
+		Data string `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil || env.Data == "" {
+		return "", fmt.Errorf("proxmox upload %s: no task in the answer %q", filename, raw)
+	}
+	return env.Data, nil
 }
 
 // WaitTask waits for a task (UPID) to end and returns its error, if any.

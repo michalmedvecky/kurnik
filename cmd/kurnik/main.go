@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Command kurnik is the installer CLI. This PoC version has one command,
-// `kurnik init`, which installs the management stack into a local kind
-// cluster. Moving it onto Proxmox (spec section 9) comes later.
+// Command kurnik is the installer CLI. `kurnik init` installs the management
+// stack into a local kind cluster; moving it onto Proxmox (spec section 9)
+// comes later. `kurnik image import` turns a node image into a template.
 package main
 
 import (
@@ -33,6 +33,10 @@ func main() {
 	switch os.Args[1] {
 	case "init":
 		err = runInit(os.Args[2:])
+	case "image":
+		err = runImage(os.Args[2:])
+	case "uninstall":
+		err = runUninstall(os.Args[2:])
 	case "version":
 		fmt.Println("kurnik", version)
 	default:
@@ -51,6 +55,11 @@ const usage = `kurnik runs Kubernetes clusters on Proxmox VE.
 Commands:
   init      Install Cluster API, the Proxmox provider and the tenant operator
             into a local kind cluster and connect it to Proxmox.
+  image import
+            Turn a node image into the Proxmox template that clusters of
+            its Kubernetes version clone.
+  uninstall Delete every cluster and tenant, their objects on Proxmox and
+            the management cluster.
   version   Print the version.
 
-Run "kurnik init -h" for the options of init.`
+Run "kurnik <command> -h" for the options of a command.`

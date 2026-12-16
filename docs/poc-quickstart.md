@@ -49,10 +49,8 @@ docker build -t capmox:v0.9.2-kurnik.1 ~/src/capmox
 
 ## Node templates
 
-kurnik clones nodes from a template per Kubernetes version. Until
-`kurnik image` exists, build and import one by hand.
-
-Build the image with [image-builder](https://github.com/kubernetes-sigs/image-builder)'s
+kurnik clones nodes from a template per Kubernetes version. Build the image
+with [image-builder](https://github.com/kubernetes-sigs/image-builder)'s
 `qemu` cloud-image target on a machine with KVM
 ([decision 0020](../dev-docs/decisions/0020-node-images-from-cloud-image.md)),
 adding `qemu-guest-agent`; without the agent the provider waits forever:
@@ -67,20 +65,33 @@ export PACKER_FLAGS="--var kubernetes_semver=v1.36.7 --var kubernetes_series=v1.
 make build-qemu-ubuntu-2404-cloudimg
 ```
 
-The image is `~/images/kube-v1.36.7/ubuntu-2404-kube-v1.36.7`. Copy it to a
-Proxmox node, for example to `/root/`, and turn it into a template there, as
-root. Use a free VMID from your block but outside the `vmidRange` you give
-kurnik below (clusters get VMIDs from that range), the template pool and the
-shared storage; give it no network device (the provider adds the tenant's)
-and both tags:
+The image is `~/images/kube-v1.36.7/ubuntu-2404-kube-v1.36.7`. `kurnik image
+import` turns it into the template, with the same environment file and token
+that `kurnik init` takes (see [Install](#install)). It needs a storage on the
+Proxmox node with the content type Import (Datacenter, Storage, Content) to
+upload to, and a free VMID outside the `vmidRange` you give kurnik (clusters
+get VMIDs from that range):
 
 ```shell
-qm create 7001 --name ubuntu-2404-kube-v1.36.7 --pool kurnik-images \
-  --memory 2048 --cores 2 --cpu host --ostype l26 --agent enabled=1 --serial0 socket \
-  --scsihw virtio-scsi-single --scsi0 shared:0,import-from=/root/ubuntu-2404-kube-v1.36.7 \
-  --boot order=scsi0 --tags 'kurnik-node-image;kube-v1.36.7'
-qm template 7001
+kurnik image import --environment environment.yaml --token-file token \
+  --file ~/images/kube-v1.36.7/ubuntu-2404-kube-v1.36.7 --kubernetes-version v1.36.7 \
+  --vmid 7001 --import-storage local
 ```
+
+It compresses the image (with `qemu-img`, when installed), uploads it,
+creates the template `kurnik-ubuntu-2404-kube-v1.36.7` in the environment's
+template pool on its first storage, tags it `kurnik-node-image` and
+`kube-v1.36.7`, and deletes the upload. It refuses a VMID in use or inside
+`vmidRange`, and a second template for the same version: delete the old one
+first. If it stops after creating the VM, it says so; delete that VM in
+Proxmox and run it again.
+
+The token needs, besides what `kurnik init` needs: Datastore.AllocateTemplate
+on the import storage (to upload), Datastore.AllocateSpace on the first
+storage (for the disk), VM.Allocate and VM.Config.Options on
+`/pool/<templatePool>` (to create and tag the VM; tags may need more,
+depending on the datacenter's tag settings), and Pool.Allocate on `/` when the
+template pool does not exist yet.
 
 ## Install
 
@@ -296,3 +307,20 @@ A cluster on a version its class does not offer is refused with
 class. A cluster on a version its class no longer offers can still be
 scaled; moving it to another version or class needs an offered version.
 Each version needs its node image on Proxmox: this guide builds v1.36.7.
+
+## Uninstall
+
+```shell
+kurnik uninstall          # shows what it would delete
+kurnik uninstall --yes
+```
+
+It deletes every cluster (their VMs and volumes), then every tenant (their
+Proxmox pools, users, tokens and networks), then the kind cluster. If a
+cluster or tenant cannot go, it stops and says which command shows why; run
+it again once that is fixed.
+
+On Proxmox, the node templates and the template pool stay, and so do the
+installation's four roles, `kurnik-<installation ID>-*` (the ID is in the
+`kurnik init` output, and `kurnik uninstall` prints it at the end). Delete the
+roles in Datacenter, Permissions, Roles if you will not install kurnik again.

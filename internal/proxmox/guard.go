@@ -54,6 +54,11 @@ type Guard struct {
 	Bridges []string
 	// AuditRole is the only role that may be granted on "/" and "/nodes".
 	AuditRole string
+	// TemplateVMID, when set, switches the guard to what `kurnik image`
+	// needs and nothing else (whyImage): create TemplatePool, upload a file
+	// named with Prefix to a SharedStorage and delete it again, create this
+	// VMID in TemplatePool, tag it and make it a template.
+	TemplateVMID int
 }
 
 // RefusedError is returned for a request the guard does not allow.
@@ -64,9 +69,10 @@ func (e *RefusedError) Error() string {
 }
 
 const (
-	pathNodes    = "/nodes"
-	paramUsers   = "users"
-	paramComment = "comment"
+	pathNodes     = "/nodes"
+	paramUsers    = "users"
+	paramComment  = "comment"
+	contentImport = "import"
 )
 
 var (
@@ -75,6 +81,7 @@ var (
 	reAccess  = regexp.MustCompile(`^/access/(users|groups|roles)(?:/([^/]+))?(?:/token/([^/]+))?$`)
 	reStorage = regexp.MustCompile(`^/storage(?:/([^/]+))?$`)
 	reVnet    = regexp.MustCompile(`^/cluster/sdn/vnets(?:/([^/]+))?(?:/(subnets|firewall)(?:/.*)?)?$`)
+	reUpload  = regexp.MustCompile(`^/nodes/[a-z0-9-]+/storage/([a-z0-9-]+)/upload$`)
 	reContent = regexp.MustCompile(`^/nodes/[a-z0-9-]+/storage/([a-z0-9-]+)/content(?:/(.+))?$`)
 	reVolVMID = regexp.MustCompile(`(?:^|[:/])(?:vm|base)-(\d+)-|user-data-(\d+)\.iso$`)
 	reSubject = regexp.MustCompile(`^([a-z0-9-]+)(@[a-z0-9]+)?(![a-z0-9-]+)?$`)
@@ -135,6 +142,9 @@ func (g *Guard) why(method, p string, params url.Values) string {
 	if u, err := url.PathUnescape(p); err != nil || urlpath.Clean(u) != u || strings.Contains(u, "/./") {
 		return "the path is not in its plain form"
 	}
+	if g.TemplateVMID > 0 {
+		return g.whyImage(method, p, params)
+	}
 	if m := reQemu.FindStringSubmatch(p); m != nil {
 		return g.whyQemu(m[1], params)
 	}
@@ -182,9 +192,30 @@ func (g *Guard) why(method, p string, params url.Values) string {
 		// change of anyone else is pending (ApplySDN).
 		return ""
 	}
+	if why, ok := g.whyStorageFile(p, params); ok {
+		return why
+	}
+	return "this kind of change is not on the guard's allow list"
+}
+
+// whyStorageFile decides uploads and volume changes; ok is false for any
+// other path.
+func (g *Guard) whyStorageFile(p string, params url.Values) (why string, ok bool) {
+	if m := reUpload.FindStringSubmatch(p); m != nil {
+		if !slices.Contains(g.SharedStorage, m[1]) {
+			return fmt.Sprintf("storage %q is not one to upload to", m[1]), true
+		}
+		if f := params.Get("filename"); !g.ownName(f) {
+			return fmt.Sprintf("file %q is not this installation's", f), true
+		}
+		if c := params.Get("content"); c != contentImport && c != "iso" {
+			return fmt.Sprintf("content %q is not an image", c), true
+		}
+		return "", true
+	}
 	if m := reContent.FindStringSubmatch(p); m != nil {
 		if !g.ownName(m[1]) && !slices.Contains(g.SharedStorage, m[1]) {
-			return fmt.Sprintf("storage %q is neither this installation's nor one of the environment's", m[1])
+			return fmt.Sprintf("storage %q is neither this installation's nor one of the environment's", m[1]), true
 		}
 		vol, _ := url.PathUnescape(m[2])
 		if vol == "" {
@@ -192,14 +223,58 @@ func (g *Guard) why(method, p string, params url.Values) string {
 		}
 		base := vol[strings.LastIndex(vol, "/")+1:]
 		if g.ownName(strings.TrimPrefix(base, m[1]+":")) {
-			return ""
+			return "", true
 		}
 		if v := reVolVMID.FindStringSubmatch(vol); v != nil && (g.ownVMID(v[1]) || g.ownVMID(v[2])) {
+			return "", true
+		}
+		return fmt.Sprintf("volume %q is not this installation's", vol), true
+	}
+	return "", false
+}
+
+// whyImage allows the few changes `kurnik image import` makes and refuses
+// everything else, whatever the names.
+func (g *Guard) whyImage(method, p string, params url.Values) string {
+	vmid := strconv.Itoa(g.TemplateVMID)
+	vm := regexp.MustCompile(`^/nodes/[a-z0-9-]+/qemu/` + vmid + `(/config|/template)$`)
+	switch {
+	case method == http.MethodPost && p == "/pools":
+		if params.Get("poolid") != g.TemplatePool {
+			return fmt.Sprintf("only pool %q may be created", g.TemplatePool)
+		}
+		return ""
+	case method == http.MethodPost && reQemu.MatchString(p) && strings.HasSuffix(p, "/qemu"):
+		switch {
+		case params.Get("vmid") != vmid:
+			return fmt.Sprintf("only VMID %s may be created", vmid)
+		case params.Get("pool") != g.TemplatePool:
+			return fmt.Sprintf("VMID %s goes into pool %q", vmid, g.TemplatePool)
+		case params.Has("archive") || params.Has("force"):
+			return "a restore over a VM is not allowed"
+		}
+		return ""
+	case vm.MatchString(p):
+		m := vm.FindStringSubmatch(p)
+		if m[1] == "/template" && method == http.MethodPost {
 			return ""
 		}
-		return fmt.Sprintf("volume %q is not this installation's", vol)
+		if m[1] == "/config" && method == http.MethodPut && len(params) == 1 && params.Has("tags") {
+			return ""
+		}
+		return fmt.Sprintf("only tags and the template flag may change on VMID %s", vmid)
+	case method == http.MethodPost && reUpload.MatchString(p),
+		method == http.MethodDelete && reContent.MatchString(p):
+		why, _ := g.whyStorageFile(p, params)
+		if m := reContent.FindStringSubmatch(p); why == "" && m != nil {
+			vol, _ := url.PathUnescape(m[2])
+			if !strings.HasPrefix(vol, m[1]+":import/"+g.Prefix) {
+				why = fmt.Sprintf("only the uploaded image may be deleted, not %q", vol)
+			}
+		}
+		return why
 	}
-	return "this kind of change is not on the guard's allow list"
+	return "kurnik image makes no change of this kind"
 }
 
 func (g *Guard) whyACL(params url.Values) string {
