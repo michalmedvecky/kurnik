@@ -250,6 +250,7 @@ spec:
 	if !strings.HasPrefix(lb, l.subnet+".2") {
 		t.Errorf("LoadBalancer address %s is not from the tenant's range", lb)
 	}
+	l.volumeGuardCheck(wl)
 
 	// 5. Deleting the cluster leaves nothing in the tenant's pool or on the storage.
 	vmid := l.jsonpath("-n", l.ns, "get", "cluster", "app",
@@ -453,4 +454,50 @@ func writeFile(path, content string) string {
 		return err.Error()
 	}
 	return ""
+}
+
+// volumeGuardCheck names, in a hand-written PersistentVolume, a volume the
+// cluster did not create. The volume guard must refuse to attach it, with its
+// own message, so the CSI plugin never sees the call.
+func (l *lab) volumeGuardCheck(wl func(string, ...string) (string, error)) {
+	manifest := fmt.Sprintf(`apiVersion: v1
+kind: PersistentVolume
+metadata: {name: e2e-foreign}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: default, name: e2e-foreign}
+  csi: {driver: csi.proxmox.sinextra.dev, volumeHandle: "e2e//%s/vm-99999-pvc-kurnik-e2e", fsType: ext4}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: e2e-foreign}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}, storageClassName: "", volumeName: e2e-foreign}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: e2e-foreign}
+spec:
+  containers: [{name: c, image: nginx:1.29, volumeMounts: [{name: v, mountPath: /data}]}]
+  volumes: [{name: v, persistentVolumeClaim: {claimName: e2e-foreign}}]
+`, l.storage)
+	if out, err := wl(manifest, "apply", "-f", "-"); err != nil {
+		l.t.Fatalf("foreign volume: %v\n%s", err, out)
+	}
+	l.eventually("the volume guard refuses another cluster's volume", 3*time.Minute, func() string {
+		out, _ := wl("", "get", "volumeattachment", "-o",
+			`jsonpath={range .items[?(@.spec.source.persistentVolumeName=="e2e-foreign")]}{.status.attachError.message}{end}`)
+		if !strings.Contains(out, "PermissionDenied") || !strings.Contains(out, "does not belong to this cluster") {
+			return fmt.Sprintf("attach error %q", out)
+		}
+		return ""
+	})
+	if out, err := wl("", "delete", "pod,pvc", "e2e-foreign", "--wait=true", "--timeout=3m"); err != nil {
+		l.t.Errorf("deleting the foreign volume's pod and claim: %v\n%s", err, out)
+	}
+	if out, err := wl("", "delete", "pv", "e2e-foreign", "--wait=true", "--timeout=3m"); err != nil {
+		l.t.Errorf("deleting the foreign PersistentVolume (stuck if the guard refuses the detach): %v\n%s", err, out)
+	}
 }

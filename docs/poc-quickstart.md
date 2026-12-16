@@ -251,6 +251,22 @@ tenant's storage. A `LoadBalancer` service gets its address at once and
 answers a few seconds later, once a node announces it; the address does not
 answer ping.
 
+A cluster's volumes are named after its controller VMID,
+`vm-<controller VMID>-pvc-<id>` (the annotation `kurnik.run/controller-vmid` on
+the Cluster). kurnik's volume guard sits in front of the CSI controller and
+lets a cluster use only those volumes and its tenant's storages. A
+hand-written PersistentVolume that names another volume is refused when a pod
+tries to attach it, with `PermissionDenied` in the VolumeAttachment, and a
+StorageClass with another `storage` provisions nothing:
+
+```shell
+KUBECONFIG=web.kubeconfig kubectl get volumeattachment \
+  -o custom-columns=PV:.spec.source.persistentVolumeName,ERROR:.status.attachError.message
+```
+
+A deleted claim's volume stays on Proxmox, as the PersistentVolume shows
+`Released`, until its cluster is deleted.
+
 Deleting the cluster deletes its VMs and volumes. Deleting the tenant deletes
 its Proxmox pool, user, tokens and network; it waits until the tenant has no
 cluster.

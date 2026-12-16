@@ -137,11 +137,10 @@ func (c *Controller) ControllerPublishVolume(ctx context.Context, r *csi.Control
 	return c.Next.ControllerPublishVolume(ctx, r)
 }
 
-// ControllerUnpublishVolume checks the volume.
+// ControllerUnpublishVolume passes through: it only detaches a disk from
+// one of the tenant's own VMs, which the CSI token is limited to. Refusing it
+// would leave a refused attachment, and its PersistentVolume, stuck.
 func (c *Controller) ControllerUnpublishVolume(ctx context.Context, r *csi.ControllerUnpublishVolumeRequest) (*csi.ControllerUnpublishVolumeResponse, error) {
-	if err := c.Policy.Owns(r.GetVolumeId()); err != nil {
-		return nil, err
-	}
 	return c.Next.ControllerUnpublishVolume(ctx, r)
 }
 
