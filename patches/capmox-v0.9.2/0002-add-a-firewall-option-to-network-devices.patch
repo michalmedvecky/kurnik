@@ -1,4 +1,4 @@
-From dcc58b22bd18efdbe6d286ece6fe64e2d0d212c5 Mon Sep 17 00:00:00 2001
+From 63504a0d7fd46282f06d7ada72f19ac0eedc077e Mon Sep 17 00:00:00 2001
 From: Michal Medvecky <12493312+michalmedvecky@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 17:29:50 +0000
 Subject: [PATCH] Add a firewall option to network devices
@@ -15,31 +15,116 @@ groups never take effect.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- api/v1alpha1/proxmoxmachine_conversion.go     |  1 +
+ api/v1alpha1/firewall_conversion_test.go      | 73 +++++++++++++++++++
+ api/v1alpha1/proxmoxmachine_conversion.go     |  5 ++
  api/v1alpha1/zz_generated.conversion.go       |  1 +
- api/v1alpha2/proxmoxmachine_types.go          |  7 +++
+ api/v1alpha2/proxmoxmachine_types.go          |  7 ++
  api/v1alpha2/zz_generated.deepcopy.go         |  5 ++
- ...ture.cluster.x-k8s.io_proxmoxmachines.yaml |  7 +++
- ...ster.x-k8s.io_proxmoxmachinetemplates.yaml |  7 +++
- docs/advanced-setups.md                       | 23 +++++++++
- internal/service/vmservice/utils.go           | 24 +++++++++-
- internal/service/vmservice/utils_test.go      | 48 +++++++++++++++++--
- internal/service/vmservice/vm.go              |  2 +-
- internal/service/vmservice/vm_test.go         | 35 +++++++++++---
- 11 files changed, 146 insertions(+), 14 deletions(-)
+ ...ture.cluster.x-k8s.io_proxmoxmachines.yaml |  7 ++
+ ...ster.x-k8s.io_proxmoxmachinetemplates.yaml |  7 ++
+ docs/advanced-setups.md                       | 34 +++++++++
+ internal/service/vmservice/utils.go           | 30 +++++++-
+ internal/service/vmservice/utils_test.go      | 48 ++++++++++--
+ internal/service/vmservice/vm.go              |  8 +-
+ internal/service/vmservice/vm_test.go         | 69 ++++++++++++++++--
+ 12 files changed, 280 insertions(+), 14 deletions(-)
+ create mode 100644 api/v1alpha1/firewall_conversion_test.go
 
+diff --git a/api/v1alpha1/firewall_conversion_test.go b/api/v1alpha1/firewall_conversion_test.go
+new file mode 100644
+index 0000000..aeda548
+--- /dev/null
++++ b/api/v1alpha1/firewall_conversion_test.go
+@@ -0,0 +1,73 @@
++/*
++Copyright 2026 IONOS Cloud.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package v1alpha1
++
++import (
++	"testing"
++
++	"github.com/stretchr/testify/require"
++	"k8s.io/utils/ptr"
++
++	"github.com/ionos-cloud/cluster-api-provider-proxmox/api/v1alpha2"
++)
++
++// firewallOf returns the firewall setting of the named device in spec.
++func firewallOf(t *testing.T, spec v1alpha2.ProxmoxMachineSpec, name string) *bool {
++	t.Helper()
++	require.NotNil(t, spec.Network)
++	i := getNetByName(spec.Network.NetworkDevices, name)
++	require.GreaterOrEqual(t, i, 0, "device %s is missing", name)
++	return spec.Network.NetworkDevices[i].Firewall
++}
++
++func reorderedFirewallSpec() v1alpha2.ProxmoxMachineSpec {
++	return v1alpha2.ProxmoxMachineSpec{
++		Network: &v1alpha2.NetworkSpec{
++			// net1 comes first: v1alpha1 rebuilds net0 first, so restoring by
++			// index would swap the two settings.
++			NetworkDevices: []v1alpha2.NetworkDevice{
++				{Name: "net1", Bridge: ptr.To("vmbr1"), Model: ptr.To("virtio"), Firewall: ptr.To(true)},
++				{Name: "net0", Bridge: ptr.To("vmbr0"), Model: ptr.To("virtio"), Firewall: ptr.To(false)},
++			},
++		},
++	}
++}
++
++func TestFirewallRoundTripReorderedDevices(t *testing.T) {
++	hub := &v1alpha2.ProxmoxMachine{Spec: reorderedFirewallSpec()}
++
++	spoke := &ProxmoxMachine{}
++	require.NoError(t, spoke.ConvertFrom(hub))
++	back := &v1alpha2.ProxmoxMachine{}
++	require.NoError(t, spoke.ConvertTo(back))
++
++	require.Equal(t, ptr.To(true), firewallOf(t, back.Spec, "net1"))
++	require.Equal(t, ptr.To(false), firewallOf(t, back.Spec, "net0"))
++}
++
++func TestFirewallRoundTripReorderedDevicesTemplate(t *testing.T) {
++	hub := &v1alpha2.ProxmoxMachineTemplate{}
++	hub.Spec.Template.Spec = reorderedFirewallSpec()
++
++	spoke := &ProxmoxMachineTemplate{}
++	require.NoError(t, spoke.ConvertFrom(hub))
++	back := &v1alpha2.ProxmoxMachineTemplate{}
++	require.NoError(t, spoke.ConvertTo(back))
++
++	require.Equal(t, ptr.To(true), firewallOf(t, back.Spec.Template.Spec, "net1"))
++	require.Equal(t, ptr.To(false), firewallOf(t, back.Spec.Template.Spec, "net0"))
++}
 diff --git a/api/v1alpha1/proxmoxmachine_conversion.go b/api/v1alpha1/proxmoxmachine_conversion.go
-index 4a6b7cb..9e35af8 100644
+index 4a6b7cb..808034c 100644
 --- a/api/v1alpha1/proxmoxmachine_conversion.go
 +++ b/api/v1alpha1/proxmoxmachine_conversion.go
-@@ -103,6 +103,7 @@ func restoreProxmoxMachineSpec(src *ProxmoxMachineSpec, dst *v1alpha2.ProxmoxMac
- 				dst.Network.NetworkDevices[i].DefaultIPv4 = restored.Network.NetworkDevices[i].DefaultIPv4
+@@ -104,6 +104,11 @@ func restoreProxmoxMachineSpec(src *ProxmoxMachineSpec, dst *v1alpha2.ProxmoxMac
  				dst.Network.NetworkDevices[i].DefaultIPv6 = restored.Network.NetworkDevices[i].DefaultIPv6
  				dst.Network.NetworkDevices[i].Queues = restored.Network.NetworkDevices[i].Queues
-+				dst.Network.NetworkDevices[i].Firewall = restored.Network.NetworkDevices[i].Firewall
  			}
++			// Firewall is a security setting: restore it by device name, so that
++			// reordered devices never receive another device's value.
++			if j := getNetByName(restored.Network.NetworkDevices, string(dst.Network.NetworkDevices[i].Name)); j >= 0 {
++				dst.Network.NetworkDevices[i].Firewall = restored.Network.NetworkDevices[j].Firewall
++			}
  		}
  	}
+ 
 diff --git a/api/v1alpha1/zz_generated.conversion.go b/api/v1alpha1/zz_generated.conversion.go
 index b1a4ea4..15a2100 100644
 --- a/api/v1alpha1/zz_generated.conversion.go
@@ -123,20 +208,31 @@ index 8733324..c040d30 100644
                                    description: |-
                                      ipPoolRef is a reference to an IPAM Pool resource, which exposes IPv4 addresses.
 diff --git a/docs/advanced-setups.md b/docs/advanced-setups.md
-index 0b6df27..942f312 100644
+index 0b6df27..8f8269e 100644
 --- a/docs/advanced-setups.md
 +++ b/docs/advanced-setups.md
-@@ -373,6 +373,29 @@ spec:
+@@ -373,6 +373,40 @@ spec:
              defaultIPv4: true
  ```
  
 +## Proxmox VE firewall on network devices
 +
 +Set `firewall: true` on a network device to enable the Proxmox VE firewall on it
-+(`firewall=1` on the VM's NIC). The rules come from the VM's firewall
-+configuration, which a clone inherits from its template, and from security
-+groups defined in the datacenter. The datacenter firewall must be enabled for
-+any rule to apply.
++(`firewall=1` on the VM's NIC). The flag alone filters nothing. Traffic of
++the device is filtered only when all of these hold:
++
++- The firewall is enabled in the datacenter (Datacenter → Firewall →
++  Options, `enable: 1`).
++- The firewall is enabled on the VM (VM → Firewall → Options, `enable: 1`).
++- The VM's firewall configuration has rules or a default policy that
++  filters. Rules may reference security groups defined in the datacenter
++  (`GROUP <name>`).
++
++CAPMOX does not set any of these. The VM firewall configuration, options,
++rules and security group references included, is copied from the template
++when the VM is cloned. Configure it on the template, or on each VM after it
++is created. Check the result on a VM with `pve-firewall compile` or in the
++VM's Firewall view before relying on it.
 +
 +```yaml
 +apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
@@ -157,10 +253,10 @@ index 0b6df27..942f312 100644
  
  * Clusters with IPV6 only is supported.
 diff --git a/internal/service/vmservice/utils.go b/internal/service/vmservice/utils.go
-index 6b9a7fe..e636ba9 100644
+index 6b9a7fe..353636d 100644
 --- a/internal/service/vmservice/utils.go
 +++ b/internal/service/vmservice/utils.go
-@@ -206,14 +206,30 @@ func shouldUpdateNetworkDevices(machineScope *scope.MachineScope) bool {
+@@ -206,14 +206,36 @@ func shouldUpdateNetworkDevices(machineScope *scope.MachineScope) bool {
  				return true
  			}
  		}
@@ -168,23 +264,29 @@ index 6b9a7fe..e636ba9 100644
 +		if v.Firewall != nil && extractNetworkFirewall(net) != *v.Firewall {
 +			return true
 +		}
-+	}
-+
-+	return false
-+}
-+
-+// extractNetworkFirewall reports whether the firewall is enabled in net device input
-+// e.g. virtio=A6:23:64:4D:84:CB,bridge=vmbr1,firewall=1.
-+func extractNetworkFirewall(input string) bool {
-+	for option := range strings.SplitSeq(input, ",") {
-+		if value, ok := strings.CutPrefix(option, "firewall="); ok {
-+			return value == "1"
-+		}
  	}
  
  	return false
  }
  
++// extractNetworkFirewall reports whether the firewall is enabled in net device input
++// e.g. virtio=A6:23:64:4D:84:CB,bridge=vmbr1,firewall=1.
++func extractNetworkFirewall(input string) bool {
++	return ptr.Deref(currentNetworkFirewall(input), false)
++}
++
++// currentNetworkFirewall returns the firewall flag set in net device input,
++// or nil when the input sets none.
++func currentNetworkFirewall(input string) *bool {
++	for option := range strings.SplitSeq(input, ",") {
++		if value, ok := strings.CutPrefix(option, "firewall="); ok {
++			return ptr.To(value == "1")
++		}
++	}
++
++	return nil
++}
++
  // formatNetworkDevice formats a network device config
 -// example 'virtio,bridge=vmbr0,tag=100,queues=4'.
 -func formatNetworkDevice(model, bridge string, mtu *int32, vlan *int32, queues *int32) string {
@@ -193,7 +295,7 @@ index 6b9a7fe..e636ba9 100644
  	var components = []string{model, fmt.Sprintf("bridge=%s", bridge)}
  
  	if mtu != nil {
-@@ -228,6 +244,10 @@ func formatNetworkDevice(model, bridge string, mtu *int32, vlan *int32, queues *
+@@ -228,6 +250,10 @@ func formatNetworkDevice(model, bridge string, mtu *int32, vlan *int32, queues *
  		components = append(components, fmt.Sprintf("queues=%d", *queues))
  	}
  
@@ -271,20 +373,28 @@ index 50fa1b4..4a97144 100644
  
  func TestExtractMACAddress(t *testing.T) {
 diff --git a/internal/service/vmservice/vm.go b/internal/service/vmservice/vm.go
-index 4eec61f..7756ca4 100644
+index 4eec61f..f90d650 100644
 --- a/internal/service/vmservice/vm.go
 +++ b/internal/service/vmservice/vm.go
-@@ -389,7 +389,7 @@ func reconcileVirtualMachineConfig(ctx context.Context, machineScope *scope.Mach
+@@ -387,9 +387,15 @@ func reconcileVirtualMachineConfig(ctx context.Context, machineScope *scope.Mach
+ 	if machineScope.ProxmoxMachine.Spec.Network != nil && shouldUpdateNetworkDevices(machineScope) {
+ 		devices := machineScope.ProxmoxMachine.Spec.Network.NetworkDevices
  		for _, v := range devices {
++			firewall := v.Firewall
++			if firewall == nil {
++				// Keep the firewall flag the device has now (for instance from the
++				// template), so that rewriting a device never turns it off.
++				firewall = currentNetworkFirewall(vmConfig.Nets[string(v.Name)])
++			}
  			vmOptions = append(vmOptions, proxmox.VirtualMachineOption{
  				Name:  string(v.Name),
 -				Value: formatNetworkDevice(ptr.Deref(v.Model, "virtio"), ptr.Deref(v.Bridge, ""), v.MTU, v.VLAN, v.Queues),
-+				Value: formatNetworkDevice(ptr.Deref(v.Model, "virtio"), ptr.Deref(v.Bridge, ""), v.MTU, v.VLAN, v.Queues, v.Firewall),
++				Value: formatNetworkDevice(ptr.Deref(v.Model, "virtio"), ptr.Deref(v.Bridge, ""), v.MTU, v.VLAN, v.Queues, firewall),
  			})
  		}
  	}
 diff --git a/internal/service/vmservice/vm_test.go b/internal/service/vmservice/vm_test.go
-index 7d4bfd5..20b406f 100644
+index 7d4bfd5..2b8e48a 100644
 --- a/internal/service/vmservice/vm_test.go
 +++ b/internal/service/vmservice/vm_test.go
 @@ -550,8 +550,8 @@ func TestReconcileVirtualMachineConfig_ApplyConfig(t *testing.T) {
@@ -309,7 +419,7 @@ index 7d4bfd5..20b406f 100644
  	}
  
  	proxmoxClient.EXPECT().ConfigureVM(context.TODO(), vm, expectedOptions...).Return(task, nil).Once()
-@@ -826,8 +826,31 @@ func TestReconcileVirtualMachineConfigQueue(t *testing.T) {
+@@ -826,8 +826,8 @@ func TestReconcileVirtualMachineConfigQueue(t *testing.T) {
  		proxmox.VirtualMachineOption{Name: optionSockets, Value: *machineScope.ProxmoxMachine.Spec.NumSockets},
  		proxmox.VirtualMachineOption{Name: optionCores, Value: *machineScope.ProxmoxMachine.Spec.NumCores},
  		proxmox.VirtualMachineOption{Name: optionMemory, Value: *machineScope.ProxmoxMachine.Spec.MemoryMiB},
@@ -317,16 +427,13 @@ index 7d4bfd5..20b406f 100644
 -		proxmox.VirtualMachineOption{Name: "net1", Value: formatNetworkDevice("virtio", "vmbr1", nil, new(int32(100)), new(int32(4)))},
 +		proxmox.VirtualMachineOption{Name: "net0", Value: formatNetworkDevice("virtio", "vmbr0", nil, new(int32(100)), new(int32(4)), nil)},
 +		proxmox.VirtualMachineOption{Name: "net1", Value: formatNetworkDevice("virtio", "vmbr1", nil, new(int32(100)), new(int32(4)), nil)},
-+	}
-+
-+	proxmoxClient.EXPECT().ConfigureVM(context.TODO(), vm, expectedOptions...).Return(task, nil).Once()
-+
-+	requeue, err := reconcileVirtualMachineConfig(context.TODO(), machineScope)
-+	require.NoError(t, err)
-+	require.True(t, requeue)
-+	require.EqualValues(t, task.UPID, *machineScope.ProxmoxMachine.Status.TaskRef)
-+}
-+
+ 	}
+ 
+ 	proxmoxClient.EXPECT().ConfigureVM(context.TODO(), vm, expectedOptions...).Return(task, nil).Once()
+@@ -838,6 +838,63 @@ func TestReconcileVirtualMachineConfigQueue(t *testing.T) {
+ 	require.EqualValues(t, task.UPID, *machineScope.ProxmoxMachine.Status.TaskRef)
+ }
+ 
 +func TestReconcileVirtualMachineConfigFirewall(t *testing.T) {
 +	machineScope, proxmoxClient, _ := setupReconcilerTestWithCondition(t, infrav1.ProxmoxMachineVirtualMachineProvisionedCloningReason)
 +	machineScope.ProxmoxMachine.Spec.Network = &infrav1.NetworkSpec{
@@ -340,9 +447,53 @@ index 7d4bfd5..20b406f 100644
 +	machineScope.SetVirtualMachine(vm)
 +	expectedOptions := []any{
 +		proxmox.VirtualMachineOption{Name: "net0", Value: "virtio,bridge=vmbr0,firewall=1"},
- 	}
++	}
++
++	proxmoxClient.EXPECT().ConfigureVM(context.TODO(), vm, expectedOptions...).Return(task, nil).Once()
++
++	requeue, err := reconcileVirtualMachineConfig(context.TODO(), machineScope)
++	require.NoError(t, err)
++	require.True(t, requeue)
++	require.EqualValues(t, task.UPID, *machineScope.ProxmoxMachine.Status.TaskRef)
++}
++
++func TestReconcileVirtualMachineConfigKeepsFirewall(t *testing.T) {
++	machineScope, proxmoxClient, _ := setupReconcilerTestWithCondition(t, infrav1.ProxmoxMachineVirtualMachineProvisionedCloningReason)
++	machineScope.ProxmoxMachine.Spec.Network = &infrav1.NetworkSpec{
++		NetworkDevices: []infrav1.NetworkDevice{
++			// Firewall unset: the flag the device has now must survive the rewrite.
++			{Name: infrav1.NetName("net0"), Bridge: new("vmbr0"), Model: new("virtio")},
++			// Firewall set explicitly: it wins over the current flag.
++			{Name: infrav1.NetName("net1"), Bridge: new("vmbr1"), Model: new("virtio"), Firewall: new(false)},
++			// Bridge differs: this is what triggers the rewrite of every device.
++			{Name: infrav1.NetName("net2"), Bridge: new("vmbr2"), Model: new("virtio")},
++		},
++	}
++
++	vm := newStoppedVM()
++	vm.VirtualMachineConfig.Nets = map[string]string{
++		"net0": "virtio=A6:23:64:4D:84:CB,bridge=vmbr0,firewall=1",
++		"net1": "virtio=A6:23:64:4D:84:CC,bridge=vmbr1,firewall=1",
++		"net2": "virtio=A6:23:64:4D:84:CD,bridge=vmbr0",
++	}
++	task := newTask()
++	machineScope.SetVirtualMachine(vm)
++	expectedOptions := []any{
++		proxmox.VirtualMachineOption{Name: "net0", Value: "virtio,bridge=vmbr0,firewall=1"},
++		proxmox.VirtualMachineOption{Name: "net1", Value: "virtio,bridge=vmbr1,firewall=0"},
++		proxmox.VirtualMachineOption{Name: "net2", Value: "virtio,bridge=vmbr2"},
++	}
++
++	proxmoxClient.EXPECT().ConfigureVM(context.TODO(), vm, expectedOptions...).Return(task, nil).Once()
++
++	requeue, err := reconcileVirtualMachineConfig(context.TODO(), machineScope)
++	require.NoError(t, err)
++	require.True(t, requeue)
++}
++
+ func TestReconcileDisks_UnmountCloudInitISO(t *testing.T) {
+ 	machineScope, proxmoxClient, _ := setupReconcilerTestWithCondition(t, infrav1.ProxmoxMachineVirtualMachineProvisionedWaitingForBootstrapReadyReason)
  
- 	proxmoxClient.EXPECT().ConfigureVM(context.TODO(), vm, expectedOptions...).Return(task, nil).Once()
 -- 
 2.43.0
 
