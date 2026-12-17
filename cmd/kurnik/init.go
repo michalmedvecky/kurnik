@@ -476,13 +476,24 @@ var webhookWait, webhookRetry = 2 * time.Minute, 5 * time.Second
 func kubectlUntilWebhooksAnswer(ctx string, args ...string) error {
 	deadline := time.Now().Add(webhookWait)
 	for {
-		out, err := exec.Command("kubectl", append([]string{flagContext, ctx}, args...)...).CombinedOutput()
-		if err == nil || !strings.Contains(string(out), "failed calling webhook") || time.Now().After(deadline) {
-			_, _ = os.Stdout.Write(out)
-			if err != nil {
+		var stdout, stderr bytes.Buffer
+		cmd := exec.Command("kubectl", append([]string{flagContext, ctx}, args...)...)
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		webhook := strings.Contains(stderr.String(), "failed calling webhook")
+		if err == nil || !webhook || time.Now().After(deadline) {
+			_, _ = os.Stdout.Write(stdout.Bytes())
+			_, _ = os.Stderr.Write(stderr.Bytes())
+			switch {
+			case err == nil:
+				return nil
+			case webhook:
+				return fmt.Errorf("the API server could not call a webhook for %s (above); check that "+
+					"deploy/kurnik-controller-manager in kurnik-system is ready and its logs, then run kurnik init again",
+					webhookWait)
+			default:
 				return fmt.Errorf("kubectl %s: %w", strings.Join(args, " "), err)
 			}
-			return nil
 		}
 		fmt.Println("waiting for the operator's webhooks to answer...")
 		time.Sleep(webhookRetry)
