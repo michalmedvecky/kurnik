@@ -37,6 +37,29 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
+      path: /validate-credentials-namespace
+  failurePolicy: Fail
+  name: credentials-namespace.kurnik.run
+  rules:
+  - apiGroups:
+    - infrastructure.cluster.x-k8s.io
+    apiVersions:
+    - v1alpha2
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - proxmoxclusters
+    - proxmoxclustertemplates
+    - proxmoxmachines
+    - proxmoxmachinetemplates
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
       path: /validate-machine-quota
   failurePolicy: Fail
   name: machine-quota.kurnik.run

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -495,13 +496,26 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 		cpReplicas = 1
 	}
 	q := kurnikv1.Quota{}
+	// Sizes and counts come from the user, before any schema has checked
+	// them at admission: an overflow would wrap to a reservation that fits.
+	tooLarge := false
+	mulAdd := func(acc *int, s, n int) {
+		if n > 0 && s > (math.MaxInt-*acc)/n {
+			tooLarge = true
+			return
+		}
+		*acc += s * n
+	}
 	add := func(s Size, n int) {
-		q.VCPUs += s.VCPUs * n
-		q.MemoryGiB += s.MemoryGiB * n
-		q.DiskGiB += s.DiskGiB * n
+		mulAdd(&q.VCPUs, s.VCPUs, n)
+		mulAdd(&q.MemoryGiB, s.MemoryGiB, n)
+		mulAdd(&q.DiskGiB, s.DiskGiB, n)
 	}
 	if cpReplicas < 1 || cp.VCPUs < 1 || cp.MemoryGiB < 1 || cp.DiskGiB < 1 {
 		return kurnikv1.Quota{}, errors.New("the control plane needs at least 1 replica and at least 1 of each size")
+	}
+	if cpReplicas > maxReplicas {
+		return kurnikv1.Quota{}, fmt.Errorf("the control plane may have at most %d replicas", maxReplicas)
 	}
 	add(cp, int(cpReplicas)+1)
 	mds, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
@@ -530,6 +544,9 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 		if n < 0 {
 			return q, fmt.Errorf("pool %v: replicas must be at least 0", md["name"])
 		}
+		if n > maxReplicas {
+			return q, fmt.Errorf("pool %v: replicas and max-size may be at most %d", md["name"], maxReplicas)
+		}
 		s := wk
 		if vs, ok := md["variables"].(map[string]any); ok {
 			if ov, ok := vs["overrides"].([]any); ok {
@@ -541,9 +558,16 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 		}
 		add(s, n+1)
 	}
+	if tooLarge {
+		return kurnikv1.Quota{}, errors.New("the sizes and replicas add up to more than can be counted; lower them")
+	}
 	q.Clusters = 1
 	return q, nil
 }
+
+// maxReplicas is the most replicas a control plane or pool can have: Cluster
+// API counts replicas in 32 bits.
+const maxReplicas = math.MaxInt32
 
 func condTrue(conds []metav1.Condition, typ string) bool {
 	for _, c := range conds {
