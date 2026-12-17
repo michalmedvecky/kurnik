@@ -4,7 +4,7 @@
   "Not ready": "Not ready",
   "Quota of tenant {{name}}": "Quota of tenant {{name}}",
   "{{n}} reserved": "{{n}} reserved",
-  "The new quota is below what the tenant has reserved. Its clusters keep running; the platform refuses their growth and new clusters until enough is freed.": "The new quota is below what the tenant has reserved. Its clusters keep running; the platform refuses their growth and new clusters until enough is freed.",
+  "The new quota is below what the tenant has reserved. Its clusters keep running; until enough is freed, the platform refuses their growth and new clusters wait.": "The new quota is below what the tenant has reserved. Its clusters keep running; until enough is freed, the platform refuses their growth and new clusters wait.",
   "Cancel": "Cancel",
   "Save quota": "Save quota",
   "Name": "Name",

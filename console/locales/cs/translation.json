@@ -4,7 +4,7 @@
   "Not ready": "Nepřipraven",
   "Quota of tenant {{name}}": "Kvóta tenanta {{name}}",
   "{{n}} reserved": "rezervováno {{n}}",
-  "The new quota is below what the tenant has reserved. Its clusters keep running; the platform refuses their growth and new clusters until enough is freed.": "Nová kvóta je nižší, než kolik má tenant rezervováno. Jeho clustery poběží dál; platforma ale odmítne jejich růst i nové clustery, dokud se dost neuvolní.",
+  "The new quota is below what the tenant has reserved. Its clusters keep running; until enough is freed, the platform refuses their growth and new clusters wait.": "Nová kvóta je nižší, než kolik má tenant rezervováno. Jeho clustery poběží dál; dokud se dost neuvolní, platforma odmítne jejich růst a nové clustery počkají.",
   "Cancel": "Zrušit",
   "Save quota": "Uložit kvótu",
   "Name": "Název",

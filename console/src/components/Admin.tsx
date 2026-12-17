@@ -56,7 +56,8 @@ import { ClusterTable } from './TenantOverview';
 export const routeTenant = 'kurnik-tenant';
 
 function Ratio({ used, total, label }: { used: number; total: number; label: string }) {
-  const percent = total > 0 ? Math.round((used / total) * 100) : 0;
+  // Anything used of nothing is over.
+  const percent = total > 0 ? Math.round((used / total) * 100) : used > 0 ? 101 : 0;
   const level = usageLevel(percent);
   return (
     <Box sx={{ minWidth: 110 }}>
@@ -103,6 +104,7 @@ export function QuotaDialog({
   const [quota, setQuota] = useState<Quota>(tenant.spec.quota);
   const [answer, setAnswer] = useState<AdmissionAnswer | null>(null);
   const [saving, setSaving] = useState(false);
+  const [retry, setRetry] = useState(0);
   const valid = quotaKeys.every(k => Number.isInteger(quota[k]) && quota[k] >= 0);
   const key = JSON.stringify(quota);
 
@@ -113,8 +115,8 @@ export function QuotaDialog({
   }, [open, tenant.spec.quota]);
 
   useEffect(() => {
+    setAnswer(null);
     if (!open || !valid) {
-      setAnswer(null);
       return;
     }
     let live = true;
@@ -125,17 +127,21 @@ export function QuotaDialog({
       live = false;
       clearTimeout(timer);
     };
-  }, [key, open, valid, tenant.metadata.name]);
+    // retry: asks again after a failed save with the same values.
+  }, [key, open, valid, tenant.metadata.name, retry]);
 
   const reserved = tenant.status?.usage?.reserved;
   const below = reserved ? quotaKeys.filter(k => quota[k] < (reserved[k] ?? 0)) : [];
 
+  // The patch carries no resourceVersion: a quota another administrator
+  // changed meanwhile is overwritten, like a kubectl patch would.
   const save = async () => {
     setSaving(true);
     const a = await patchTenantQuota(tenant.metadata.name, quota, false);
     setSaving(false);
     if (a.error) {
       setAnswer(a);
+      setTimeout(() => setRetry(r => r + 1), 3000);
       return;
     }
     onClose();
@@ -154,7 +160,9 @@ export function QuotaDialog({
               value={Number.isNaN(quota[k]) ? '' : quota[k]}
               error={!Number.isInteger(quota[k]) || quota[k] < 0}
               helperText={reserved ? t('{{n}} reserved', { n: reserved[k] ?? 0 }) : undefined}
-              onChange={e => setQuota({ ...quota, [k]: parseInt(e.target.value, 10) })}
+              onChange={e =>
+                setQuota({ ...quota, [k]: e.target.value === '' ? NaN : Number(e.target.value) })
+              }
               sx={{ width: 160 }}
             />
           ))}
@@ -162,7 +170,7 @@ export function QuotaDialog({
         {below.length > 0 && (
           <Alert severity="info" sx={{ mt: 2 }}>
             {t(
-              'The new quota is below what the tenant has reserved. Its clusters keep running; the platform refuses their growth and new clusters until enough is freed.'
+              'The new quota is below what the tenant has reserved. Its clusters keep running; until enough is freed, the platform refuses their growth and new clusters wait.'
             )}
           </Alert>
         )}

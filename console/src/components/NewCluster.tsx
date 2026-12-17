@@ -75,6 +75,9 @@ export const routeNewCluster = 'kurnik-new-cluster';
 
 type T = (key: string, opts?: Record<string, unknown>) => string;
 
+/** A number field's value; empty and partial input is NaN, caught by formProblems. */
+const toNumber = (v: string) => (v.trim() === '' ? NaN : Number(v));
+
 const fallbackCP: Size = { vcpus: 2, memoryGiB: 4, diskGiB: 40 };
 const fallbackWorker: Size = { vcpus: 4, memoryGiB: 8, diskGiB: 60 };
 
@@ -124,7 +127,7 @@ function SizeFields({
             : undefined
         }
         inputProps={{ min: lim?.min, max: lim?.max }}
-        onChange={e => onChange({ ...value, [key]: parseInt(e.target.value, 10) })}
+        onChange={e => onChange({ ...value, [key]: toNumber(e.target.value) })}
         sx={{ width: 140, mr: 2 }}
       />
     );
@@ -208,7 +211,7 @@ function PoolCard({
                 label={t('Minimum nodes')}
                 value={Number.isNaN(pool.min) ? '' : pool.min}
                 error={!!problems[`pool${index}.range`]}
-                onChange={e => onChange({ ...pool, min: parseInt(e.target.value, 10) })}
+                onChange={e => onChange({ ...pool, min: toNumber(e.target.value) })}
                 sx={{ width: 140 }}
               />
               <TextField
@@ -224,7 +227,7 @@ function PoolCard({
                     ? t('Enter whole numbers.')
                     : undefined
                 }
-                onChange={e => onChange({ ...pool, max: parseInt(e.target.value, 10) })}
+                onChange={e => onChange({ ...pool, max: toNumber(e.target.value) })}
                 sx={{ width: 140 }}
               />
             </>
@@ -235,7 +238,7 @@ function PoolCard({
               label={t('Nodes')}
               value={Number.isNaN(pool.replicas) ? '' : pool.replicas}
               error={!!problems[`pool${index}.range`]}
-              onChange={e => onChange({ ...pool, replicas: parseInt(e.target.value, 10) })}
+              onChange={e => onChange({ ...pool, replicas: toNumber(e.target.value) })}
               sx={{ width: 140 }}
             />
           )}
