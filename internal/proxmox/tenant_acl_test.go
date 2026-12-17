@@ -80,7 +80,7 @@ func TestRemoveStaleGrants(t *testing.T) {
 				`{"type":"token","ugid":"kurnik-x7k2p-team-a@pve!csi","path":"/storage/old","roleid":"kurnik-x7k2p-space"},` +
 				`{"type":"token","ugid":"kurnik-x7k2p-team-a@pve!csi","path":"/storage/san","roleid":"kurnik-x7k2p-space"}]}`))
 		case r.Method == http.MethodPut && r.URL.Path == "/api2/json/access/acl":
-			removed = append(removed, r.Form.Get("delete")+" "+r.Form.Get("path")+" "+r.Form.Get("users")+r.Form.Get("tokens"))
+			removed = append(removed, r.Form.Get("delete")+" "+r.Form.Get("path")+" users="+r.Form.Get("users")+" tokens="+r.Form.Get("tokens"))
 			_, _ = w.Write([]byte(`{"data":null}`))
 		default:
 			http.NotFound(w, r)
@@ -91,7 +91,8 @@ func TestRemoveStaleGrants(t *testing.T) {
 	if err := c.removeStaleGrants(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"1 /storage/old kurnik-x7k2p-team-a@pve", "1 /storage/old kurnik-x7k2p-team-a@pve!csi"}
+	want := []string{"1 /storage/old users=kurnik-x7k2p-team-a@pve tokens=",
+		"1 /storage/old users= tokens=kurnik-x7k2p-team-a@pve!csi"}
 	if !slices.Equal(removed, want) {
 		t.Errorf("removed %v, want %v", removed, want)
 	}
