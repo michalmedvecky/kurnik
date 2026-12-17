@@ -41,8 +41,9 @@ s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); time.sleep(0.5); s.re
 s.sendall(sys.stdin.read().encode() + b"\n"); time.sleep(1); print(s.recv(65536).decode(errors="replace"))' \
       "$WORK/monitor.sock" >&2 || true
   done
-  echo "console ($(sudo stat -c %s "$WORK/console.log") bytes):" >&2
-  sudo tail -60 "$WORK/console.log" >&2; return 1
+  echo "console ($(sudo stat -c %s "$WORK/console.log") bytes), network lines, then its end:" >&2
+  sudo grep -aE "netinfo|network|ifup|vmbr0|eth0|ens[0-9]|enp[0-9]|FAILED" "$WORK/console.log" | tail -40 >&2
+  sudo tail -15 "$WORK/console.log" >&2; return 1
 }
 
 mkdir -p "$WORK"
@@ -145,7 +146,7 @@ EOT
 After=network-online.target
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c "ip -br link >/dev/ttyS0; ip -br addr >/dev/ttyS0; ip route >/dev/ttyS0"
+ExecStart=/bin/sh -c "(ip -br link; ip -br addr; ip route; systemctl --failed --no-legend) | sed s/^/netinfo:/ >/dev/ttyS0"
 [Install]
 WantedBy=multi-user.target
 EOT
