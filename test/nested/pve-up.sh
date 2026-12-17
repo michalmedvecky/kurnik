@@ -84,15 +84,20 @@ ssh_authorized_keys: ["$(cat id_ed25519.pub)"]
 bootcmd:
   - [sh, -c, 'printf "127.0.0.1 localhost\n$PVE_IP pve.ci.invalid pve\n" > /etc/hosts']
 EOF
+# The uplink bridge vmbr0 is made by netplan (from cloud-init) and stays with
+# it; ifupdown2 manages only the SDN's bridges (/etc/network/interfaces.d).
 cat > network-config <<EOF
 version: 2
 ethernets:
-  eth0:
+  uplink:
     match: {macaddress: "$MAC"}
-    set-name: eth0
+bridges:
+  vmbr0:
+    interfaces: [uplink]
     addresses: [$PVE_IP/24]
     routes: [{to: default, via: $HOST_IP}]
     nameservers: {addresses: [1.1.1.1, 9.9.9.9]}
+    parameters: {stp: false, forward-delay: 0}
 EOF
 cloud-localds -N network-config seed.iso user-data
 start_vm() {
@@ -132,14 +137,6 @@ EOT
     tail -20 /var/log/pve-install.log; exit 1
   fi
   rm -f /etc/apt/sources.list.d/pve-enterprise.sources /etc/apt/sources.list.d/ceph.sources
-  # Hand the network to ifupdown2, as on an installed Proxmox node.
-  rm -f /etc/netplan/*.yaml /etc/network/interfaces.d/50-cloud-init*
-  echo "network: {config: disabled}" > /etc/cloud/cloud.cfg.d/99-no-network.cfg
-  systemctl disable systemd-networkd.service systemd-networkd.socket 2>/dev/null || true
-  # netplan named the interface eth0; without it, udev gives it its path name.
-  ids=$(udevadm test-builtin net_id /sys/class/net/eth0 2>/dev/null)
-  nic=$(for k in ONBOARD SLOT PATH; do echo "$ids" | sed -n "s/^ID_NET_NAME_$k=//p"; done | head -1)
-  echo "network device: ${nic:?no path name for eth0}"
   # Shows the network on the serial console at boot, for when SSH does not answer.
   cat > /etc/systemd/system/kurnik-netinfo.service <<EOT
 [Unit]
@@ -151,22 +148,7 @@ ExecStart=/bin/sh -c "(ip -br link; ip -br addr; ip route; systemctl --failed --
 WantedBy=multi-user.target
 EOT
   systemctl enable kurnik-netinfo.service
-  cat > /etc/network/interfaces <<EOT
-auto lo
-iface lo inet loopback
-
-iface $nic inet manual
-
-auto vmbr0
-iface vmbr0 inet static
-	address '"$PVE_IP"'/24
-	gateway '"$HOST_IP"'
-	bridge-ports $nic
-	bridge-stp off
-	bridge-fd 0
-
-source /etc/network/interfaces.d/*
-EOT
+  printf "auto lo\niface lo inet loopback\n\nsource /etc/network/interfaces.d/*\n" > /etc/network/interfaces
   printf "nameserver 1.1.1.1\nnameserver 9.9.9.9\n" > /etc/resolv.conf.kurnik
   echo "net.ipv4.ip_forward = 1" > /etc/sysctl.d/90-kurnik.conf
   pveversion'
