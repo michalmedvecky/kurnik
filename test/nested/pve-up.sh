@@ -125,6 +125,8 @@ Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
 EOT
   apt-get update -q
   echo "postfix postfix/main_mailer_type select No configuration" | debconf-set-selections
+  # The image names its boot disk by an ID this VM does not have.
+  echo "grub-pc grub-pc/install_devices multiselect /dev/vda" | debconf-set-selections
   if ! apt-get install -yq proxmox-ve postfix open-iscsi chrony >/var/log/pve-install.log 2>&1; then
     tail -20 /var/log/pve-install.log; exit 1
   fi
