@@ -2,11 +2,18 @@ resources:
 - manifests.yaml
 - service.yaml
 patches:
-# Only tenant namespaces; the platform's own controllers are exempt
-# (API contract, section 9).
+# Each webhook is scoped by name, not by its position in the generated list:
+# controller-gen sorts webhooks by name, so a new one moves the others.
+# Quota and pause: only tenant namespaces; the platform's own controllers are
+# exempt (API contract, section 9).
 - path: scope_patch.yaml
+# Foreign credential references: every namespace, so a class template in
+# kurnik-system is checked too; the platform's own controllers are exempt, so
+# CAPMOX and Cluster API do not depend on the operator being up.
+- path: credentials_scope_patch.yaml
+- path: ca_injection_patch.yaml
   target:
     kind: MutatingWebhookConfiguration
-- path: scope_patch.yaml
+- path: ca_injection_patch.yaml
   target:
     kind: ValidatingWebhookConfiguration

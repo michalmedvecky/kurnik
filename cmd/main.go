@@ -233,6 +233,8 @@ func main() {
 		mgr.GetWebhookServer().Register("/mutate-cluster-pause", &webhook.Admission{Handler: pause})
 		mgr.GetWebhookServer().Register("/validate-machine-quota",
 			&webhook.Admission{Handler: kwebhook.MachineQuota{Reader: mgr.GetAPIReader()}})
+		mgr.GetWebhookServer().Register("/validate-credentials-namespace",
+			&webhook.Admission{Handler: kwebhook.CredentialsNamespace{}})
 	}
 	_ = admission.Allowed
 	// +kubebuilder:scaffold:builder

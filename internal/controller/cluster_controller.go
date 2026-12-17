@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -347,7 +348,7 @@ func (r *ClusterReconciler) decide(ctx context.Context, c *unstructured.Unstruct
 	hard := t.Spec.Quota
 	var over []string
 	check := func(what string, g, w, h int) {
-		if g+w > h {
+		if OverQuota(g, w, h) {
 			over = append(over, fmt.Sprintf("%s: %d granted + %d asked > %d", what, g, w, h))
 		}
 	}
@@ -378,10 +379,10 @@ func grantedSoFar(clusters []unstructured.Unstructured, self string) (kurnikv1.Q
 		}
 		var q kurnikv1.Quota
 		_ = json.Unmarshal([]byte(o.GetAnnotations()[AnnotationReserved]), &q)
-		granted.VCPUs += q.VCPUs
-		granted.MemoryGiB += q.MemoryGiB
-		granted.DiskGiB += q.DiskGiB
-		granted.Clusters++
+		granted.VCPUs = addCapped(granted.VCPUs, q.VCPUs)
+		granted.MemoryGiB = addCapped(granted.MemoryGiB, q.MemoryGiB)
+		granted.DiskGiB = addCapped(granted.DiskGiB, q.DiskGiB)
+		granted.Clusters = addCapped(granted.Clusters, 1)
 		if id, err := strconv.Atoi(o.GetAnnotations()[AnnotationControllerVMID]); err == nil {
 			used[id] = true
 		}
@@ -495,13 +496,26 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 		cpReplicas = 1
 	}
 	q := kurnikv1.Quota{}
+	// Sizes and counts come from the user, before any schema has checked
+	// them at admission: an overflow would wrap to a reservation that fits.
+	tooLarge := false
+	mulAdd := func(acc *int, s, n int) {
+		if n > 0 && s > (math.MaxInt-*acc)/n {
+			tooLarge = true
+			return
+		}
+		*acc += s * n
+	}
 	add := func(s Size, n int) {
-		q.VCPUs += s.VCPUs * n
-		q.MemoryGiB += s.MemoryGiB * n
-		q.DiskGiB += s.DiskGiB * n
+		mulAdd(&q.VCPUs, s.VCPUs, n)
+		mulAdd(&q.MemoryGiB, s.MemoryGiB, n)
+		mulAdd(&q.DiskGiB, s.DiskGiB, n)
 	}
 	if cpReplicas < 1 || cp.VCPUs < 1 || cp.MemoryGiB < 1 || cp.DiskGiB < 1 {
 		return kurnikv1.Quota{}, errors.New("the control plane needs at least 1 replica and at least 1 of each size")
+	}
+	if cpReplicas > maxReplicas {
+		return kurnikv1.Quota{}, fmt.Errorf("the control plane has %d replicas; at most %d are allowed", cpReplicas, maxReplicas)
 	}
 	add(cp, int(cpReplicas)+1)
 	mds, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
@@ -513,6 +527,9 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 			n = int(r)
 		case float64: // decoded by encoding/json rather than the API machinery
 			n = int(r)
+		}
+		if n < 0 {
+			return q, fmt.Errorf("pool %v: replicas must be at least 0", md["name"])
 		}
 		if meta, ok := md["metadata"].(map[string]any); ok {
 			if a, ok := meta["annotations"].(map[string]any); ok {
@@ -530,6 +547,9 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 		if n < 0 {
 			return q, fmt.Errorf("pool %v: replicas must be at least 0", md["name"])
 		}
+		if n > maxReplicas {
+			return q, fmt.Errorf("pool %v: %d replicas (the larger of replicas and the autoscaler max-size); at most %d are allowed", md["name"], n, maxReplicas)
+		}
 		s := wk
 		if vs, ok := md["variables"].(map[string]any); ok {
 			if ov, ok := vs["overrides"].([]any); ok {
@@ -541,9 +561,32 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 		}
 		add(s, n+1)
 	}
+	if tooLarge {
+		return kurnikv1.Quota{}, fmt.Errorf("the sizes times the replicas add up to more than %d of vCPUs, memory or disk; lower them", math.MaxInt)
+	}
 	q.Clusters = 1
 	return q, nil
 }
+
+// OverQuota reports whether others plus want is more than quota, for
+// amounts of at least 0, without adding them: a sum could overflow and wrap
+// to an amount that fits.
+func OverQuota(others, want, quota int) bool { return want > quota-others }
+
+// addCapped adds two amounts of at least 0 (a negative one counts as 0) and
+// stops at math.MaxInt instead of wrapping, so a sum is never smaller than
+// what it adds up.
+func addCapped(a, b int) int {
+	a, b = max(a, 0), max(b, 0)
+	if b > math.MaxInt-a {
+		return math.MaxInt
+	}
+	return a + b
+}
+
+// maxReplicas is the most replicas a control plane or pool can have: Cluster
+// API counts replicas in 32 bits.
+const maxReplicas = math.MaxInt32
 
 func condTrue(conds []metav1.Condition, typ string) bool {
 	for _, c := range conds {

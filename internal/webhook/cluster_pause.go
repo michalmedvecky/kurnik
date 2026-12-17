@@ -69,14 +69,8 @@ func (p ClusterPause) Handle(ctx context.Context, req admission.Request) admissi
 	if err := u.UnmarshalJSON(req.Object.Raw); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
-	if strings.HasPrefix(u.GetName(), "kurnik-") || strings.HasPrefix(u.GetName(), "proxmox-") {
-		return admission.Denied("cluster names starting with kurnik- or proxmox- are reserved for the platform; choose another name")
-	}
-	if msg := classNamespace(u); msg != "" {
-		return admission.Denied(msg)
-	}
-	if len(u.GetName()) > 32 {
-		return admission.Denied("a cluster name has at most 32 characters, because VM names and tags are derived from it")
+	if broken := createRules(u); len(broken) > 0 {
+		return admission.Denied(denial(broken))
 	}
 	if paused, _, _ := unstructured.NestedBool(u.Object, "spec", "paused"); !paused {
 		_ = unstructured.SetNestedField(u.Object, true, "spec", "paused")
@@ -84,13 +78,8 @@ func (p ClusterPause) Handle(ctx context.Context, req admission.Request) admissi
 		if ann == nil {
 			ann = map[string]string{}
 		}
-		ann["kurnik.run/paused-by-platform"] = annotationTrue
+		ann[annotationPausedByPlatform] = annotationTrue
 		u.SetAnnotations(ann)
-	}
-	for k := range u.GetAnnotations() {
-		if strings.HasPrefix(k, platformPrefix) && k != "kurnik.run/paused-by-platform" {
-			return admission.Denied("annotation " + k + " is set by the platform only; remove it from the cluster")
-		}
 	}
 	vars, _, _ := unstructured.NestedSlice(u.Object, "spec", "topology", "variables")
 	kept := make([]any, 0, len(vars))
@@ -121,6 +110,8 @@ func (p ClusterPause) Handle(ctx context.Context, req admission.Request) admissi
 }
 
 const (
+	annotationPausedByPlatform = "kurnik.run/paused-by-platform"
+
 	annotationTrue = "true"
 	platformPrefix = "kurnik.run/"
 	kurnikVar      = "kurnik"
@@ -137,14 +128,11 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 	if err := newU.UnmarshalJSON(req.Object.Raw); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
-	if k := changedPlatformAnnotation(oldU.GetAnnotations(), newU.GetAnnotations()); k != "" {
-		return admission.Denied("annotation " + k + " is set by the platform only; leave it as it is")
-	}
-	if msg := classNamespace(newU); msg != "" {
-		return admission.Denied(msg)
-	}
 	oldVar, newVar := kurnikVariable(oldU), kurnikVariable(newU)
 	restore := oldVar != nil && newVar == nil
+	if broken := updateRules(oldU, newU, restore); len(broken) > 0 {
+		return admission.Denied(denial(broken))
+	}
 	// The platform's oidc goes back too: without it the control plane would
 	// roll without sign-in, and the owners could not reach their cluster.
 	var oldOIDC any
@@ -161,17 +149,7 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 			newU.SetAnnotations(ann)
 		}
 	}
-	if !restore && !reflect.DeepEqual(oldVar, newVar) {
-		return admission.Denied("the topology variable kurnik is set by the platform only; leave it as it is")
-	}
-	if !reflect.DeepEqual(kurnikOverrides(oldU), kurnikOverrides(newU)) {
-		return admission.Denied("the variable kurnik cannot be overridden for the control plane or a worker pool; it is set by the platform only")
-	}
-	oldPaused, _, _ := unstructured.NestedBool(oldU.Object, "spec", "paused")
-	newPaused, _, _ := unstructured.NestedBool(newU.Object, "spec", "paused")
-	if oldPaused && !newPaused && oldU.GetAnnotations()[platformPrefix+"granted"] != annotationTrue {
-		return admission.Denied("this cluster is paused until the platform grants it; see its conditions for why it is waiting")
-	}
+	refs := restoreRefs(oldU, newU)
 	if denied, err := p.checkTopology(ctx, req.Namespace, oldU, newU); err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
 	} else if denied != "" {
@@ -184,7 +162,7 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 	if denied != "" {
 		return admission.Denied(denied)
 	}
-	if !restore && oldOIDC == nil && !ownOIDC && raise == "" {
+	if !restore && oldOIDC == nil && !ownOIDC && !refs && raise == "" {
 		return admission.Allowed("")
 	}
 	if raise != "" {
@@ -245,15 +223,6 @@ func topologyVariable(u *unstructured.Unstructured, name string) any {
 
 // ClassNamespace is where the platform's ClusterClasses live.
 const ClassNamespace = "kurnik-system"
-
-// classNamespace refuses a class from anywhere but the platform's namespace:
-// only the platform's classes apply its values.
-func classNamespace(u *unstructured.Unstructured) string {
-	if ns, _, _ := unstructured.NestedString(u.Object, "spec", "topology", "classRef", "namespace"); ns != ClassNamespace {
-		return "use a class of the platform: spec.topology.classRef.namespace must be " + ClassNamespace
-	}
-	return ""
-}
 
 // overrideLists returns the paths of every per-part variable override list:
 // the control plane's and each worker pool's (Cluster API v1beta2).
