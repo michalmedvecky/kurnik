@@ -1,0 +1,8 @@
+{
+  "kurnik": "kurnik",
+  "Could not read your permissions: {{error}}": "Could not read your permissions: {{error}}",
+  "Reading your permissions": "Reading your permissions",
+  "Your account owns no tenant. Ask a platform administrator to add you or your group to the owners of a tenant.": "Your account owns no tenant. Ask a platform administrator to add you or your group to the owners of a tenant.",
+  "You are a platform administrator: you see every tenant.": "You are a platform administrator: you see every tenant.",
+  "Tenants you own:": "Tenants you own:"
+}

@@ -1,0 +1,69 @@
+# What the tenant operator grants the owners of team-a
+# (internal/controller/tenant_controller.go, ensureOwnerRBAC), so the
+# console can be tried as an owner with impersonation:
+#   kubectl --as=alice --as-group=team-a-owners ...
+# Keep in step with the operator.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kurnik:tenant-owner
+  namespace: tenant-team-a
+rules:
+- apiGroups: [cluster.x-k8s.io]
+  resources: [clusters]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [cluster.x-k8s.io]
+  resources: [machines, machinedeployments, machinesets]
+  verbs: [get, list, watch]
+- apiGroups: [""]
+  resources: [events]
+  verbs: [get, list, watch]
+- apiGroups: [""]
+  resources: [configmaps]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kurnik:tenant-owner
+  namespace: tenant-team-a
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: kurnik:tenant-owner }
+subjects:
+- { apiGroup: rbac.authorization.k8s.io, kind: Group, name: team-a-owners }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kurnik:tenant-reader:team-a
+rules:
+- apiGroups: [kurnik.run]
+  resources: [tenants]
+  resourceNames: [team-a]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kurnik:tenant-reader:team-a
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: kurnik:tenant-reader:team-a }
+subjects:
+- { apiGroup: rbac.authorization.k8s.io, kind: Group, name: team-a-owners }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kurnik:clusterclass-reader
+  namespace: kurnik-system
+rules:
+- apiGroups: [cluster.x-k8s.io]
+  resources: [clusterclasses]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kurnik:tenant-reader:team-a
+  namespace: kurnik-system
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: kurnik:clusterclass-reader }
+subjects:
+- { apiGroup: rbac.authorization.k8s.io, kind: Group, name: team-a-owners }

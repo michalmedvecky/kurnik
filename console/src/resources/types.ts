@@ -1,0 +1,211 @@
+/*
+ * Copyright 2026 The kurnik authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Shapes of the objects the console reads and writes, as the console
+// contract (dev-docs/contracts/console-api.md) lists them. Plain types with
+// no dependency on Headlamp, so the logic in src/lib is tested without it.
+
+export interface ObjectMeta {
+  name: string;
+  namespace?: string;
+  uid?: string;
+  creationTimestamp?: string;
+  deletionTimestamp?: string;
+  generation?: number;
+  resourceVersion?: string;
+  labels?: Record<string, string>;
+  annotations?: Record<string, string>;
+}
+
+export interface Condition {
+  type: string;
+  status: 'True' | 'False' | 'Unknown';
+  reason?: string;
+  message?: string;
+  lastTransitionTime?: string;
+  observedGeneration?: number;
+}
+
+/** The units of a tenant's quota (api/v1alpha1/tenant_types.go). */
+export interface Quota {
+  vcpus: number;
+  memoryGiB: number;
+  diskGiB: number;
+  clusters: number;
+}
+
+export type MeasuredUsage = Omit<Quota, 'clusters'>;
+
+export interface Range {
+  start: number;
+  end: number;
+}
+
+export interface TenantSpec {
+  environmentName: string;
+  quota: Quota;
+  network: {
+    subnets: {
+      cidr: string;
+      gateway: string;
+      addresses: string[];
+      loadBalancerAddresses?: string[];
+    }[];
+    dnsServers?: string[];
+    existingVnet?: string;
+  };
+  storage: string[];
+  owners?: string[];
+}
+
+export interface TenantClusterStatus {
+  name: string;
+  granted: boolean;
+  reserved?: Quota;
+  reason?: string;
+  message?: string;
+}
+
+export interface TenantStatus {
+  conditions?: Condition[];
+  namespace?: string;
+  proxmox?: {
+    pool?: string;
+    user?: string;
+    vnet?: string;
+    vmidRange?: Range;
+  };
+  clusters?: TenantClusterStatus[];
+  usage?: {
+    reserved: Quota;
+    measured?: MeasuredUsage;
+    measuredTime?: string;
+  };
+}
+
+export interface TenantObject {
+  apiVersion?: string;
+  kind?: string;
+  metadata: ObjectMeta;
+  spec: TenantSpec;
+  status?: TenantStatus;
+}
+
+export interface NodeResources {
+  name: string;
+  online: boolean;
+  vcpus: number;
+  memoryGiB: number;
+  allocatedVCPUs: number;
+  allocatedMemoryGiB: number;
+}
+
+export interface ProxmoxEnvironmentObject {
+  apiVersion?: string;
+  kind?: string;
+  metadata: ObjectMeta;
+  spec: {
+    endpoint: { urls: string[] };
+    nodes?: string[];
+    storage: string[];
+    vmidRange: Range;
+    vmidsPerTenant?: number;
+  };
+  status?: {
+    conditions?: Condition[];
+    proxmoxVersion?: string;
+    proxmoxCluster?: string;
+    nodes?: string[];
+    nodeResources?: NodeResources[];
+  };
+}
+
+export interface ClusterVariable {
+  name: string;
+  value: unknown;
+}
+
+export interface MachineDeploymentTopology {
+  class: string;
+  name: string;
+  replicas?: number;
+  metadata?: { annotations?: Record<string, string> };
+  variables?: { overrides?: ClusterVariable[] };
+}
+
+/** A Cluster API `Cluster` (cluster.x-k8s.io/v1beta2). */
+export interface ClusterObject {
+  apiVersion?: string;
+  kind?: string;
+  metadata: ObjectMeta;
+  spec: {
+    paused?: boolean;
+    controlPlaneEndpoint?: { host?: string; port?: number };
+    topology?: {
+      classRef: { name: string; namespace?: string };
+      version: string;
+      controlPlane?: { replicas?: number };
+      workers?: { machineDeployments?: MachineDeploymentTopology[] };
+      variables?: ClusterVariable[];
+    };
+  };
+  status?: {
+    conditions?: Condition[];
+    phase?: string;
+  };
+}
+
+export interface MachineDeploymentObject {
+  metadata: ObjectMeta;
+  spec: { clusterName: string; replicas?: number };
+  status?: {
+    replicas?: number;
+    readyReplicas?: number;
+    availableReplicas?: number;
+    upToDateReplicas?: number;
+    conditions?: Condition[];
+  };
+}
+
+export interface MachineObject {
+  metadata: ObjectMeta;
+  spec: { clusterName: string; version?: string };
+  status?: {
+    phase?: string;
+    nodeRef?: { name: string };
+    conditions?: Condition[];
+  };
+}
+
+export interface SizeVariableSchema {
+  type?: string;
+  minimum?: number;
+  maximum?: number;
+  default?: unknown;
+  properties?: Record<string, SizeVariableSchema>;
+}
+
+export interface ClusterClassObject {
+  metadata: ObjectMeta;
+  spec: {
+    workers?: { machineDeployments?: { class: string }[] };
+    variables?: {
+      name: string;
+      required?: boolean;
+      schema: { openAPIV3Schema: SizeVariableSchema };
+    }[];
+  };
+}

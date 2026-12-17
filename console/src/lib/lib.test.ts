@@ -1,0 +1,275 @@
+/*
+ * Copyright 2026 The kurnik authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { describe, expect, it } from 'vitest';
+import { ClusterClassObject, ClusterObject, TenantObject } from '../resources/types';
+import { compareReleases, newestPerFamily, offeredClass, sizeSchema } from './classes';
+import { clusterState, poolSizes, workerCountLabel } from './clusterState';
+import { clusterReserved, usageLevel, usageRows } from './quota';
+import {
+  apiErrorMessage,
+  parseReason,
+  parseRefusedAnnotation,
+  parseWarningHeader,
+} from './reasons';
+import { viewerFromRules } from './whoami';
+
+describe('reasons', () => {
+  it('splits a bracketed reason from the text', () => {
+    expect(parseReason('[OverQuota] Cluster "web" cannot grow')).toEqual({
+      reason: 'OverQuota',
+      text: 'Cluster "web" cannot grow',
+    });
+  });
+  it('keeps a message without a reason', () => {
+    expect(parseReason('plain text')).toEqual({ reason: '', text: 'plain text' });
+    expect(parseReason(undefined)).toEqual({ reason: '', text: '' });
+  });
+  it('reads the refused annotation', () => {
+    expect(parseRefusedAnnotation('OverQuota: needs 8 vCPUs')).toEqual({
+      reason: 'OverQuota',
+      text: 'needs 8 vCPUs',
+    });
+    expect(parseRefusedAnnotation('odd value')).toEqual({ reason: '', text: 'odd value' });
+    expect(parseRefusedAnnotation(undefined)).toBeNull();
+  });
+  it('splits joined Warning headers, commas and escaped quotes included', () => {
+    const h =
+      '299 - "[Reservation] Cluster \\"web\\" reserves 10 vCPUs, 20 GiB", 299 - "[OverQuota] it will wait"';
+    expect(parseWarningHeader(h)).toEqual([
+      '[Reservation] Cluster "web" reserves 10 vCPUs, 20 GiB',
+      '[OverQuota] it will wait',
+    ]);
+    expect(parseWarningHeader(null)).toEqual([]);
+  });
+  it('takes the server message out of a Headlamp error', () => {
+    expect(apiErrorMessage(new Error('Forbidden - [OverQuota] no'))).toBe('[OverQuota] no');
+    expect(apiErrorMessage(new Error('Unreachable'))).toBe('Unreachable');
+  });
+});
+
+const tenant: TenantObject = {
+  metadata: { name: 'team-a' },
+  spec: {
+    environmentName: 'main',
+    quota: { vcpus: 40, memoryGiB: 100, diskGiB: 1000, clusters: 2 },
+    network: { subnets: [{ cidr: '198.51.100.0/24', gateway: '198.51.100.1', addresses: [] }] },
+    storage: ['shared'],
+  },
+  status: {
+    usage: {
+      reserved: { vcpus: 34, memoryGiB: 120, diskGiB: 100, clusters: 1 },
+      measured: { vcpus: 10, memoryGiB: 20, diskGiB: 80 },
+    },
+  },
+};
+
+describe('quota', () => {
+  it('builds one row per quota key', () => {
+    const rows = usageRows(tenant);
+    expect(rows.map(r => r.key)).toEqual(['vcpus', 'memoryGiB', 'diskGiB', 'clusters']);
+    expect(rows[0]).toMatchObject({ quota: 40, reserved: 34, measured: 10, left: 6, percent: 85 });
+    expect(rows[1]).toMatchObject({ left: 0, percent: 120 });
+    expect(rows[3].measured).toBeUndefined();
+  });
+  it('handles a tenant without status', () => {
+    const rows = usageRows({ ...tenant, status: undefined });
+    expect(rows[0]).toMatchObject({ reserved: 0, left: 40, percent: 0, measured: undefined });
+  });
+  it('grades usage', () => {
+    expect(usageLevel(10)).toBe('ok');
+    expect(usageLevel(75)).toBe('warning');
+    expect(usageLevel(100)).toBe('warning');
+    expect(usageLevel(101)).toBe('over');
+  });
+});
+
+const cluster = (
+  annotations: Record<string, string>,
+  conds: ClusterObject['status']
+): ClusterObject => ({
+  metadata: { name: 'web', namespace: 'tenant-team-a', annotations },
+  spec: {
+    topology: {
+      classRef: { name: 'standard-v0.1.0', namespace: 'kurnik-system' },
+      version: 'v1.36.7',
+      controlPlane: { replicas: 3 },
+      workers: {
+        machineDeployments: [
+          { class: 'worker', name: 'a', replicas: 2 },
+          {
+            class: 'worker',
+            name: 'b',
+            metadata: {
+              annotations: {
+                'cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size': '1',
+                'cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size': '4',
+              },
+            },
+          },
+        ],
+      },
+    },
+  },
+  status: conds,
+});
+
+describe('cluster state', () => {
+  it('is waiting until granted, with the refusal', () => {
+    const s = clusterState(cluster({ 'kurnik.run/refused': 'OverQuota: no room' }, undefined));
+    expect(s.phase).toBe('waiting');
+    expect(s.refusal).toEqual({ reason: 'OverQuota', text: 'no room' });
+  });
+  it('is provisioning, then ready, then degraded', () => {
+    const g = { 'kurnik.run/granted': 'true' };
+    const prov = clusterState(
+      cluster(g, { conditions: [{ type: 'Available', status: 'False', reason: 'Waiting' }] })
+    );
+    expect(prov.phase).toBe('provisioning');
+    expect(prov.problem?.type).toBe('Available');
+    expect(
+      clusterState(cluster(g, { conditions: [{ type: 'Available', status: 'True' }] }))
+    ).toMatchObject({
+      phase: 'ready',
+      problem: null,
+    });
+    expect(
+      clusterState(
+        cluster(g, {
+          conditions: [
+            { type: 'Available', status: 'False' },
+            { type: 'ControlPlaneInitialized', status: 'True' },
+          ],
+        })
+      ).phase
+    ).toBe('degraded');
+  });
+  it('is deleting whatever else holds', () => {
+    const c = cluster({ 'kurnik.run/granted': 'true' }, undefined);
+    c.metadata.deletionTimestamp = '2026-12-17T10:00:00Z';
+    expect(clusterState(c).phase).toBe('deleting');
+  });
+  it('reads pool sizes and autoscaler ranges', () => {
+    const c = cluster({}, undefined);
+    expect(poolSizes(c)).toEqual([
+      { name: 'a', class: 'worker', replicas: 2 },
+      { name: 'b', class: 'worker', min: 1, max: 4 },
+    ]);
+    expect(workerCountLabel(c)).toBe('3–6');
+  });
+  it('reads the reserved annotation', () => {
+    expect(
+      clusterReserved(cluster({ 'kurnik.run/reserved': '{"vcpus":8,"memoryGiB":16}' }, undefined))
+    ).toEqual({
+      vcpus: 8,
+      memoryGiB: 16,
+      diskGiB: 0,
+      clusters: 0,
+    });
+    expect(clusterReserved(cluster({ 'kurnik.run/reserved': 'nope' }, undefined))).toBeNull();
+  });
+});
+
+const cc = (
+  name: string,
+  family: string | undefined,
+  release: string,
+  versions?: string
+): ClusterClassObject => ({
+  metadata: {
+    name,
+    namespace: 'kurnik-system',
+    labels: family ? { 'kurnik.run/class-family': family, 'kurnik.run/release': release } : {},
+    annotations: versions ? { 'kurnik.run/kubernetes-versions': versions } : {},
+  },
+  spec: {
+    workers: { machineDeployments: [{ class: 'worker' }] },
+    variables: [
+      {
+        name: 'workerSize',
+        schema: {
+          openAPIV3Schema: {
+            type: 'object',
+            default: { vcpus: 4, memoryGiB: 8, diskGiB: 60 },
+            properties: {
+              vcpus: { type: 'integer', minimum: 1, maximum: 64, default: 4 },
+              memoryGiB: { type: 'integer', minimum: 1, maximum: 512 },
+              diskGiB: { type: 'integer', minimum: 20, maximum: 2000 },
+            },
+          },
+        },
+      },
+    ],
+  },
+});
+
+describe('classes', () => {
+  it('reads family, release and versions', () => {
+    expect(offeredClass(cc('standard-v0.1.0', 'standard', 'v0.1.0', 'v1.36.7, v1.36.8'))).toEqual({
+      name: 'standard-v0.1.0',
+      family: 'standard',
+      release: 'v0.1.0',
+      versions: ['v1.36.7', 'v1.36.8'],
+      workerClasses: ['worker'],
+    });
+  });
+  it('compares releases numerically', () => {
+    expect(compareReleases('v0.10.0', 'v0.9.1')).toBeGreaterThan(0);
+    expect(compareReleases('v0.1.0', 'v0.1.0')).toBe(0);
+  });
+  it('offers the newest release per family, unlabelled classes left out', () => {
+    const got = newestPerFamily([
+      cc('hosted-v0.2.0', 'hosted', 'v0.2.0'),
+      cc('standard-v0.9.0', 'standard', 'v0.9.0'),
+      cc('standard-v0.10.0', 'standard', 'v0.10.0'),
+      cc('test', undefined, ''),
+    ]).map(o => o.name);
+    expect(got).toEqual(['standard-v0.10.0', 'hosted-v0.2.0']);
+  });
+  it('reads size limits with defaults from the object default', () => {
+    expect(sizeSchema(cc('x', 'standard', 'v0.1.0'), 'workerSize')).toEqual({
+      vcpus: { min: 1, max: 64, default: 4 },
+      memoryGiB: { min: 1, max: 512, default: 8 },
+      diskGiB: { min: 20, max: 2000, default: 60 },
+    });
+    expect(sizeSchema(cc('x', 'standard', 'v0.1.0'), 'controlPlaneSize')).toBeNull();
+  });
+});
+
+describe('viewer', () => {
+  it('finds owned tenants from named rules', () => {
+    expect(
+      viewerFromRules([
+        {
+          verbs: ['get', 'list', 'watch'],
+          apiGroups: ['kurnik.run'],
+          resources: ['tenants'],
+          resourceNames: ['b'],
+        },
+        { verbs: ['get'], apiGroups: ['kurnik.run'], resources: ['tenants'], resourceNames: ['a'] },
+        { verbs: ['get'], apiGroups: [''], resources: ['tenants'], resourceNames: ['other-group'] },
+      ])
+    ).toEqual({ admin: false, tenants: ['a', 'b'] });
+  });
+  it('sees an administrator in an unnamed list rule or a wildcard', () => {
+    expect(viewerFromRules([{ verbs: ['*'], apiGroups: ['*'], resources: ['*'] }]).admin).toBe(
+      true
+    );
+    expect(
+      viewerFromRules([{ verbs: ['get'], apiGroups: ['kurnik.run'], resources: ['tenants'] }]).admin
+    ).toBe(false);
+  });
+});
