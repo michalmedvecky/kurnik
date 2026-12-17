@@ -57,7 +57,10 @@ Every row carries a mark:
 6. **Nothing is granted by hand.** The operator sets every tenant ACL on
    each reconcile and removes every grant of the tenant's user and tokens
    that this section does not give them: a storage taken from the tenant, a
-   changed template pool or bridge, a grant of an earlier version.
+   changed template pool or bridge, a storage the environment no longer
+   lists, a grant of an earlier version. It finds them in `/access/acl`,
+   which lists every entry only to a token with `Sys.Audit` on `/access`;
+   a narrower platform role must keep that (section 7, point 1).
 7. **The platform token is bounded by kurnik's own guard, not by Proxmox**
    in 0.2 (section 3.4). This is a departure from the specification,
    section 8 (section 8 here).
@@ -212,7 +215,7 @@ N13 is open on Proxmox itself. None of these is in the end-to-end suite yet.
 | 2 | Reducing `PVEVMAdmin` for CAPMOX to the privileges it uses | team 3 |
 | 3 | Privileges for HA registration and anti-affinity | team 3, P3 |
 | 4 | Rotation by age: token names that allow two tokens of one component at once | team 2 with team 4 |
-| 5 | Lines N1 to N5, N9, N10 and N13 in the end-to-end suite | team 5 |
+| 5 | Lines N1 to N5, N9, N10a, N10b and N13 in the end-to-end suite | team 5 |
 | 6 | The tokens of the tenant `system` when the management cluster moves onto Proxmox ([0012](../decisions/0012-management-cluster-grows-in-steps.md)); its VMs must not carry the rule of 0029 | teams 2 and 4 |
 | 7 | A condition that reports a VM of someone else inside a tenant's VMID range | team 2 |
 | 8 | Whether `Datastore.Allocate` on `/storage/<bs>` lets `capmox` change or remove its own storage entry | team 2 |
