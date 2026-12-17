@@ -33,6 +33,15 @@ wait_ssh() {
   for _ in $(seq 120); do pve true 2>/dev/null && return 0; sleep 5; done
   echo "Proxmox VM does not answer SSH; neighbours, then the console:" >&2
   ip neigh show dev "$BRIDGE" >&2; ip -br link >&2
+  pgrep -a qemu-system >&2 || echo "qemu is not running" >&2
+  for cmd in "info status" "info block" "info network"; do
+    echo "$cmd" | sudo python3 -I -c '
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); time.sleep(0.5); s.recv(65536)
+s.sendall(sys.stdin.read().encode() + b"\n"); time.sleep(1); print(s.recv(65536).decode(errors="replace"))' \
+      "$WORK/monitor.sock" >&2 || true
+  done
+  echo "console ($(sudo stat -c %s "$WORK/console.log") bytes):" >&2
   sudo tail -60 "$WORK/console.log" >&2; return 1
 }
 
@@ -87,10 +96,13 @@ EOF
 cloud-localds -N network-config seed.iso user-data
 start_vm() {
   sudo qemu-system-x86_64 -name pve -accel kvm -cpu host -smp "$PVE_CPUS" -m "$PVE_MEMORY_MIB" \
-    -drive file=root.qcow2,if=virtio,cache=unsafe,discard=unmap \
+    -drive file=root.qcow2,if=none,id=root,cache=unsafe,discard=unmap \
+    -device virtio-blk-pci,drive=root,bootindex=0 \
     -drive file=data.qcow2,if=none,id=data,cache=unsafe,discard=unmap \
     -device virtio-blk-pci,drive=data,serial=data \
-    -drive file=seed.iso,media=cdrom \
+    -drive file=seed.iso,if=none,id=seed,media=cdrom,readonly=on \
+    -device ide-cd,drive=seed \
+    -monitor "unix:$WORK/monitor.sock,server,nowait" \
     -netdev tap,id=n0,ifname=tap-pve,script=no,downscript=no \
     -device virtio-net-pci,netdev=n0,mac="$MAC" \
     -display none -serial "file:$WORK/console.log" -daemonize -pidfile "$WORK/qemu.pid"
