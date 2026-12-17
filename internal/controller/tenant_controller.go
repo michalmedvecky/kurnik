@@ -161,6 +161,12 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		return r.fail(ctx, &t, "ProxmoxReady", reason, err)
 	}
+	if err := px.EnsureTenantFirewall(ctx, plan); err != nil {
+		return r.fail(ctx, &t, "NetworkReady", "FirewallError",
+			fmt.Errorf("writing the tenant's security group and ipsets on Proxmox: %w; the tenant's nodes stay "+
+				"closed to inbound traffic until this works; check that the platform token may change the "+
+				"datacenter firewall (Sys.Modify on /)", err))
+	}
 	for comp, tok := range st.NewTokens {
 		if err := r.writeTokenSecret(ctx, &t, ns, comp, tok, &env); err != nil {
 			return ctrl.Result{}, err
@@ -194,6 +200,13 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	t.Status.Proxmox.BootstrapStorage = plan.BootstrapStorage()
 	setCond(&t.Status.Conditions, t.Generation, "ProxmoxReady", true, "Ready", "pool, user, tokens, ACLs and bootstrap storage exist")
 	setCond(&t.Status.Conditions, t.Generation, "NetworkReady", true, "Ready", "network "+st.Bridge+" and address pools exist")
+	if c := meta.FindStatusCondition(env.Status.Conditions, ConditionFirewallOn); c != nil && c.Status == metav1.ConditionFalse {
+		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, false, c.Reason,
+			"The tenant's firewall rules are written but not enforced: "+c.Message)
+	} else {
+		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, true, "FirewallRules",
+			"other tenants' subnets are dropped by security group "+plan.FirewallGroup())
+	}
 	setCond(&t.Status.Conditions, t.Generation, "Ready", true, "Ready", "")
 	if err := r.Status().Update(ctx, &t); err != nil {
 		return ctrl.Result{}, err
@@ -523,9 +536,32 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Spec changes only: the controller's own status writes, and the
 	// cluster controller's usage patches, do not need Proxmox calls. It
 	// requeues itself every ten minutes for the measurement.
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&kurnikv1.Tenant{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.Secret{}, secretToTenant).
-		Named("tenant").
-		Complete(r)
+		Named("tenant")
+	// A new release's add-on set reaches the tenants' copies at once, not
+	// at the next periodic reconcile. Only where the add-on provider is
+	// installed.
+	if _, err := mgr.GetRESTMapper().RESTMapping(gvkHelmChartProx.GroupKind(), gvkHelmChartProx.Version); err == nil {
+		hcp := &unstructured.Unstructured{}
+		hcp.SetGroupVersionKind(gvkHelmChartProx)
+		inSystem := predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetNamespace() == SystemNamespace })
+		b = b.Watches(hcp, handler.EnqueueRequestsFromMapFunc(r.allTenants), builder.WithPredicates(inSystem, predicate.GenerationChangedPredicate{}))
+	}
+	return b.Complete(r)
+}
+
+// allTenants lists every Tenant.
+func (r *TenantReconciler) allTenants(ctx context.Context, _ client.Object) []ctrl.Request {
+	var l kurnikv1.TenantList
+	if err := r.List(ctx, &l); err != nil {
+		logf.FromContext(ctx).Error(err, "listing tenants")
+		return nil
+	}
+	reqs := make([]ctrl.Request, 0, len(l.Items))
+	for _, t := range l.Items {
+		reqs = append(reqs, ctrl.Request{NamespacedName: client.ObjectKey{Name: t.Name}})
+	}
+	return reqs
 }

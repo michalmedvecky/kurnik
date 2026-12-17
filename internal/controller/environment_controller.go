@@ -26,6 +26,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
 
 // EnvironmentReconciler checks that a ProxmoxEnvironment can be reached with
@@ -69,9 +70,38 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			fmt.Sprintf("Node capacity could not be read from %s, so status.nodeResources is from an earlier read: %v. "+
 				"Check that the platform token may read /cluster/resources.", env.Spec.Endpoint.URLs[0], err))
 	}
+	checkFirewall(ctx, px, &env)
 	setCond(&env.Status.Conditions, env.Generation, "CredentialsValid", true, "Valid", "")
 	setCond(&env.Status.Conditions, env.Generation, "Ready", true, "Ready", "")
 	return ctrl.Result{RequeueAfter: 5 * time.Minute}, r.Status().Update(ctx, &env)
+}
+
+// ConditionFirewallOn says whether Proxmox enforces the VM firewall rules
+// that keep tenants apart (decision 0023).
+const ConditionFirewallOn = "FirewallOn"
+
+// ConditionIsolated on a Tenant says whether its firewall rules keep other
+// tenants out.
+const ConditionIsolated = "Isolated"
+
+func checkFirewall(ctx context.Context, px *proxmox.Client, env *kurnikv1.ProxmoxEnvironment) {
+	var opts struct {
+		Enable int `json:"enable"`
+	}
+	if err := px.Get(ctx, "/cluster/firewall/options", nil, &opts); err != nil {
+		setCond(&env.Status.Conditions, env.Generation, ConditionFirewallOn, false, "ReadFailed",
+			fmt.Sprintf("The datacenter firewall options could not be read: %v. Check that the platform token "+
+				"may read /cluster/firewall/options (Sys.Audit on /).", err))
+		return
+	}
+	if opts.Enable != 1 {
+		setCond(&env.Status.Conditions, env.Generation, ConditionFirewallOn, false, "DatacenterFirewallOff",
+			"The datacenter firewall is off, so Proxmox does not apply the rules that keep tenants apart: "+
+				"every tenant reaches every other. Turn it on in Datacenter, Firewall, Options "+
+				"(check its input policy first).")
+		return
+	}
+	setCond(&env.Status.Conditions, env.Generation, ConditionFirewallOn, true, "On", "")
 }
 
 // SetupWithManager sets up the controller with the Manager.

@@ -84,7 +84,7 @@ func (p ClusterPause) Handle(ctx context.Context, req admission.Request) admissi
 		if ann == nil {
 			ann = map[string]string{}
 		}
-		ann["kurnik.run/paused-by-platform"] = "true"
+		ann["kurnik.run/paused-by-platform"] = annotationTrue
 		u.SetAnnotations(ann)
 	}
 	for k := range u.GetAnnotations() {
@@ -103,7 +103,7 @@ func (p ClusterPause) Handle(ctx context.Context, req admission.Request) admissi
 	if len(vars) > 0 {
 		_ = unstructured.SetNestedSlice(u.Object, kept, "spec", "topology", "variables")
 	}
-	if denied, err := p.checkVersion(ctx, nil, u); err != nil {
+	if denied, err := p.checkTopology(ctx, req.Namespace, nil, u); err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
 	} else if denied != "" {
 		return admission.Denied(denied)
@@ -121,6 +121,7 @@ func (p ClusterPause) Handle(ctx context.Context, req admission.Request) admissi
 }
 
 const (
+	annotationTrue = "true"
 	platformPrefix = "kurnik.run/"
 	kurnikVar      = "kurnik"
 )
@@ -168,10 +169,10 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 	}
 	oldPaused, _, _ := unstructured.NestedBool(oldU.Object, "spec", "paused")
 	newPaused, _, _ := unstructured.NestedBool(newU.Object, "spec", "paused")
-	if oldPaused && !newPaused && oldU.GetAnnotations()[platformPrefix+"granted"] != "true" {
+	if oldPaused && !newPaused && oldU.GetAnnotations()[platformPrefix+"granted"] != annotationTrue {
 		return admission.Denied("this cluster is paused until the platform grants it; see its conditions for why it is waiting")
 	}
-	if denied, err := p.checkVersion(ctx, oldU, newU); err != nil {
+	if denied, err := p.checkTopology(ctx, req.Namespace, oldU, newU); err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
 	} else if denied != "" {
 		return admission.Denied(denied)

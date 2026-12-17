@@ -141,6 +141,7 @@ func TestImageImport(t *testing.T) {
 		"POST /nodes/pve1/storage/import/upload",
 		"POST /nodes/pve1/qemu",
 		"PUT /nodes/pve1/qemu/7001/config",
+		"PUT /nodes/pve1/qemu/7001/firewall/options",
 		"POST /nodes/pve1/qemu/7001/template",
 		"DELETE /nodes/pve1/storage/import/content/" + vol,
 	}

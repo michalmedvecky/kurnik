@@ -118,6 +118,17 @@ spec:
             pattern: '^[a-z0-9.-]+:$'
             x-kubernetes-validations: [{ rule: "!self.startsWith('system')", message: "a prefix starting with system is reserved" }]
           ca: { type: string, description: "PEM certificate the issuer's TLS certificate chains to, if not a public one" }
+  - name: nativeRouting
+    # Pod traffic routed natively instead of in a VXLAN tunnel. Faster, but
+    # pod addresses then leave the node, so Proxmox cannot filter a node's
+    # source address and the tenant's isolation rests on the node alone. The
+    # admission webhook allows it only in a tenant whose admin has set the
+    # annotation kurnik.run/allow-native-routing (decision 0026).
+    required: false
+    schema:
+      openAPIV3Schema:
+        type: boolean
+        default: false
   - name: kurnik
     # Written by the platform (contract section 4). Not required: the
     # admission webhook pauses every new Cluster and strips this variable, and
@@ -334,6 +345,7 @@ spec:
             - name: net0
               bridge: {{ .kurnik.network.bridge }}
               model: virtio
+              firewall: true
               defaultIPv4: false
               defaultIPv6: false
               ipPoolRef:
