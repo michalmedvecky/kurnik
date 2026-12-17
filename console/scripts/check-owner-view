@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Checks, against the fixtures, what the console relies on to find a tenant
+# owner's tenant (console contract C4 and src/lib/whoami.ts): a
+# SelfSubjectRulesReview names the owned tenant, the owner reads it with a
+# field selector, and cannot list the others.
+set -euo pipefail
+as=(--as=alice --as-group=team-a-owners --as-group=system:authenticated)
+
+review="$(kubectl create "${as[@]}" --validate=false -o json -f - <<'JSON'
+{"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectRulesReview","spec":{"namespace":"default"}}
+JSON
+)"
+names="$(node -e '
+  const r = JSON.parse(require("fs").readFileSync(0, "utf8")).status.resourceRules;
+  console.log(r.filter(x => (x.resources||[]).includes("tenants")).flatMap(x => x.resourceNames||[]).join(","));
+' <<<"$review")"
+[ "$names" = "team-a" ] || { echo "rules review named tenants '$names', want 'team-a'" >&2; exit 1; }
+
+kubectl get "${as[@]}" tenants.kurnik.run --field-selector metadata.name=team-a -o name | grep -qx tenant.kurnik.run/team-a
+if kubectl get "${as[@]}" tenants.kurnik.run -o name >/dev/null 2>&1; then
+  echo "an owner can list every tenant" >&2
+  exit 1
+fi
+kubectl get "${as[@]}" clusterclasses.cluster.x-k8s.io -n kurnik-system -o name | grep -q standard-
+kubectl get "${as[@]}" clusters.cluster.x-k8s.io -n tenant-team-a -o name | grep -q cluster.cluster.x-k8s.io/web
+echo "owner view: ok"
