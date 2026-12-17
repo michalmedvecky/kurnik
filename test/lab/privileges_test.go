@@ -30,7 +30,8 @@ package lab
 //     already has, where they were read, in case the digest check failed too;
 //   - an ACL probe removes an entry that does not exist;
 //   - start, stop, delete and the one create (N2) name an unused controller
-//     VMID of the tenant, which no VM has and CAPMOX never takes; if the
+//     VMID of the tenant, which no VM has (placeholder VMs sit only on the
+//     VMIDs of clusters) and CAPMOX never takes; if the
 //     create is allowed, the same token deletes the VM again.
 //
 // A probe that cannot tell (an answer that is neither a refusal nor a pass
@@ -826,8 +827,8 @@ func (l *lab) privilegeScopes(ctx context.Context, px *proxmox.Client) (tenantSc
 	if ts.OwnVM.VMID == 0 {
 		l.t.Fatalf("pool %s has no VM to probe from", ts.Pool)
 	}
-	// Controller VMIDs never get a VM; one no cluster owns has no volumes
-	// either. The machine range is the fallback.
+	// A controller VMID no cluster owns has no placeholder VM and no
+	// volumes. The machine range is the fallback.
 	for _, c := range tenant.Status.Clusters {
 		used[c.ControllerVMID] = true
 	}

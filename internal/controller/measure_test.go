@@ -125,14 +125,3 @@ func TestWriteUsageKeepsMeasured(t *testing.T) {
 		t.Fatalf("the cluster controller dropped the measurement: %+v", got.Status.Usage)
 	}
 }
-
-func TestPoolUsageSkipsPlaceholders(t *testing.T) {
-	vms := []proxmox.VMResource{
-		{VMID: 7301, Pool: "p", CPUs: 4, MemoryBytes: 8 << 30},
-		{VMID: 7390, Pool: "p", CPUs: 1, MemoryBytes: 16 << 20, Tags: []string{"kurnik-x7k2p", proxmox.TagPlaceholder}},
-		{VMID: 7001, Pool: "p", CPUs: 2, Template: true},
-	}
-	if cpus, mem := poolUsage(vms, "p"); cpus != 4 || mem != 8<<30 {
-		t.Errorf("usage = %d CPUs, %d bytes", cpus, mem)
-	}
-}

@@ -136,8 +136,7 @@ func (g *Guard) whyQemu(id string, params url.Values) string {
 			continue
 		}
 		for _, v := range vs {
-			m := reVolVMID.FindStringSubmatch(v)
-			if m == nil || m[1] != id {
+			if owner, ok := VolumeOwner(v); !ok || strconv.Itoa(owner) != id {
 				return fmt.Sprintf("%s %q is not a volume of VM %s", k, v, id)
 			}
 		}

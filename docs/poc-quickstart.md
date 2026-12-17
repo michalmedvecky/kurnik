@@ -270,9 +270,11 @@ A cluster's volumes are named after its controller VMID,
 `vm-<controller VMID>-pvc-<id>` (the annotation `kurnik.run/controller-vmid` on
 the Cluster). On that VMID kurnik keeps a stopped VM without disks or network,
 `kurnik-<installation ID>-<tenant>-<cluster>-volumes`, tagged
-`kurnik-volumes`: it owns the cluster's volumes on Proxmox, counts against no
-quota, and goes with the cluster, together with its volumes. Do not start or
-delete it. If that VMID already holds a VM kurnik did not make, kurnik starts
+`kurnik-volumes`, in the pool `kurnik-<installation ID>-volume_owners`, on
+which no tenant token has a grant. It owns the cluster's volumes on Proxmox,
+counts against no quota, and goes with the cluster, together with its volumes
+on the tenant's storages. Do not start or delete it; if it is deleted by hand,
+kurnik makes it again when the cluster is deleted, to delete what it owned. If that VMID already holds a VM kurnik did not make, kurnik starts
 no CSI controller for the cluster and says so in the event `PlaceholderBlocked` on the Cluster.
 kurnik's volume guard sits in front of the CSI controller and
 lets a cluster use only those volumes and its tenant's storages. A

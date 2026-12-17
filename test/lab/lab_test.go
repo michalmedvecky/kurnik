@@ -40,7 +40,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -271,7 +270,29 @@ spec:
 	// 5. Deleting the cluster leaves nothing in the tenant's pool or on the storage.
 	vmid := l.jsonpath("-n", l.ns, "get", "cluster", "app",
 		"-o", `jsonpath={.metadata.annotations.kurnik\.run/controller-vmid}`)
+	// The cluster's placeholder VM owns its volumes, in the pool no tenant
+	// token has a grant on (decision 0030, point 2).
+	prefix := strings.TrimSuffix(status.Proxmox.Pool, l.tenant)
+	placeholder := func() *proxmox.VMResource {
+		res, err := px.Resources(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range res.VMs {
+			if strconv.Itoa(res.VMs[i].VMID) == vmid {
+				return &res.VMs[i]
+			}
+		}
+		return nil
+	}
+	if ph := placeholder(); ph == nil || ph.Pool != proxmox.VolumeOwnerPool(prefix) ||
+		!proxmox.IsPlaceholder(*ph, strings.TrimSuffix(prefix, "-")) {
+		t.Errorf("placeholder VM on controller VMID %s: %+v", vmid, ph)
+	}
 	l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
+	if ph := placeholder(); ph != nil {
+		t.Errorf("placeholder VM %s is left after the cluster: %+v", vmid, ph)
+	}
 	var pool struct {
 		Members []struct{ VMID int } `json:"members"`
 	}
@@ -332,21 +353,7 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 	if err := px.Get(ctx, "/pools/"+pool, nil, &members); err != nil || len(members.Members) == 0 {
 		l.t.Fatalf("pool %s: %v, %d members", pool, err, len(members.Members))
 	}
-	res, err := px.Resources(ctx)
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	placeholders := map[int]bool{}
-	for _, v := range res.VMs {
-		if slices.Contains(v.Tags, proxmox.TagPlaceholder) {
-			placeholders[v.VMID] = true
-		}
-	}
 	for _, m := range members.Members {
-		if placeholders[m.VMID] {
-			// The cluster's placeholder (decision 0030) is never started.
-			continue
-		}
 		vm := fmt.Sprintf("/nodes/%s/qemu/%d", m.Node, m.VMID)
 		var opts struct {
 			Enable   int    `json:"enable"`

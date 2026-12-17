@@ -41,3 +41,25 @@ Proxmox until its cluster was deleted ([0023](0023-tenant-isolation-after-poc.md
   only volumes of its own clusters, as with a PersistentVolume with reclaim policy `Delete`.
 - DeleteSnapshot is unchanged: snapshots still go through the plugin.
 - No new API: the request is a ConfigMap, internal to kurnik.
+
+## Amendment, 2026-12-17: through the placeholder VM
+
+Under the narrower platform role ([0030](0030-delegated-platform-role.md)) the platform token
+holds no `Datastore.Allocate` on shared storages either, so the operator deletes a released
+volume through the cluster's placeholder VM, the stopped VM on the controller VMID that owns the
+volume on Proxmox: it adds the volume to the placeholder as an unused disk and removes that disk,
+which needs only `VM.Config.Disk` on the placeholder (spike S9, T7). The checks above are
+unchanged.
+
+The CSI token holds `VM.Config.Disk` on the controller VMID too, which it needs to attach the
+volumes, so it could delete its own cluster's volumes the same way. The product owner accepted
+that on 2026-12-17 ("yes, only its own tenant, through placeholder VMs"), which narrows the
+statement in the status line: the CSI token can delete no other tenant's volume and nothing
+through `Datastore.Allocate`, but it can delete volumes of its own tenant's clusters. The CSI
+plugin itself still never deletes; the guard answers DeleteVolume as above.
+
+Placeholders sit in a pool of their own, `kurnik-<ID>-volume_owners`, on which no tenant token
+has a grant, so a tenant's CAPMOX token, which may delete any VM in the tenant's pool, cannot
+delete a placeholder or change its configuration. Deleting a cluster deletes its volumes on the
+tenant's storages one by one through the placeholder, then the placeholder; a placeholder
+deleted by hand is made again for this.
