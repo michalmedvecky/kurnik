@@ -47,6 +47,21 @@ var gvkProxmoxMachine = schema.GroupVersionKind{Group: "infrastructure.cluster.x
 type VMFirewallReconciler struct {
 	client.Client
 	Recorder record.EventRecorder
+	// Firewall returns the Proxmox client that writes the firewall; nil
+	// means the platform client of env (tests replace it).
+	Firewall func(ctx context.Context, inst Installation, env *kurnikv1.ProxmoxEnvironment) (VMFirewallAPI, error)
+}
+
+// VMFirewallAPI is the part of the Proxmox client the reconciler uses.
+type VMFirewallAPI interface {
+	EnsureVMFirewall(ctx context.Context, v proxmox.VMFirewall) (changed []string, nicFlag bool, err error)
+}
+
+func (r *VMFirewallReconciler) firewall(ctx context.Context, inst Installation, env *kurnikv1.ProxmoxEnvironment) (VMFirewallAPI, error) {
+	if r.Firewall != nil {
+		return r.Firewall(ctx, inst, env)
+	}
+	return platformClient(ctx, r.Client, inst, env, nil)
 }
 
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=proxmoxmachines,verbs=get;list;watch
@@ -84,10 +99,6 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err := r.Get(ctx, client.ObjectKey{Name: t.Spec.EnvironmentName}, &env); err != nil {
 		return ctrl.Result{}, err
 	}
-	px, err := platformClient(ctx, r.Client, inst, &env, nil)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
 	// Only a VMID of the tenant's own range: a stale object must not put
 	// another tenant's VM behind this tenant's group.
 	if rng := t.Status.Proxmox.MachineVMIDs; rng == nil || int(vmid) < rng.Start || int(vmid) > rng.End {
@@ -99,6 +110,10 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, nil
 	}
 	native, err := r.nativeRouting(ctx, pm)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	px, err := r.firewall(ctx, inst, &env)
 	if err != nil {
 		return ctrl.Result{}, err
 	}

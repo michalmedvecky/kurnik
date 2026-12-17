@@ -1,0 +1,296 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/proxmox"
+)
+
+// fakeVMFirewall records what the reconciler asks Proxmox to write.
+type fakeVMFirewall struct {
+	calls   []proxmox.VMFirewall
+	changed []string
+	nicFlag bool
+	err     error
+}
+
+func (f *fakeVMFirewall) EnsureVMFirewall(_ context.Context, v proxmox.VMFirewall) ([]string, bool, error) {
+	f.calls = append(f.calls, v)
+	return f.changed, f.nicFlag, f.err
+}
+
+// vmFirewallScheme knows ProxmoxMachine and Cluster as unstructured types.
+func vmFirewallScheme(t *testing.T) *runtime.Scheme {
+	s := testScheme(t)
+	for _, gvk := range []schema.GroupVersionKind{gvkProxmoxMachine, gvkCluster} {
+		s.AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
+		s.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
+	}
+	return s
+}
+
+func fwMachine(name string, vmid int64, node, cluster string) *unstructured.Unstructured {
+	pm := &unstructured.Unstructured{}
+	pm.SetGroupVersionKind(gvkProxmoxMachine)
+	pm.SetNamespace(TenantNamespace("team-a"))
+	pm.SetName(name)
+	if cluster != "" {
+		pm.SetLabels(map[string]string{LabelClusterName: cluster})
+	}
+	if vmid != 0 {
+		_ = unstructured.SetNestedField(pm.Object, vmid, "spec", "virtualMachineID")
+	}
+	if node != "" {
+		_ = unstructured.SetNestedField(pm.Object, node, "status", "proxmoxNode")
+	}
+	return pm
+}
+
+func fwCluster(native *bool) *unstructured.Unstructured {
+	c := &unstructured.Unstructured{}
+	c.SetGroupVersionKind(gvkCluster)
+	c.SetNamespace(TenantNamespace("team-a"))
+	c.SetName("web")
+	vars := []any{map[string]any{"name": "workerReplicas", "value": int64(2)}}
+	if native != nil {
+		vars = append(vars, map[string]any{"name": VariableNativeRouting, "value": *native})
+	}
+	_ = unstructured.SetNestedSlice(c.Object, vars, "spec", "topology", "variables")
+	return c
+}
+
+type fwWorld struct {
+	tenant  *kurnikv1.Tenant
+	ns      *corev1.Namespace
+	objects []client.Object
+}
+
+func newFwWorld() *fwWorld {
+	tenant := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}
+	tenant.Spec.EnvironmentName = "lab"
+	tenant.Spec.Network.Subnets = []kurnikv1.Subnet{{CIDR: "198.51.100.0/24"}}
+	tenant.Status.Proxmox.MachineVMIDs = &kurnikv1.Range{Start: 7300, End: 7389}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: TenantNamespace("team-a"),
+		Labels: map[string]string{LabelTenant: "team-a"}}}
+	inst := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: InstallationConfigMap},
+		Data: map[string]string{"id": "x7k2p"}}
+	env := &kurnikv1.ProxmoxEnvironment{ObjectMeta: metav1.ObjectMeta{Name: "lab"}}
+	return &fwWorld{tenant: tenant, ns: ns, objects: []client.Object{inst, env}}
+}
+
+// run reconciles pm with the objects of w and returns what happened.
+func (w *fwWorld) run(t *testing.T, px *fakeVMFirewall, pm *unstructured.Unstructured, more ...client.Object) (ctrl.Result, []string, error) {
+	t.Helper()
+	objs := append([]client.Object{w.tenant, w.ns, pm}, w.objects...)
+	objs = append(objs, more...)
+	cl := fake.NewClientBuilder().WithScheme(vmFirewallScheme(t)).WithObjects(objs...).Build()
+	rec := record.NewFakeRecorder(10)
+	r := &VMFirewallReconciler{Client: cl, Recorder: rec,
+		Firewall: func(context.Context, Installation, *kurnikv1.ProxmoxEnvironment) (VMFirewallAPI, error) {
+			return px, nil
+		}}
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pm)})
+	close(rec.Events)
+	var events []string
+	for e := range rec.Events {
+		events = append(events, e)
+	}
+	return res, events, err
+}
+
+func TestVMFirewallWritesTenantGroup(t *testing.T) {
+	w := newFwWorld()
+	px := &fakeVMFirewall{changed: []string{"rules", "options"}}
+	res, events, err := w.run(t, px, fwMachine("web-md-1", 7301, "pve1", "web"), fwCluster(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(px.calls) != 1 {
+		t.Fatalf("EnsureVMFirewall called %d times", len(px.calls))
+	}
+	v := px.calls[0]
+	group := proxmox.TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a"}.FirewallGroup()
+	if v.Node != "pve1" || v.VMID != 7301 || v.Group != group {
+		t.Errorf("firewall = %+v, want pve1/7301 behind %s", v, group)
+	}
+	// Tunnel mode (the default): the VM may send from its tenant's subnet only.
+	if !slices.Equal(v.Sources, []string{"198.51.100.0/24"}) {
+		t.Errorf("sources = %v", v.Sources)
+	}
+	if res.RequeueAfter != 10*time.Minute {
+		t.Errorf("requeue after %v, want 10m to put back drift", res.RequeueAfter)
+	}
+	if len(events) != 1 || !strings.Contains(events[0], "FirewallWritten") {
+		t.Errorf("events = %v", events)
+	}
+}
+
+func TestVMFirewallRoutingMode(t *testing.T) {
+	yes, no := true, false
+	cases := []struct {
+		name    string
+		cluster client.Object
+		filter  bool
+	}{
+		{"native routing", fwCluster(&yes), false},
+		{"tunnel set explicitly", fwCluster(&no), true},
+		{"cluster gone", nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newFwWorld()
+			px := &fakeVMFirewall{}
+			var more []client.Object
+			if tc.cluster != nil {
+				more = append(more, tc.cluster)
+			}
+			if _, _, err := w.run(t, px, fwMachine("web-md-1", 7301, "pve1", "web"), more...); err != nil {
+				t.Fatal(err)
+			}
+			if len(px.calls) != 1 || (len(px.calls[0].Sources) > 0) != tc.filter {
+				t.Errorf("calls = %+v, want IP filter %v", px.calls, tc.filter)
+			}
+		})
+	}
+}
+
+// Nothing is written while the VM is not cloned, is going away, or does not
+// belong to the tenant's machine range.
+func TestVMFirewallLeavesAlone(t *testing.T) {
+	cases := []struct {
+		name    string
+		pm      func() *unstructured.Unstructured
+		world   func(*fwWorld)
+		warning string // a Warning event that must be recorded, or ""
+	}{
+		{name: "not cloned yet", pm: func() *unstructured.Unstructured { return fwMachine("m", 0, "", "web") }},
+		{name: "no node yet", pm: func() *unstructured.Unstructured { return fwMachine("m", 7301, "", "web") }},
+		{name: "being deleted", pm: func() *unstructured.Unstructured {
+			pm := fwMachine("m", 7301, "pve1", "web")
+			now := metav1.Now()
+			pm.SetDeletionTimestamp(&now)
+			pm.SetFinalizers([]string{"proxmoxmachine.infrastructure.cluster.x-k8s.io"})
+			return pm
+		}},
+		{name: "namespace of no tenant", pm: func() *unstructured.Unstructured { return fwMachine("m", 7301, "pve1", "web") },
+			world: func(w *fwWorld) { w.ns.Labels = nil }},
+		{name: "VMID of another tenant", pm: func() *unstructured.Unstructured { return fwMachine("m", 7200, "pve1", "web") },
+			warning: "outside tenant team-a's VMID range"},
+		{name: "controller VMID", pm: func() *unstructured.Unstructured { return fwMachine("m", 7390, "pve1", "web") },
+			warning: "outside tenant team-a's VMID range"},
+		{name: "tenant has no range yet", pm: func() *unstructured.Unstructured { return fwMachine("m", 7301, "pve1", "web") },
+			world: func(w *fwWorld) { w.tenant.Status.Proxmox.MachineVMIDs = nil }, warning: "outside tenant team-a's VMID range"},
+		{name: "tenant has no subnet", pm: func() *unstructured.Unstructured { return fwMachine("m", 7301, "pve1", "web") },
+			world: func(w *fwWorld) { w.tenant.Spec.Network.Subnets = nil }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newFwWorld()
+			if tc.world != nil {
+				tc.world(w)
+			}
+			px := &fakeVMFirewall{}
+			_, events, err := w.run(t, px, tc.pm())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(px.calls) != 0 {
+				t.Errorf("firewall written: %+v", px.calls)
+			}
+			warned := len(events) == 1 && strings.HasPrefix(events[0], corev1.EventTypeWarning) &&
+				strings.Contains(events[0], tc.warning)
+			if tc.warning != "" && !warned || tc.warning == "" && len(events) != 0 {
+				t.Errorf("events = %v, want warning %q", events, tc.warning)
+			}
+		})
+	}
+}
+
+func TestVMFirewallFailure(t *testing.T) {
+	w := newFwWorld()
+	px := &fakeVMFirewall{err: errors.New("security group missing")}
+	_, events, err := w.run(t, px, fwMachine("web-md-1", 7301, "pve1", "web"))
+	if err == nil {
+		t.Fatal("a failed write is not retried")
+	}
+	if len(events) != 1 || !strings.Contains(events[0], "FirewallFailed") || !strings.Contains(events[0], "NetworkReady") {
+		t.Errorf("events = %v", events)
+	}
+}
+
+// The machine range is inclusive: its first and last VMID are written.
+func TestVMFirewallRangeEdges(t *testing.T) {
+	for _, id := range []int64{7300, 7389} {
+		w := newFwWorld()
+		px := &fakeVMFirewall{}
+		if _, _, err := w.run(t, px, fwMachine("m", id, "pve1", "web")); err != nil {
+			t.Fatal(err)
+		}
+		if len(px.calls) != 1 || px.calls[0].VMID != int(id) {
+			t.Errorf("VMID %d: calls = %+v", id, px.calls)
+		}
+	}
+}
+
+// A NIC without the firewall flag is reported: CAPMOX runs without kurnik's patch.
+func TestVMFirewallNICFlag(t *testing.T) {
+	w := newFwWorld()
+	px := &fakeVMFirewall{nicFlag: true}
+	_, events, err := w.run(t, px, fwMachine("web-md-1", 7301, "pve1", "web"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || !strings.Contains(events[0], "FirewallFlagMissing") {
+		t.Errorf("events = %v", events)
+	}
+}
+
+// A change of a Cluster reaches only its own machines.
+func TestVMFirewallMachinesOf(t *testing.T) {
+	s := vmFirewallScheme(t)
+	other := fwMachine("db-md-1", 7310, "pve1", "db")
+	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(
+		fwMachine("web-md-1", 7301, "pve1", "web"), fwMachine("web-cp-1", 7302, "pve1", "web"), other).Build()
+	r := &VMFirewallReconciler{Client: cl}
+	reqs := r.machinesOf(context.Background(), fwCluster(nil))
+	names := make([]string, 0, len(reqs))
+	for _, q := range reqs {
+		names = append(names, q.Name)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"web-cp-1", "web-md-1"}) {
+		t.Errorf("machines = %v", names)
+	}
+}
