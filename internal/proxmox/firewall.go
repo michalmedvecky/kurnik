@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -74,8 +75,13 @@ func TenantsIPSet(prefix string) string { return prefix + "_tenants" }
 func ProxmoxIPSet(prefix string) string { return prefix + "_proxmox" }
 
 // ManagementPorts are the Proxmox hosts' ports a tenant VM may not reach:
-// SSH, the API and web UI, and the SPICE proxy (decision 0029).
-const ManagementPorts = "22,3128,8006"
+// SSH, the API and web UI, and the SPICE proxy (decision 0029). The ports
+// of the API endpoints are added to them.
+var ManagementPorts = []int{22, 3128, 8006}
+
+// linkLocal6 is every IPv6 link-local address: hosts hold one on every
+// interface, which Proxmox does not list.
+const linkLocal6 = "fe80::/10"
 
 // proxmoxComment marks the entries kurnik keeps in ProxmoxIPSet.
 const proxmoxComment = "Proxmox host"
@@ -154,7 +160,7 @@ func (c *Client) EnsureTenantFirewall(ctx context.Context, p TenantPlan) error {
 	want := []fwRule{
 		{Type: "in", Action: policyAccept, Source: "+" + p.IPSet(), Enable: 1},
 		{Type: "in", Action: policyDrop, Source: "+" + all, Enable: 1},
-		{Type: "out", Action: policyDrop, Dest: "+" + ProxmoxIPSet(p.Prefix), Proto: "tcp", Dport: ManagementPorts, Enable: 1},
+		{Type: "out", Action: policyDrop, Dest: "+" + ProxmoxIPSet(p.Prefix), Proto: "tcp", Dport: p.managementPorts(), Enable: 1},
 	}
 	return c.ensureRules(ctx, pathFwGroups+group, want)
 }
@@ -185,6 +191,23 @@ func (c *Client) ensureIPSet(ctx context.Context, name, setComment, cidr, commen
 		return nil
 	}
 	return c.Post(ctx, pathFwIPSet+name, url.Values{paramCIDR: {cidr}, paramComment: {comment}}, nil)
+}
+
+// managementPorts are ManagementPorts and the plan's endpoint ports, as a
+// Proxmox port list.
+func (p TenantPlan) managementPorts() string {
+	ports := slices.Clone(ManagementPorts)
+	for _, n := range p.EndpointPorts {
+		if !slices.Contains(ports, n) {
+			ports = append(ports, n)
+		}
+	}
+	slices.Sort(ports)
+	out := make([]string, len(ports))
+	for i, n := range ports {
+		out[i] = strconv.Itoa(n)
+	}
+	return strings.Join(out, ",")
 }
 
 // ensureIPSetExact makes the entries of the ipset marked with comment
@@ -228,13 +251,17 @@ func (c *Client) ensureIPSetExact(ctx context.Context, name, setComment string, 
 	return nil
 }
 
-// hostCIDR is cidr without a /32 or /128, as Proxmox lists single addresses.
+// hostCIDR is cidr in one form: without a /32 or /128, as Proxmox lists
+// single addresses, and with IPv6 in its canonical text.
 func hostCIDR(cidr string) string {
-	if a, ok := strings.CutSuffix(cidr, "/32"); ok {
-		return a
+	if pr, err := netip.ParsePrefix(cidr); err == nil {
+		if pr.IsSingleIP() {
+			return pr.Addr().String()
+		}
+		return pr.Masked().String()
 	}
-	if a, ok := strings.CutSuffix(cidr, "/128"); ok {
-		return a
+	if a, err := netip.ParseAddr(cidr); err == nil {
+		return a.String()
 	}
 	return cidr
 }
@@ -523,6 +550,7 @@ func (c *Client) HostAddresses(ctx context.Context) ([]string, error) {
 			add(s.Gateway)
 		}
 	}
+	out = append(out, linkLocal6)
 	slices.Sort(out)
 	return out, nil
 }

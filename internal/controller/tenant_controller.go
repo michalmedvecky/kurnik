@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -164,7 +165,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		return r.fail(ctx, &t, "ProxmoxReady", reason, err)
 	}
-	plan.ProxmoxAddresses, err = proxmoxAddresses(ctx, px, &env)
+	plan.ProxmoxAddresses, plan.EndpointPorts, err = proxmoxAddresses(ctx, px, &env)
 	if err != nil {
 		return r.fail(ctx, &t, "NetworkReady", "FirewallError",
 			fmt.Errorf("reading the Proxmox hosts' addresses, which the tenant's VMs may not reach: %w", err))
@@ -624,21 +625,53 @@ func (r *TenantReconciler) allTenants(ctx context.Context, _ client.Object) []ct
 }
 
 // proxmoxAddresses are the addresses of the Proxmox hosts and of the API
-// endpoints: the tenant's VMs may not reach them on the management ports
+// endpoints, and the endpoints' ports: the tenant's VMs may not reach them
 // (decision 0029).
-func proxmoxAddresses(ctx context.Context, px *proxmox.Client, env *kurnikv1.ProxmoxEnvironment) ([]string, error) {
+func proxmoxAddresses(ctx context.Context, px *proxmox.Client, env *kurnikv1.ProxmoxEnvironment) ([]string, []int, error) {
 	out, err := px.HostAddresses(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	for _, u := range env.Spec.Endpoint.URLs {
-		pu, err := url.Parse(u)
-		if err != nil {
-			return nil, fmt.Errorf("endpoint %q: %w", u, err)
+	ends, ports, err := endpointAddresses(ctx, net.DefaultResolver, env.Spec.Endpoint.URLs)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, a := range ends {
+		if !slices.Contains(out, a) {
+			out = append(out, a)
 		}
-		ips, err := net.DefaultResolver.LookupIP(ctx, "ip", pu.Hostname())
+	}
+	slices.Sort(out)
+	return out, ports, nil
+}
+
+// ipResolver is the part of net.Resolver endpointAddresses uses.
+type ipResolver interface {
+	LookupIP(ctx context.Context, network, host string) ([]net.IP, error)
+}
+
+// endpointAddresses resolves the endpoint URLs to host addresses and returns
+// their ports, 443 when a URL names none.
+func endpointAddresses(ctx context.Context, r ipResolver, urls []string) ([]string, []int, error) {
+	var out []string
+	var ports []int
+	for _, u := range urls {
+		pu, err := url.Parse(u)
+		if err != nil || pu.Hostname() == "" {
+			return nil, nil, fmt.Errorf("endpoint %q is not a URL: %v", u, err)
+		}
+		port := 443
+		if s := pu.Port(); s != "" {
+			if port, err = strconv.Atoi(s); err != nil {
+				return nil, nil, fmt.Errorf("endpoint %q: %w", u, err)
+			}
+		}
+		if !slices.Contains(ports, port) {
+			ports = append(ports, port)
+		}
+		ips, err := r.LookupIP(ctx, "ip", pu.Hostname())
 		if err != nil {
-			return nil, fmt.Errorf("resolving endpoint %s: %w", pu.Hostname(), err)
+			return nil, nil, fmt.Errorf("resolving endpoint %s: %w", pu.Hostname(), err)
 		}
 		for _, ip := range ips {
 			cidr := ip.String() + "/32"
@@ -650,6 +683,5 @@ func proxmoxAddresses(ctx context.Context, px *proxmox.Client, env *kurnikv1.Pro
 			}
 		}
 	}
-	slices.Sort(out)
-	return out, nil
+	return out, ports, nil
 }

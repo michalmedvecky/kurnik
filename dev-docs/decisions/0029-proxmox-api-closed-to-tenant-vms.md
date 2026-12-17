@@ -18,11 +18,14 @@ and the site's node firewall is often off or not kurnik's to change.
   - each node's address from `/cluster/status`;
   - the interface addresses of every node that is online;
   - the gateway of every SDN subnet;
-  - the addresses that the environment's endpoint URLs resolve to.
+  - `fe80::/10`: hosts hold IPv6 link-local addresses on every interface, which Proxmox does not
+    list;
+  - the addresses that the environment's endpoint URLs resolve to, from the management cluster.
 
   The tenant operator rewrites it on every tenant reconcile, at least every 10 minutes.
 - Each tenant's security group adds a rule after its inbound rules: `OUT DROP` TCP to
-  `+<prefix>_proxmox` on ports 22, 3128 and 8006. Every tenant VM carries the group, so pods are
+  `+<prefix>_proxmox` on ports 22, 3128, 8006 and the port of each endpoint URL (443 when the URL
+  names none). Every tenant VM carries the group, so pods are
   covered too: their traffic leaves through the VM.
 - No host firewall rule is required of the site, and `kurnik init` checks nothing about it.
 - The end-to-end test probes the API endpoint and the tenant's gateway from a pod and fails if
@@ -34,7 +37,11 @@ and the site's node firewall is often off or not kurnik's to change.
   gateway, and NFS or Ceph on a storage network that a VM can route to. Closing them is the site's
   network design.
 - An address in front of the API that is not on a node, such as a load balancer, is covered only
-  when an endpoint URL names it.
+  when an endpoint URL names it. Addresses a host gets at runtime (DHCP, SLAAC, `post-up`, a
+  routing daemon's loopback) are not listed by Proxmox and are not covered. Endpoint names are
+  resolved in the management cluster; a tenant VM may get other answers (split-horizon DNS).
+- A node that goes offline drops its interface addresses from the set until it is back; its
+  cluster address stays.
 - A node that comes online after the last reconcile is covered when the tenants next reconcile, up
   to 10 minutes later. Its cluster address is covered from the start.
 - The rule relies on the datacenter firewall being on, as tenant isolation already does.

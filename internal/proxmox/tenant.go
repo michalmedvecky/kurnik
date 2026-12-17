@@ -56,6 +56,8 @@ type TenantPlan struct {
 	// ProxmoxAddresses are every address of the Proxmox hosts, which the
 	// tenant's VMs may not reach on the management ports (decision 0029).
 	ProxmoxAddresses []string
+	// EndpointPorts are the ports of the API endpoint URLs, closed too.
+	EndpointPorts []int
 	// ControllerVMIDs own the CSI volumes of the tenant's clusters
 	// ("vm-<id>-pvc-..."); no VM has them. Proxmox checks access to such a
 	// volume on /vms/<id>, so the CSI token gets its role there.

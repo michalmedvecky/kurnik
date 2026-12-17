@@ -370,8 +370,21 @@ func TestHostAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"192.0.2.11/32", "192.0.2.12/32", "198.51.100.11/32", "2001:db8::11/128", "203.0.113.1/32"}
+	want := []string{"192.0.2.11/32", "192.0.2.12/32", "198.51.100.11/32", "2001:db8::11/128", "203.0.113.1/32", "fe80::/10"}
 	if !slices.Equal(got, want) {
 		t.Errorf("HostAddresses = %v, want %v", got, want)
+	}
+}
+
+func TestManagementPorts(t *testing.T) {
+	p := TenantPlan{EndpointPorts: []int{8006, 443}}
+	if got := p.managementPorts(); got != "22,443,3128,8006" {
+		t.Errorf("managementPorts = %q", got)
+	}
+	for in, want := range map[string]string{"192.0.2.1/32": "192.0.2.1", "2001:0db8::0001/128": "2001:db8::1",
+		"fe80::/10": "fe80::/10", "192.0.2.1": "192.0.2.1"} {
+		if got := hostCIDR(in); got != want {
+			t.Errorf("hostCIDR(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
