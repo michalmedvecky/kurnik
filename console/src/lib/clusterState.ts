@@ -31,19 +31,25 @@ export type ClusterPhase =
   | 'deleting'
   /** Admitted, waiting for the operator to grant its quota. */
   | 'waiting'
-  /** Granted, machines are being created or the cluster is not available yet. */
+  /** Granted, the control plane is not initialised yet. */
   | 'provisioning'
   /** Available. */
   | 'ready'
-  /** Granted and was available, now a condition says it is not. */
-  | 'degraded';
+  /**
+   * Initialised but not available: during a rollout, a scale-up or an
+   * upgrade as well as after a failure. The problem says which.
+   */
+  | 'unavailable';
 
 export interface ClusterState {
   phase: ClusterPhase;
   granted: boolean;
-  /** The pending refusal, granted or not (a refused growth, for example). */
+  /**
+   * The operator's refusal of a cluster that waits for its grant. Growth of
+   * a granted cluster is refused at admission and leaves nothing here.
+   */
   refusal: ReasonedMessage | null;
-  /** The first condition that is not True, to explain provisioning or degraded. */
+  /** The first condition that is not True, to explain provisioning or unavailable. */
   problem: Condition | null;
 }
 
@@ -79,7 +85,7 @@ export function clusterState(c: ClusterObject): ClusterState {
   } else if (findCondition(conds, 'Available')?.status === 'True') {
     phase = 'ready';
   } else if (findCondition(conds, 'ControlPlaneInitialized')?.status === 'True') {
-    phase = 'degraded';
+    phase = 'unavailable';
   } else {
     phase = 'provisioning';
   }

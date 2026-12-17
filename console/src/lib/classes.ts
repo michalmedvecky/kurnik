@@ -69,31 +69,30 @@ export function compareReleases(a: string, b: string): number {
 }
 
 /**
- * The newest release of each family, the classes a new cluster is offered.
- * Classes without a family label are left out: they are not part of a
- * release.
+ * Every class in kurnik-system, in the order a form lists them: by family
+ * (standard, standard-ha, hosted, then others, then classes without a
+ * family), newest release first. The console offers them all: the webhook
+ * decides which class a cluster may use (console contract, rule 4), and it
+ * accepts any class in kurnik-system.
  */
-export function newestPerFamily(classes: ClusterClassObject[]): OfferedClass[] {
-  const best = new Map<string, OfferedClass>();
-  for (const cc of classes) {
-    const o = offeredClass(cc);
-    if (!o.family) {
-      continue;
-    }
-    const cur = best.get(o.family);
-    if (!cur || compareReleases(o.release, cur.release) > 0) {
-      best.set(o.family, o);
-    }
-  }
+export function offeredClasses(classes: ClusterClassObject[]): OfferedClass[] {
   const order = ['standard', 'standard-ha', 'hosted'];
-  return [...best.values()].sort((a, b) => {
-    const ia = order.indexOf(a.family);
-    const ib = order.indexOf(b.family);
-    return (
-      (ia < 0 ? order.length : ia) - (ib < 0 ? order.length : ib) ||
-      a.family.localeCompare(b.family)
+  const rank = (o: OfferedClass) => {
+    if (!o.family) {
+      return order.length + 1;
+    }
+    const i = order.indexOf(o.family);
+    return i < 0 ? order.length : i;
+  };
+  return classes
+    .map(offeredClass)
+    .sort(
+      (a, b) =>
+        rank(a) - rank(b) ||
+        a.family.localeCompare(b.family) ||
+        compareReleases(b.release, a.release) ||
+        a.name.localeCompare(b.name)
     );
-  });
 }
 
 export interface SizeField {

@@ -16,7 +16,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { ClusterClassObject, ClusterObject, TenantObject } from '../resources/types';
-import { compareReleases, newestPerFamily, offeredClass, sizeSchema } from './classes';
+import { compareReleases, offeredClass, offeredClasses, sizeSchema } from './classes';
 import { clusterState, poolSizes, workerCountLabel } from './clusterState';
 import { clusterReserved, usageLevel, usageRows } from './quota';
 import {
@@ -25,7 +25,7 @@ import {
   parseRefusedAnnotation,
   parseWarningHeader,
 } from './reasons';
-import { viewerFromRules } from './whoami';
+import { ownedTenants } from './whoami';
 
 describe('reasons', () => {
   it('splits a bracketed reason from the text', () => {
@@ -133,7 +133,7 @@ describe('cluster state', () => {
     expect(s.phase).toBe('waiting');
     expect(s.refusal).toEqual({ reason: 'OverQuota', text: 'no room' });
   });
-  it('is provisioning, then ready, then degraded', () => {
+  it('is provisioning, then ready, then unavailable', () => {
     const g = { 'kurnik.run/granted': 'true' };
     const prov = clusterState(
       cluster(g, { conditions: [{ type: 'Available', status: 'False', reason: 'Waiting' }] })
@@ -155,7 +155,7 @@ describe('cluster state', () => {
           ],
         })
       ).phase
-    ).toBe('degraded');
+    ).toBe('unavailable');
   });
   it('is deleting whatever else holds', () => {
     const c = cluster({ 'kurnik.run/granted': 'true' }, undefined);
@@ -230,14 +230,14 @@ describe('classes', () => {
     expect(compareReleases('v0.10.0', 'v0.9.1')).toBeGreaterThan(0);
     expect(compareReleases('v0.1.0', 'v0.1.0')).toBe(0);
   });
-  it('offers the newest release per family, unlabelled classes left out', () => {
-    const got = newestPerFamily([
+  it('offers every class, by family, newest release first', () => {
+    const got = offeredClasses([
+      cc('test', undefined, ''),
       cc('hosted-v0.2.0', 'hosted', 'v0.2.0'),
       cc('standard-v0.9.0', 'standard', 'v0.9.0'),
       cc('standard-v0.10.0', 'standard', 'v0.10.0'),
-      cc('test', undefined, ''),
     ]).map(o => o.name);
-    expect(got).toEqual(['standard-v0.10.0', 'hosted-v0.2.0']);
+    expect(got).toEqual(['standard-v0.10.0', 'standard-v0.9.0', 'hosted-v0.2.0', 'test']);
   });
   it('reads size limits with defaults from the object default', () => {
     expect(sizeSchema(cc('x', 'standard', 'v0.1.0'), 'workerSize')).toEqual({
@@ -252,7 +252,7 @@ describe('classes', () => {
 describe('viewer', () => {
   it('finds owned tenants from named rules', () => {
     expect(
-      viewerFromRules([
+      ownedTenants([
         {
           verbs: ['get', 'list', 'watch'],
           apiGroups: ['kurnik.run'],
@@ -261,15 +261,14 @@ describe('viewer', () => {
         },
         { verbs: ['get'], apiGroups: ['kurnik.run'], resources: ['tenants'], resourceNames: ['a'] },
         { verbs: ['get'], apiGroups: [''], resources: ['tenants'], resourceNames: ['other-group'] },
+        {
+          verbs: ['list'],
+          apiGroups: ['kurnik.run'],
+          resources: ['tenants'],
+          resourceNames: ['no-get'],
+        },
+        { verbs: ['*'], apiGroups: ['*'], resources: ['*'] },
       ])
-    ).toEqual({ admin: false, tenants: ['a', 'b'] });
-  });
-  it('sees an administrator in an unnamed list rule or a wildcard', () => {
-    expect(viewerFromRules([{ verbs: ['*'], apiGroups: ['*'], resources: ['*'] }]).admin).toBe(
-      true
-    );
-    expect(
-      viewerFromRules([{ verbs: ['get'], apiGroups: ['kurnik.run'], resources: ['tenants'] }]).admin
-    ).toBe(false);
+    ).toEqual(['a', 'b']);
   });
 });

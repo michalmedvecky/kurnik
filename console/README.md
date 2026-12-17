@@ -13,15 +13,21 @@ classes, versions): it asks the API server with a dry run.
 
 ## Who sees what
 
-The plugin reads the user's own permissions with a
-`SelfSubjectRulesReview` ([src/lib/whoami.ts](src/lib/whoami.ts)):
+The plugin asks the API server about the user's own permissions
+([src/lib/whoami.ts](src/lib/whoami.ts)):
 
-- A rule that lists `tenants` without names: a **platform administrator**.
-- Rules that name tenants: the **owner** of those tenants. The operator
-  gives owners the ClusterRole `kurnik:tenant-reader:<tenant>` (contract C4),
-  so the owned tenants' names are in their rules. The plugin reads each with
-  `fieldSelector=metadata.name=<tenant>`.
-- Neither: the plugin says the account owns no tenant.
+- A `SelfSubjectAccessReview` for listing `tenants`: allowed means a
+  **platform administrator**.
+- A `SelfSubjectRulesReview`: rules that name tenants make the user the
+  **owner** of those tenants. The operator binds owners to the ClusterRole
+  `kurnik:tenant-reader:<tenant>` (contract C4), and a rules review returns
+  the rules of ClusterRoleBindings, so the owned tenants' names are in it.
+  The plugin reads each with `fieldSelector=metadata.name=<tenant>`.
+- Neither: the plugin says the account owns no tenant, or, when the API
+  server marks its answer incomplete, that it cannot tell.
+
+This only chooses screens. Every read uses the user's own token, so the
+console never shows what the user could not read with `kubectl`.
 
 ## Layout
 
@@ -63,11 +69,11 @@ applied. The fixtures hold:
 | `ProxmoxEnvironment` `main` | three nodes, one offline, with capacity (C3) |
 | `Tenant` `team-a` | near its quota; owners: group `team-a-owners` |
 | `Cluster` `web` | granted and available |
-| `Cluster` `shop` | granted, autoscaled pool, a refused growth, one worker still provisioning |
+| `Cluster` `shop` | granted, autoscaled pool growing, one worker still provisioning |
 | `Cluster` `batch` | waiting for quota, with the refusal and its event |
 | `Tenant` `team-b` | empty |
 
-`fixtures/rbac.yaml` copies what the operator grants the owners of team-a,
+`fixtures/rbac.yaml` copies (by hand, so keep it in step) what the operator grants the owners of team-a,
 so the owner's view can be tried with impersonation
 (`kubectl --as=alice --as-group=team-a-owners`) or a kubeconfig whose user
 is in group `team-a-owners`.

@@ -3,9 +3,9 @@ name: Console
 on:
   push:
     branches: [main]
-    paths: [console/**, classes/**, config/crd/**, .github/workflows/console.yml]
+    paths: [console/**, classes/**, config/crd/**, internal/controller/tenant_controller.go, .github/workflows/console.yml]
   pull_request:
-    paths: [console/**, classes/**, config/crd/**, .github/workflows/console.yml]
+    paths: [console/**, classes/**, config/crd/**, internal/controller/tenant_controller.go, .github/workflows/console.yml]
 
 permissions: {}
 
@@ -47,7 +47,9 @@ jobs:
       - name: The message catalogue holds every string of the code
         run: |
           npm run i18n
-          if ! git diff --exit-code -- locales; then
+          if [ -n "$(git status --porcelain -- locales)" ]; then
+            git status --porcelain -- locales
+            git diff -- locales
             echo "Run 'npm run i18n' in console/ and translate the new strings." >&2
             exit 1
           fi

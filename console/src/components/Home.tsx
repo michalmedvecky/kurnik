@@ -35,10 +35,14 @@ export function HomeView({ viewer, error }: { viewer: Viewer | null; error: stri
   if (!viewer.admin && viewer.tenants.length === 0) {
     return (
       <SectionBox title={t('kurnik')}>
-        <Alert severity="info">
-          {t(
-            'Your account owns no tenant. Ask a platform administrator to add you or your group to the owners of a tenant.'
-          )}
+        <Alert severity={viewer.incomplete ? 'warning' : 'info'}>
+          {viewer.incomplete
+            ? t(
+                'The API server did not list all your permissions, so the console cannot tell which tenants you own. Ask a platform administrator.'
+              )
+            : t(
+                'Your account owns no tenant. Ask a platform administrator to add you or your group to the owners of a tenant.'
+              )}
         </Alert>
       </SectionBox>
     );

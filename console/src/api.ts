@@ -20,16 +20,33 @@
 import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 import { useEffect, useState } from 'react';
 import { apiErrorMessage } from './lib/reasons';
-import { ResourceRule, rulesReviewRequest, Viewer, viewerFromRules } from './lib/whoami';
+import {
+  adminReviewRequest,
+  ownedTenants,
+  ResourceRule,
+  rulesReviewRequest,
+  Viewer,
+} from './lib/whoami';
 
-export async function fetchViewer(): Promise<Viewer> {
-  const res = await ApiProxy.request('/apis/authorization.k8s.io/v1/selfsubjectrulesreviews', {
+function post(path: string, body: object) {
+  return ApiProxy.request(path, {
     method: 'POST',
-    body: JSON.stringify(rulesReviewRequest('default')),
+    body: JSON.stringify(body),
     headers: { 'Content-Type': 'application/json' },
   });
-  const rules: ResourceRule[] = res?.status?.resourceRules ?? [];
-  return viewerFromRules(rules);
+}
+
+export async function fetchViewer(): Promise<Viewer> {
+  const [rules, admin] = await Promise.all([
+    post('/apis/authorization.k8s.io/v1/selfsubjectrulesreviews', rulesReviewRequest('default')),
+    post('/apis/authorization.k8s.io/v1/selfsubjectaccessreviews', adminReviewRequest()),
+  ]);
+  const resourceRules: ResourceRule[] = rules?.status?.resourceRules ?? [];
+  return {
+    admin: admin?.status?.allowed === true,
+    tenants: ownedTenants(resourceRules),
+    incomplete: rules?.status?.incomplete === true,
+  };
 }
 
 export interface ViewerState {

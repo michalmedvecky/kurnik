@@ -73,6 +73,7 @@ export interface TenantSpec {
 
 export interface TenantClusterStatus {
   name: string;
+  controllerVMID?: number;
   granted: boolean;
   reserved?: Quota;
   reason?: string;
@@ -86,7 +87,10 @@ export interface TenantStatus {
     pool?: string;
     user?: string;
     vnet?: string;
+    bootstrapStorage?: string;
     vmidRange?: Range;
+    machineVMIDs?: Range;
+    controllerVMIDs?: Range;
   };
   clusters?: TenantClusterStatus[];
   usage?: {
@@ -182,7 +186,11 @@ export interface MachineDeploymentObject {
 
 export interface MachineObject {
   metadata: ObjectMeta;
-  spec: { clusterName: string; version?: string };
+  spec: {
+    clusterName: string;
+    version?: string;
+    infrastructureRef?: { apiGroup?: string; kind: string; name: string };
+  };
   status?: {
     phase?: string;
     nodeRef?: { name: string };

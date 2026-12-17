@@ -48,19 +48,20 @@ status:
   conditions:
   - type: Ready
     status: "True"
-    reason: Reachable
+    reason: Ready
     message: ""
     lastTransitionTime: "2026-12-16T08:00:00Z"
 ---
-# A tenant near its quota: one cluster running, one with a refused growth,
-# one waiting for quota.
+# A tenant near its quota: one cluster running, one growing, one waiting
+# for quota. Messages and reasons are the operator's
+# (internal/controller/cluster_controller.go, tenant_controller.go).
 apiVersion: kurnik.run/v1alpha1
 kind: Tenant
 metadata:
   name: team-a
 spec:
   environmentName: main
-  quota: { vcpus: 48, memoryGiB: 96, diskGiB: 1200, clusters: 3 }
+  quota: { vcpus: 48, memoryGiB: 96, diskGiB: 1200, clusters: 2 }
   network:
     subnets:
     - cidr: 198.51.100.0/24
@@ -87,23 +88,15 @@ status:
   - name: shop
     granted: true
     reserved: { vcpus: 16, memoryGiB: 32, diskGiB: 300, clusters: 1 }
-    reason: OverQuota
-    message: >-
-      Cluster "shop" cannot grow: it would need 28 vCPUs at its largest, but at
-      most 24 vCPUs are left for it (quota 48, other clusters 24). Lower the
-      maximum of node pool "default" or ask a platform administrator to raise
-      the tenant's quota.
   - name: batch
     granted: false
     reason: OverQuota
     message: >-
-      Cluster "batch" needs 16 vCPUs at its largest, but tenant "team-a" has 8
-      vCPUs left of 48. It will start when quota frees up; delete another
-      cluster or ask a platform administrator to raise the tenant's quota.
+      over the quota of tenant team-a (vcpus: 40 granted + 16 asked > 48; clusters: 2 granted + 1 asked > 2); lower replicas or sizes, or ask for a larger quota
   conditions:
   - type: Ready
     status: "True"
-    reason: Provisioned
+    reason: Ready
     message: ""
     lastTransitionTime: "2026-12-16T08:05:00Z"
   - type: UsageMeasured
@@ -146,7 +139,7 @@ status:
   conditions:
   - type: Ready
     status: "True"
-    reason: Provisioned
+    reason: Ready
     message: ""
     lastTransitionTime: "2026-12-16T08:05:00Z"
 ---
@@ -179,8 +172,8 @@ status:
   - { type: ControlPlaneAvailable, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-16T08:50:00Z" }
   - { type: WorkersAvailable, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-16T09:00:00Z" }
 ---
-# Granted and running, with a growth the webhook let through before C6 and
-# the operator refused afterwards; one worker is still being created.
+# Granted, with an autoscaled pool that is growing: one worker is still
+# being created.
 apiVersion: cluster.x-k8s.io/v1beta2
 kind: Cluster
 metadata:
@@ -189,11 +182,6 @@ metadata:
   annotations:
     kurnik.run/granted: "true"
     kurnik.run/reserved: '{"vcpus":16,"memoryGiB":32,"diskGiB":300,"clusters":1}'
-    kurnik.run/refused: >-
-      OverQuota: Cluster "shop" cannot grow: it would need 28 vCPUs at its
-      largest, but at most 24 vCPUs are left for it (quota 48, other clusters
-      24). Lower the maximum of node pool "default" or ask a platform
-      administrator to raise the tenant's quota.
 spec:
   controlPlaneEndpoint: { host: 198.51.100.101, port: 6443 }
   topology:
@@ -226,10 +214,7 @@ metadata:
   annotations:
     kurnik.run/paused-by-platform: "true"
     kurnik.run/refused: >-
-      OverQuota: Cluster "batch" needs 16 vCPUs at its largest, but tenant
-      "team-a" has 8 vCPUs left of 48. It will start when quota frees up;
-      delete another cluster or ask a platform administrator to raise the
-      tenant's quota.
+      OverQuota: over the quota of tenant team-a (vcpus: 40 granted + 16 asked > 48; clusters: 2 granted + 1 asked > 2); lower replicas or sizes, or ask for a larger quota
 spec:
   paused: true
   topology:
@@ -375,9 +360,7 @@ metadata:
 type: Warning
 reason: OverQuota
 message: >-
-  Cluster "batch" needs 16 vCPUs at its largest, but tenant "team-a" has 8
-  vCPUs left of 48. It will start when quota frees up; delete another cluster
-  or ask a platform administrator to raise the tenant's quota.
+  over the quota of tenant team-a (vcpus: 40 granted + 16 asked > 48; clusters: 2 granted + 1 asked > 2); lower replicas or sizes, or ask for a larger quota
 involvedObject:
   apiVersion: cluster.x-k8s.io/v1beta2
   kind: Cluster

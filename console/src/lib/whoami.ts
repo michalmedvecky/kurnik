@@ -17,11 +17,13 @@
 // Which view a user gets, from their own permissions and nothing else.
 //
 // A tenant owner cannot list Tenants: the operator gives them a ClusterRole
-// kurnik:tenant-reader:<tenant> with resourceNames [<tenant>] (console
-// contract, C4). A SelfSubjectRulesReview returns the rules of cluster
-// roles bound to the user in any namespace, so the names of the tenants
-// they own are in those rules. A platform administrator has a rule on
-// tenants without resourceNames.
+// kurnik:tenant-reader:<tenant> with resourceNames [<tenant>] and a
+// ClusterRoleBinding to it (console contract, C4). A SelfSubjectRulesReview
+// returns the rules of the user's ClusterRoleBindings (and of their
+// RoleBindings in the namespace asked about), so the names of the tenants
+// they own are in it. Whether the user is a platform administrator is asked
+// directly, with a SelfSubjectAccessReview for listing tenants: a rule seen
+// in one namespace's review does not say that.
 
 export interface ResourceRule {
   verbs: string[];
@@ -35,30 +37,30 @@ export interface Viewer {
   admin: boolean;
   /** Tenants the user may read by name, sorted. */
   tenants: string[];
+  /**
+   * The API server said the rules it returned may be incomplete (for
+   * example with a webhook authoriser): an empty list of tenants is then
+   * not proof that the user owns none.
+   */
+  incomplete: boolean;
 }
 
 const matches = (list: string[] | undefined, want: string) =>
   !!list && (list.includes(want) || list.includes('*'));
 
-export function viewerFromRules(rules: ResourceRule[]): Viewer {
-  let admin = false;
+/** The tenants the rules let the user get by name, sorted. */
+export function ownedTenants(rules: ResourceRule[]): string[] {
   const tenants = new Set<string>();
   for (const r of rules) {
-    if (!matches(r.apiGroups, 'kurnik.run') || !matches(r.resources, 'tenants')) {
-      continue;
-    }
-    const names = r.resourceNames ?? [];
-    if (names.length === 0) {
-      if (matches(r.verbs, 'list')) {
-        admin = true;
-      }
-      continue;
-    }
-    if (matches(r.verbs, 'get')) {
-      names.forEach(n => tenants.add(n));
+    if (
+      matches(r.apiGroups, 'kurnik.run') &&
+      matches(r.resources, 'tenants') &&
+      matches(r.verbs, 'get')
+    ) {
+      (r.resourceNames ?? []).forEach(n => tenants.add(n));
     }
   }
-  return { admin, tenants: [...tenants].sort() };
+  return [...tenants].sort();
 }
 
 /** The body of a SelfSubjectRulesReview in a namespace. */
@@ -67,5 +69,14 @@ export function rulesReviewRequest(namespace: string) {
     apiVersion: 'authorization.k8s.io/v1',
     kind: 'SelfSubjectRulesReview',
     spec: { namespace },
+  };
+}
+
+/** The body of a SelfSubjectAccessReview: may the user list every Tenant? */
+export function adminReviewRequest() {
+  return {
+    apiVersion: 'authorization.k8s.io/v1',
+    kind: 'SelfSubjectAccessReview',
+    spec: { resourceAttributes: { group: 'kurnik.run', resource: 'tenants', verb: 'list' } },
   };
 }
