@@ -1,0 +1,169 @@
+# 0030 A delegated platform role instead of Administrator
+
+Status: **proposed**. Changes the security posture of every installation, so the product owner
+decides. Closes open point 1 of the [privileges contract](../contracts/proxmox-privileges.md)
+once accepted and tested. Owner: team 2.
+
+## Context
+
+In 0.2 the platform token is `Administrator` on `/`, bounded only by kurnik's own guard
+(contract, section 3.4). The specification (sections 8 and 12) asks for a published platform role.
+The question is which privileges the operator, `kurnik init` and `kurnik image` really need, and
+whether Proxmox can stop that token from making itself administrator.
+
+Read from source (`proxmox/pve-access-control`, `pve-manager`, `pve-firewall`, `pve-storage`,
+`pve-network`, master as of 2026-12-17; not yet run on the lab, see the test plan):
+
+1. **Setting an ACL** (`PUT /access/acl`) needs `Permissions.Modify` on the path, or one of these
+   instead: `Pool.Allocate` on `/pool/...`, `VM.Allocate` on `/vms/...`, `Datastore.Allocate` on
+   `/storage/...`, `SDN.Allocate` on `/sdn/...` (the last since libpve-access-control 9.2.3,
+   2026-11-20). Without `Permissions.Modify` the caller may only grant a role whose every
+   privilege it holds itself on that path, and propagated if the grant propagates. `NoAccess`
+   always needs `Permissions.Modify`. On `/`, `/nodes` and `/access` only `Permissions.Modify`
+   works. Who receives the grant is not checked. (`ACL.pm`, `RPCEnvironment.pm::check_perm_modify`)
+2. **Roles.** Creating or changing a role needs `Sys.Modify` on `/access`. Whoever has it can add
+   `Permissions.Modify` to a custom role it holds and so become administrator wherever it holds
+   that role. The operator today creates and corrects the installation roles (contract, rule 2).
+3. **`Sys.Modify` on `/`** is needed for datacenter firewall groups and ipsets, which kurnik uses
+   for tenant isolation (`firewall.go`). The same privilege creates backup jobs; a job with
+   `all=1` checks no VM privilege and backs up every VM of the cluster into any storage where the
+   caller has `Datastore.Allocate` (`Backup.pm`). So `Sys.Modify` on `/` plus any storage is a
+   copy of every VM on the cluster.
+4. **`Datastore.Allocate` on a storage** lets its holder delete, and attach to its own VMs, any
+   volume on that storage (`Storage.pm::check_volume_access`). kurnik needs it on the shared
+   storages today only to delete released volumes ([0027](0027-operator-deletes-released-volumes.md)).
+   Without it, a volume named after VMID *n* is reachable with `Datastore.Audit` on the storage
+   and `VM.Config.Disk` on `/vms/<n>`.
+5. **Storages** are created, changed and removed with `Datastore.Allocate` on `/storage` itself,
+   not on `/storage/<id>` (`Config.pm`). Without propagation that reaches no storage's content,
+   but it can change or remove every storage entry of the cluster.
+6. **Users and tokens.** Creating a user needs `Realm.AllocateUser` on the realm and `User.Modify`
+   on every group named in the call; without `User.Modify` on `/access/groups` a group must be
+   named. Changing, deleting, setting the password of, or making a token for an existing user
+   needs `User.Modify` on one of that user's groups. Since libpve-access-control 9.2.1
+   (2026-11-13), a token without privilege separation for another user, or a new secret for
+   another user's token, also needs `Permissions.Modify` on `/`. A user may always do both for
+   itself. (`User.pm`, `AccessControl.pm`)
+7. **A token with privilege separation** has exactly its own ACLs, intersected with its user's.
+   It never receives a group's ACLs. So the `capmox` token's `Sys.Audit` on `/` and `/nodes`
+   ([0028](0028-task-log-access.md)) can only be granted with `Permissions.Modify` there.
+8. **Pools nest** (`a/b`, up to three levels). Roles on a pool propagate to its sub-pools and to
+   their members: VMs, storages and, with pve-manager 9.2.34 or newer on all nodes, SDN vnets.
+   Adding a VM to a pool needs `VM.Allocate` on that VM, and taking it from another pool needs
+   `Pool.Allocate` there (`Pool.pm`). A role on a parent pool therefore reaches only VMs that are
+   already in the tree.
+9. Applying, rolling back and locking SDN need `SDN.Allocate` on `/sdn`.
+
+Facts 1, 6 and 7 together mean: with tokens as kurnik makes them today, a platform token that
+grants the tenant tokens' ACLs needs `Permissions.Modify` on `/`, and that is administrator.
+
+## Decision (proposed)
+
+The platform user gets a fixed set of ACLs that the person installing kurnik sets once with an
+administrator credential (`kurnik init` does it and does not keep that credential). The operator
+then works only by delegation: everything it grants, it holds itself, on paths it was given.
+Nothing it holds lets it change a role, an ACL on `/`, `/nodes` or `/access`, or a user outside
+kurnik's groups.
+
+### What changes in how kurnik uses Proxmox
+
+1. **One parent pool per installation.** Tenant pools become sub-pools `kurnik-<ID>/<tenant>`, the
+   template pool `kurnik-<ID>/templates`. The platform's VM rights come from its role on the
+   parent pool, so they reach only kurnik's VMs (fact 8).
+2. **A placeholder VM per controller VMID.** The operator creates a stopped VM without disks,
+   named `kurnik-<ID>-<tenant>-<cluster>-volumes`, on each reserved controller VMID, in the
+   tenant's sub-pool. The CSI token's rights on `/vms/<controller VMID>` then come from its pool
+   grant, and the VMID can no longer be taken by anyone else (contract, open point 7).
+3. **Released volumes are deleted through their owner VM.** The operator puts the volume into
+   the placeholder VM's configuration as an unused disk and removes it from there, which needs
+   `VM.Config.Disk` on the placeholder and `Datastore.AllocateSpace` on the storage, not
+   `Datastore.Allocate` (fact 4). The checks of 0027 stay. *To be tested (T7); if Proxmox refuses,
+   the platform keeps `Datastore.Allocate` on the shared storages, with fact 4 as a known risk.*
+4. **Firewall on the VM only.** The tenant's rules and ipsets move from datacenter groups and
+   ipsets into each VM's own firewall (`VM.Config.Network` on the VM). Adding a tenant updates
+   every VM of the installation. No `Sys.Modify` anywhere (fact 3). The datacenter firewall must
+   still be on; the operator only reads that.
+5. **Roles are created at install, not by the operator.** `kurnik init` creates the installation
+   roles; the operator reads them and reports a condition when one differs, but does not change
+   them (fact 2; contract rule 2 changes).
+6. **One Proxmox user per tenant component.** `kurnik-<ID>-<tenant>-capmox@pve`, `-csi@pve`,
+   `-ccm@pve`, each in the group `kurnik-<ID>-capmox`, `-csi` or `-ccm`. The operator creates each
+   user with a random password, signs in as that user and has it create its own token *without*
+   privilege separation (allowed for oneself, fact 6), then sets a new random password it does
+   not keep. Each token then has its user's rights, and the user gets rights from two places:
+   - its group, for what is the same for every tenant: `Sys.Audit` on `/` and `/nodes` for
+     `capmox`; `kurnik-<ID>-space` on each storage of the environment for `capmox` and `csi`.
+     These group ACLs are set at install, and by the person when the environment's storages
+     change; the operator reports a missing one as a condition;
+   - its own ACLs on the tenant's sub-pool, vnet and bootstrap storage, granted by the operator.
+   This replaces privilege separation as the way the three components are kept apart (fact 7).
+   Rotation by age becomes possible: a user may regenerate its own token's secret (contract, open
+   point 4).
+7. **Bootstrap storages are made at install.** `kurnik init` creates a set of bootstrap storages
+   `kurnik-<ID>-bs-<n>` (default 16) and gives the platform `PVEDatastoreAdmin` on each. The
+   operator assigns a free one to each tenant, empties it when the tenant goes, and reports a
+   condition when none is free; `kurnik storage add` makes more with an administrator credential.
+   The platform gets no `Datastore.Allocate` on `/storage` (fact 5).
+8. **SDN.** `SDN.Allocate` on the installation's zone (propagated) and on `/sdn` (not propagated,
+   for applying). Grants on a vnet use `SDN.Allocate` there (fact 1). A bridge given with
+   `existingVnet` needs the person to grant the platform `PVESDNAdmin` on that bridge's path.
+
+### The platform user's ACLs
+
+`<ID>` is the installation ID. All roles are created by `kurnik init`.
+
+| Path | Role (privileges) | Propagate | For |
+| --- | --- | --- | --- |
+| `/` | `kurnik-<ID>-audit` (`Sys.Audit`) | no | cluster status, firewall options, version |
+| `/nodes` | `kurnik-<ID>-audit` | yes | node status, host addresses, package versions |
+| `/access` | `kurnik-<ID>-audit` | no | listing every ACL (contract rule 6) |
+| `/access/realm/pve` | `kurnik-<ID>-users` (`Realm.AllocateUser`) | no | creating tenant users |
+| `/access/groups/kurnik-<ID>-capmox`, `-csi`, `-ccm` | `kurnik-<ID>-group` (`User.Modify`) | no | managing tenant users and their passwords |
+| `/pool/kurnik-<ID>` | `kurnik-<ID>-platform` (`Pool.Allocate`, `Pool.Audit`, every privilege of `PVEVMAdmin`, `VM.GuestAgent.Audit`) | yes | sub-pools, placeholder VMs, VM firewalls, node images, delegating pool grants |
+| `/sdn` | `kurnik-<ID>-sdn` (`SDN.Allocate`, `SDN.Audit`) | no | applying SDN |
+| `/sdn/zones/<zone>` | `PVESDNAdmin` | yes | tenant vnets and their grants |
+| `/storage/kurnik-<ID>-bs-<n>` | `PVEDatastoreAdmin` | yes (a propagated grant needs a propagated superset, fact 1) | bootstrap storages and their grants |
+| `/storage/<storage>`, each of the environment | `kurnik-<ID>-space` (`Datastore.AllocateSpace`, `Datastore.Audit`) | no | placeholder VM volumes (point 3) |
+| the import storage | `PVEDatastoreUser` plus `Datastore.AllocateTemplate` | no | `kurnik image` |
+
+### What the platform token can still do that a tenant token cannot
+
+- Read the whole cluster: every task, ACL, node, storage entry and configuration (`Sys.Audit`).
+- Apply, lock or roll back SDN changes that are pending anywhere (`SDN.Allocate` on `/sdn`). The
+  operator already applies only when nothing foreign is pending.
+- Act on every VM, user, vnet and bootstrap storage of the installation.
+- Grant those rights to any user of the cluster (fact 1: the receiver is not checked). It can
+  give away only what it holds.
+
+### What it can no longer do
+
+Make itself or anyone administrator; set any ACL on `/`, `/nodes` or `/access`; create or change
+a role; touch a VM, pool, user, vnet or volume outside the installation; open a node shell; change
+node, datacenter or cluster firewall settings; create backup jobs; create, change or remove a
+storage entry.
+
+## Options for the product owner
+
+| | Option | Gain | Cost |
+| --- | --- | --- | --- |
+| A | **This proposal** | Proxmox bounds the platform token; the guard becomes a second line | Points 1 to 8: a pool rename, per-VM firewall, three users per tenant, bootstrap storages at install. About two to three weeks of team 2 and 3 work after the lab test |
+| B | As A, but tenant tokens keep privilege separation; CAPMOX is changed upstream to need no `Sys.Audit` on `/` and `/nodes` (it reads `/cluster/status` and `/nodes/<n>/status`) | Keeps one user per tenant; also ends 0028's task-log exposure | Depends on an upstream change not yet proposed; until it lands, no narrow role is possible |
+| C | **Keep `Administrator` in 0.2** and document it (contract, section 8) | No work | The guard stays the only bound; a leaked platform token is a leaked root |
+
+Recommended: **A**, after the test plan passes on the lab; propose B's CAPMOX change upstream in
+parallel, since it would remove 0028's exposure either way.
+
+## Consequences (if A is accepted)
+
+- Contract changes: section 1 (three users per tenant; tokens without privilege separation),
+  rule 2 (roles made by `kurnik init`), rule 7 and section 3.4 (this table), section 8 (the
+  platform role departure is closed; new departure: one user per component instead of one per
+  tenant), section 5 (no datacenter firewall objects).
+- Spec departures: pool names gain a level (`kurnik-<ID>/<tenant>`); `kurnik init` needs an
+  administrator credential once, which section 12 does not foresee.
+- Minimum Proxmox versions: libpve-access-control 9.2.3, and pve-manager 9.2.34 only if vnets
+  become pool members. The operator checks the package versions (`/nodes/<n>/apt/versions`) and
+  refuses to start below them, saying which package to update.
+- A site with a TFA requirement on the `pve` realm breaks point 6; the operator must report it.
+- The guard (`guard.go`) stays: it now protects against kurnik's bugs inside the installation.
+- Test plan: [narrow platform role](../spikes/s9-narrow-platform-role.md).
