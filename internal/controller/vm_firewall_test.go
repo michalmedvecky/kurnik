@@ -285,7 +285,7 @@ func TestVMFirewallMachinesOf(t *testing.T) {
 		fwMachine("web-md-1", 7301, "pve1", "web"), fwMachine("web-cp-1", 7302, "pve1", "web"), other).Build()
 	r := &VMFirewallReconciler{Client: cl}
 	reqs := r.machinesOf(context.Background(), fwCluster(nil))
-	var names []string
+	names := make([]string, 0, len(reqs))
 	for _, q := range reqs {
 		names = append(names, q.Name)
 	}
