@@ -61,10 +61,12 @@ same moment can together pass the quota, the race spec 3.3 item 6 accepts.
 The CSI token may not delete volumes: on a shared storage that right reaches
 every tenant's disks ([decision 0027](../../dev-docs/decisions/0027-operator-deletes-released-volumes.md)).
 For DeleteVolume of a volume of the cluster that is still on Proxmox, the
-guard writes the ConfigMap `kurnik-volume-delete-<hash>` (label
+guard writes the ConfigMap `kurnik-volume-delete-<hash of storage:disk>` (label
 `kurnik.run/volume-delete: <cluster>`, key `volumeID`) in the tenant
 namespace and returns `Unavailable`, so the provisioner calls again. The
 operator deletes the volume with the platform token after its own checks
 and removes the ConfigMap; then the guard returns success. A refusal is in
 the ConfigMap's annotation `kurnik.run/refused`, and the guard returns it as
-`FailedPrecondition`.
+`FailedPrecondition`; the operator checks a refused request again every 10
+minutes. A volume ID whose zone is not one of the environment's nodes is
+refused by the guard (`InvalidArgument`) and asks for nothing.

@@ -78,7 +78,8 @@ func run() error {
 	if *namespace == "" || *cluster == "" {
 		return errors.New("--namespace and --cluster must be set")
 	}
-	del := &volumeguard.Deletions{K8s: k8s, Namespace: *namespace, Cluster: *cluster, Exists: q.Exists}
+	del := &volumeguard.Deletions{K8s: k8s, Namespace: *namespace, Cluster: *cluster, Nodes: list(*nodes),
+		Exists: q.Exists}
 	conn, err := grpc.NewClient(*upstream, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return fmt.Errorf("CSI controller at %s: %w", *upstream, err)

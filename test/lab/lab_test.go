@@ -740,6 +740,9 @@ spec:
 		}
 		return ""
 	})
+	if out := l.jsonpath("-n", l.ns, "get", "configmap", "-l", "kurnik.run/volume-delete", "-o", "name"); out != "" {
+		l.t.Errorf("requests to delete volumes are left: %s", out)
+	}
 	px := l.proxmoxReader()
 	var nodes []struct{ Node string }
 	if err := px.Get(context.Background(), "/nodes", nil, &nodes); err != nil || len(nodes) == 0 {

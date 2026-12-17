@@ -39,6 +39,7 @@ type fakeVolumes struct {
 	vms     []map[string]any
 	configs map[string]map[string]any
 	deleted []string
+	waited  []string
 }
 
 func (f *fakeVolumes) Get(_ context.Context, path string, _ url.Values, out any) error {
@@ -50,8 +51,14 @@ func (f *fakeVolumes) Get(_ context.Context, path string, _ url.Values, out any)
 	return json.Unmarshal(b, out)
 }
 
-func (f *fakeVolumes) Delete(_ context.Context, path string, _ url.Values, _ any) error {
+func (f *fakeVolumes) Delete(_ context.Context, path string, _ url.Values, out any) error {
 	f.deleted = append(f.deleted, path)
+	*out.(*string) = "UPID:pve1:delete"
+	return nil
+}
+
+func (f *fakeVolumes) WaitTask(_ context.Context, upid string) error {
+	f.waited = append(f.waited, upid)
 	return nil
 }
 
@@ -66,12 +73,15 @@ func TestVolumeDeletion(t *testing.T) {
 	}{
 		{"own released volume", "lab//san/vm-7390-pvc-free", "/nodes/pve1/storage/san/content/san:vm-7390-pvc-free", false},
 		{"own volume on a node-local storage", "lab/pve2/san/vm-7390-pvc-free", "/nodes/pve2/storage/san/content/san:vm-7390-pvc-free", false},
+		{"own volume on a file storage", "lab//san/7390/vm-7390-pvc-free.raw",
+			"/nodes/pve1/storage/san/content/san:7390%2Fvm-7390-pvc-free.raw", false},
 		{"volume still attached", "lab//san/vm-7390-pvc-used", "", false},
 		{"another tenant's volume", "lab//san/vm-7200-pvc-x", "", true},
 		{"a node's disk", "lab//san/vm-7301-disk-0", "", true},
 		{"storage not the tenant's", "lab//local-lvm/vm-7390-pvc-free", "", true},
 		{"node not the environment's", "lab/elsewhere/san/vm-7390-pvc-free", "", true},
 		{"not a volume ID", "san:vm-7390-pvc-free", "", true},
+		{"namespace of no tenant", "lab//san/vm-7390-pvc-free", "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -85,6 +95,9 @@ func TestVolumeDeletion(t *testing.T) {
 			env.Spec.Storage = []string{"san"}
 			env.Status.Nodes = []string{"pve1", "pve2"}
 			namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{LabelTenant: "team-a"}}}
+			if tc.name == "namespace of no tenant" {
+				namespace.Labels = nil
+			}
 			req := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: volumeguard.DeletionName(tc.id),
 					Labels: map[string]string{volumeguard.LabelVolumeDelete: "web"}},
@@ -111,6 +124,9 @@ func TestVolumeDeletion(t *testing.T) {
 			case tc.deleted != "":
 				if err != nil || len(px.deleted) != 1 || px.deleted[0] != tc.deleted {
 					t.Fatalf("err = %v, deleted %v, want %s", err, px.deleted, tc.deleted)
+				}
+				if len(px.waited) != 1 {
+					t.Errorf("the deletion task was not waited for: %v", px.waited)
 				}
 				if !apierrors.IsNotFound(getErr) {
 					t.Errorf("the request stays after the deletion: %v", getErr)

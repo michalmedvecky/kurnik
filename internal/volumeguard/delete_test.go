@@ -53,7 +53,7 @@ func TestDeletions(t *testing.T) {
 	key := client.ObjectKey{Namespace: "tenant-a", Name: DeletionName(id)}
 	exists := true
 	cl := fake.NewClientBuilder().WithScheme(s).Build()
-	d := &Deletions{K8s: cl, Namespace: "tenant-a", Cluster: "web",
+	d := &Deletions{K8s: cl, Namespace: "tenant-a", Cluster: "web", Nodes: []string{"pve1"},
 		Exists: func(context.Context, string) (bool, error) { return exists, nil }}
 
 	// A volume that is there: the guard asks and the provisioner retries.
@@ -78,6 +78,18 @@ func TestDeletions(t *testing.T) {
 	}
 	if err := d.Delete(ctx, id); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("Delete after a refusal = %v, want FailedPrecondition", err)
+	}
+	// The same volume under another region or zone is the same request.
+	if DeletionName("other/pve1/san/vm-7150-pvc-1") != key.Name {
+		t.Error("a region or zone makes another request for the same volume")
+	}
+	// A zone that is no node is refused, and asks for nothing.
+	if err := d.Delete(ctx, "lab/nowhere/san/vm-7150-pvc-2"); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("Delete with a foreign zone = %v, want InvalidArgument", err)
+	}
+	var all corev1.ConfigMapList
+	if err := cl.List(ctx, &all); err != nil || len(all.Items) != 1 {
+		t.Fatalf("requests = %d, %v; want 1", len(all.Items), err)
 	}
 	// The volume is gone: done.
 	exists = false

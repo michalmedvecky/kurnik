@@ -45,6 +45,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/volumeguard"
 )
 
 // Images of the Proxmox controllers that run per cluster in the management
@@ -209,6 +210,18 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 	vmid, _ := strconv.Atoi(c.GetAnnotations()[AnnotationControllerVMID])
 	if vmid > 0 {
 		if err := r.deleteVolumes(ctx, c, vmid); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	// Requests to delete a volume of the cluster are moot once its volumes
+	// are gone, refused ones included (decision 0027).
+	var reqs corev1.ConfigMapList
+	if err := r.List(ctx, &reqs, client.InNamespace(c.GetNamespace()),
+		client.MatchingLabels{volumeguard.LabelVolumeDelete: c.GetName()}); err != nil {
+		return ctrl.Result{}, err
+	}
+	for i := range reqs.Items {
+		if err := r.Delete(ctx, &reqs.Items[i]); client.IgnoreNotFound(err) != nil {
 			return ctrl.Result{}, err
 		}
 	}

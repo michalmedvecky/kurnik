@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/tools/record"
@@ -42,10 +43,11 @@ import (
 type VolumeAPI interface {
 	Get(ctx context.Context, path string, query url.Values, out any) error
 	Delete(ctx context.Context, path string, params url.Values, out any) error
+	WaitTask(ctx context.Context, upid string) error
 }
 
 // VolumeDeletionReconciler deletes the volumes that volume guards ask for
-// (decision 0011): a CSI token may not delete, because on a shared storage
+// (decision 0027): a CSI token may not delete, because on a shared storage
 // that right reaches every tenant's disks. The operator deletes with the
 // platform token, and only a volume that is the tenant's and that no VM uses.
 // What decides this comes from the Tenant and the ProxmoxEnvironment; the
@@ -56,6 +58,10 @@ type VolumeDeletionReconciler struct {
 	// Proxmox returns the platform client; nil means platformClient.
 	Proxmox func(ctx context.Context, env *kurnikv1.ProxmoxEnvironment) (VolumeAPI, error)
 }
+
+// recheckRefused is how often a refused request is checked again: what
+// refused it (a node, a storage, the tenant's VMIDs) may since have changed.
+const recheckRefused = 10 * time.Minute
 
 // errRefused is a request the operator will not carry out as it stands.
 type errRefused struct{ why string }
@@ -70,7 +76,7 @@ func (r *VolumeDeletionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err := r.Get(ctx, req.NamespacedName, &cm); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if cm.Labels[volumeguard.LabelVolumeDelete] == "" || cm.Annotations[volumeguard.AnnotationRefused] != "" {
+	if cm.Labels[volumeguard.LabelVolumeDelete] == "" {
 		return ctrl.Result{}, nil
 	}
 	id := cm.Data[volumeguard.KeyVolumeID]
@@ -78,12 +84,17 @@ func (r *VolumeDeletionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	var refused errRefused
 	switch {
 	case errors.As(err, &refused):
+		why := refused.why + "; kurnik checks again every 10 minutes. An admin who removes the cause, " +
+			"or decides the volume stays, may delete this ConfigMap"
+		if cm.Annotations[volumeguard.AnnotationRefused] == why {
+			return ctrl.Result{RequeueAfter: recheckRefused}, nil
+		}
 		r.Recorder.Eventf(&cm, corev1.EventTypeWarning, "VolumeNotDeleted", "volume %s: %s", id, refused.why)
 		if cm.Annotations == nil {
 			cm.Annotations = map[string]string{}
 		}
-		cm.Annotations[volumeguard.AnnotationRefused] = refused.why
-		return ctrl.Result{}, r.Update(ctx, &cm)
+		cm.Annotations[volumeguard.AnnotationRefused] = why
+		return ctrl.Result{RequeueAfter: recheckRefused}, r.Update(ctx, &cm)
 	case err != nil:
 		return ctrl.Result{}, err
 	}
@@ -138,8 +149,18 @@ func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, id stri
 		return fmt.Errorf("volume %s is still attached to VM %d", volid, vm)
 	}
 	path := "/nodes/" + url.PathEscape(node) + "/storage/" + url.PathEscape(storage) + "/content/" + url.PathEscape(volid)
-	if err := px.Delete(ctx, path, nil, nil); err != nil && !proxmox.IsNotFound(err) {
+	var upid string
+	if err := px.Delete(ctx, path, nil, &upid); err != nil {
+		if proxmox.IsNotFound(err) {
+			return nil
+		}
 		return fmt.Errorf("deleting volume %s: %w", volid, err)
+	}
+	// Proxmox deletes in a task; a task that fails leaves the volume.
+	if upid != "" {
+		if err := px.WaitTask(ctx, upid); err != nil {
+			return fmt.Errorf("deleting volume %s: %w", volid, err)
+		}
 	}
 	return nil
 }
@@ -171,15 +192,19 @@ func usedBy(ctx context.Context, px VolumeAPI, t *kurnikv1.Tenant, volid string)
 		if v.Type != "qemu" || v.VMID < rng.Start || v.VMID > rng.End {
 			continue
 		}
-		var conf map[string]any
+		// The configuration with pending changes, and as it runs now: a
+		// disk being unplugged is in the second until it is gone.
 		path := "/nodes/" + url.PathEscape(v.Node) + "/qemu/" + strconv.Itoa(v.VMID) + "/config"
-		if err := px.Get(ctx, path, nil, &conf); err != nil {
-			return 0, err
-		}
-		for _, val := range conf {
-			s, ok := val.(string)
-			if ok && (s == volid || strings.HasPrefix(s, volid+",")) {
-				return v.VMID, nil
+		for _, q := range []url.Values{nil, {"current": {"1"}}} {
+			var conf map[string]any
+			if err := px.Get(ctx, path, q, &conf); err != nil {
+				return 0, err
+			}
+			for _, val := range conf {
+				s, ok := val.(string)
+				if ok && (s == volid || strings.HasPrefix(s, volid+",")) {
+					return v.VMID, nil
+				}
 			}
 		}
 	}

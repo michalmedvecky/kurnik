@@ -14,8 +14,10 @@ Proxmox until its cluster was deleted ([0023](0023-tenant-isolation-after-poc.md
 ## Decision
 
 - The volume guard ([0011](0011-volume-guard.md)) answers DeleteVolume itself; the CSI plugin never
-  sees it. For a volume of the cluster that is still on Proxmox, the guard writes a ConfigMap
-  `kurnik-volume-delete-<hash>` in the tenant namespace, labelled `kurnik.run/volume-delete:
+  sees it. For a volume of the cluster that is still on Proxmox, with no zone in its ID or one of
+  the environment's nodes, the guard writes a ConfigMap `kurnik-volume-delete-<hash of
+  storage:disk>` in the tenant namespace (one per Proxmox volume, so a tenant cannot multiply
+  them with IDs that differ only in region or zone), labelled `kurnik.run/volume-delete:
   <cluster>`, holding the volume ID, and returns `Unavailable`; the provisioner calls again. Once
   the volume is gone the guard returns success and the provisioner removes the PersistentVolume.
 - The operator deletes the volume with the platform token, and only when:
@@ -25,8 +27,10 @@ Proxmox until its cluster was deleted ([0023](0023-tenant-isolation-after-poc.md
   - the storage is one of the tenant's that the environment also lists;
   - a zone in the ID is one of the environment's nodes;
   - no VM of the tenant's VMID range holds the volume in its configuration (otherwise it retries).
-  Then it deletes the ConfigMap. A refusal is written to the ConfigMap's annotation
-  `kurnik.run/refused` and as an event, and the guard passes it to the provisioner.
+  It waits for Proxmox's deletion task, then deletes the ConfigMap. A refusal is written to the
+  ConfigMap's annotation `kurnik.run/refused` and as an event, and the guard passes it to the
+  provisioner. A refused request is checked again every 10 minutes, since what refused it may
+  change; an admin may delete it. Deleting the cluster deletes its requests.
 - The guard's service account may get and create ConfigMaps in its tenant namespace, nothing
   more. Tenant owners only read ConfigMaps there.
 

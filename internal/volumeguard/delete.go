@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -47,8 +48,10 @@ const (
 )
 
 // DeletionName names the ConfigMap that asks for the deletion of a volume.
+// It is named after the Proxmox volume, storage:disk, so that IDs that
+// differ only in region or zone make one request, not one each.
 func DeletionName(id string) string {
-	sum := sha256.Sum256([]byte(id))
+	sum := sha256.Sum256([]byte(volID(id)))
 	return "kurnik-volume-delete-" + hex.EncodeToString(sum[:8])
 }
 
@@ -74,6 +77,8 @@ type Deletions struct {
 	Namespace string
 	// Cluster is the cluster whose guard this is.
 	Cluster string
+	// Nodes are the environment's nodes: a zone in a volume ID must be one.
+	Nodes []string
 	// Exists reports whether a volume is on Proxmox.
 	Exists func(ctx context.Context, id string) (bool, error)
 }
@@ -81,6 +86,10 @@ type Deletions struct {
 // Delete returns nil once the volume is gone. Until then it asks for the
 // deletion and returns Unavailable, so that the CSI provisioner calls again.
 func (d *Deletions) Delete(ctx context.Context, id string) error {
+	if zone := strings.SplitN(id, "/", 4)[1]; zone != "" && !slices.Contains(d.Nodes, zone) {
+		return status.Errorf(codes.InvalidArgument, "volume %s names zone %q, which is not one of the environment's "+
+			"nodes %v; kurnik's volume guard does not ask to delete it. Correct the PersistentVolume's volumeHandle", id, zone, d.Nodes)
+	}
 	ok, err := d.Exists(ctx, id)
 	if err != nil {
 		return status.Errorf(codes.Unavailable, "kurnik's volume guard cannot read the volume on Proxmox: %v", err)

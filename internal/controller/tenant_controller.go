@@ -490,7 +490,7 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 		return err
 	}
 	// They ask the operator to delete a released volume with a ConfigMap
-	// (decision 0011): they may create and read ConfigMaps, not change or
+	// (decision 0027): they may create and read ConfigMaps, not change or
 	// delete them.
 	gr := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: VolumeGuardServiceAccount}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, gr, func() error {
