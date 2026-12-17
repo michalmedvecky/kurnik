@@ -89,6 +89,14 @@ rules:
   - get
   - list
 - apiGroups:
+  - infrastructure.cluster.x-k8s.io
+  resources:
+  - proxmoxmachines
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
   - ipam.cluster.x-k8s.io
   resources:
   - inclusterippools
