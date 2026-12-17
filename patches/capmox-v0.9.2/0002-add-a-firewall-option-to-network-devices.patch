@@ -1,4 +1,4 @@
-From 5d6dea3b50436fa1f6651a58bf336de6c7c20415 Mon Sep 17 00:00:00 2001
+From 63504a0d7fd46282f06d7ada72f19ac0eedc077e Mon Sep 17 00:00:00 2001
 From: Michal Medvecky <12493312+michalmedvecky@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 17:29:50 +0000
 Subject: [PATCH] Add a firewall option to network devices
@@ -22,12 +22,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  api/v1alpha2/zz_generated.deepcopy.go         |  5 ++
  ...ture.cluster.x-k8s.io_proxmoxmachines.yaml |  7 ++
  ...ster.x-k8s.io_proxmoxmachinetemplates.yaml |  7 ++
- docs/advanced-setups.md                       | 23 ++++++
+ docs/advanced-setups.md                       | 34 +++++++++
  internal/service/vmservice/utils.go           | 30 +++++++-
  internal/service/vmservice/utils_test.go      | 48 ++++++++++--
  internal/service/vmservice/vm.go              |  8 +-
  internal/service/vmservice/vm_test.go         | 69 ++++++++++++++++--
- 12 files changed, 269 insertions(+), 14 deletions(-)
+ 12 files changed, 280 insertions(+), 14 deletions(-)
  create mode 100644 api/v1alpha1/firewall_conversion_test.go
 
 diff --git a/api/v1alpha1/firewall_conversion_test.go b/api/v1alpha1/firewall_conversion_test.go
@@ -208,20 +208,31 @@ index 8733324..c040d30 100644
                                    description: |-
                                      ipPoolRef is a reference to an IPAM Pool resource, which exposes IPv4 addresses.
 diff --git a/docs/advanced-setups.md b/docs/advanced-setups.md
-index 0b6df27..942f312 100644
+index 0b6df27..8f8269e 100644
 --- a/docs/advanced-setups.md
 +++ b/docs/advanced-setups.md
-@@ -373,6 +373,29 @@ spec:
+@@ -373,6 +373,40 @@ spec:
              defaultIPv4: true
  ```
  
 +## Proxmox VE firewall on network devices
 +
 +Set `firewall: true` on a network device to enable the Proxmox VE firewall on it
-+(`firewall=1` on the VM's NIC). The rules come from the VM's firewall
-+configuration, which a clone inherits from its template, and from security
-+groups defined in the datacenter. The datacenter firewall must be enabled for
-+any rule to apply.
++(`firewall=1` on the VM's NIC). The flag alone filters nothing. Traffic of
++the device is filtered only when all of these hold:
++
++- The firewall is enabled in the datacenter (Datacenter → Firewall →
++  Options, `enable: 1`).
++- The firewall is enabled on the VM (VM → Firewall → Options, `enable: 1`).
++- The VM's firewall configuration has rules or a default policy that
++  filters. Rules may reference security groups defined in the datacenter
++  (`GROUP <name>`).
++
++CAPMOX does not set any of these. The VM firewall configuration, options,
++rules and security group references included, is copied from the template
++when the VM is cloned. Configure it on the template, or on each VM after it
++is created. Check the result on a VM with `pve-firewall compile` or in the
++VM's Firewall view before relying on it.
 +
 +```yaml
 +apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
