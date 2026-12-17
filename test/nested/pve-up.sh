@@ -116,7 +116,7 @@ EOT
   fi
   rm -f /etc/apt/sources.list.d/pve-enterprise.sources /etc/apt/sources.list.d/ceph.sources
   # Hand the network to ifupdown2, as on an installed Proxmox node.
-  rm -f /etc/netplan/*.yaml
+  rm -f /etc/netplan/*.yaml /etc/network/interfaces.d/50-cloud-init*
   echo "network: {config: disabled}" > /etc/cloud/cloud.cfg.d/99-no-network.cfg
   systemctl disable systemd-networkd.service systemd-networkd.socket 2>/dev/null || true
   # netplan named the interface; keep the name without it.
