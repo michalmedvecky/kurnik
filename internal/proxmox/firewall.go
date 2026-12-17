@@ -1,0 +1,372 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package proxmox
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"math/big"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Tenant isolation with the Proxmox VE firewall (decision 0023). Every
+// tenant VM has its VM firewall on, with one rule: the tenant's security
+// group. The group accepts traffic from the tenant's own subnet and drops
+// traffic from every other tenant subnet of the installation; anything else
+// (the management cluster, users of load balancers) passes.
+//
+//	ipset <prefix>_tenants  every tenant's subnet, comment "tenant <name>"
+//	ipset <prefix><tenant>  the tenant's own subnet
+//	group <prefix><hash>    IN ACCEPT +<prefix><tenant>, IN DROP +<prefix>_tenants
+//
+// The IP filter (ipset ipfilter-net0) is on only when the caller names the
+// source addresses a VM may use: pod traffic between nodes carries pod
+// addresses in native routing mode, so the tenant subnet alone is not
+// enough (see the tenant isolation docs).
+//
+// Proxmox enforces VM firewalls only while the datacenter firewall is on.
+
+// maxGroupName is Proxmox's limit for security group names.
+const maxGroupName = 18
+
+const (
+	pathFwIPSet  = "/cluster/firewall/ipset/"
+	policyAccept = "ACCEPT"
+	policyDrop   = "DROP"
+	paramEnable  = "enable"
+	paramName    = "name"
+	ruleGroup    = "group"
+)
+const pathFwGroups = "/cluster/firewall/groups/"
+
+// TenantsIPSet holds the subnets of all tenants of an installation. The
+// underscore keeps it apart from every tenant's own ipset: tenant names
+// are DNS labels.
+func TenantsIPSet(prefix string) string { return prefix + "_tenants" }
+
+// IPSet holds the tenant's own subnet.
+func (p TenantPlan) IPSet() string { return p.Prefix + p.Tenant }
+
+// FirewallGroup is the tenant's security group: the prefix and a hash of
+// the tenant, to fit Proxmox's 18 characters.
+func (p TenantPlan) FirewallGroup() string {
+	sum := sha256.Sum256([]byte(p.Prefix + p.Tenant))
+	s := new(big.Int).SetBytes(sum[:]).Text(36)
+	n := max(maxGroupName-len(p.Prefix), 1)
+	return p.Prefix + s[:n]
+}
+
+func (p TenantPlan) tenantComment() string { return "tenant " + p.Tenant }
+
+type fwRule struct {
+	Pos    int    `json:"pos"`
+	Type   string `json:"type"`
+	Action string `json:"action"`
+	Source string `json:"source"`
+	Enable int    `json:"enable"`
+}
+
+type ipsetEntry struct {
+	CIDR    string `json:"cidr"`
+	Comment string `json:"comment"`
+}
+
+// EnsureTenantFirewall creates or corrects the tenant's ipsets and security
+// group.
+func (c *Client) EnsureTenantFirewall(ctx context.Context, p TenantPlan) error {
+	all := TenantsIPSet(p.Prefix)
+	inst := "kurnik " + p.Prefix[:len(p.Prefix)-1]
+	if err := c.ensureIPSet(ctx, all, inst+" tenant subnets", p.SubnetCIDR, p.tenantComment()); err != nil {
+		return err
+	}
+	if err := c.ensureIPSet(ctx, p.IPSet(), inst+" "+p.tenantComment(), p.SubnetCIDR, p.tenantComment()); err != nil {
+		return err
+	}
+	group := p.FirewallGroup()
+	comment := inst + " " + p.tenantComment()
+	var groups []struct{ Group, Comment string }
+	if err := c.Get(ctx, "/cluster/firewall/groups", nil, &groups); err != nil {
+		return err
+	}
+	exists := false
+	for _, g := range groups {
+		if g.Group != group {
+			continue
+		}
+		if g.Comment != comment {
+			return fmt.Errorf("security group %s exists with the comment %q, not %q: two tenants' names hash "+
+				"alike, or someone else made it; rename one of the tenants", group, g.Comment, comment)
+		}
+		exists = true
+	}
+	if !exists {
+		if err := c.Post(ctx, "/cluster/firewall/groups",
+			url.Values{ruleGroup: {group}, paramComment: {comment}}, nil); err != nil {
+			return err
+		}
+	}
+	want := []fwRule{
+		{Type: "in", Action: policyAccept, Source: "+" + p.IPSet(), Enable: 1},
+		{Type: "in", Action: policyDrop, Source: "+" + all, Enable: 1},
+	}
+	return c.ensureRules(ctx, pathFwGroups+group, want)
+}
+
+// ensureIPSet makes sure the ipset exists and holds cidr under comment, and
+// no other entry with that comment.
+func (c *Client) ensureIPSet(ctx context.Context, name, setComment, cidr, comment string) error {
+	if err := c.ensure(ctx, pathFwIPSet+name, "/cluster/firewall/ipset",
+		url.Values{paramName: {name}, paramComment: {setComment}}); err != nil {
+		return err
+	}
+	var entries []ipsetEntry
+	if err := c.Get(ctx, pathFwIPSet+name, nil, &entries); err != nil {
+		return err
+	}
+	have := false
+	for _, e := range entries {
+		switch {
+		case e.CIDR == cidr:
+			have = true
+		case e.Comment == comment:
+			if err := c.Delete(ctx, pathFwIPSet+name+"/"+url.PathEscape(e.CIDR), nil, nil); err != nil {
+				return err
+			}
+		}
+	}
+	if have {
+		return nil
+	}
+	return c.Post(ctx, pathFwIPSet+name, url.Values{"cidr": {cidr}, paramComment: {comment}}, nil)
+}
+
+// ensureRules makes the rules at path exactly want, in order. New rules go
+// to the top, so they are written last first.
+func (c *Client) ensureRules(ctx context.Context, path string, want []fwRule) error {
+	var have []fwRule
+	if err := c.Get(ctx, path, nil, &have); err != nil {
+		return err
+	}
+	if sameRules(have, want) {
+		return nil
+	}
+	// The right rules go on top first, so the chain is never left without
+	// them; then the old ones, now below them, go.
+	for _, r := range slices.Backward(want) {
+		params := url.Values{paramType: {r.Type}, "action": {r.Action}, paramEnable: {strconv.Itoa(r.Enable)}, "pos": {"0"}}
+		if r.Source != "" {
+			params.Set("source", r.Source)
+		}
+		if err := c.Post(ctx, path, params, nil); err != nil {
+			return err
+		}
+	}
+	for _, r := range slices.Backward(have) {
+		if err := c.Delete(ctx, path+"/"+strconv.Itoa(r.Pos+len(want)), nil, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sameRules(have, want []fwRule) bool {
+	if len(have) != len(want) {
+		return false
+	}
+	for i := range want {
+		h, w := have[i], want[i]
+		if h.Pos != i || h.Type != w.Type || h.Action != w.Action || h.Source != w.Source || h.Enable != w.Enable {
+			return false
+		}
+	}
+	return true
+}
+
+// DeleteTenantFirewall removes the tenant's security group and ipset and
+// its entry in the installation's ipset, which goes when it is empty. Call
+// it once the tenant has no VMs.
+func (c *Client) DeleteTenantFirewall(ctx context.Context, p TenantPlan) error {
+	group := pathFwGroups + p.FirewallGroup()
+	var rules []fwRule
+	if err := c.Get(ctx, group, nil, &rules); err != nil && !IsNotFound(err) {
+		return err
+	}
+	for _, r := range slices.Backward(rules) {
+		if err := c.Delete(ctx, group+"/"+strconv.Itoa(r.Pos), nil, nil); err != nil {
+			return err
+		}
+	}
+	if err := c.deleteIfExists(ctx, group); err != nil {
+		return err
+	}
+	err := c.Delete(ctx, pathFwIPSet+p.IPSet(), url.Values{"force": {"1"}}, nil)
+	if err != nil && !IsNotFound(err) {
+		return err
+	}
+	all := pathFwIPSet + TenantsIPSet(p.Prefix)
+	var entries []ipsetEntry
+	if err := c.Get(ctx, all, nil, &entries); err != nil {
+		if IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	left := 0
+	for _, e := range entries {
+		if e.Comment != p.tenantComment() {
+			left++
+			continue
+		}
+		if err := c.deleteIfExists(ctx, all+"/"+url.PathEscape(e.CIDR)); err != nil {
+			return err
+		}
+	}
+	if left == 0 {
+		return c.deleteIfExists(ctx, all)
+	}
+	return nil
+}
+
+// VMFirewall is what EnsureVMFirewall writes on one VM.
+type VMFirewall struct {
+	Node  string
+	VMID  int
+	Group string // the tenant's security group
+	// Sources the VM may send from; empty leaves the IP filter off.
+	Sources []string
+}
+
+// EnsureVMFirewall puts a tenant VM behind its tenant's security group, with
+// the IP filter on: the group as the VM's only rule, ipset ipfilter-net0
+// holding the tenant subnet, the firewall flag on net0, then the VM
+// firewall on, with inbound traffic accepted unless the group drops it.
+// While anything is being corrected, inbound traffic is dropped. It reports
+// what it changed; nicFlag is true when net0 lacked the firewall flag,
+// which the class asks CAPMOX to set (patch 0002).
+func (c *Client) EnsureVMFirewall(ctx context.Context, v VMFirewall) (changed []string, nicFlag bool, err error) {
+	vm := "/nodes/" + url.PathEscape(v.Node) + "/qemu/" + strconv.Itoa(v.VMID)
+	base := vm + "/firewall"
+	var opts struct {
+		Enable   int    `json:"enable"`
+		PolicyIn string `json:"policy_in"`
+		IPFilter int    `json:"ipfilter"`
+	}
+	if err := c.Get(ctx, base+"/options", nil, &opts); err != nil {
+		return nil, false, err
+	}
+	closed := false
+	closeFirst := func() error {
+		if closed || opts.PolicyIn == policyDrop && opts.Enable == 1 {
+			return nil
+		}
+		closed = true
+		return c.Put(ctx, base+"/options", url.Values{paramEnable: {"1"}, "policy_in": {policyDrop}}, nil)
+	}
+	var have []fwRule
+	if err := c.Get(ctx, base+"/rules", nil, &have); err != nil {
+		return nil, false, err
+	}
+	want := []fwRule{{Type: ruleGroup, Action: v.Group, Enable: 1}}
+	if !sameRules(have, want) {
+		if err := closeFirst(); err != nil {
+			return changed, false, err
+		}
+		if err := c.ensureRules(ctx, base+"/rules", want); err != nil {
+			return changed, false, fmt.Errorf("rules: %w", err)
+		}
+		changed = append(changed, "rules")
+	}
+	wantIPFilter := 0
+	if len(v.Sources) == 0 {
+		// Proxmox filters on ipfilter-net0 whenever it exists, whatever the
+		// option says.
+		err := c.Delete(ctx, base+"/ipset/ipfilter-net0", url.Values{"force": {"1"}}, nil)
+		switch {
+		case err == nil:
+			changed = append(changed, "ipfilter-net0")
+		case !IsNotFound(err):
+			return changed, false, fmt.Errorf("ipset ipfilter-net0: %w", err)
+		}
+	} else {
+		wantIPFilter = 1
+		ipf, err := c.ensureVMIPFilter(ctx, base, v.Sources)
+		if err != nil {
+			return changed, false, fmt.Errorf("ipset ipfilter-net0: %w", err)
+		}
+		if ipf {
+			changed = append(changed, "ipfilter-net0")
+		}
+	}
+	var cfg struct {
+		Net0 string `json:"net0"`
+	}
+	if err := c.Get(ctx, vm+"/config", nil, &cfg); err != nil {
+		return changed, false, err
+	}
+	if cfg.Net0 != "" && !slices.Contains(strings.Split(cfg.Net0, ","), "firewall=1") {
+		nicFlag = true
+		net0 := strings.TrimSuffix(strings.ReplaceAll(cfg.Net0, ",firewall=0", "")+",firewall=1", ",")
+		if err := c.Put(ctx, vm+"/config", url.Values{"net0": {net0}}, nil); err != nil {
+			return changed, true, fmt.Errorf("firewall flag on net0: %w", err)
+		}
+		changed = append(changed, "net0")
+	}
+	if opts.Enable == 1 && opts.PolicyIn == policyAccept && opts.IPFilter == wantIPFilter && !closed {
+		return changed, nicFlag, nil
+	}
+	if err := c.Put(ctx, base+"/options", url.Values{paramEnable: {"1"}, "policy_in": {policyAccept},
+		"ipfilter": {strconv.Itoa(wantIPFilter)}}, nil); err != nil {
+		return changed, nicFlag, fmt.Errorf("options: %w", err)
+	}
+	return append(changed, "options"), nicFlag, nil
+}
+
+// ensureVMIPFilter makes the VM's ipset ipfilter-net0 hold exactly sources.
+func (c *Client) ensureVMIPFilter(ctx context.Context, base string, sources []string) (bool, error) {
+	path := base + "/ipset/ipfilter-net0"
+	var entries []ipsetEntry
+	if err := c.Get(ctx, path, nil, &entries); err != nil {
+		if !IsNotFound(err) {
+			return false, err
+		}
+		if err := c.Post(ctx, base+"/ipset", url.Values{paramName: {"ipfilter-net0"}}, nil); err != nil {
+			return false, err
+		}
+	}
+	changed := false
+	for _, src := range sources {
+		if !slices.ContainsFunc(entries, func(e ipsetEntry) bool { return e.CIDR == src }) {
+			if err := c.Post(ctx, path, url.Values{"cidr": {src}}, nil); err != nil {
+				return false, err
+			}
+			changed = true
+		}
+	}
+	for _, e := range entries {
+		if !slices.Contains(sources, e.CIDR) {
+			if err := c.Delete(ctx, path+"/"+url.PathEscape(e.CIDR), nil, nil); err != nil {
+				return false, err
+			}
+			changed = true
+		}
+	}
+	return changed, nil
+}

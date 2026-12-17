@@ -329,6 +329,11 @@ func (o imageOptions) finishTemplate(ctx context.Context, px *proxmox.Client, no
 	if err := px.Put(ctx, vm+"/config", url.Values{"tags": {tagNodeImage + ";" + tag}}, nil); err != nil {
 		return err
 	}
+	// Clones copy the VM firewall: a node starts closed to inbound traffic
+	// until the operator puts it behind its tenant's group (decision 0023).
+	if err := px.Put(ctx, vm+"/firewall/options", url.Values{"enable": {"1"}, "policy_in": {"DROP"}}, nil); err != nil {
+		return err
+	}
 	return px.Post(ctx, vm+"/template", nil, nil)
 }
 

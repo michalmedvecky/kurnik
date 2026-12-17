@@ -9,17 +9,25 @@ will move it onto Proxmox. Everything here may still change.
 On Proxmox VE 9.2 or later:
 
 - An API token for kurnik, `user@realm!name` and its secret. In the PoC it
-  needs `Administrator`. kurnik's guard refuses calls on objects outside
+  needs `Administrator` (among others, Sys.Modify on `/` for the datacenter
+  firewall's ipsets and security groups). kurnik's guard refuses calls on objects outside
   what the `ProxmoxEnvironment` below allows (VMIDs, pools, zone, kurnik's
   own users, roles and storages); it checks object names, not every
   parameter, so it is a safety net, not a privilege boundary.
 - A block of free VMIDs, for example `7000-7999`.
 - An SDN zone of type Simple for the tenant networks, for example `kurnik`.
 - A shared storage for disks, for example `shared`.
+- The datacenter firewall on (Datacenter, Firewall, Options, Firewall: Yes).
+  kurnik separates tenants with VM firewall rules, and Proxmox applies them
+  only while the datacenter firewall is on. Check its input policy first: with
+  the firewall on, a `DROP` policy also applies to the Proxmox nodes
+  themselves.
 - A pool holding node templates, for example `kurnik-images`. A template is
   an Ubuntu 24.04 image built with image-builder's `qemu` cloud-image target,
   with `qemu-guest-agent`, **without a network device**, tagged
-  `kurnik-node-image` and `kube-v<Kubernetes version>`.
+  `kurnik-node-image` and `kube-v<Kubernetes version>`, with its VM firewall
+  on and inbound traffic dropped. `kurnik image import` (below) makes such a
+  template.
 
 On the workstation: Docker, `kind`, `kubectl`, `clusterctl` v1.15, Go 1.26 or
 later, and a route to the tenant networks (the SDN zone's subnets) through a
@@ -36,15 +44,16 @@ go build -o ~/.local/bin/kurnik ./cmd/kurnik
 make docker-build IMG=kurnik-operator:dev
 ```
 
-kurnik carries one patch against the Proxmox provider (CAPMOX), listed in
-[PATCHES.md](../PATCHES.md); without it, clusters on Proxmox VE 9.2.31 and
-later can get the same VMID. Build that image from the release with the patch
-applied:
+kurnik carries two patches against the Proxmox provider (CAPMOX), listed in
+[PATCHES.md](../PATCHES.md): without the first, clusters on Proxmox VE 9.2.31
+and later can get the same VMID; the second turns the firewall on for node
+network devices, which tenant isolation needs. Build that image from the
+release with the patches applied:
 
 ```shell
 git clone --branch v0.9.2 https://github.com/ionos-cloud/cluster-api-provider-proxmox ~/src/capmox
 git -C ~/src/capmox apply ~/src/kurnik/patches/capmox-v0.9.2/*.patch
-docker build -t capmox:v0.9.2-kurnik.1 ~/src/capmox
+docker build -t capmox:v0.9.2-kurnik.2 ~/src/capmox
 ```
 
 ## Node templates
@@ -81,7 +90,9 @@ kurnik image import --environment environment.yaml --token-file token \
 It compresses the image (with `qemu-img`, when installed), uploads it,
 creates the template `kurnik-ubuntu-2404-kube-v1.36.7` in the environment's
 template pool on its first storage, tags it `kurnik-node-image` and
-`kube-v1.36.7`, and deletes the upload. It refuses a VMID in use or inside
+`kube-v1.36.7`, turns its VM firewall on with inbound traffic dropped (clones
+inherit that, so a node is closed until kurnik puts it behind its tenant's
+rules), and deletes the upload. It refuses a VMID in use or inside
 `vmidRange`, and a second template for the same version: delete the old one
 first. If it stops after creating the VM, it says so; delete that VM in
 Proxmox and run it again.
@@ -122,7 +133,7 @@ readable only by you, one line `user@realm!name=secret`, and run:
 ```shell
 kurnik init --environment environment.yaml --token-file token \
   --operator-image kurnik-operator:dev \
-  --capmox-image capmox:v0.9.2-kurnik.1 --load-images
+  --capmox-image capmox:v0.9.2-kurnik.2 --load-images
 ```
 
 `--load-images` copies the two images you built from Docker into the
@@ -254,6 +265,56 @@ answer ping.
 Deleting the cluster deletes its VMs and volumes. Deleting the tenant deletes
 its Proxmox pool, user, tokens and network; it waits until the tenant has no
 cluster.
+
+## Tenant isolation
+
+Each tenant has its own network, and tenants do not reach each other's nodes,
+API servers or load balancer addresses. kurnik keeps, on Proxmox:
+
+- an ipset `kurnik-<installation ID>-_tenants` with every tenant's subnet,
+  and one `kurnik-<installation ID>-<tenant>` with the tenant's own;
+- a security group per tenant that accepts traffic from the tenant's own
+  subnet and drops traffic from every other tenant subnet;
+- on every node VM of the tenant, the VM firewall on with that group as its
+  only rule. Anything else, such as the management cluster or users of a
+  load balancer address, gets through.
+
+The rules look at source addresses, so each node VM also has Proxmox's IP
+filter on: it may send only from its tenant's subnet (the VM ipset
+`ipfilter-net0`). That works because Cilium runs in tunnel mode (VXLAN), where
+every packet a node sends carries the node's own address.
+
+A cluster can route pod traffic natively instead, with the class variable
+`nativeRouting: true`. Its pods then send from pod addresses, which are the
+same in every tenant, so its nodes get no IP filter and could send packets
+with a forged source address to other tenants' nodes. kurnik refuses it with
+`[NativeRoutingNotAllowed]` unless an admin allows it for the tenant:
+
+```shell
+kubectl annotate tenant team-a kurnik.run/allow-native-routing=true
+```
+
+Switching a running cluster between the modes interrupts pod traffic between
+its nodes for a minute or two, while Cilium restarts.
+
+The tenant's condition `Isolated` says whether this is in force; it is False
+while the datacenter firewall is off.
+
+A node starts closed (its template's firewall drops inbound traffic) and opens
+when kurnik has written its rules, a few seconds after the clone. The event
+`FirewallWritten` on the node's ProxmoxMachine records it; `FirewallFailed`
+says why not, and `FirewallFlagMissing` that the provider did not set the
+firewall flag on the network device (kurnik then sets it):
+
+```shell
+kubectl -n tenant-team-a get events --field-selector reason=FirewallFailed
+```
+
+kurnik checks the firewall rules every ten minutes and puts back what was
+changed. A template imported before kurnik closed templates is open: its
+clones accept traffic until kurnik writes their rules. Re-import it, or turn
+its firewall on with inbound policy DROP (VM, Firewall, Options). Tenant networks still reach the Proxmox API through their gateway;
+block that with a host firewall rule on the nodes.
 
 ## Quota
 
