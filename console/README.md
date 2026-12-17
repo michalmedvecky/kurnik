@@ -29,6 +29,19 @@ The plugin asks the API server about the user's own permissions
 This only chooses screens. Every read uses the user's own token, so the
 console never shows what the user could not read with `kubectl`.
 
+## Screens
+
+| Route | Who | What |
+| --- | --- | --- |
+| `/kurnik` | everyone | owners: their tenant's quota and clusters; administrators: tenants, Proxmox environments, all clusters |
+| `/kurnik/tenants/:tenant` | owners of it, administrators | one tenant's quota and clusters |
+| `/kurnik/tenants/:tenant/new-cluster` | owners, administrators | the create-cluster form with the platform's dry-run answer |
+| `/kurnik/clusters/:namespace/:name` | owners, administrators | one cluster: state, node pools, nodes, access and kubeconfig, conditions, events |
+
+Administrators change a tenant's quota from the tenants table. Every
+write is sent as a dry run first, and the console shows what the API
+server answers.
+
 ## Layout
 
 | Path | Contents |

@@ -26,6 +26,7 @@ import {
   SimpleTable,
 } from '@kinvolk/headlamp-plugin/lib/CommonComponents';
 import { Alert, Box, Grid, Typography } from '@mui/material';
+import { useParams } from 'react-router-dom';
 import { clusterState, findCondition, workerCountLabel } from '../lib/clusterState';
 import { clusterReserved, usageRows } from '../lib/quota';
 import { CapiCluster, Tenant } from '../resources/kubeObjects';
@@ -216,4 +217,10 @@ function TenantClusters({ tenant, namespace }: { tenant: TenantObject; namespace
       clustersError={error ? t('Could not read the clusters.') : null}
     />
   );
+}
+
+/** The overview of the tenant named in the URL. */
+export function TenantPage() {
+  const { tenant } = useParams<{ tenant: string }>();
+  return <TenantOverview key={tenant} name={tenant} />;
 }

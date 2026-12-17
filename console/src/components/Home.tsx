@@ -16,12 +16,12 @@
 
 import { useTranslation } from '@kinvolk/headlamp-plugin/lib';
 import { Loader, SectionBox } from '@kinvolk/headlamp-plugin/lib/CommonComponents';
-import { Alert, MenuItem, TextField, Typography } from '@mui/material';
+import { Alert, MenuItem, TextField } from '@mui/material';
 import { useState } from 'react';
 import { useViewer } from '../api';
 import { Viewer } from '../lib/whoami';
-import { CapiCluster } from '../resources/kubeObjects';
-import { ClusterTable, TenantOverview } from './TenantOverview';
+import { AdminHome } from './Admin';
+import { TenantOverview } from './TenantOverview';
 
 export function HomeView({ viewer, error }: { viewer: Viewer | null; error: string | null }) {
   const { t } = useTranslation();
@@ -81,23 +81,6 @@ function OwnerHome({ tenants }: { tenants: string[] }) {
       )}
       <TenantOverview key={tenant} name={tenant} />
     </>
-  );
-}
-
-function AdminHome() {
-  const { t } = useTranslation();
-  const [clusters, error] = CapiCluster.useList();
-  return (
-    <SectionBox title={t('All clusters')}>
-      <Typography sx={{ mb: 1 }}>
-        {t('You are a platform administrator: you see every tenant.')}
-      </Typography>
-      <ClusterTable
-        clusters={clusters?.map(c => c.jsonData) ?? null}
-        error={error ? t('Could not read the clusters.') : null}
-        showNamespace
-      />
-    </SectionBox>
   );
 }
 
