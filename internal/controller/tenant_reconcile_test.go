@@ -80,7 +80,8 @@ func TestHostAddressCache(t *testing.T) {
 		return slices.Clone(answer), nil
 	}
 	t0 := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
-	get := func(env string, at time.Time) ([]string, error) { return c.get(ctx, env, at, read) }
+	version := "uid-1/1"
+	get := func(env string, at time.Time) ([]string, error) { return c.get(ctx, env, version, at, read) }
 
 	got, err := get("lab", t0)
 	if err != nil || !slices.Equal(got, answer) || calls != 1 {
@@ -114,6 +115,12 @@ func TestHostAddressCache(t *testing.T) {
 	if calls != 4 {
 		t.Errorf("clock went back: %d calls", calls)
 	}
+	// A changed spec (new endpoints) or a new object of the same name is
+	// read again at once.
+	version = "uid-1/2"
+	if _, err := get("lab", t0.Add(-time.Hour+time.Second)); err != nil || calls != 5 {
+		t.Errorf("new version: %v, %d calls", err, calls)
+	}
 	// Errors are not kept: the next call reads again.
 	fail = errors.New("node pve2 unreachable")
 	later := t0.Add(10 * time.Minute)
@@ -121,7 +128,7 @@ func TestHostAddressCache(t *testing.T) {
 		t.Fatal("the error was swallowed")
 	}
 	fail = nil
-	if _, err := get("lab", later.Add(time.Second)); err != nil || calls != 6 {
+	if _, err := get("lab", later.Add(time.Second)); err != nil || calls != 7 {
 		t.Errorf("after an error: %v, %d calls", err, calls)
 	}
 }

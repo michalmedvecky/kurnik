@@ -162,6 +162,14 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		have[comp] = err == nil && len(s.Data["secret"]) > 0
 	}
 	st, err := px.EnsureTenant(ctx, plan, have)
+	if st != nil {
+		// The new tokens first: Proxmox shows a token's secret only once,
+		// so neither a failure of EnsureTenant after creating them nor of
+		// any later step may lose it.
+		if serr := r.saveTokens(ctx, &t, ns, &env, st.NewTokens); serr != nil {
+			return ctrl.Result{}, errors.Join(serr, err)
+		}
+	}
 	if err != nil {
 		reason := "ProxmoxError"
 		if errors.Is(err, proxmox.ErrForeignPending) {
@@ -172,12 +180,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		return r.fail(ctx, &t, "ProxmoxReady", reason, err)
 	}
-	// The new tokens first: Proxmox shows a token's secret only once, so a
-	// failure of any later step must not lose it.
-	if err := r.saveTokens(ctx, &t, ns, &env, st.NewTokens); err != nil {
-		return ctrl.Result{}, err
-	}
-	plan.ProxmoxAddresses, err = r.hosts.get(ctx, env.Name, time.Now(), func(ctx context.Context) ([]string, error) {
+	plan.ProxmoxAddresses, err = r.hosts.get(ctx, env.Name, hostCacheVersion(&env), time.Now(), func(ctx context.Context) ([]string, error) {
 		return proxmoxAddresses(ctx, px, &env)
 	})
 	if err != nil {
@@ -767,6 +770,13 @@ var firewallOnChanged = predicate.Funcs{
 	},
 }
 
+// hostCacheVersion changes with the environment's spec (its endpoints) and
+// when it is created anew under the same name: a cached entry of another
+// version is read again.
+func hostCacheVersion(env *kurnikv1.ProxmoxEnvironment) string {
+	return fmt.Sprintf("%s/%d", env.UID, env.Generation)
+}
+
 // hostAddressTTL is how long the Proxmox hosts' addresses are reused.
 const hostAddressTTL = time.Minute
 
@@ -778,16 +788,17 @@ type hostAddressCache struct {
 }
 
 type hostAddresses struct {
-	addrs []string
-	at    time.Time
+	version string
+	addrs   []string
+	at      time.Time
 }
 
-func (c *hostAddressCache) get(ctx context.Context, env string, now time.Time,
+func (c *hostAddressCache) get(ctx context.Context, env, version string, now time.Time,
 	read func(context.Context) ([]string, error)) ([]string, error) {
 	c.mu.Lock()
 	e, ok := c.entries[env]
 	c.mu.Unlock()
-	if ok && now.Sub(e.at) < hostAddressTTL && !now.Before(e.at) {
+	if ok && e.version == version && now.Sub(e.at) < hostAddressTTL && !now.Before(e.at) {
 		return slices.Clone(e.addrs), nil
 	}
 	addrs, err := read(ctx)
@@ -798,7 +809,7 @@ func (c *hostAddressCache) get(ctx context.Context, env string, now time.Time,
 	if c.entries == nil {
 		c.entries = map[string]hostAddresses{}
 	}
-	c.entries[env] = hostAddresses{addrs: slices.Clone(addrs), at: now}
+	c.entries[env] = hostAddresses{version: version, addrs: slices.Clone(addrs), at: now}
 	c.mu.Unlock()
 	return addrs, nil
 }

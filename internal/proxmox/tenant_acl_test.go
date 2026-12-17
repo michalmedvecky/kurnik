@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -95,5 +96,45 @@ func TestRemoveStaleGrants(t *testing.T) {
 		"1 /storage/old users= tokens=kurnik-x7k2p-team-a@pve!csi"}
 	if !slices.Equal(removed, want) {
 		t.Errorf("removed %v, want %v", removed, want)
+	}
+}
+
+// A failure after tokens were created still hands their secrets back:
+// Proxmox shows a token's secret only once.
+func TestEnsureTenantKeepsNewTokensOnError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimPrefix(r.URL.Path, "/api2/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(p, "/token"):
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == http.MethodGet && (p == "/access/roles" || p == "/storage"):
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"data":{}}`))
+		case r.Method == http.MethodPost && strings.Contains(p, "/token/"):
+			comp := p[strings.LastIndex(p, "/")+1:]
+			_, _ = w.Write([]byte(`{"data":{"full-tokenid":"kurnik-x7k2p-team-a@pve!` + comp + `","value":"secret-` + comp + `"}}`))
+		case p == "/access/acl":
+			http.Error(w, `{"errors":{"path":"no such path"}}`, http.StatusInternalServerError)
+		default:
+			_, _ = w.Write([]byte(`{"data":null}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Guard: testGuard()}
+	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", TemplatePool: "kurnik-templates",
+		Storage: []string{"san"}, ControllerVMIDs: []int{104990}, Zone: "tenants", VnetPrefix: "kx7k",
+		ExistingBridge: "localnetwork/vmbr0"}
+	st, err := c.EnsureTenant(context.Background(), p, map[string]bool{ComponentCCM: false})
+	if err == nil {
+		t.Fatal("the failed grant was not reported")
+	}
+	if st == nil || len(st.NewTokens) != len(Components) {
+		t.Fatalf("state = %+v: the new tokens' secrets are lost", st)
+	}
+	for _, comp := range Components {
+		if st.NewTokens[comp].Secret != "secret-"+comp {
+			t.Errorf("%s: %+v", comp, st.NewTokens[comp])
+		}
 	}
 }
