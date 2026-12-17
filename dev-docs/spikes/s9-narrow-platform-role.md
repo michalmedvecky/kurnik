@@ -1,6 +1,6 @@
 # S9 Narrow platform role: test plan
 
-Status: **not run**. Runs only after the product owner says yes, on the lab listed in
+Status: **run on 2026-12-17**, see the [report](reports/s9-2026-12-17.md). Ran after the product owner said yes, on the lab listed in
 `dev-docs/resources.md`. Belongs to [decision 0030](../decisions/0030-delegated-platform-role.md).
 Owner: team 2, with team 3 for T7 and T8.
 
@@ -47,7 +47,7 @@ Show on a real Proxmox VE 9 cluster that a platform user with the ACLs of decisi
 | --- | --- | --- |
 | T1 | Create sub-pool `kurnik-s9/t1` | `Pool.Allocate` propagates from the parent |
 | T2 | Create users `kurnik-s9-t1-capmox@pve`, `-csi`, `-ccm` with `groups=` their group and a random password | facts 6 |
-| T3 | Sign in as each user (`/access/ticket`), create its own token without privilege separation, then set a new random password as the platform | self token creation; password change by `User.Modify` on the group |
+| T3 | Sign in as each user (`/access/ticket`) and create its own token without privilege separation | self token creation (a password change with the platform token is refused, report finding 1) |
 | T4 | Grant on `/pool/kurnik-s9/t1`: `PVEVMAdmin` to capmox, `kurnik-s9-csi-vm` to csi, `kurnik-s9-ccm-vm` to ccm; `PVETemplateUser` on `/pool/kurnik-s9/templates` to capmox | delegation of pool grants (fact 1) |
 | T5 | Create vnet in the kurnik zone, apply SDN, grant `PVESDNUser` on its path to capmox | `SDN.Allocate` instead of `Permissions.Modify` |
 | T6 | Grant `PVEDatastoreAdmin` on `/storage/kurnik-s9-bs-1` to capmox | storage delegation |

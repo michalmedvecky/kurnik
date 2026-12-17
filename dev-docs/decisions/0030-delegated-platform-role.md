@@ -1,7 +1,8 @@
 # 0030 A delegated platform role instead of Administrator
 
-Status: **proposed**. Changes the security posture of every installation, so the product owner
-decides. Closes open point 1 of the [privileges contract](../contracts/proxmox-privileges.md)
+Status: **proposed; option A chosen by the product owner on 2026-12-17, pending this
+record's review**. Lab test S9 passed with one finding, applied to point 6
+([report](../spikes/reports/s9-2026-12-17.md)). Closes open point 1 of the [privileges contract](../contracts/proxmox-privileges.md)
 once accepted and tested. Owner: team 2.
 
 ## Context
@@ -12,7 +13,8 @@ The question is which privileges the operator, `kurnik init` and `kurnik image` 
 whether Proxmox can stop that token from making itself administrator.
 
 Read from source (`proxmox/pve-access-control`, `pve-manager`, `pve-firewall`, `pve-storage`,
-`pve-network`, master as of 2026-12-17; not yet run on the lab, see the test plan):
+`pve-network`, master as of 2026-12-17) and run on the lab in S9 (pve-manager 9.3.1,
+libpve-access-control 9.2.4):
 
 1. **Setting an ACL** (`PUT /access/acl`) needs `Permissions.Modify` on the path, or one of these
    instead: `Pool.Allocate` on `/pool/...`, `VM.Allocate` on `/vms/...`, `Datastore.Allocate` on
@@ -89,16 +91,18 @@ kurnik's groups.
 6. **One Proxmox user per tenant component.** `kurnik-<ID>-<tenant>-capmox@pve`, `-csi@pve`,
    `-ccm@pve`, each in the group `kurnik-<ID>-capmox`, `-csi` or `-ccm`. The operator creates each
    user with a random password, signs in as that user and has it create its own token *without*
-   privilege separation (allowed for oneself, fact 6), then sets a new random password it does
-   not keep. Each token then has its user's rights, and the user gets rights from two places:
+   privilege separation (allowed for oneself, fact 6), and forgets the password: it is never
+   stored. (Proxmox refuses a password change made with an API token, S9 finding 1.) Each token then has its user's rights, and the user gets rights from two places:
    - its group, for what is the same for every tenant: `Sys.Audit` on `/` and `/nodes` for
      `capmox`; `kurnik-<ID>-space` on each storage of the environment for `capmox` and `csi`.
      These group ACLs are set at install, and by the person when the environment's storages
      change; the operator reports a missing one as a condition;
    - its own ACLs on the tenant's sub-pool, vnet and bootstrap storage, granted by the operator.
    This replaces privilege separation as the way the three components are kept apart (fact 7).
-   Rotation by age becomes possible: a user may regenerate its own token's secret (contract, open
-   point 4).
+   Since the password is gone, a new token for a user (a lost Secret, rotation by age) is made by
+   replacing the user: delete it, create it again with a new random password, sign in, create the
+   token, grant again. The user's name carries a generation suffix when two must exist at once
+   (contract, open point 4).
 7. **Bootstrap storages are made at install.** `kurnik init` creates a set of bootstrap storages
    `kurnik-<ID>-bs-<n>` (default 16) and gives the platform `PVEDatastoreAdmin` on each. The
    operator assigns a free one to each tenant, empties it when the tenant goes, and reports a
@@ -118,7 +122,7 @@ kurnik's groups.
 | `/nodes` | `kurnik-<ID>-audit` | yes | node status, host addresses, package versions |
 | `/access` | `kurnik-<ID>-audit` | no | listing every ACL (contract rule 6) |
 | `/access/realm/pve` | `kurnik-<ID>-users` (`Realm.AllocateUser`) | no | creating tenant users |
-| `/access/groups/kurnik-<ID>-capmox`, `-csi`, `-ccm` | `kurnik-<ID>-group` (`User.Modify`) | no | managing tenant users and their passwords |
+| `/access/groups/kurnik-<ID>-capmox`, `-csi`, `-ccm` | `kurnik-<ID>-group` (`User.Modify`) | no | creating, changing and removing tenant users |
 | `/pool/kurnik-<ID>` | `kurnik-<ID>-platform` (`Pool.Allocate`, `Pool.Audit`, every privilege of `PVEVMAdmin`, `VM.GuestAgent.Audit`) | yes | sub-pools, placeholder VMs, VM firewalls, node images, delegating pool grants |
 | `/sdn` | `kurnik-<ID>-sdn` (`SDN.Allocate`, `SDN.Audit`) | no | applying SDN |
 | `/sdn/zones/<zone>` | `PVESDNAdmin` | yes | tenant vnets and their grants |
@@ -150,8 +154,8 @@ storage entry.
 | B | As A, but tenant tokens keep privilege separation; CAPMOX is changed upstream to need no `Sys.Audit` on `/` and `/nodes` (it reads `/cluster/status` and `/nodes/<n>/status`) | Keeps one user per tenant; also ends 0028's task-log exposure | Depends on an upstream change not yet proposed; until it lands, no narrow role is possible |
 | C | **Keep `Administrator` in 0.2** and document it (contract, section 8) | No work | The guard stays the only bound; a leaked platform token is a leaked root |
 
-Recommended: **A**, after the test plan passes on the lab; propose B's CAPMOX change upstream in
-parallel, since it would remove 0028's exposure either way.
+Recommended: **A**; propose B's CAPMOX change upstream in parallel, since it would remove 0028's
+exposure either way. The product owner chose A on 2026-12-17; S9 then passed.
 
 ## Consequences (if A is accepted)
 
@@ -166,4 +170,7 @@ parallel, since it would remove 0028's exposure either way.
   refuses to start below them, saying which package to update.
 - A site with a TFA requirement on the `pve` realm breaks point 6; the operator must report it.
 - The guard (`guard.go`) stays: it now protects against kurnik's bugs inside the installation.
-- Test plan: [narrow platform role](../spikes/s9-narrow-platform-role.md).
+- Proxmox answers some refusals (S9, P2 and P4) with HTTP 500 and the permission message, not
+  403. Checks and error handling must recognise both.
+- Test plan: [narrow platform role](../spikes/s9-narrow-platform-role.md); result: [S9 report,
+  2026-12-17](../spikes/reports/s9-2026-12-17.md).
