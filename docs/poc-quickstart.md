@@ -317,9 +317,23 @@ API servers or load balancer addresses. kurnik keeps, on Proxmox:
   and one `kurnik-<installation ID>-<tenant>` with the tenant's own;
 - a security group per tenant that accepts traffic from the tenant's own
   subnet and drops traffic from every other tenant subnet;
+- an ipset `kurnik-<installation ID>-_proxmox` with every address of the
+  Proxmox hosts: each node's cluster address and configured interface
+  addresses, every SDN subnet gateway, all IPv6 link-local addresses
+  (`fe80::/10`), and the addresses the API endpoints resolve to in the
+  management cluster. The tenant's security group drops TCP from the
+  tenant's node VMs to them on ports 22 (SSH), 3128 (SPICE proxy), 8006 (API
+  and web UI) and the port of each endpoint URL (443 if it names none).
+  Other traffic to the hosts, such as DNS on a gateway, passes;
 - on every node VM of the tenant, the VM firewall on with that group as its
   only rule. Anything else, such as the management cluster or users of a
   load balancer address, gets through.
+
+kurnik rereads the hosts' addresses at least every 10 minutes. It sees only
+addresses that Proxmox lists: an address a host gets at runtime (DHCP,
+SLAAC, a `post-up` command, a routing daemon's loopback), or a load balancer
+in front of the API that no endpoint URL names, is not covered. Close those
+on the hosts or in the network.
 
 The rules look at source addresses, so each node VM also has Proxmox's IP
 filter on: it may send only from its tenant's subnet (the VM ipset
@@ -355,8 +369,7 @@ kubectl -n tenant-team-a get events --field-selector reason=FirewallFailed
 kurnik checks the firewall rules every ten minutes and puts back what was
 changed. A template imported before kurnik closed templates is open: its
 clones accept traffic until kurnik writes their rules. Re-import it, or turn
-its firewall on with inbound policy DROP (VM, Firewall, Options). Tenant networks still reach the Proxmox API through their gateway;
-block that with a host firewall rule on the nodes.
+its firewall on with inbound policy DROP (VM, Firewall, Options).
 
 ## Quota
 

@@ -79,7 +79,7 @@ func (c *Client) Resources(ctx context.Context) (*ClusterResources, error) {
 	storageNodes := map[string][]string{}
 	for _, r := range all {
 		switch r.Type {
-		case "node":
+		case resourceNode:
 			nodes = append(nodes, NodeResource{Name: r.Node, Online: r.Status == "online", CPUs: r.MaxCPU, MemoryBytes: r.MaxMem})
 		case "qemu":
 			var tags []string

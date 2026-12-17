@@ -38,6 +38,7 @@ type fwFake struct {
 	net0     map[string]string // vmid -> net0
 	comments map[string]string // group -> comment
 	changes  int
+	failOnce string // a DELETE of this path fails once
 }
 
 func newFwFake() *fwFake {
@@ -82,6 +83,11 @@ func (f *fwFake) serve(w http.ResponseWriter, r *http.Request) {
 	notFound := func() { http.Error(w, `{"message":"no such object"}`, http.StatusInternalServerError) }
 	if r.Method != http.MethodGet {
 		f.changes++
+	}
+	if r.Method == http.MethodDelete && p == f.failOnce {
+		f.failOnce = ""
+		http.Error(w, `{"message":"try again"}`, http.StatusServiceUnavailable)
+		return
 	}
 	pre, rest, isIPSet := ipsetPath(p)
 	switch {
@@ -150,7 +156,8 @@ func (f *fwFake) serve(w http.ResponseWriter, r *http.Request) {
 			reply(rules)
 		case r.Method == http.MethodPost:
 			e, _ := strconv.Atoi(r.Form.Get("enable"))
-			nr := fwRule{Type: r.Form.Get("type"), Action: r.Form.Get("action"), Source: r.Form.Get("source"), Enable: e}
+			nr := fwRule{Type: r.Form.Get("type"), Action: r.Form.Get("action"), Source: r.Form.Get("source"),
+				Dest: r.Form.Get("dest"), Proto: r.Form.Get("proto"), Dport: r.Form.Get("dport"), Enable: e}
 			f.rules[name] = append([]fwRule{nr}, rules...)
 			reply(nil)
 		case hasPos:
@@ -179,7 +186,12 @@ func (f *fwFake) serveIPSet(w http.ResponseWriter, r *http.Request, pre, rest st
 	case r.Method == http.MethodGet:
 		reply(entries)
 	case r.Method == http.MethodPost:
-		f.ipsets[name] = append(entries, ipsetEntry{CIDR: r.Form.Get("cidr"), Comment: r.Form.Get("comment")})
+		cidr := hostCIDR(r.Form.Get("cidr")) // as Proxmox lists it
+		if slices.ContainsFunc(entries, func(e ipsetEntry) bool { return e.CIDR == cidr }) {
+			http.Error(w, `{"message":"address already exists"}`, http.StatusBadRequest)
+			return
+		}
+		f.ipsets[name] = append(entries, ipsetEntry{CIDR: cidr, Comment: r.Form.Get("comment")})
 		reply(nil)
 	case cidr != "":
 		f.ipsets[name] = slices.DeleteFunc(entries, func(e ipsetEntry) bool { return e.CIDR == cidr })
@@ -200,7 +212,8 @@ func fwClient(t *testing.T, f *fwFake) *Client {
 }
 
 func fwPlan(tenant, cidr string) TenantPlan {
-	return TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: tenant, SubnetCIDR: cidr}
+	return TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: tenant, SubnetCIDR: cidr,
+		ProxmoxAddresses: []string{"192.0.2.1/32", "198.51.100.10/32"}}
 }
 
 func TestTenantFirewall(t *testing.T) {
@@ -222,6 +235,7 @@ func TestTenantFirewall(t *testing.T) {
 	want := []fwRule{
 		{Pos: 0, Type: "in", Action: "ACCEPT", Source: "+kurnik-x7k2p-team-a", Enable: 1},
 		{Pos: 1, Type: "in", Action: "DROP", Source: "+kurnik-x7k2p-_tenants", Enable: 1},
+		{Pos: 2, Type: "out", Action: "DROP", Dest: "+kurnik-x7k2p-_proxmox", Proto: "tcp", Dport: "22,3128,8006", Enable: 1},
 	}
 	var got []fwRule
 	if err := c.Get(ctx, pathFwGroups+a.FirewallGroup(), nil, &got); err != nil || !slices.Equal(got, want) {
@@ -230,6 +244,9 @@ func TestTenantFirewall(t *testing.T) {
 	if n := len(f.ipsets["kurnik-x7k2p-_tenants"]); n != 2 {
 		t.Errorf("tenants ipset has %d entries", n)
 	}
+	if n := len(f.ipsets["kurnik-x7k2p-_proxmox"]); n != 2 {
+		t.Errorf("Proxmox hosts ipset has %d entries", n)
+	}
 	// Reconciling an unchanged tenant changes nothing.
 	before := f.changes
 	if err := c.EnsureTenantFirewall(ctx, a); err != nil {
@@ -237,6 +254,20 @@ func TestTenantFirewall(t *testing.T) {
 	}
 	if f.changes != before {
 		t.Errorf("an unchanged tenant made %d changes", f.changes-before)
+	}
+	// Link-local alone is no known host: the tenant fails instead.
+	only := a
+	only.ProxmoxAddresses = []string{linkLocal6}
+	if err := c.EnsureTenantFirewall(ctx, only); err == nil {
+		t.Error("a tenant is closed off with no known Proxmox host address")
+	}
+	// A host address that is gone leaves the set; a new one joins it.
+	a.ProxmoxAddresses = []string{"192.0.2.1/32", "2001:db8::1/128"}
+	if err := c.EnsureTenantFirewall(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if e := f.ipsets["kurnik-x7k2p-_proxmox"]; len(e) != 2 || e[0].CIDR != "192.0.2.1" || e[1].CIDR != "2001:db8::1" {
+		t.Errorf("Proxmox hosts ipset = %+v", e)
 	}
 	// A new subnet replaces the old one.
 	a.SubnetCIDR = "203.0.113.0/24"
@@ -258,6 +289,11 @@ func TestTenantFirewall(t *testing.T) {
 	}
 	if e := f.ipsets["kurnik-x7k2p-_tenants"]; len(e) != 1 || e[0].CIDR != b.SubnetCIDR {
 		t.Errorf("tenants ipset after team-a = %+v", e)
+	}
+	// A failure while the last tenant goes leaves nothing behind on retry.
+	f.failOnce = pathFwIPSet + "kurnik-x7k2p-_proxmox"
+	if err := c.DeleteTenantFirewall(ctx, b); err == nil {
+		t.Fatal("the failed delete of the Proxmox hosts ipset is not reported")
 	}
 	if err := c.DeleteTenantFirewall(ctx, b); err != nil {
 		t.Fatal(err)
@@ -324,5 +360,48 @@ func TestVMFirewall(t *testing.T) {
 	v.VMID = 2001
 	if _, _, err := c.EnsureVMFirewall(ctx, v); err == nil {
 		t.Error("a VM outside the range was changed")
+	}
+}
+
+func TestHostAddresses(t *testing.T) {
+	answers := map[string]string{
+		"/api2/json/cluster/status": `{"data":[{"type":"cluster","name":"lab"},` +
+			`{"type":"node","name":"pve1","ip":"192.0.2.11","online":1},{"type":"node","name":"pve2","ip":"192.0.2.12","online":0}]}`,
+		"/api2/json/nodes/pve1/network": `{"data":[{"iface":"vmbr0","address":"192.0.2.11"},` +
+			`{"iface":"eno2","address":"198.51.100.11","address6":"2001:db8::11"},{"iface":"lo","address":"127.0.0.1"},{"iface":"eno3"},{"iface":"eno4","address":"::ffff:198.51.100.12"}]}`,
+		"/api2/json/cluster/sdn/vnets":                  `{"data":[{"vnet":"kx7k0001"},{"vnet":"other"}]}`,
+		"/api2/json/cluster/sdn/vnets/kx7k0001/subnets": `{"data":[{"gateway":"203.0.113.1"}]}`,
+		"/api2/json/cluster/sdn/vnets/other/subnets":    `{"data":[{"gateway":""}]}`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a, ok := answers[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(a))
+	}))
+	t.Cleanup(srv.Close)
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client()}
+	got, err := c.HostAddresses(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"192.0.2.11/32", "192.0.2.12/32", "198.51.100.11/32", "198.51.100.12/32", "2001:db8::11/128", "203.0.113.1/32", "fe80::/10"}
+	if !slices.Equal(got, want) {
+		t.Errorf("HostAddresses = %v, want %v", got, want)
+	}
+}
+
+func TestManagementPorts(t *testing.T) {
+	p := TenantPlan{EndpointPorts: []int{8006, 443}}
+	if got := p.managementPorts(); got != "22,443,3128,8006" {
+		t.Errorf("managementPorts = %q", got)
+	}
+	for in, want := range map[string]string{"192.0.2.1/32": "192.0.2.1", "2001:0db8::0001/128": "2001:db8::1",
+		"fe80::/10": "fe80::/10", "192.0.2.1": "192.0.2.1"} {
+		if got := hostCIDR(in); got != want {
+			t.Errorf("hostCIDR(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
