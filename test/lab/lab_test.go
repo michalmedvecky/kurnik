@@ -923,7 +923,11 @@ func (l *lab) firewallTamperCheck(ctx context.Context, px *proxmox.Client, pool 
 	}
 	m := members.Members[i]
 	opts := fmt.Sprintf("/nodes/%s/qemu/%d/firewall/options", m.Node, m.VMID)
-	if err := px.Put(ctx, opts, map[string][]string{"enable": {"0"}}, nil); err != nil {
+	// A client whose guard lets it change this one VM of the installation
+	// and nothing else.
+	one := *px
+	one.Guard = &proxmox.Guard{Prefix: strings.TrimSuffix(pool, l.tenant), VMIDMin: m.VMID, VMIDMax: m.VMID}
+	if err := one.Put(ctx, opts, map[string][]string{"enable": {"0"}}, nil); err != nil {
 		l.t.Errorf("turning off VM %d's firewall: %v", m.VMID, err)
 		return
 	}
