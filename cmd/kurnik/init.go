@@ -260,7 +260,8 @@ func (o initOptions) run() error {
 	}
 
 	step("Cluster classes and add-on sets")
-	if err := applyClasses(func(args ...string) error { return kubectlUntilWebhooksAnswer(ctx, args...) }, dir); err != nil {
+	applyFile := func(args ...string) error { return kubectlUntilWebhooksAnswer(ctx, args...) }
+	if err := applyClasses(applyFile, dir); err != nil {
 		return err
 	}
 
