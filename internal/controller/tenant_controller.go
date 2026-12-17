@@ -99,7 +99,6 @@ type TenantReconciler struct {
 
 // Reconcile makes the tenant's objects match its spec.
 func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
 	var t kurnikv1.Tenant
 	if err := r.Get(ctx, req.NamespacedName, &t); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -149,13 +148,12 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.ensureNamespace(ctx, &t, ns); err != nil {
 		return ctrl.Result{}, err
 	}
-	have := map[string]bool{}
-	for _, comp := range proxmox.Components {
-		var s corev1.Secret
-		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: SecretName(comp)}, &s)
-		have[comp] = err == nil && len(s.Data["secret"]) > 0
+	now := time.Now()
+	tokens, err := r.readTokens(ctx, &t, ns, now)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-	st, err := px.EnsureTenant(ctx, plan, have)
+	st, err := px.EnsureTenant(ctx, plan, tokenWants(tokens))
 	if err != nil {
 		reason := "ProxmoxError"
 		if errors.Is(err, proxmox.ErrForeignPending) {
@@ -165,6 +163,12 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			reason = "RefusedByGuard"
 		}
 		return r.fail(ctx, &t, "ProxmoxReady", reason, err)
+	}
+	// At once: Proxmox shows a new token's secret only once, so nothing
+	// that can fail goes between creating it and writing it down.
+	tokenStatus, next, err := r.writeTokens(ctx, &t, ns, &env, tokens, st, now)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 	plan.ProxmoxAddresses, err = proxmoxAddresses(ctx, px, &env)
 	if err != nil {
@@ -176,12 +180,6 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			fmt.Errorf("writing the tenant's security group and ipsets on Proxmox: %w; the tenant's nodes stay "+
 				"closed to inbound traffic until this works; check that the platform token may change the "+
 				"datacenter firewall (Sys.Modify on /)", err))
-	}
-	for comp, tok := range st.NewTokens {
-		if err := r.writeTokenSecret(ctx, &t, ns, comp, tok, &env); err != nil {
-			return ctrl.Result{}, err
-		}
-		log.Info("token created", "tenant", t.Name, "component", comp)
 	}
 	if err := r.ensurePools(ctx, &t, ns); err != nil {
 		return r.fail(ctx, &t, "NetworkReady", "AddressPools", err)
@@ -208,6 +206,8 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	t.Status.Proxmox.User = plan.User()
 	t.Status.Proxmox.Vnet = st.Bridge
 	t.Status.Proxmox.BootstrapStorage = plan.BootstrapStorage()
+	t.Status.Proxmox.Tokens = tokenStatus
+	tokensCondition(&t, tokens, tokenStatus, now)
 	setCond(&t.Status.Conditions, t.Generation, "ProxmoxReady", true, "Ready", "pool, user, tokens, ACLs and bootstrap storage exist")
 	setCond(&t.Status.Conditions, t.Generation, "NetworkReady", true, "Ready", "network "+st.Bridge+" and address pools exist")
 	setDNSReachable(&t, &env, plan.ProxmoxAddresses)
@@ -222,7 +222,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.Status().Update(ctx, &t); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
+	return ctrl.Result{RequeueAfter: next}, nil
 }
 
 func (r *TenantReconciler) plan(inst Installation, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) proxmox.TenantPlan {
@@ -337,22 +337,34 @@ func (r *TenantReconciler) ensureNamespace(ctx context.Context, t *kurnikv1.Tena
 	return err
 }
 
-func (r *TenantReconciler) writeTokenSecret(ctx context.Context, t *kurnikv1.Tenant, ns, comp string, tok proxmox.Token, env *kurnikv1.ProxmoxEnvironment) error {
+func (r *TenantReconciler) writeTokenSecret(ctx context.Context, t *kurnikv1.Tenant, ns, comp string, tok proxmox.Token,
+	env *kurnikv1.ProxmoxEnvironment, created time.Time, previous string) error {
 	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: SecretName(comp)}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, s, func() error {
 		s.Labels = tenantLabels(t)
+		if s.Annotations == nil {
+			s.Annotations = map[string]string{}
+		}
+		s.Annotations[AnnotationTokenCreationTime] = created.UTC().Format(time.RFC3339)
+		if previous != "" {
+			s.Annotations[AnnotationPreviousToken] = previous
+		} else {
+			delete(s.Annotations, AnnotationPreviousToken)
+		}
 		insecure := "false"
 		if env.Spec.Endpoint.InsecureSkipVerify {
 			insecure = valueTrue
 		}
-		s.StringData = map[string]string{
-			"url":      strings.TrimRight(env.Spec.Endpoint.URLs[0], "/"),
-			"token":    tok.ID,
-			"secret":   tok.Secret,
-			"insecure": insecure,
+		// Data, not StringData: the whole content is replaced, so nothing
+		// of the previous token's Secret is left behind.
+		s.Data = map[string][]byte{
+			"url":      []byte(strings.TrimRight(env.Spec.Endpoint.URLs[0], "/")),
+			"token":    []byte(tok.ID),
+			"secret":   []byte(tok.Secret),
+			"insecure": []byte(insecure),
 		}
 		if env.Spec.Endpoint.CABundle != "" {
-			s.StringData["root_ca"] = env.Spec.Endpoint.CABundle
+			s.Data["root_ca"] = []byte(env.Spec.Endpoint.CABundle)
 		}
 		return nil
 	})

@@ -58,7 +58,7 @@ func TestStaleGrants(t *testing.T) {
 		{"/storage/old", "kurnik-x7k2p-space", "token", "kurnik-x7k2p-team-ab@pve!csi"},
 		{"/storage/old", "kurnik-x7k2p-space", "group", u},
 	}
-	got := p.staleGrants(entries)
+	got := p.staleGrants(entries, nil)
 	want := []aclEntry{entries[2], entries[3], entries[6], entries[7]}
 	if !slices.Equal(got, want) {
 		t.Errorf("stale grants = %+v, want %+v", got, want)
@@ -88,7 +88,7 @@ func TestRemoveStaleGrants(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Guard: testGuard()}
-	if err := c.removeStaleGrants(context.Background(), p); err != nil {
+	if err := c.removeStaleGrants(context.Background(), p, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"1 /storage/old users=kurnik-x7k2p-team-a@pve tokens=",
