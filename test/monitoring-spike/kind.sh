@@ -58,16 +58,47 @@ wait_for http://127.0.0.1:19009/ready Mimir
 "$here/check.sh" http://127.0.0.1:18080 "$pa" "$pb" "$pw" http://127.0.0.1:19009
 
 echo
-echo "== negative control: a gateway that passes everything through"
+echo "== negative control: a gateway that trusts the caller's tenant header and passes every path"
+# A fresh store (new pod, new emptyDir), so that only the gateway differs from
+# the run above, then the pass-through gateway.
+kill "${pf[@]}" 2>/dev/null || true
+pf=()
+restart() {
+  local old
+  old=$(kubectl -n "$ns" get pods -l "app.kubernetes.io/name=$1" -o name)
+  kubectl -n "$ns" rollout restart "deployment/$1"
+  kubectl -n "$ns" rollout status "deployment/$1" --timeout=300s
+  # Port-forward must not reach the old pod while it terminates.
+  kubectl -n "$ns" wait --for=delete $old --timeout=120s
+}
+restart mimir
 gateway_config "$here/gateway-passthrough.conf"
-kubectl -n "$ns" rollout restart deployment/gateway
-kubectl -n "$ns" rollout status deployment/gateway --timeout=120s
-kill "${pf[0]}"
+restart gateway
 kubectl -n "$ns" port-forward service/gateway 18081:8080 >/dev/null 2>&1 &
 pf+=($!)
+kubectl -n "$ns" port-forward service/mimir 19010:9009 >/dev/null 2>&1 &
+pf+=($!)
 wait_for http://127.0.0.1:18081/ "pass-through gateway"
-if "$here/check.sh" http://127.0.0.1:18081 "$pa" "$pb" "$pw" >/dev/null; then
+wait_for http://127.0.0.1:19010/ready Mimir
+
+control=$(mktemp)
+if "$here/check.sh" http://127.0.0.1:18081 "$pa" "$pb" "$pw" http://127.0.0.1:19010 >"$control"; then
+  cat "$control"
   echo "FAIL  check.sh passed against the pass-through gateway: the checks do not test the gateway" >&2
   exit 1
 fi
-echo "PASS  check.sh fails against the pass-through gateway"
+cat "$control"
+# Each mistake of the pass-through gateway must be caught by its own check.
+missed=0
+for expected in "FAIL  header spoof" "FAIL  federation" "FAIL  write-only credential queries" \
+  "FAIL  tenant-b GET /multitenant_alertmanager/configs" "FAIL  tenant-b POST /ingester/shutdown" \
+  "FAIL  tenant-a changed default rules"; do
+  if grep -q "^$expected" "$control"; then
+    echo "PASS  negative control caught: $expected"
+  else
+    echo "FAIL  negative control did not catch: $expected" >&2
+    missed=$((missed + 1))
+  fi
+done
+rm -f "$control"
+((missed == 0))

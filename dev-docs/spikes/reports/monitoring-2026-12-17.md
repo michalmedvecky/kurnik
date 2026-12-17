@@ -120,18 +120,23 @@ configuration (`/config`, `/runtime_config`) and listings across tenants
 - drop the header that overrides protected rule namespaces;
 - let a write credential only write.
 
-The prototype does all four with nginx and basic auth (user name = tenant, `<tenant>-writer` for
-write only). In kurnik the tenant operator issues one write-only token per workload cluster,
+The prototype does all four with nginx and basic auth, and derives tenant and role from the user
+name (`tenant-a`, `tenant-a-writer` for write only); that is a shortcut of the prototype, and
+kurnik looks both up from the token instead. The gateway also refuses request paths with encoded
+slashes or dots and dot segments, so its allow-list does not depend on how Mimir cleans paths.
+The allow-list is the minimum for collection, queries, rules and receivers; the console may need
+more (build info, the Alertmanager v2 API for alerts and silences), added path by path. In kurnik the tenant operator issues one write-only token per workload cluster,
 delivers it with the cluster's add-ons and revokes it when the cluster is deleted; the gateway
 maps tokens to tenants (nginx with a map the operator writes, or an existing proxy that validates
 tokens; implementation choice). Mimir's own port is reachable only from the gateway and the
 platform (network policy).
 
-**Network.** Workload clusters must reach the gateway. The default firewall policy of spec
-section 7 allows tenant networks to reach the tenant's gateway, the management cluster's API and
+**Network.** Workload clusters must reach the monitoring gateway. The default firewall policy of spec
+section 7 allows tenant networks to reach the tenant's network gateway, the management cluster's API and
 the hosted control plane addresses, and nothing else of the management cluster; decisions 0023 and
-0029 add drop rules against other tenants and the Proxmox hosts. The gateway's address and port
-would be one more allowed destination for every tenant network. That changes what a tenant can
+0029 add drop rules against other tenants and the Proxmox hosts. The monitoring gateway's address and port
+would be one more allowed destination for every tenant network (the monitoring gateway, not the
+network gateway of the tenant's vnet). That changes what a tenant can
 reach, so it is for the product owner (decision 0031).
 
 **Reading: the console and dashboards.** The console is a client of the Kubernetes API and nothing
@@ -209,9 +214,12 @@ Checks (all passed locally; CI runs the same on kind):
 | Default rules | the platform writes a protected rule group; the tenant reads it but cannot change or delete it, even with the override header |
 | Limits | a tenant over its series limit is refused with a clear message (`per-user series limit of 20 exceeded`); the other tenant's writes are all accepted |
 
-Negative control: `kind.sh` then swaps in `gateway-passthrough.conf`, an nginx that authenticates
-but passes every path and the caller's headers through, and requires `check.sh` to fail. Locally
-32 of 35 checks failed against it.
+Negative control: `kind.sh` then starts Mimir afresh and swaps in `gateway-passthrough.conf`, a
+gateway with the mistakes the real one must not make (it trusts a tenant header the caller sends,
+passes every path and passes the override header). It requires `check.sh` to fail, and each mistake
+to be caught by its own check: header spoofing, federation, the write-only credential, the
+cross-tenant Alertmanager listing, the ingester shutdown and the protected rules. Locally 26 of 39
+checks failed against it; one of them, `POST /ingester/shutdown`, really did stop the ingester.
 
 What "cannot exhaust" covers, and what not: the prototype tests the series limit on writes only.
 Query cost (`max_fetched_series_per_query`, `max_query_parallelism`), rule groups per tenant and
@@ -239,6 +247,8 @@ Findings:
   path, and a tenant could read every other tenant's Alertmanager receivers and shut the ingester
   down. Found by the independent review; the allow-list of paths fixes it, and the checks above
   keep it fixed.
+- Mimir sends anonymous usage reports to Grafana Labs unless `usage_stats.enabled` is false; the
+  prototype turns it off, and kurnik must too (nothing leaves the site; offline installs).
 - Mimir writes some files relative to its working directory unless configured
   (`activity_tracker.filepath`, `blocks_storage.bucket_store.sync_dir`, `compactor.data_dir`);
   as a non-root user it does not start without them.

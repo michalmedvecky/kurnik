@@ -4,6 +4,11 @@
 target: all,alertmanager
 multitenancy_enabled: true
 
+# No anonymous usage reports to Grafana Labs: nothing leaves the site, and
+# offline installs have no route out anyway.
+usage_stats:
+  enabled: false
+
 server:
   http_listen_port: 9009
   log_level: warn
