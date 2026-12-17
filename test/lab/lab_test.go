@@ -233,6 +233,9 @@ spec:
 	l.ownerAndQuotaChecks("app")
 	// 3b. With an identity provider: sign-in settings and the owners' binding.
 	l.oidcChecks("app", wl)
+	// 3c. The controls of N3 and N13: owners cannot pick another VMID range
+	// or another tenant's credentials.
+	l.credentialChecks("app")
 
 	// 4. A workload with a volume behind a LoadBalancer.
 	if out, err := wl(smokeYAML, "apply", "-f", "-"); err != nil {
@@ -264,6 +267,9 @@ spec:
 	l.firewallTamperCheck(ctx, px, status.Proxmox.Pool)
 	// 4b. The CSI and cloud controller tokens see only the tenant's own tasks.
 	l.taskLogCheck(ctx, px, status.Proxmox.User)
+	// 4c. Each tenant token is refused outside its scope (privileges
+	// contract, section 4).
+	l.privilegeChecks(ctx, px)
 
 	// 5. Deleting the cluster leaves nothing in the tenant's pool or on the storage.
 	vmid := l.jsonpath("-n", l.ns, "get", "cluster", "app",
@@ -866,7 +872,7 @@ func (l *lab) taskLogCheck(ctx context.Context, px *proxmox.Client, user string)
 		l.t.Fatalf("listing Proxmox nodes: %v", err)
 	}
 	for _, comp := range []string{"csi", "ccm"} {
-		c := l.tenantToken(comp)
+		c := l.tenantClient(comp)
 		paths := []string{"/cluster/tasks"}
 		for _, n := range nodes {
 			paths = append(paths, "/nodes/"+n.Node+"/tasks")
@@ -887,38 +893,12 @@ func (l *lab) taskLogCheck(ctx context.Context, px *proxmox.Client, user string)
 	}
 }
 
-// tenantToken is a Proxmox client with the tenant's token of component
-// comp, read from its Secret.
-func (l *lab) tenantToken(comp string) *proxmox.Client {
-	var env struct {
-		Spec struct {
-			Endpoint struct {
-				URLs               []string `json:"urls"`
-				CABundle           string   `json:"caBundle"`
-				InsecureSkipVerify bool     `json:"insecureSkipVerify"`
-			} `json:"endpoint"`
-		} `json:"spec"`
-	}
-	if err := json.Unmarshal([]byte(l.must("", "get", "proxmoxenvironment", l.environment, "-o", "json")), &env); err != nil {
-		l.t.Fatal(err)
-	}
-	get := func(key string) string {
-		return l.jsonpath("-n", l.ns, "get", "secret", "proxmox-"+comp,
-			"-o", "go-template={{index .data \""+key+"\" | base64decode}}")
-	}
-	c, err := proxmox.NewClient(strings.TrimRight(env.Spec.Endpoint.URLs[0], "/"), get("token"), get("secret"),
-		[]byte(env.Spec.Endpoint.CABundle), env.Spec.Endpoint.InsecureSkipVerify, nil)
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	return c
-}
-
 // firewallTamperCheck turns off the firewall of one of the tenant's VMs
-// with the tenant's own CAPMOX token, which Proxmox allows (it holds
-// VM.Config.Network). kurnik must put it back within two minutes, record
-// the event FirewallChanged and set the tenant's Isolated to False with
-// that reason (decision 0030).
+// with the lab's platform token, as a person or a leaked platform token
+// could; the tenant's own tokens cannot (decision 0032, privilegeChecks).
+// kurnik must put it back within three minutes, record the event
+// FirewallChanged and set the tenant's Isolated to False with that reason
+// (decision 0030).
 func (l *lab) firewallTamperCheck(ctx context.Context, px *proxmox.Client, pool string) {
 	var members struct {
 		Members []struct {
@@ -943,8 +923,8 @@ func (l *lab) firewallTamperCheck(ctx context.Context, px *proxmox.Client, pool 
 	}
 	m := members.Members[i]
 	opts := fmt.Sprintf("/nodes/%s/qemu/%d/firewall/options", m.Node, m.VMID)
-	if err := l.tenantToken("capmox").Put(ctx, opts, map[string][]string{"enable": {"0"}}, nil); err != nil {
-		l.t.Errorf("the capmox token could not turn off VM %d's firewall (%v): the check proves nothing", m.VMID, err)
+	if err := px.Put(ctx, opts, map[string][]string{"enable": {"0"}}, nil); err != nil {
+		l.t.Errorf("turning off VM %d's firewall: %v", m.VMID, err)
 		return
 	}
 	l.eventually("kurnik puts back the firewall of VM "+fmt.Sprint(m.VMID), 3*time.Minute, func() string {

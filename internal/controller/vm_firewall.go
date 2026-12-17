@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -45,10 +46,9 @@ import (
 )
 
 // VMFirewallResync is how often the reconciler compares a VM's firewall with
-// what it should be. A tenant's own CAPMOX token may change it (it needs
-// VM.Config.Network for the VM's network device, and Proxmox guards the VM
-// firewall with the same privilege), so this bounds how long a change
-// lasts (decision 0030).
+// what it should be. The tenant's tokens cannot change it (decision 0032);
+// the platform token, or a person with Proxmox rights, can, and this bounds
+// how long such a change lasts (decision 0030).
 const VMFirewallResync = time.Minute
 
 // ReasonFirewallChanged is the reason of a tenant's condition Isolated
@@ -163,7 +163,15 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	v := proxmox.VMFirewall{Node: node, VMID: int(vmid),
+	nics, bad := machineNICs(pm, t.Status.Proxmox.Vnet)
+	if bad != "" {
+		// A fresh clone stays without a device and closed; on a VM that
+		// has one, kurnik keeps its hands off until the machine is fixed.
+		r.Recorder.Eventf(pm, corev1.EventTypeWarning, "FirewallFailed",
+			"kurnik writes neither the network devices nor the firewall of VM %d: %s", vmid, bad)
+		return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
+	}
+	v := proxmox.VMFirewall{Node: node, VMID: int(vmid), NICs: nics,
 		Group: proxmox.TenantPlan{Prefix: inst.Prefix(), Tenant: t.Name}.FirewallGroup()}
 	if !native {
 		// In a tunnel every packet leaves with the node's address, so the VM
@@ -183,6 +191,11 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		next.pending = prev.pending
 	}
 	changed, nicFlag, err := px.EnsureVMFirewall(ctx, v)
+	if err != nil && strings.Contains(err.Error(), "is locked") {
+		// The clone still holds the VM's lock: come back soon, without
+		// the growing back-off of an error.
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	}
 	if err != nil {
 		// A pass that wrote part of the firewall must not make the next
 		// pass's completion look like someone else's change.
@@ -194,8 +207,8 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	if nicFlag {
 		r.Recorder.Eventf(pm, corev1.EventTypeWarning, "FirewallFlagMissing",
-			"net0 of VM %d lacked the firewall flag, so no rule applied to it; kurnik set it. The Proxmox "+
-				"provider should set it: run it with kurnik's patch 0002 and run kurnik init again (PATCHES.md).", vmid)
+			"net0 of VM %d lacked the firewall flag, so no rule applied to it; kurnik set it. The machine "+
+				"names no network device; the class should name net0 on the tenant's bridge.", vmid)
 	}
 	if err := r.record(ctx, pm, t.Name, v, prev, next, changed); err != nil {
 		return ctrl.Result{}, err
@@ -217,10 +230,11 @@ func (r *VMFirewallReconciler) record(ctx context.Context, pm *unstructured.Unst
 	case foreign:
 		logf.FromContext(ctx).Info("VM firewall put back", "vmid", next.vmid, "group", v.Group, "changed", changed)
 		r.Recorder.Eventf(pm, corev1.EventTypeWarning, ReasonFirewallChanged,
-			"The firewall of VM %d was changed on Proxmox outside kurnik; kurnik put back %v. A tenant's own "+
-				"Proxmox token can do this. If nobody on the platform did it, treat tenant %s's token as leaked: "+
-				"delete Secret %s in namespace %s and kurnik makes a new token.",
-			next.vmid, changed, tenant, SecretName("capmox"), pm.GetNamespace())
+			"The firewall of VM %d of tenant %s was changed on Proxmox outside kurnik; kurnik put back %v. "+
+				"The tenant's own tokens cannot do this: it was a person with Proxmox rights or the platform "+
+				"token. If nobody on the platform did it, treat the platform token of the tenant's environment "+
+				"(the Secret its credentialsRef names in %s) as leaked and replace it.",
+			next.vmid, tenant, changed, SystemNamespace)
 		next.pending = &fwChange{vmid: next.vmid, changed: changed, at: time.Now()}
 	case len(changed) > 0:
 		logf.FromContext(ctx).Info("VM firewall written", "vmid", next.vmid, "group", v.Group, "changed", changed)
@@ -252,13 +266,57 @@ func (r *VMFirewallReconciler) markChanged(ctx context.Context, tenant string, c
 		}
 		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, false, ReasonFirewallChanged,
 			fmt.Sprintf("The firewall of VM %d was changed outside kurnik (%v); kurnik put it back at %s. "+
-				"Until then the VM was not isolated. A tenant's own Proxmox token can do this; see the event "+
+				"Until then the VM was not isolated. A person with Proxmox rights or the platform token did it; see the event "+
 				"%s in the tenant's namespace.", c.vmid, c.changed, c.at.UTC().Format(time.RFC3339), ReasonFirewallChanged))
 		// SetStatusCondition keeps the time when the status stays False;
 		// the hold runs from this change.
 		meta.FindStatusCondition(t.Status.Conditions, ConditionIsolated).LastTransitionTime = metav1.NewTime(c.at)
 		return r.Status().Update(ctx, &t)
 	})
+}
+
+// reCAPMOXBridge is what CAPMOX reads as a bridge name (extractNetworkBridge):
+// a device on a bridge it cannot read never compares equal, and CAPMOX
+// would try to write it for ever.
+var reCAPMOXBridge = regexp.MustCompile(`^\w+$`)
+
+// machineNICs returns the network devices the ProxmoxMachine asks for. The
+// platform writes them, since the CAPMOX token may not (it lacks
+// VM.Config.Network, which would also let it switch off the VM's firewall;
+// decision 0032). A machine has one device, net0, on the tenant's own
+// bridge, with the firewall on; bad says why a machine does not.
+func machineNICs(pm *unstructured.Unstructured, bridge string) (nics []proxmox.NIC, bad string) {
+	devs, _, _ := unstructured.NestedSlice(pm.Object, "spec", "network", "networkDevices")
+	for _, d := range devs {
+		m, _ := d.(map[string]any)
+		n := proxmox.NIC{}
+		n.Name, _ = m["name"].(string)
+		if n.Name == "" {
+			n.Name = "net0"
+		}
+		n.Model, _ = m["model"].(string)
+		n.Bridge, _ = m["bridge"].(string)
+		switch fw, set := m["firewall"].(bool); {
+		case n.Name != "net0":
+			// The IP filter covers net0 only (ipfilter-net0).
+			return nil, fmt.Sprintf("device %s: a machine has one network device, net0", n.Name)
+		case n.Bridge == "" || n.Bridge != bridge:
+			return nil, fmt.Sprintf("device %s asks for bridge %q, and the tenant's bridge is %q", n.Name, n.Bridge, bridge)
+		case !reCAPMOXBridge.MatchString(n.Bridge):
+			return nil, fmt.Sprintf("bridge %q has a character the Proxmox provider cannot read in a device; "+
+				"give the tenant a bridge named with letters, digits and _ only", n.Bridge)
+		case set && !fw:
+			return nil, fmt.Sprintf("device %s asks for the firewall off; tenant isolation needs it on", n.Name)
+		}
+		for key, dst := range map[string]**int{"mtu": &n.MTU, "vlan": &n.VLAN, "queues": &n.Queues} {
+			if v, ok, _ := unstructured.NestedInt64(m, key); ok {
+				i := int(v)
+				*dst = &i
+			}
+		}
+		nics = append(nics, n)
+	}
+	return nics, ""
 }
 
 // nativeRouting reports whether the machine's Cluster sets the variable
