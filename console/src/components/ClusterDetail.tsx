@@ -30,7 +30,12 @@ import {
 import { Alert, Box, Button, Typography } from '@mui/material';
 import { useParams } from 'react-router-dom';
 import { clusterState, findCondition, PoolRow, poolRows } from '../lib/clusterState';
-import { AccessData, buildKubeconfig } from '../lib/kubeconfig';
+import {
+  AccessData,
+  accessProblem,
+  buildKubeconfig,
+  providerFromPlatform,
+} from '../lib/kubeconfig';
 import { clusterReserved } from '../lib/quota';
 import {
   CapiCluster,
@@ -45,6 +50,28 @@ import {
   MachineObject,
 } from '../resources/types';
 import { PhaseLabel, ReasonAlert } from './common';
+
+type T = (key: string, opts?: Record<string, unknown>) => string;
+
+/** Cluster API machine phases in words; an unknown phase as it is. */
+function machinePhaseText(t: T, phase?: string): string {
+  switch (phase) {
+    case 'Pending':
+      return t('Pending');
+    case 'Provisioning':
+      return t('Starting');
+    case 'Provisioned':
+      return t('Started, joining');
+    case 'Running':
+      return t('Running');
+    case 'Deleting':
+      return t('Deleting');
+    case 'Failed':
+      return t('Failed');
+    default:
+      return phase ?? '';
+  }
+}
 
 function ConditionsTable({ conditions }: { conditions?: Condition[] }) {
   const { t } = useTranslation();
@@ -77,12 +104,30 @@ function download(filename: string, text: string) {
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function AccessSection({ cluster, access }: { cluster: string; access: AccessData | null }) {
+export function AccessSection({
+  cluster,
+  access,
+  accessError,
+  platformProvider,
+}: {
+  cluster: string;
+  access: AccessData | null;
+  accessError?: boolean;
+  platformProvider: boolean;
+}) {
   const { t } = useTranslation();
-  if (!access) {
+  if (accessError) {
+    return (
+      <SectionBox title={t('Access')}>
+        <Alert severity="error">{t('Could not read how to reach this cluster.')}</Alert>
+      </SectionBox>
+    );
+  }
+  const problem = accessProblem(access);
+  if (problem === 'notYet' || !access) {
     return (
       <SectionBox title={t('Access')}>
         <Typography>
@@ -91,17 +136,26 @@ export function AccessSection({ cluster, access }: { cluster: string; access: Ac
       </SectionBox>
     );
   }
-  const kubeconfig = buildKubeconfig(cluster, access);
+  const kubeconfig = problem === null ? buildKubeconfig(cluster, access) : null;
+  const foreign = !!access.oidcIssuerURL && !platformProvider;
   return (
     <SectionBox title={t('Access')}>
       <NameValueTable
         rows={[
           { name: t('API server'), value: access.server ?? '' },
-          { name: t('Identity provider'), value: access.oidcIssuerURL ?? t('none') },
+          { name: t('Identity provider'), value: access.oidcIssuerURL || t('none') },
           { name: t('Client ID'), value: access.oidcClientID ?? '', hide: !access.oidcClientID },
         ]}
       />
-      {kubeconfig ? (
+      {foreign && (
+        <Alert severity="warning" sx={{ mt: 2 }}>
+          {t(
+            "This cluster signs in through an identity provider an owner of the tenant chose, not the platform's. Download the kubeconfig only if you trust {{issuer}}.",
+            { issuer: access.oidcIssuerURL }
+          )}
+        </Alert>
+      )}
+      {kubeconfig && (
         <Box sx={{ mt: 2 }}>
           <Button variant="contained" onClick={() => download(`${cluster}.kubeconfig`, kubeconfig)}>
             {t('Download kubeconfig')}
@@ -112,10 +166,18 @@ export function AccessSection({ cluster, access }: { cluster: string; access: Ac
             )}
           </Typography>
         </Box>
-      ) : (
+      )}
+      {problem === 'noProvider' && (
         <Alert severity="info" sx={{ mt: 2 }}>
           {t(
             'This cluster trusts no identity provider, so the console cannot build a kubeconfig for it. Ask a platform administrator for access.'
+          )}
+        </Alert>
+      )}
+      {problem === 'incomplete' && (
+        <Alert severity="warning" sx={{ mt: 2 }}>
+          {t(
+            'The sign-in settings of this cluster are incomplete (no client ID or no valid CA certificate), so the console cannot build a kubeconfig. Check the variable oidc of the cluster.'
           )}
         </Alert>
       )}
@@ -128,11 +190,13 @@ export function ClusterDetailView({
   deployments,
   machines,
   access,
+  accessError,
 }: {
   cluster: ClusterObject;
   deployments: MachineDeploymentObject[];
   machines: MachineObject[];
   access: AccessData | null;
+  accessError?: boolean;
 }) {
   const { t } = useTranslation();
   const state = clusterState(cluster);
@@ -209,14 +273,20 @@ export function ClusterDetailView({
                   ? t('control plane')
                   : t('worker'),
             },
-            { label: t('Phase'), getter: (m: MachineObject) => m.status?.phase ?? '' },
+            {
+              label: t('Phase'),
+              getter: (m: MachineObject) => machinePhaseText(t, m.status?.phase),
+            },
             {
               label: t('Ready'),
               getter: (m: MachineObject) => {
                 const r = findCondition(m.status?.conditions, 'Ready');
                 return r ? (
-                  <StatusLabel status={r.status === 'True' ? 'success' : 'warning'}>
-                    {r.status === 'True' ? t('Yes') : r.message || t('No')}
+                  <StatusLabel
+                    status={r.status === 'True' ? 'success' : 'warning'}
+                    title={r.message || undefined}
+                  >
+                    {r.status === 'True' ? t('Yes') : t('No')}
                   </StatusLabel>
                 ) : (
                   '—'
@@ -229,7 +299,12 @@ export function ClusterDetailView({
           emptyMessage={t('No nodes yet.')}
         />
       </SectionBox>
-      <AccessSection cluster={cluster.metadata.name} access={access} />
+      <AccessSection
+        cluster={cluster.metadata.name}
+        access={access}
+        accessError={accessError}
+        platformProvider={providerFromPlatform(cluster.metadata.annotations)}
+      />
       <SectionBox title={t('Conditions')}>
         <ConditionsTable conditions={cluster.status?.conditions} />
       </SectionBox>
@@ -244,7 +319,7 @@ export function ClusterDetail() {
   const selector = { namespace, labelSelector: `${labelClusterName}=${name}` };
   const [deployments] = MachineDeployment.useList(selector);
   const [machines] = Machine.useList(selector);
-  const [access] = K8s.ResourceClasses.ConfigMap.useGet(`${name}-access`, namespace);
+  const [access, accessErr] = K8s.ResourceClasses.ConfigMap.useGet(`${name}-access`, namespace);
   if (error) {
     return (
       <SectionBox title={name}>
@@ -262,6 +337,7 @@ export function ClusterDetail() {
         deployments={deployments?.map(d => d.jsonData) ?? []}
         machines={machines?.map(m => m.jsonData) ?? []}
         access={(access?.jsonData?.data as AccessData | undefined) ?? null}
+        accessError={!!accessErr && accessErr.status !== 404}
       />
       <ObjectEventList object={cluster} />
     </>

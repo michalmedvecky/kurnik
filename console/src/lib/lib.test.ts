@@ -18,7 +18,12 @@ import { describe, expect, it } from 'vitest';
 import { ClusterClassObject, ClusterObject, TenantObject } from '../resources/types';
 import { compareReleases, offeredClass, offeredClasses, sizeSchema } from './classes';
 import { clusterState, poolRows, poolSizes, workerCountLabel } from './clusterState';
-import { buildKubeconfig, canBuildKubeconfig } from './kubeconfig';
+import {
+  accessProblem,
+  buildKubeconfig,
+  canBuildKubeconfig,
+  providerFromPlatform,
+} from './kubeconfig';
 import { clusterReserved, usageLevel, usageRows } from './quota';
 import {
   apiErrorMessage,
@@ -300,6 +305,19 @@ describe('kubeconfig', () => {
     expect(k).toContain('- "--oidc-client-id=kurnik"');
     expect(k).toContain('current-context: "web"');
     expect(k).not.toMatch(/secret|token:/i);
+  });
+  it('names what keeps it from being built', () => {
+    expect(accessProblem(access)).toBeNull();
+    expect(accessProblem(null)).toBe('notYet');
+    expect(accessProblem({ server: 'x', 'ca.crt': 'y' })).toBe('noProvider');
+    expect(accessProblem({ ...access, oidcClientID: '' })).toBe('incomplete');
+    expect(accessProblem({ ...access, 'ca.crt': 'ü—' })).toBe('incomplete');
+    expect(buildKubeconfig('web', { ...access, 'ca.crt': 'ü—' })).toBeNull();
+  });
+  it('trusts only the provider the platform marked', () => {
+    expect(providerFromPlatform({ 'kurnik.run/oidc': 'platform' })).toBe(true);
+    expect(providerFromPlatform({ 'kurnik.run/oidc': 'mine' })).toBe(false);
+    expect(providerFromPlatform(undefined)).toBe(false);
   });
   it('needs every field', () => {
     expect(canBuildKubeconfig({ ...access, oidcClientID: undefined })).toBe(false);

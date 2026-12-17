@@ -52,7 +52,7 @@ export function QuotaSection({ tenant }: { tenant: TenantObject }) {
       </Grid>
       <Typography variant="caption" color="text.secondary">
         {t(
-          'Reserved is what running and starting clusters may take at their largest, including one extra node of each pool during an upgrade. New clusters and growth are checked against it.'
+          'Reserved is what granted clusters may take at their largest: every node pool at its maximum, plus one extra machine for the control plane and for each pool during an upgrade. New clusters and growth are checked against it.'
         )}
         {measuredTime &&
           ' ' +
@@ -182,12 +182,12 @@ export function TenantOverview({ name }: { name: string }) {
   }
   if (!namespace) {
     return (
-      <SectionBox title={name}>
+      <>
         <QuotaSection tenant={tenant} />
-        <Alert severity="info">
+        <Alert severity="info" sx={{ mx: 2 }}>
           {t('The tenant is being set up: it has no namespace for clusters yet.')}
         </Alert>
-      </SectionBox>
+      </>
     );
   }
   return <TenantClusters tenant={tenant} namespace={namespace} />;
