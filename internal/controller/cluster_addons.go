@@ -140,7 +140,7 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 	guard := guardSpec{Image: r.VolumeGuardImage, VMID: controllerVMID, Storages: tenantStorages(&t, &env),
-		Tenant: t.Name, Controllers: *t.Status.Proxmox.ControllerVMIDs, Nodes: nodes}
+		Tenant: t.Name, Controllers: *t.Status.Proxmox.ControllerVMIDs, Nodes: nodes, Namespace: c.GetNamespace()}
 
 	owner := metav1.OwnerReference{
 		APIVersion: gvkCluster.GroupVersion().String(), Kind: kindCluster,
@@ -222,27 +222,15 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 // VMID must be one of the tenant's controller VMIDs, and the storages are the
 // tenant's that the environment also lists.
 func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *unstructured.Unstructured, vmid int) error {
-	var ns corev1.Namespace
-	if err := r.Get(ctx, client.ObjectKey{Name: c.GetNamespace()}, &ns); err != nil {
-		return err
-	}
-	tenant := ns.Labels[LabelTenant]
-	if tenant == "" || TenantNamespace(tenant) != c.GetNamespace() {
-		return fmt.Errorf("namespace %s belongs to no tenant; not deleting volumes of VMID %d", c.GetNamespace(), vmid)
-	}
-	var t kurnikv1.Tenant
-	if err := r.Get(ctx, client.ObjectKey{Name: tenant}, &t); err != nil {
-		return fmt.Errorf("reading tenant %s: %w", tenant, err)
+	t, env, err := tenantOfNamespace(ctx, r.Client, c.GetNamespace())
+	if err != nil {
+		return fmt.Errorf("not deleting volumes of VMID %d: %w", vmid, err)
 	}
 	cr := t.Status.Proxmox.ControllerVMIDs
 	if cr == nil || vmid < cr.Start || vmid > cr.End {
-		return fmt.Errorf("controller VMID %d is not one of tenant %s's; not deleting its volumes", vmid, tenant)
+		return fmt.Errorf("controller VMID %d is not one of tenant %s's; not deleting its volumes", vmid, t.Name)
 	}
-	var env kurnikv1.ProxmoxEnvironment
-	if err := r.Get(ctx, client.ObjectKey{Name: t.Spec.EnvironmentName}, &env); err != nil {
-		return err
-	}
-	storages := tenantStorages(&t, &env)
+	storages := tenantStorages(t, env)
 	nodes := env.Status.Nodes
 	if len(nodes) == 0 {
 		return fmt.Errorf("environment %s lists no Proxmox node", env.Name)
@@ -251,7 +239,7 @@ func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *uns
 	if err != nil {
 		return err
 	}
-	px, err := platformClient(ctx, r.Client, inst, &env, nil)
+	px, err := platformClient(ctx, r.Client, inst, env, nil)
 	if err != nil {
 		return err
 	}
@@ -293,6 +281,8 @@ type guardSpec struct {
 	Tenant      string
 	Controllers kurnikv1.Range
 	Nodes       []string
+	// Namespace is the tenant namespace, where the guard asks for deletions.
+	Namespace string
 }
 
 // cloudConfig is the config file both Proxmox controllers read.
@@ -405,7 +395,7 @@ func controllerPod(comp, cluster string, guard guardSpec) corev1.PodSpec {
 				"--controller-vmid=" + strconv.Itoa(guard.VMID), "--storages=" + strings.Join(guard.Storages, ","),
 				"--tenant=" + guard.Tenant, "--nodes=" + strings.Join(guard.Nodes, ","),
 				fmt.Sprintf("--controller-vmids=%d-%d", guard.Controllers.Start, guard.Controllers.End),
-				"--proxmox-config=/etc/proxmox/config.yaml"},
+				"--proxmox-config=/etc/proxmox/config.yaml", "--namespace=" + guard.Namespace, "--cluster=" + cluster},
 			// The guard reads the tenant's quota with its own account, and
 			// Proxmox with the CSI token; it changes neither.
 			SecurityContext: restricted, VolumeMounts: []corev1.VolumeMount{socketMount, pluginMount, mounts[1],

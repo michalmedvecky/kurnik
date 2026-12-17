@@ -118,6 +118,11 @@ type Controller struct {
 	Quota interface {
 		Check(ctx context.Context, a Ask) (release func(), err error)
 	}
+	// Deleter deletes volumes in place of the CSI controller, whose token
+	// may not; nil only in tests of the ownership checks.
+	Deleter interface {
+		Delete(ctx context.Context, id string) error
+	}
 	Next csi.ControllerClient
 }
 
@@ -191,12 +196,18 @@ func (c *Controller) CreateVolume(ctx context.Context, r *csi.CreateVolumeReques
 	return c.Next.CreateVolume(ctx, r)
 }
 
-// DeleteVolume checks the volume.
+// DeleteVolume checks the volume and has kurnik delete it.
 func (c *Controller) DeleteVolume(ctx context.Context, r *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
 	if err := c.Policy.Owns(r.GetVolumeId()); err != nil {
 		return nil, err
 	}
-	return c.Next.DeleteVolume(ctx, r)
+	if c.Deleter == nil {
+		return c.Next.DeleteVolume(ctx, r)
+	}
+	if err := c.Deleter.Delete(ctx, r.GetVolumeId()); err != nil {
+		return nil, err
+	}
+	return &csi.DeleteVolumeResponse{}, nil
 }
 
 // ControllerPublishVolume checks the volume. Which VM it is attached to is
