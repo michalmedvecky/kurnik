@@ -1,0 +1,100 @@
+name: Spike nested Proxmox
+
+on:
+  push:
+    branches: ['claude/nested-pve-spike']
+
+permissions: {}
+
+jobs:
+  spike:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Runner facts
+        run: |
+          set -x
+          nproc; free -m; df -h / /mnt || true
+          ls -l /dev/kvm || true
+          lscpu | grep -iE 'model name|virtualization|hypervisor' || true
+          cat /sys/module/kvm_intel/parameters/nested 2>/dev/null || cat /sys/module/kvm_amd/parameters/nested 2>/dev/null || true
+          echo "::notice title=runner::$(nproc) cpu, $(free -m | awk '/Mem/{print $2}') MiB, kvm=$(test -e /dev/kvm && echo yes || echo no), nested=$(cat /sys/module/kvm_*/parameters/nested 2>/dev/null | head -1), $(lscpu | awk -F: '/Model name/{print $2}' | xargs), / free $(df -h --output=avail / | tail -1), /mnt free $(df -h --output=avail /mnt | tail -1)"
+
+      - name: Enable KVM for the runner user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -q && sudo apt-get install -yq qemu-system-x86 qemu-utils cloud-image-utils >/dev/null
+
+      - name: Boot Debian 13 (L2)
+        run: |
+          set -eux
+          sudo mkdir -p /mnt/spike && sudo chown $USER /mnt/spike && cd /mnt/spike
+          curl -fsSLo deb.qcow2 https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2
+          qemu-img resize deb.qcow2 40G
+          ssh-keygen -q -t ed25519 -N '' -f key
+          cat > user-data <<EOT
+          #cloud-config
+          hostname: pve
+          manage_etc_hosts: false
+          ssh_authorized_keys: ["$(cat key.pub)"]
+          disable_root: false
+          bootcmd:
+            - [sh, -c, 'printf "127.0.0.1 localhost\n10.0.2.15 pve.ci pve\n" > /etc/hosts']
+          EOT
+          cloud-localds seed.iso user-data
+          start=$(date +%s)
+          qemu-system-x86_64 -accel kvm -cpu host -smp 2 -m 6144 \
+            -drive file=deb.qcow2,if=virtio -drive file=seed.iso,if=virtio,format=raw \
+            -nic user,model=virtio,hostfwd=tcp::2222-:22 \
+            -display none -serial file:l2-console.log -daemonize
+          for i in $(seq 120); do ssh -q -o StrictHostKeyChecking=no -o ConnectTimeout=3 -i key -p 2222 root@127.0.0.1 true && break; sleep 5; done
+          echo "::notice title=L2 boot::ssh up after $(( $(date +%s) - start ))s"
+
+      - name: Nested facts in L2
+        run: |
+          cd /mnt/spike
+          s() { ssh -q -o StrictHostKeyChecking=no -i key -p 2222 root@127.0.0.1 "$@"; }
+          s 'set -x; nproc; free -m; ls -l /dev/kvm; grep -cE "vmx|svm" /proc/cpuinfo; uname -r'
+          echo "::notice title=L2::kvm=$(s 'test -e /dev/kvm && echo yes || echo no') vmx/svm flags=$(s 'grep -cE "vmx|svm" /proc/cpuinfo')"
+
+      - name: Install Proxmox VE 9 in L2
+        run: |
+          cd /mnt/spike
+          s() { ssh -q -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -i key -p 2222 root@127.0.0.1 "$@"; }
+          start=$(date +%s)
+          s 'set -eux
+             export DEBIAN_FRONTEND=noninteractive
+             echo "deb http://download.proxmox.com/debian/pve trixie pve-no-subscription" > /etc/apt/sources.list.d/pve.list
+             curl -fsSLo /usr/share/keyrings/proxmox-archive-keyring.gpg https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.gpg || wget -qO /usr/share/keyrings/proxmox-archive-keyring.gpg https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.gpg
+             sed -i "s#^deb #deb [signed-by=/usr/share/keyrings/proxmox-archive-keyring.gpg] #" /etc/apt/sources.list.d/pve.list
+             apt-get update -q
+             echo "postfix postfix/main_mailer_type select No configuration" | debconf-set-selections
+             apt-get install -yq proxmox-ve postfix open-iscsi chrony >/tmp/apt.log 2>&1 || { tail -50 /tmp/apt.log; exit 1; }
+             pveversion' 2>&1 | tail -20
+          echo "::notice title=PVE install::$(s pveversion) in $(( $(date +%s) - start ))s"
+
+      - name: Boot a VM inside Proxmox (L3)
+        run: |
+          cd /mnt/spike
+          s() { ssh -q -o StrictHostKeyChecking=no -i key -p 2222 root@127.0.0.1 "$@"; }
+          s 'set -eux
+             cd /root
+             curl -fsSLo l3.qcow2 https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
+             qm create 7100 --name l3 --memory 1024 --cores 1 --kvm 1 --cpu host --serial0 socket --scsihw virtio-scsi-pci
+             qm set 7100 --scsi0 local:0,import-from=/root/l3.qcow2 --boot order=scsi0 --ide2 local:cloudinit --ciuser root --cipassword ci --ipconfig0 ip=dhcp
+             start=$(date +%s)
+             qm start 7100
+             timeout 600 sh -c "until (timeout 5 socat -u UNIX-CONNECT:/var/run/qemu-server/7100.serial0 - 2>/dev/null; true) | grep -q \"login:\"; do :; done" || true
+             echo "L3 elapsed $(( $(date +%s) - start ))s"
+             qm status 7100 --verbose | grep -E "status|cpu|qmpstatus"' 2>&1 | tee l3.log | tail -20
+          echo "::notice title=L3::$(grep -E 'L3 elapsed|^status' l3.log | tr '\n' ' ')"
+
+      - name: Memory at the end
+        if: always()
+        run: |
+          free -m
+          echo "::notice title=end::runner free MiB $(free -m | awk '/Mem/{print $7}')"
