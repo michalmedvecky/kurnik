@@ -97,22 +97,11 @@ func TestTokenRotation(t *testing.T) {
 		Endpoint: kurnikv1.Endpoint{URLs: []string{"https://pve.example.com:8006"}}}}
 
 	// Day 26: before 27 (nine tenths of 30), nothing rotates.
-	states, err := r.readTokens(ctx, tenant, ns, t0.Add(26*24*time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for comp, st := range states {
-		if st.want.Rotate || st.want.Previous != "" {
-			t.Errorf("day 26, %s: %+v", comp, st.want)
-		}
-	}
-	if got := states["ccm"].want.Current; got != "ccm-3" {
-		t.Errorf("ccm current = %q", got)
-	}
+	expectSteady(t, ctx, r, tenant, t0.Add(26*24*time.Hour))
 
 	// Day 27: csi rotates; capmox and ccm, five and ten days younger, do not.
 	now := t0.Add(27 * 24 * time.Hour)
-	states, err = r.readTokens(ctx, tenant, ns, now)
+	states, err := r.readTokens(ctx, tenant, ns, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +160,23 @@ func TestTokenRotation(t *testing.T) {
 	tokensCondition(tenant, states, status, later)
 	if c := meta.FindStatusCondition(tenant.Status.Conditions, ConditionTokensRotated); c == nil || c.Status != metav1.ConditionTrue {
 		t.Errorf("condition after the rotation = %+v", c)
+	}
+}
+
+// expectSteady checks that nothing rotates at the given time.
+func expectSteady(t *testing.T, ctx context.Context, r *TenantReconciler, tenant *kurnikv1.Tenant, at time.Time) {
+	t.Helper()
+	states, err := r.readTokens(ctx, tenant, TenantNamespace("team-a"), at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for comp, st := range states {
+		if st.want.Rotate || st.want.Previous != "" {
+			t.Errorf("%s: %+v", comp, st.want)
+		}
+	}
+	if got := states["ccm"].want.Current; got != "ccm-3" {
+		t.Errorf("ccm current = %q", got)
 	}
 }
 
