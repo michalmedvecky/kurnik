@@ -153,11 +153,12 @@ tested one by one):
   anything, so Proxmox does not bound it. kurnik's guard
   (`internal/proxmox/guard.go`) refuses, before the call is sent, any
   change outside the installation's VMID range, pools, zone, users, roles,
-  storages and firewall objects. The guard checks object names, not every
-  parameter, and the role of an ACL only on `/` and `/nodes`: a bug that
-  granted a wide role on a shared storage would pass it (section 7, point
-  9). It is a safety net against kurnik's own bugs, not a privilege
-  boundary.
+  storages and firewall objects. For an ACL it also checks the role
+  against the roles section 3 grants on that kind of path, lets a tenant's
+  own pool and bootstrap storage be granted only to that tenant's subjects,
+  and refuses a parameter given twice. Elsewhere it checks object names,
+  not every parameter. It is a safety net against kurnik's own bugs, not a
+  privilege boundary: whoever holds the token's secret goes around it.
 - The Secret holding this token, in `kurnik-system`, is the most sensitive
   object of an installation.
 
@@ -219,7 +220,6 @@ N13 is open on Proxmox itself. None of these is in the end-to-end suite yet.
 | 6 | The tokens of the tenant `system` when the management cluster moves onto Proxmox ([0012](../decisions/0012-management-cluster-grows-in-steps.md)); its VMs must not carry the rule of 0029 | teams 2 and 4 |
 | 7 | A condition that reports a VM of someone else inside a tenant's VMID range | team 2 |
 | 8 | Whether `Datastore.Allocate` on `/storage/<bs>` lets `capmox` change or remove its own storage entry | team 2 |
-| 9 | A guard allow-list of the roles that may be granted on each kind of path | team 2 |
 
 ## 8. Departures from the specification
 
