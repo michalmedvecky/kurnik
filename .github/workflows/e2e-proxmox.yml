@@ -87,6 +87,9 @@ jobs:
     timeout-minutes: 150
     env:
       WORK: /mnt/kurnik-ci
+      # Public repository runner: 4 vCPUs, 16 GB.
+      PVE_CPUS: "4"
+      PVE_MEMORY_MIB: "11264"
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -163,7 +166,7 @@ jobs:
           KURNIK_LAB_ENVIRONMENT: ci
           KURNIK_LAB_SUBNET: 198.51.100.0/24
           KURNIK_LAB_STORAGE: ci-thin
-          KURNIK_LAB_NODE_MEMORY_GIB: "2"
+          KURNIK_LAB_NODE_MEMORY_GIB: "4"
         run: go test -tags=lab ./test/lab/ -timeout 100m -v -count=1 2>&1 | tee "$WORK/logs/80-lab.log"
 
       - name: Collect diagnostics
