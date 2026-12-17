@@ -20,10 +20,10 @@ Every row carries a mark:
 
 | Credential | Held by | Lives in | Number |
 | --- | --- | --- | --- |
-| Platform token | the tenant operator, `kurnik init`, `kurnik image`, `kurnik uninstall` | Secret in `kurnik-system`; a file given to the CLI | one per `ProxmoxEnvironment` |
+| Platform token | the tenant operator, `kurnik init`, `kurnik image` | Secret in `kurnik-system`; a file given to the CLI | one per `ProxmoxEnvironment` |
 | Tenant token `capmox` | CAPMOX | Secret `proxmox-capmox` in the tenant namespace | one per tenant |
-| Tenant token `csi` | the CSI controller and the volume guard | Secret `proxmox-csi` in the tenant namespace, copied per cluster | one per tenant |
-| Tenant token `ccm` | the cloud controller | Secret `proxmox-ccm` in the tenant namespace, copied per cluster | one per tenant |
+| Tenant token `csi` | the CSI controller and the volume guard | Secret `proxmox-csi` in the tenant namespace, copied to `<cluster>-proxmox-csi` per cluster | one per tenant |
+| Tenant token `ccm` | the cloud controller | Secret `proxmox-ccm` in the tenant namespace, copied to `<cluster>-proxmox-ccm` per cluster | one per tenant |
 
 - The three tenant tokens belong to one user per tenant,
   `kurnik-<installation ID>-<tenant>@pve`, and are named after the
@@ -31,6 +31,8 @@ Every row carries a mark:
   is set for the user and for the token, so a token's rights are exactly
   its own ACLs. **verified** ([S3a](../spikes/reports/s3a-2026-12-15.md),
   lab end-to-end test)
+- The tenant's owners cannot read these Secrets: the owner role grants no
+  access to Secrets. Only the controllers that use them read them.
 - CAPMOX has no credential of its own: every cluster names its tenant's
   Secret ([decision 0019](../decisions/0019-capmox-without-global-credentials.md)).
 - No Proxmox credential exists in a workload cluster
@@ -52,9 +54,10 @@ Every row carries a mark:
    it. A privilege nobody can name a call for is removed.
 5. **Every boundary has a test.** Section 4 lists what each token must not
    be able to do, and where that is shown.
-6. **Nothing is granted by hand.** The operator creates and corrects every
-   tenant ACL, and removes grants that an earlier version made and this one
-   does not (`revoked` in the code).
+6. **Nothing is granted by hand.** The operator sets every tenant ACL on
+   each reconcile and removes every grant of the tenant's user and tokens
+   that this section does not give them: a storage taken from the tenant, a
+   changed template pool or bridge, a grant of an earlier version.
 7. **The platform token is bounded by kurnik's own guard, not by Proxmox**
    in 0.2 (section 3.4). This is a departure from the specification,
    section 8 (section 8 here).
@@ -65,9 +68,11 @@ Placeholders: `<pool>` is the tenant's pool `kurnik-<ID>-<tenant>`,
 `<templates>` the environment's template pool, `<storage>` each storage ID
 the tenant may use, `<bs>` the tenant's own bootstrap storage
 `kurnik-<ID>-<tenant>-bs`, `<vnet path>` the tenant's vnet
-`/sdn/zones/<zone>/<vnet>` (or the bridge the tenant was given), and
-`<cp VMID>` each VMID of the tenant's range that the class gives to control
-plane machines.
+`/sdn/zones/<zone>/<vnet>` (or the bridge the tenant was given with
+`existingVnet`), and `<controller VMID>` each of the tenant's reserved
+controller VMIDs: the top of its range, one per cluster, never a VM. The CSI
+controller names a cluster's volumes after its controller VMID, so the
+volumes have an owner inside the tenant's range.
 
 Installation roles:
 
@@ -86,7 +91,7 @@ Installation roles:
 | `/nodes` | `kurnik-<ID>-audit` | yes | `/nodes/<n>/status`, to choose a node | verified (0028) |
 | `/pool/<pool>` | `PVEVMAdmin` | yes | creating, changing and deleting the tenant's VMs | verified (S3a); not yet reduced |
 | `/pool/<templates>` | `PVETemplateUser` | yes | cloning node images | verified (S3a) |
-| `<vnet path>` | `PVESDNUser` | yes | attaching VMs to the tenant's network | verified ([S8](../spikes/reports/s8-2026-12-15.md)) |
+| `<vnet path>` | `PVESDNUser` | yes | attaching VMs to the tenant's network | verified for a vnet of kurnik ([S8](../spikes/reports/s8-2026-12-15.md)); not tested with `existingVnet` |
 | `/storage/<bs>` | `PVEDatastoreAdmin` | yes | uploading and removing bootstrap ISOs | verified (S3a) |
 | `/storage/<storage>` | `kurnik-<ID>-space` | yes | disks of cloned VMs | verified (S3a) |
 
@@ -95,13 +100,15 @@ Installation roles:
   (0028).
 - `PVEDatastoreAdmin` on `<bs>` includes `Datastore.Allocate` there. That
   storage is the tenant's own, so it reaches only the tenant's own ISOs.
+  Whether it also lets the token change or remove that storage entry is not
+  tested (section 7, point 8).
 
 ### 3.2 Tenant token `csi`
 
 | Path | Role | Propagate | Needed for | Mark |
 | --- | --- | --- | --- | --- |
 | `/pool/<pool>` | `kurnik-<ID>-csi-vm` | yes | attaching and detaching volumes on the tenant's VMs | verified ([S3](../spikes/reports/s3-2026-12-15.md)) |
-| `/vms/<cp VMID>` | `kurnik-<ID>-csi-vm` | no | reading volumes named after a control plane VMID, which is their owner | verified (S3) |
+| `/vms/<controller VMID>` | `kurnik-<ID>-csi-vm` | no | reading volumes named after the controller VMID, which is their owner | verified (S3) |
 | `/storage/<storage>` | `kurnik-<ID>-space` | yes | creating and growing volumes | verified (S3) |
 
 - The token cannot delete a volume: that needs `Datastore.Allocate` on the
@@ -122,15 +129,18 @@ Installation roles:
 
 ### 3.4 Platform token
 
-In 0.2 the platform token is a token the installer creates with the role
-`Administrator` on `/`. It needs, among others:
+In 0.2 the person who installs kurnik creates the platform token with the
+role `Administrator` on `/`. The calls kurnik makes need, among others (the
+privilege names are our reading of the Proxmox API documentation, not
+tested one by one):
 
 | What | Privileges | Where |
 | --- | --- | --- |
-| tenant pools, users, tokens and ACLs | `Pool.Allocate`, `User.Modify`, `Permissions.Modify` | `/pool`, `/access` |
+| tenant pools, users, tokens and ACLs | `Pool.Allocate`, `Realm.AllocateUser`, `User.Modify`, `Permissions.Modify` | `/pool`, `/access/realm/pve`, `/access` |
 | installation roles | `Sys.Modify` | `/access` |
-| tenant vnets and subnets, applying SDN | `SDN.Allocate`, `SDN.Audit` | `/sdn/zones/<zone>` |
+| tenant vnets and subnets; applying SDN | `SDN.Allocate`, `SDN.Audit` | `/sdn/zones/<zone>`; `/sdn` for the apply |
 | tenant firewall groups and ipsets | `Sys.Modify` | `/` (the datacenter firewall) |
+| each tenant VM's firewall options, rules and ipset, and the firewall flag on its NIC | `VM.Config.Network`, `VM.Audit` | `/vms/<id>` |
 | bootstrap storages | `Datastore.Allocate` | `/storage` |
 | deleting released volumes | `Datastore.Allocate` | `/storage/<storage>` |
 | reading usage, nodes and host addresses | `Sys.Audit`, `VM.Audit`, `Datastore.Audit` | `/`, `/nodes`, `/vms`, `/storage` |
@@ -141,7 +151,9 @@ In 0.2 the platform token is a token the installer creates with the role
   (`internal/proxmox/guard.go`) refuses, before the call is sent, any
   change outside the installation's VMID range, pools, zone, users, roles,
   storages and firewall objects. The guard checks object names, not every
-  parameter. It is a safety net against kurnik's own bugs, not a privilege
+  parameter, and the role of an ACL only on `/` and `/nodes`: a bug that
+  granted a wide role on a shared storage would pass it (section 7, point
+  9). It is a safety net against kurnik's own bugs, not a privilege
   boundary.
 - The Secret holding this token, in `kurnik-system`, is the most sensitive
   object of an installation.
@@ -153,18 +165,20 @@ In 0.2 the platform token is a token the installer creates with the role
 | N1 | any tenant token | list, read, start, stop, change or delete a VM outside its pool | S3, S3a |
 | N2 | any tenant token | create a VM outside its pool | S3a |
 | N3 | `capmox` | create a VM in its pool with a VMID outside its range | **allowed by Proxmox.** Control: tenants never write `ProxmoxMachine`; the operator sets the range in the class variable `kurnik`, which the webhook protects (S3 step 7) |
-| N4 | `capmox` | attach a VM to another tenant's vnet or to a bridge | S3 (`SDN.Use`), S8 |
+| N4 | `capmox` | attach a VM to another tenant's vnet, or to a bridge it was not given | S3 (`SDN.Use`), S8. A tenant given a bridge with `existingVnet` shares it with whoever else uses that bridge (section 5) |
 | N5 | `capmox` | read another tenant's bootstrap ISO | S3a (one ISO storage per tenant) |
 | N6 | `csi` | read, attach or delete another tenant's volume | S3 (owner VMID privilege); the volume guard refuses volumes of other owners; lab test `volumeGuardCheck` |
-| N7 | `csi` | delete any volume | `Datastore.Allocate` is not granted; lab test `releasedVolumeCheck` (deletion goes through the operator) |
+| N7 | `csi` | delete any volume | S2, S3 ("What was learned", item 2): deleting needs `Datastore.Allocate`, which is not granted. Lab test `releasedVolumeCheck` shows deletion through the operator works instead |
 | N8 | `csi`, `ccm` | read the task log | lab test `taskLogCheck` (0028) |
-| N9 | `ccm` | change anything | S3 (only audit privileges) |
-| N10 | any tenant token | read users, tokens, ACLs or pools of others; change an ACL, a storage entry, a vnet or a firewall rule | S3 |
-| N11 | a VM or pod of a tenant | reach another tenant's network, or the Proxmox hosts' ports 22, 3128, 8006 and the API endpoint's port | lab test `isolationChecks` ([0026](../decisions/0026-tunnel-routing-and-ip-filter.md), [0029](../decisions/0029-proxmox-api-closed-to-tenant-vms.md)) |
+| N9 | `ccm` | change anything | assumed: its role holds only `VM.Audit` and `VM.GuestAgent.Audit` |
+| N10a | any tenant token | read VMs, users, ACLs or pools of others | S3 |
+| N10b | any tenant token | change an ACL, a storage entry, a vnet or a firewall rule | assumed from the roles' privileges, not run; for `capmox` on `<bs>` see section 7, point 8 |
+| N11 | a VM or pod of a tenant | reach another tenant's network, or the Proxmox hosts' ports 22, 3128, 8006 and the API endpoint's port | lab test `isolationChecks` probes another tenant, the endpoint and port 8006 on the gateway ([0026](../decisions/0026-tunnel-routing-and-ip-filter.md), [0029](../decisions/0029-proxmox-api-closed-to-tenant-vms.md)); ports 22 and 3128 only by the rule's unit test (`firewall_test.go`) |
 | N12 | the platform token, through kurnik | act on a VMID, pool, zone, user, role, storage or firewall object outside the installation | guard unit tests (`internal/proxmox/guard_test.go`); not a Proxmox refusal |
+| N13 | a tenant's cluster | use another tenant's `capmox` Secret through a `credentialsRef` to another namespace | [S3a](../spikes/reports/s3a-2026-12-15.md) ("What was learned", item 3): CAPMOX allows it. Control: the tenant role allows only `Cluster` objects, the class writes the reference without a namespace, and only the operator may set the variable that names the Secret (webhook, S3a item 6) |
 
-Lines N1 to N5, N9 and N10 were run by hand in the spikes and are not yet
-in the end-to-end suite.
+Lines N1 to N5 and N10a were run by hand in the spikes, and S3a showed that
+N13 is open on Proxmox itself. None of these is in the end-to-end suite yet.
 
 ## 5. Shared paths
 
@@ -176,6 +190,7 @@ in the end-to-end suite.
 | The VMID space | every installation and the site | a foreign VM inside a tenant's range | CAPMOX takes only free VMIDs; nothing reports a foreign VM yet (section 7, point 7) |
 | The SDN zone's pending changes | every tenant and the site | applying one tenant's vnet applies everything pending | the operator applies only when nothing foreign is pending |
 | The datacenter firewall | everyone | tenant isolation needs it on | a prerequisite in the docs |
+| A bridge given with `existingVnet` | the tenant, and anyone else on that bridge | other VMs on the bridge | the site's choice; the tenant's VM firewall still applies |
 
 ## 6. Life of a token
 
@@ -185,6 +200,9 @@ in the end-to-end suite.
   Proxmox, creates it again and rewrites the Secret.
 - The tokens, the user and its ACLs are removed with the tenant.
 - Rotation by age is not implemented in 0.2 (section 7, point 4).
+- The installation roles of section 3 stay when the last tenant goes, and
+  `kurnik uninstall` leaves them: the person removes them by hand, as the
+  uninstall output says.
 
 ## 7. Open points
 
@@ -194,18 +212,28 @@ in the end-to-end suite.
 | 2 | Reducing `PVEVMAdmin` for CAPMOX to the privileges it uses | team 3 |
 | 3 | Privileges for HA registration and anti-affinity | team 3, P3 |
 | 4 | Rotation by age: token names that allow two tokens of one component at once | team 2 with team 4 |
-| 5 | Lines N1 to N5, N9 and N10 in the end-to-end suite | team 5 |
+| 5 | Lines N1 to N5, N9, N10 and N13 in the end-to-end suite | team 5 |
 | 6 | The tokens of the tenant `system` when the management cluster moves onto Proxmox ([0012](../decisions/0012-management-cluster-grows-in-steps.md)); its VMs must not carry the rule of 0029 | teams 2 and 4 |
 | 7 | A condition that reports a VM of someone else inside a tenant's VMID range | team 2 |
+| 8 | Whether `Datastore.Allocate` on `/storage/<bs>` lets `capmox` change or remove its own storage entry | team 2 |
+| 9 | A guard allow-list of the roles that may be granted on each kind of path | team 2 |
 
 ## 8. Departures from the specification
 
-- Section 8 of the specification asks for a platform role that cannot make
-  itself administrator. In 0.2 the platform token is `Administrator`,
-  bounded only by kurnik's guard (section 3.4, open point 1).
-- Section 3.3 says a tenant's tokens act only on the tenant's pool and
-  VMID range. Proxmox cannot limit a token to a VMID range (N3); the range
-  is enforced by the class and the webhook.
-- Section 3.1 lists the tenant ACLs as pool, storage, bootstrap storage,
-  template pool and vnet. CAPMOX also needs `Sys.Audit` on `/` and
-  `/nodes`, and the CSI token needs the control plane VMIDs (section 3).
+- **The platform role.** The specification, section 8, publishes the
+  required privileges as role definitions, and section 12 asks for a token
+  with the platform role. In 0.2 the platform token is `Administrator`,
+  bounded only by kurnik's guard (section 3.4, section 7, point 1).
+- **Who uses the platform token.** Section 8 says only the tenant operator
+  uses it. `kurnik init` and `kurnik image` use it too.
+- **One role per tenant token.** Section 8 gives each tenant token its own
+  role. CAPMOX holds the built-in roles `PVEVMAdmin`, `PVETemplateUser`,
+  `PVESDNUser` and `PVEDatastoreAdmin`, and the role `kurnik-<ID>-space` is
+  shared by `capmox` and `csi`.
+- **VMID ranges.** Section 3.3 says a tenant's tokens act only on the
+  tenant's pool and VMID range. Proxmox cannot limit a token to a VMID range
+  (N3); the range is enforced by the class and the webhook.
+- **Tenant ACLs.** Section 3.1 lists the tenant ACLs as pool, storage,
+  bootstrap storage, template pool and vnet. CAPMOX also needs `Sys.Audit`
+  on `/` and `/nodes`, and the CSI token needs the controller VMIDs
+  (section 3).
