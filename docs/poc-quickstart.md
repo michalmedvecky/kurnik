@@ -275,9 +275,11 @@ which no tenant token has a grant. It owns the cluster's volumes on Proxmox,
 counts against no quota, and goes with the cluster, together with its volumes
 on the tenant's storages. Do not start or delete it; if it is deleted by hand,
 kurnik makes it again within ten minutes. If that VMID holds a VM kurnik
-did not make, or already owns volumes left by an earlier cluster, kurnik runs
-no CSI controller for the cluster and says so in the event
-`PlaceholderBlocked` on the Cluster. kurnik's volume guard sits in front of
+did not make, kurnik runs no CSI controller for the cluster and says so in
+the event `PlaceholderBlocked` on the Cluster. The same goes for a new
+cluster whose VMID already owns volumes, which may hold another cluster's
+data: find out whose they are before you delete anything. A cluster that
+had a CSI controller before keeps its volumes and gets its placeholder. kurnik's volume guard sits in front of
 the CSI controller and lets a cluster use only those volumes and its tenant's storages. A
 hand-written PersistentVolume that names another volume is refused when a pod
 tries to attach it, with `PermissionDenied` in the VolumeAttachment, and a

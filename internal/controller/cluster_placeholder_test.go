@@ -41,12 +41,18 @@ import (
 
 type fakePlaceholders struct {
 	ensured []string
+	adopt   []bool
+	orphans bool // the VMID owns volumes
 	deleted []string
 	err     error
 }
 
-func (f *fakePlaceholders) EnsurePlaceholder(_ context.Context, nodes, storages []string, p proxmox.Placeholder) error {
+func (f *fakePlaceholders) EnsurePlaceholder(_ context.Context, nodes, storages []string, p proxmox.Placeholder, adopt bool) error {
 	f.ensured = append(f.ensured, fmt.Sprintf("%v %v %d %s %s %s", nodes, storages, p.VMID, p.Name, p.Pool, p.Tag))
+	f.adopt = append(f.adopt, adopt)
+	if f.orphans && !adopt {
+		return fmt.Errorf("%w: VMID 7390 owns [san:vm-7390-pvc-old]", proxmox.ErrOrphanVolumes)
+	}
 	return f.err
 }
 
@@ -90,6 +96,7 @@ func placeholderWorld(t *testing.T, deleting bool) (client.Client, *unstructured
 	c.SetGroupVersionKind(gvkCluster)
 	c.SetNamespace(ns)
 	c.SetName("web")
+	c.SetUID("uid-web")
 	c.SetLabels(map[string]string{LabelTenant: "team-a"})
 	c.SetAnnotations(map[string]string{AnnotationGranted: valueTrue, AnnotationControllerVMID: "7390"})
 	c.SetFinalizers([]string{FinalizerVolumes})
@@ -241,25 +248,69 @@ func TestClusterDeletionOverForeignVM(t *testing.T) {
 	}
 }
 
-// A VMID that turned out not to be the cluster's own stops its running CSI
-// controller.
-func TestPlaceholderOrphanVolumesStopCSI(t *testing.T) {
+// A cluster that ran a CSI controller before (made before placeholders
+// existed) adopts the volumes on its VMID; a new one is held back, and the
+// event suggests deleting nothing.
+func TestPlaceholderAdoptsOwnVolumes(t *testing.T) {
+	cl, c := placeholderWorld(t, false)
+	ph := &fakePlaceholders{orphans: true}
+	rec := record.NewFakeRecorder(10)
+	res, err := reconcileWith(t, cl, c, ph, rec)
+	if err != nil || res.RequeueAfter != 5*time.Minute || len(ph.adopt) != 1 || ph.adopt[0] {
+		t.Fatalf("new cluster: res %+v, err %v, adopt %v", res, err, ph.adopt)
+	}
+	ev := <-rec.Events
+	if !strings.Contains(ev, "already owns volumes") || !strings.Contains(ev, "kurnik deletes nothing") {
+		t.Errorf("event %q", ev)
+	}
+	if got := controllerSecrets(t, cl, c.GetNamespace()); len(got) != 0 {
+		t.Fatalf("controllers configured over another cluster's volumes: %v", got)
+	}
+
+	// The same cluster as one made before placeholders: its CSI
+	// configuration exists, owned by it.
+	old := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: "web-proxmox-csi",
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: "cluster.x-k8s.io/v1beta2", Kind: "Cluster", Name: "web", UID: "uid-web"}}}}
+	if err := cl.Create(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconcileWith(t, cl, c, ph, record.NewFakeRecorder(10)); err != nil {
+		t.Fatal(err)
+	}
+	if !ph.adopt[1] {
+		t.Error("the existing cluster did not adopt its volumes")
+	}
+	var dep appsv1.Deployment
+	if err := cl.Get(context.Background(), client.ObjectKey{Namespace: c.GetNamespace(), Name: "web-proxmox-csi"}, &dep); err != nil {
+		t.Errorf("the existing cluster's CSI controller: %v", err)
+	}
+
+	// A Secret of an earlier cluster of the same name does not count.
+	if err := cl.Get(context.Background(), client.ObjectKeyFromObject(old), old); err != nil {
+		t.Fatal(err)
+	}
+	old.OwnerReferences = []metav1.OwnerReference{{APIVersion: "cluster.x-k8s.io/v1beta2", Kind: "Cluster", Name: "web", UID: "uid-earlier"}}
+	if err := cl.Update(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := (&ClusterControllersReconciler{Client: cl}).hadCSI(context.Background(), c); err != nil || ok {
+		t.Errorf("hadCSI with another UID: %v, %v", ok, err)
+	}
+}
+
+// A foreign VM on the VMID stops a running CSI controller.
+func TestPlaceholderForeignVMStopsCSI(t *testing.T) {
 	cl, c := placeholderWorld(t, false)
 	ph := &fakePlaceholders{}
 	if _, err := reconcileWith(t, cl, c, ph, record.NewFakeRecorder(10)); err != nil {
 		t.Fatal(err)
 	}
-	ph.err = fmt.Errorf("%w: VMID 7390 owns [san:vm-7390-pvc-old]", proxmox.ErrOrphanVolumes)
-	rec := record.NewFakeRecorder(10)
-	res, err := reconcileWith(t, cl, c, ph, rec)
-	if err != nil || res.RequeueAfter != 5*time.Minute {
-		t.Fatalf("res %+v, err %v", res, err)
-	}
-	if len(rec.Events) != 1 || !strings.Contains(<-rec.Events, "already owns volumes") {
-		t.Error("no event")
+	ph.err = fmt.Errorf("%w: VM 7390 is \"db\"", proxmox.ErrForeignVM)
+	if _, err := reconcileWith(t, cl, c, ph, record.NewFakeRecorder(10)); err != nil {
+		t.Fatal(err)
 	}
 	var dep appsv1.Deployment
-	err = cl.Get(context.Background(), client.ObjectKey{Namespace: c.GetNamespace(), Name: "web-proxmox-csi"}, &dep)
+	err := cl.Get(context.Background(), client.ObjectKey{Namespace: c.GetNamespace(), Name: "web-proxmox-csi"}, &dep)
 	if err == nil {
 		t.Error("the CSI controller still runs")
 	}

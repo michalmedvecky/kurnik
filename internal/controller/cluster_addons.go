@@ -80,7 +80,7 @@ type ClusterControllersReconciler struct {
 // PlaceholderAPI is the part of the Proxmox client that keeps a cluster's
 // placeholder VM (decision 0030, point 2).
 type PlaceholderAPI interface {
-	EnsurePlaceholder(ctx context.Context, nodes, storages []string, p proxmox.Placeholder) error
+	EnsurePlaceholder(ctx context.Context, nodes, storages []string, p proxmox.Placeholder, adopt bool) error
 	DeletePlaceholder(ctx context.Context, p proxmox.Placeholder, nodes, storages []string) ([]string, error)
 }
 
@@ -253,19 +253,33 @@ func (r *ClusterControllersReconciler) placeholder(ctx context.Context, c *unstr
 	if err != nil {
 		return nil, nil, err
 	}
-	phErr := ph.EnsurePlaceholder(ctx, nodes, env.Spec.Storage, placeholderOf(inst, t.Name, c.GetName(), vmid))
+	adopt, err := r.hadCSI(ctx, c)
+	if err != nil {
+		return nil, nil, err
+	}
+	phErr := ph.EnsurePlaceholder(ctx, nodes, env.Spec.Storage, placeholderOf(inst, t.Name, c.GetName(), vmid), adopt)
 	csi := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + "-proxmox-csi"}}
-	var why string
 	switch {
 	case phErr == nil:
 		return nil, nil, nil
 	case errors.Is(phErr, proxmox.ErrForeignVM):
-		why = fmt.Sprintf("its controller VMID %d holds a VM kurnik did not make (%v). Free that VMID on Proxmox, "+
-			"or remove the VMID from the environment's range", vmid, phErr)
+		// The VMID is not, or no longer, the cluster's own: no CSI
+		// controller may name volumes after it.
+		if err := r.Delete(ctx, csi); client.IgnoreNotFound(err) != nil {
+			return nil, nil, err
+		}
+		r.event(c, "PlaceholderBlocked", fmt.Sprintf("kurnik runs no CSI controller for this cluster: its "+
+			"controller VMID %d holds a VM kurnik did not make (%v). Free that VMID on Proxmox, or remove the "+
+			"VMID from the environment's range.", vmid, phErr))
+		return &ctrl.Result{RequeueAfter: 5 * time.Minute}, nil, nil
 	case errors.Is(phErr, proxmox.ErrOrphanVolumes):
-		why = fmt.Sprintf("its controller VMID %d already owns volumes, left by an earlier cluster (%v), which this "+
-			"cluster would inherit. An admin deletes them on Proxmox, or keeps them and removes the VMID from the "+
-			"environment's range", vmid, phErr)
+		// Only a cluster that never ran a CSI controller gets here, so no
+		// controller of its own is running.
+		r.event(c, "PlaceholderBlocked", fmt.Sprintf("kurnik starts no CSI controller for this new cluster: its "+
+			"controller VMID %d already owns volumes (%v), which the cluster would take over. They may hold data "+
+			"of another cluster: an admin finds out whose they are before anything else, and either frees the VMID "+
+			"or removes it from the environment's range. kurnik deletes nothing here.", vmid, phErr))
+		return &ctrl.Result{RequeueAfter: 5 * time.Minute}, nil, nil
 	default:
 		err := r.Get(ctx, client.ObjectKeyFromObject(csi), csi)
 		if err != nil {
@@ -274,13 +288,23 @@ func (r *ClusterControllersReconciler) placeholder(ctx context.Context, c *unstr
 		}
 		return nil, fmt.Errorf("placeholder VM of cluster %s: %w", c.GetName(), phErr), nil
 	}
-	// The VMID is not, or no longer, the cluster's own: no CSI controller
-	// may name volumes after it.
-	if err := r.Delete(ctx, csi); client.IgnoreNotFound(err) != nil {
-		return nil, nil, err
+}
+
+// hadCSI tells whether kurnik configured a CSI controller for this very
+// Cluster before: its configuration Secret, owned by the Cluster's UID. Its
+// volumes on the controller VMID are then its own, also those made before
+// placeholder VMs existed. Tenant owners cannot write Secrets, and the
+// Secret goes with the Cluster.
+func (r *ClusterControllersReconciler) hadCSI(ctx context.Context, c *unstructured.Unstructured) (bool, error) {
+	var sec corev1.Secret
+	err := r.Get(ctx, client.ObjectKey{Namespace: c.GetNamespace(), Name: c.GetName() + "-proxmox-csi"}, &sec)
+	if apierrors.IsNotFound(err) {
+		return false, nil
 	}
-	r.event(c, "PlaceholderBlocked", "kurnik runs no CSI controller for this cluster: "+why+".")
-	return &ctrl.Result{RequeueAfter: 5 * time.Minute}, nil, nil
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(sec.OwnerReferences, func(o metav1.OwnerReference) bool { return o.UID == c.GetUID() }), nil
 }
 
 const kubeconfigVolume = "kubeconfig"

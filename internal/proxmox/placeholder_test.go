@@ -214,11 +214,11 @@ func TestPlaceholderLifecycle(t *testing.T) {
 	f, c := newFakePVE(t)
 	p := testPH
 	f.nodes["pve1"] = false // made on the first node that is online
-	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, p); err != nil {
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, p, false); err != nil {
 		t.Fatal(err)
 	}
 	f.nodes["pve1"] = true
-	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, p); err != nil {
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, p, false); err != nil {
 		t.Fatalf("second ensure: %v", err)
 	}
 	vm := f.vms[104900]
@@ -303,7 +303,7 @@ func TestDeletePlaceholderRemakesMissing(t *testing.T) {
 func TestDeletePlaceholderWaitsForOfflineNode(t *testing.T) {
 	ctx := context.Background()
 	f, c := newFakePVE(t)
-	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH); err != nil {
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); err != nil {
 		t.Fatal(err)
 	}
 	f.nodes["pve2"] = false
@@ -317,7 +317,7 @@ func TestDeletePlaceholderWaitsForOfflineNode(t *testing.T) {
 func TestPlaceholderMoveRefused(t *testing.T) {
 	ctx := context.Background()
 	f, c := newFakePVE(t)
-	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH); err != nil {
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); err != nil {
 		t.Fatal(err)
 	}
 	f.vms[104900].cfg["unused0"] = "san:vm-104900-pvc-9"
@@ -345,7 +345,7 @@ func TestPlaceholderRefusesForeignVM(t *testing.T) {
 	} {
 		vm.cfg = map[string]string{}
 		f.vms[104900] = vm
-		if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH); !errors.Is(err, ErrForeignVM) {
+		if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); !errors.Is(err, ErrForeignVM) {
 			t.Errorf("%s: ensure over a foreign VM: %v", name, err)
 		}
 		if _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}); !errors.Is(err, ErrForeignVM) {
@@ -358,7 +358,7 @@ func TestPlaceholderRefusesForeignVM(t *testing.T) {
 	// Just made: listed in its pool with its tags, but without its name yet.
 	f.vms[104900] = &fakeVM{node: "pve1", pool: testPH.Pool, tags: "kurnik-x7k2p;kurnik-volumes",
 		cfgName: testPH.Name, cfg: map[string]string{}}
-	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH); err != nil {
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); err != nil {
 		t.Errorf("listing without the name yet: %v", err)
 	}
 }
@@ -368,11 +368,18 @@ func TestPlaceholderRefusesOrphanVolumes(t *testing.T) {
 	ctx := context.Background()
 	f, c := newFakePVE(t)
 	f.volumes["pve2/local:vm-104900-pvc-old"] = true
-	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH); !errors.Is(err, ErrOrphanVolumes) {
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); !errors.Is(err, ErrOrphanVolumes) {
 		t.Fatalf("ensure over orphan volumes: %v", err)
 	}
 	if len(f.vms) != 0 {
 		t.Error("placeholder made over orphan volumes")
+	} // A cluster that ran a CSI controller before placeholders existed
+	// keeps its volumes.
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, true); err != nil || f.vms[104900] == nil {
+		t.Fatalf("adopting: %v", err)
+	}
+	if !f.volumes["pve2/local:vm-104900-pvc-old"] {
+		t.Error("an adopted volume was deleted")
 	}
 }
 
@@ -381,7 +388,7 @@ func TestPlaceholderRefusesOrphanVolumes(t *testing.T) {
 func TestDeletePlaceholderStartsWhereItIs(t *testing.T) {
 	ctx := context.Background()
 	f, c := newFakePVE(t)
-	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH); err != nil {
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); err != nil {
 		t.Fatal(err)
 	}
 	f.vms[104900].node = "pve2"

@@ -162,15 +162,20 @@ func (c *Client) mine(ctx context.Context, vm *VMResource, p Placeholder) error 
 // online, unless it exists. A VM on its VMID that is not this placeholder
 // is ErrForeignVM: kurnik never takes over a VM it did not make. Before it
 // creates one, it looks for volumes the VMID owns on storages, the
-// environment's: any is ErrOrphanVolumes. Storages on a node that is
-// offline are not looked at.
-func (c *Client) EnsurePlaceholder(ctx context.Context, nodes, storages []string, p Placeholder) error {
+// environment's: any is ErrOrphanVolumes, unless adopt says the cluster
+// had a CSI controller before, so the volumes are its own (a cluster made
+// before placeholders existed). Storages on a node that is offline are not
+// looked at.
+func (c *Client) EnsurePlaceholder(ctx context.Context, nodes, storages []string, p Placeholder, adopt bool) error {
 	res, err := c.Resources(ctx)
 	if err != nil {
 		return err
 	}
 	if vm := vmOf(res, p.VMID); vm != nil {
 		return c.mine(ctx, vm, p)
+	}
+	if adopt {
+		return c.createPlaceholder(ctx, res, nodes, p)
 	}
 	vols, err := c.ownedVolumes(ctx, res, nodes, storages, p.VMID, false)
 	if err != nil {
