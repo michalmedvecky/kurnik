@@ -13,12 +13,15 @@ series="${KUBERNETES_VERSION%.*}"
 mkdir -p "$BUILD"
 git clone -q --depth 1 --branch "$IMAGE_BUILDER_REF" https://github.com/kubernetes-sigs/image-builder "$BUILD/image-builder"
 cd "$BUILD/image-builder/images/capi"
-export PATH="$PWD/.local/bin:$HOME/.local/bin:$PATH"
+# image-builder needs a newer Ansible than the runner's: give it its own.
+python3 -m venv "$BUILD/venv"
+export PATH="$BUILD/venv/bin:$PWD/.local/bin:$HOME/.local/bin:$PATH"
+pip install -q "ansible-core==$(sed -n 's/^_version_ansible_core="\(.*\)"$/\1/p' hack/utils.sh)"
 export PACKER_FLAGS="--var kubernetes_semver=$KUBERNETES_VERSION --var kubernetes_series=$series \
   --var kubernetes_deb_version=${KUBERNETES_VERSION#v}-1.1 --var kubernetes_rpm_version=${KUBERNETES_VERSION#v} \
   --var accelerator=kvm --var disk_size=20480 --var extra_debs=qemu-guest-agent \
   --var output_directory=$BUILD/out"
 export PACKER_LOG=0
-make build-qemu-ubuntu-2404-cloudimg
+make build-qemu-ubuntu-2404-cloudimg 2>&1 | tee "$BUILD/build.log"
 qemu-img convert -c -p -O qcow2 "$BUILD/out/ubuntu-2404-kube-$KUBERNETES_VERSION" "$OUT"
 ls -lh "$OUT"
