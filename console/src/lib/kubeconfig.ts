@@ -1,0 +1,77 @@
+/*
+ * Copyright 2026 The kurnik authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// A kubeconfig for a workload cluster, built from its ConfigMap
+// <cluster>-access (console contract, C7) as docs/poc-quickstart.md builds
+// it by hand: the API address, the CA certificate, and sign-in through the
+// cluster's OIDC provider with the kubelogin plugin. It holds no secret.
+
+export interface AccessData {
+  server?: string;
+  'ca.crt'?: string;
+  oidcIssuerURL?: string;
+  oidcClientID?: string;
+}
+
+/** True when the ConfigMap has everything a kubeconfig needs. */
+export function canBuildKubeconfig(d: AccessData | undefined | null): boolean {
+  return !!d?.server && !!d['ca.crt'] && !!d.oidcIssuerURL && !!d.oidcClientID;
+}
+
+function base64(s: string): string {
+  // The CA certificate is PEM, so ASCII.
+  return btoa(s);
+}
+
+const q = (s: string) => JSON.stringify(s);
+
+/** The kubeconfig as YAML, or null when the ConfigMap lacks a field. */
+export function buildKubeconfig(cluster: string, d: AccessData): string | null {
+  if (!canBuildKubeconfig(d)) {
+    return null;
+  }
+  const user = `${cluster}-oidc`;
+  return [
+    'apiVersion: v1',
+    'kind: Config',
+    'clusters:',
+    `- name: ${q(cluster)}`,
+    '  cluster:',
+    `    server: ${q(d.server!)}`,
+    `    certificate-authority-data: ${base64(d['ca.crt']!)}`,
+    'users:',
+    `- name: ${q(user)}`,
+    '  user:',
+    '    exec:',
+    '      apiVersion: client.authentication.k8s.io/v1',
+    '      command: kubectl',
+    '      interactiveMode: IfAvailable',
+    '      args:',
+    '      - oidc-login',
+    '      - get-token',
+    `      - ${q('--oidc-issuer-url=' + d.oidcIssuerURL)}`,
+    `      - ${q('--oidc-client-id=' + d.oidcClientID)}`,
+    '      - --oidc-extra-scope=email',
+    '      - --oidc-extra-scope=groups',
+    'contexts:',
+    `- name: ${q(cluster)}`,
+    '  context:',
+    `    cluster: ${q(cluster)}`,
+    `    user: ${q(user)}`,
+    `current-context: ${q(cluster)}`,
+    '',
+  ].join('\n');
+}

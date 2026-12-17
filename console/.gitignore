@@ -3,3 +3,4 @@ dist/
 *.tgz
 storybook-static/
 .eslintcache
+translation_old.json

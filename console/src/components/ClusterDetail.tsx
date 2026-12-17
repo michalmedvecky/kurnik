@@ -1,0 +1,269 @@
+/*
+ * Copyright 2026 The kurnik authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// One cluster: where it is, its node pools and nodes, how to reach it, and
+// what happened to it. Everything comes from objects an owner may read
+// (console contract, section 3).
+
+import { K8s, useTranslation } from '@kinvolk/headlamp-plugin/lib';
+import {
+  Loader,
+  NameValueTable,
+  ObjectEventList,
+  SectionBox,
+  SimpleTable,
+  StatusLabel,
+} from '@kinvolk/headlamp-plugin/lib/CommonComponents';
+import { Alert, Box, Button, Typography } from '@mui/material';
+import { useParams } from 'react-router-dom';
+import { clusterState, findCondition, PoolRow, poolRows } from '../lib/clusterState';
+import { AccessData, buildKubeconfig } from '../lib/kubeconfig';
+import { clusterReserved } from '../lib/quota';
+import {
+  CapiCluster,
+  labelClusterName,
+  Machine,
+  MachineDeployment,
+} from '../resources/kubeObjects';
+import {
+  ClusterObject,
+  Condition,
+  MachineDeploymentObject,
+  MachineObject,
+} from '../resources/types';
+import { PhaseLabel, ReasonAlert } from './common';
+
+function ConditionsTable({ conditions }: { conditions?: Condition[] }) {
+  const { t } = useTranslation();
+  return (
+    <SimpleTable
+      columns={[
+        { label: t('Condition'), getter: (c: Condition) => c.type },
+        {
+          label: t('Status'),
+          getter: (c: Condition) => (
+            <StatusLabel
+              status={c.status === 'True' ? 'success' : c.status === 'False' ? 'error' : ''}
+            >
+              {c.status}
+            </StatusLabel>
+          ),
+        },
+        { label: t('Reason'), getter: (c: Condition) => c.reason ?? '' },
+        { label: t('Message'), getter: (c: Condition) => c.message ?? '' },
+      ]}
+      data={conditions ?? []}
+      emptyMessage={t('No conditions yet.')}
+    />
+  );
+}
+
+function download(filename: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/yaml' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export function AccessSection({ cluster, access }: { cluster: string; access: AccessData | null }) {
+  const { t } = useTranslation();
+  if (!access) {
+    return (
+      <SectionBox title={t('Access')}>
+        <Typography>
+          {t('The address of the cluster is written once its control plane runs.')}
+        </Typography>
+      </SectionBox>
+    );
+  }
+  const kubeconfig = buildKubeconfig(cluster, access);
+  return (
+    <SectionBox title={t('Access')}>
+      <NameValueTable
+        rows={[
+          { name: t('API server'), value: access.server ?? '' },
+          { name: t('Identity provider'), value: access.oidcIssuerURL ?? t('none') },
+          { name: t('Client ID'), value: access.oidcClientID ?? '', hide: !access.oidcClientID },
+        ]}
+      />
+      {kubeconfig ? (
+        <Box sx={{ mt: 2 }}>
+          <Button variant="contained" onClick={() => download(`${cluster}.kubeconfig`, kubeconfig)}>
+            {t('Download kubeconfig')}
+          </Button>
+          <Typography variant="caption" display="block" sx={{ mt: 1 }} color="text.secondary">
+            {t(
+              'You sign in with your own account through the identity provider. The kubeconfig needs the kubelogin plugin (kubectl oidc-login) and holds no secret.'
+            )}
+          </Typography>
+        </Box>
+      ) : (
+        <Alert severity="info" sx={{ mt: 2 }}>
+          {t(
+            'This cluster trusts no identity provider, so the console cannot build a kubeconfig for it. Ask a platform administrator for access.'
+          )}
+        </Alert>
+      )}
+    </SectionBox>
+  );
+}
+
+export function ClusterDetailView({
+  cluster,
+  deployments,
+  machines,
+  access,
+}: {
+  cluster: ClusterObject;
+  deployments: MachineDeploymentObject[];
+  machines: MachineObject[];
+  access: AccessData | null;
+}) {
+  const { t } = useTranslation();
+  const state = clusterState(cluster);
+  const topo = cluster.spec.topology;
+  const reserved = clusterReserved(cluster);
+  return (
+    <>
+      <SectionBox title={cluster.metadata.name}>
+        {state.phase === 'waiting' && state.refusal && <ReasonAlert message={state.refusal} />}
+        {state.phase === 'waiting' && !state.refusal && (
+          <Alert severity="info">
+            {t('The platform has not decided on the quota of this cluster yet.')}
+          </Alert>
+        )}
+        {state.problem && state.phase !== 'waiting' && state.problem.message && (
+          <Alert severity={state.phase === 'provisioning' ? 'info' : 'warning'} sx={{ my: 1 }}>
+            {state.problem.message}
+          </Alert>
+        )}
+        <NameValueTable
+          rows={[
+            { name: t('State'), value: <PhaseLabel phase={state.phase} /> },
+            { name: t('Kubernetes version'), value: topo?.version ?? '' },
+            { name: t('Class'), value: topo?.classRef.name ?? '' },
+            { name: t('Control plane nodes'), value: String(topo?.controlPlane?.replicas ?? 1) },
+            {
+              name: t('Reserved quota'),
+              value: reserved
+                ? t('{{vcpus}} vCPUs, {{memoryGiB}} GiB memory, {{diskGiB}} GiB disk', {
+                    vcpus: reserved.vcpus,
+                    memoryGiB: reserved.memoryGiB,
+                    diskGiB: reserved.diskGiB,
+                  })
+                : t('none yet'),
+            },
+            {
+              name: t('Created'),
+              value: cluster.metadata.creationTimestamp
+                ? new Date(cluster.metadata.creationTimestamp).toLocaleString()
+                : '',
+            },
+          ]}
+        />
+      </SectionBox>
+      <SectionBox title={t('Node pools')}>
+        <SimpleTable
+          columns={[
+            { label: t('Name'), getter: (p: PoolRow) => p.name },
+            {
+              label: t('Size'),
+              getter: (p: PoolRow) =>
+                p.replicas !== undefined
+                  ? String(p.replicas)
+                  : t('{{min}} to {{max}}, autoscaled', { min: p.min, max: p.max }),
+            },
+            {
+              label: t('Ready'),
+              getter: (p: PoolRow) =>
+                p.current === undefined ? '—' : `${p.ready ?? 0} / ${p.current}`,
+            },
+          ]}
+          data={poolRows(cluster, deployments)}
+          emptyMessage={t('This cluster has no node pools.')}
+        />
+      </SectionBox>
+      <SectionBox title={t('Nodes')}>
+        <SimpleTable
+          columns={[
+            { label: t('Name'), getter: (m: MachineObject) => m.metadata.name },
+            {
+              label: t('Role'),
+              getter: (m: MachineObject) =>
+                m.metadata.labels?.['cluster.x-k8s.io/control-plane'] !== undefined
+                  ? t('control plane')
+                  : t('worker'),
+            },
+            { label: t('Phase'), getter: (m: MachineObject) => m.status?.phase ?? '' },
+            {
+              label: t('Ready'),
+              getter: (m: MachineObject) => {
+                const r = findCondition(m.status?.conditions, 'Ready');
+                return r ? (
+                  <StatusLabel status={r.status === 'True' ? 'success' : 'warning'}>
+                    {r.status === 'True' ? t('Yes') : r.message || t('No')}
+                  </StatusLabel>
+                ) : (
+                  '—'
+                );
+              },
+            },
+            { label: t('Version'), getter: (m: MachineObject) => m.spec.version ?? '' },
+          ]}
+          data={machines}
+          emptyMessage={t('No nodes yet.')}
+        />
+      </SectionBox>
+      <AccessSection cluster={cluster.metadata.name} access={access} />
+      <SectionBox title={t('Conditions')}>
+        <ConditionsTable conditions={cluster.status?.conditions} />
+      </SectionBox>
+    </>
+  );
+}
+
+export function ClusterDetail() {
+  const { t } = useTranslation();
+  const { namespace, name } = useParams<{ namespace: string; name: string }>();
+  const [cluster, error] = CapiCluster.useGet(name, namespace);
+  const selector = { namespace, labelSelector: `${labelClusterName}=${name}` };
+  const [deployments] = MachineDeployment.useList(selector);
+  const [machines] = Machine.useList(selector);
+  const [access] = K8s.ResourceClasses.ConfigMap.useGet(`${name}-access`, namespace);
+  if (error) {
+    return (
+      <SectionBox title={name}>
+        <Alert severity="error">{t('Could not read cluster {{name}}.', { name })}</Alert>
+      </SectionBox>
+    );
+  }
+  if (!cluster) {
+    return <Loader title={t('Reading cluster {{name}}', { name })} />;
+  }
+  return (
+    <>
+      <ClusterDetailView
+        cluster={cluster.jsonData}
+        deployments={deployments?.map(d => d.jsonData) ?? []}
+        machines={machines?.map(m => m.jsonData) ?? []}
+        access={(access?.jsonData?.data as AccessData | undefined) ?? null}
+      />
+      <ObjectEventList object={cluster} />
+    </>
+  );
+}

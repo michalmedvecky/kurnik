@@ -17,7 +17,12 @@
 // One word for where a cluster is, from what the console contract lists:
 // the grant annotations and the Cluster's conditions (section 3).
 
-import { ClusterObject, Condition, MachineDeploymentTopology } from '../resources/types';
+import {
+  ClusterObject,
+  Condition,
+  MachineDeploymentObject,
+  MachineDeploymentTopology,
+} from '../resources/types';
 import { parseRefusedAnnotation, ReasonedMessage } from './reasons';
 
 export const annotationGranted = 'kurnik.run/granted';
@@ -126,4 +131,20 @@ export function workerCountLabel(c: ClusterObject): string {
     hi += p.replicas ?? p.max ?? 0;
   }
   return lo === hi ? String(lo) : `${lo}–${hi}`;
+}
+
+const labelDeploymentName = 'topology.cluster.x-k8s.io/deployment-name';
+
+export interface PoolRow extends PoolSize {
+  /** Ready and current replicas of the pool's MachineDeployment, once it exists. */
+  ready?: number;
+  current?: number;
+}
+
+/** The pools of the topology with the counts of their MachineDeployments. */
+export function poolRows(c: ClusterObject, mds: MachineDeploymentObject[]): PoolRow[] {
+  return poolSizes(c).map(p => {
+    const md = mds.find(m => m.metadata.labels?.[labelDeploymentName] === p.name);
+    return { ...p, ready: md?.status?.readyReplicas, current: md?.status?.replicas };
+  });
 }
