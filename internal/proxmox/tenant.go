@@ -143,7 +143,8 @@ func (p TenantPlan) acls() map[string][]acl {
 }
 
 // revoked are grants that earlier versions made and this one does not:
-// they are removed from existing tenants' tokens.
+// they are removed from existing tenants' tokens. Removing an absent grant
+// does nothing. TODO: drop once no installation from before 0.2 is left.
 func (p TenantPlan) revoked() map[string][]acl {
 	audit := []acl{{"/", AuditRole(p.Prefix), false}, {pathNodes, AuditRole(p.Prefix), true}}
 	return map[string][]acl{ComponentCSI: audit, ComponentCCM: audit}

@@ -36,6 +36,8 @@ Measured with a token holding only a tenant's pool and storage grants:
 
 ## Consequences
 
+- The cloud controller logs an error each time it cannot read HA groups. Its feature `ha_group`
+  (the zone taken from the HA group) would fail without `Sys.Audit`; kurnik must not turn it on.
 - The end-to-end test checks that a tenant's CSI and cloud controller tokens see only the tenant's
   own tasks.
 - CAPMOX's token sees the whole task log. This is a known limit, accepted by the product owner.
