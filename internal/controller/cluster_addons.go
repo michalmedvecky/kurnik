@@ -80,7 +80,7 @@ type ClusterControllersReconciler struct {
 // PlaceholderAPI is the part of the Proxmox client that keeps a cluster's
 // placeholder VM (decision 0030, point 2).
 type PlaceholderAPI interface {
-	EnsurePlaceholder(ctx context.Context, nodes []string, p proxmox.Placeholder) error
+	EnsurePlaceholder(ctx context.Context, nodes, storages []string, p proxmox.Placeholder) error
 	DeletePlaceholder(ctx context.Context, p proxmox.Placeholder, nodes, storages []string) ([]string, error)
 }
 
@@ -163,34 +163,10 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 			env.Name+" lists no Proxmox node, so the volume guard could not count the tenant's volumes")
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
-	// The placeholder owns the cluster's volumes on Proxmox; without it the
-	// CSI controller would name volumes after a VMID someone else may use.
-	inst, err := readInstallation(ctx, r.Client)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	ph, err := r.placeholders(ctx, &env)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
 	// Made before the control plane is up, so the VMID is taken early.
-	phErr := ph.EnsurePlaceholder(ctx, nodes, placeholderOf(inst, t.Name, c.GetName(), controllerVMID))
-	if errors.Is(phErr, proxmox.ErrForeignVM) {
-		r.event(c, "PlaceholderBlocked", fmt.Sprintf("kurnik starts no CSI controller for this cluster: its "+
-			"controller VMID %d holds a VM kurnik did not make (%v). Free that VMID on Proxmox, or remove the "+
-			"VMID from the environment's range.", controllerVMID, phErr))
-		return ctrl.Result{RequeueAfter: 5 * time.Minute}, nil
-	}
-	if phErr != nil {
-		phErr = fmt.Errorf("placeholder VM of cluster %s: %w", c.GetName(), phErr)
-		// Proxmox not answering must not hold back new tokens of controllers
-		// that run already, whose placeholder was made before; a cluster
-		// whose CSI controller does not run yet waits for it.
-		var dep appsv1.Deployment
-		err := r.Get(ctx, client.ObjectKey{Namespace: c.GetNamespace(), Name: c.GetName() + "-proxmox-csi"}, &dep)
-		if err != nil {
-			return ctrl.Result{}, errors.Join(phErr, client.IgnoreNotFound(err))
-		}
+	stop, phErr, err := r.placeholder(ctx, c, &t, &env, nodes, controllerVMID)
+	if stop != nil || err != nil {
+		return *stopOr(stop), err
 	}
 	// The kubeconfig appears once the control plane is initialised.
 	var kc corev1.Secret
@@ -245,7 +221,66 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{}, phErr
 	}
 	logf.FromContext(ctx).V(1).Info("cluster controllers in place", "cluster", req.NamespacedName)
-	return ctrl.Result{}, nil
+	// Again now and then: a placeholder deleted by hand, or a foreign VM
+	// on the VMID, is noticed without a change to the Cluster.
+	return ctrl.Result{RequeueAfter: placeholderRecheck}, nil
+}
+
+// placeholderRecheck is how often a cluster's placeholder VM is checked.
+const placeholderRecheck = 10 * time.Minute
+
+func stopOr(r *ctrl.Result) *ctrl.Result {
+	if r == nil {
+		return &ctrl.Result{}
+	}
+	return r
+}
+
+// placeholder makes sure the cluster's placeholder VM is there; it owns the
+// cluster's volumes on Proxmox, and without it the CSI controller would name
+// volumes after a VMID someone else may use. stop, when set, ends Reconcile
+// with that result. soft is an error to return only after the controllers'
+// configuration is updated: Proxmox not answering must not hold back new
+// tokens of controllers that run already, whose placeholder was made
+// before; a cluster whose CSI controller does not run yet waits for it.
+func (r *ClusterControllersReconciler) placeholder(ctx context.Context, c *unstructured.Unstructured,
+	t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment, nodes []string, vmid int) (stop *ctrl.Result, soft, err error) {
+	inst, err := readInstallation(ctx, r.Client)
+	if err != nil {
+		return nil, nil, err
+	}
+	ph, err := r.placeholders(ctx, env)
+	if err != nil {
+		return nil, nil, err
+	}
+	phErr := ph.EnsurePlaceholder(ctx, nodes, env.Spec.Storage, placeholderOf(inst, t.Name, c.GetName(), vmid))
+	csi := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + "-proxmox-csi"}}
+	var why string
+	switch {
+	case phErr == nil:
+		return nil, nil, nil
+	case errors.Is(phErr, proxmox.ErrForeignVM):
+		why = fmt.Sprintf("its controller VMID %d holds a VM kurnik did not make (%v). Free that VMID on Proxmox, "+
+			"or remove the VMID from the environment's range", vmid, phErr)
+	case errors.Is(phErr, proxmox.ErrOrphanVolumes):
+		why = fmt.Sprintf("its controller VMID %d already owns volumes, left by an earlier cluster (%v), which this "+
+			"cluster would inherit. An admin deletes them on Proxmox, or keeps them and removes the VMID from the "+
+			"environment's range", vmid, phErr)
+	default:
+		err := r.Get(ctx, client.ObjectKeyFromObject(csi), csi)
+		if err != nil {
+			return nil, nil, errors.Join(fmt.Errorf("placeholder VM of cluster %s: %w", c.GetName(), phErr),
+				client.IgnoreNotFound(err))
+		}
+		return nil, fmt.Errorf("placeholder VM of cluster %s: %w", c.GetName(), phErr), nil
+	}
+	// The VMID is not, or no longer, the cluster's own: no CSI controller
+	// may name volumes after it.
+	if err := r.Delete(ctx, csi); client.IgnoreNotFound(err) != nil {
+		return nil, nil, err
+	}
+	r.event(c, "PlaceholderBlocked", "kurnik runs no CSI controller for this cluster: "+why+".")
+	return &ctrl.Result{RequeueAfter: 5 * time.Minute}, nil, nil
 }
 
 const kubeconfigVolume = "kubeconfig"
@@ -269,6 +304,14 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 	}
 	if len(machines.Items) > 0 {
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+	}
+	// The CSI controller goes first, with its pods, so that it makes no
+	// volume after the placeholder's volumes are listed.
+	csi := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + "-proxmox-csi"}}
+	if err := r.Delete(ctx, csi, client.PropagationPolicy(metav1.DeletePropagationForeground)); err == nil {
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+	} else if !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
 	}
 	vmid, _ := strconv.Atoi(c.GetAnnotations()[AnnotationControllerVMID])
 	if vmid > 0 {

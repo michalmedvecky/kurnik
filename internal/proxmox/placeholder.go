@@ -69,12 +69,16 @@ func PlaceholderName(prefix, tenant, cluster string) string {
 	if len(n) <= 63 {
 		return n
 	}
-	return n[:54] + "-" + shortHash(n)
+	return strings.TrimRight(n[:54], "-.") + "-" + shortHash(n)
 }
 
 // ErrForeignVM is returned when a VMID meant for a placeholder holds a VM
 // that is not that placeholder.
 var ErrForeignVM = errors.New("the VMID holds a VM that is not kurnik's placeholder")
+
+// ErrOrphanVolumes is returned when a new placeholder's VMID already owns
+// volumes, left by an earlier cluster: the new cluster would inherit them.
+var ErrOrphanVolumes = errors.New("the VMID already owns volumes")
 
 // IsPlaceholder tells whether v is a placeholder of the installation tag.
 func IsPlaceholder(v VMResource, tag string) bool {
@@ -127,30 +131,62 @@ func online(res *ClusterResources, node string) bool {
 	return slices.ContainsFunc(res.Nodes, func(n NodeResource) bool { return n.Name == node && n.Online })
 }
 
-// mine checks the VM on the placeholder's VMID. A VM that /cluster/resources
-// lists with no name, pool or tags at all may be one just created whose
-// listing lags: that is an error to retry, not a foreign VM.
-func (p Placeholder) mine(vm *VMResource) error {
-	switch {
-	case p.is(*vm):
+// mine checks the VM on the placeholder's VMID. /cluster/resources takes
+// the pool and tags from the configuration at once but the name some
+// seconds later, so a VM in the placeholders' pool is judged by its own
+// configuration. Only the platform can put a VM in that pool.
+func (c *Client) mine(ctx context.Context, vm *VMResource, p Placeholder) error {
+	if p.is(*vm) {
 		return nil
-	case vm.Name == "" && vm.Pool == "" && len(vm.Tags) == 0:
-		return fmt.Errorf("VM %d is not fully listed by Proxmox yet; trying again", p.VMID)
 	}
-	return fmt.Errorf("%w: VM %d on %s is %q in pool %q", ErrForeignVM, p.VMID, vm.Node, vm.Name, vm.Pool)
+	foreign := fmt.Errorf("%w: VM %d on %s is %q in pool %q", ErrForeignVM, p.VMID, vm.Node, vm.Name, vm.Pool)
+	if vm.Pool != p.Pool {
+		return foreign
+	}
+	var cfg struct {
+		Name string `json:"name"`
+		Tags string `json:"tags"`
+	}
+	if err := c.Get(ctx, configPath(vm.Node, p.VMID), nil, &cfg); err != nil {
+		return fmt.Errorf("reading VM %d: %w", p.VMID, err)
+	}
+	listed := *vm
+	listed.Name, listed.Tags = cfg.Name, strings.Split(cfg.Tags, ";")
+	if !p.is(listed) {
+		return foreign
+	}
+	return nil
 }
 
 // EnsurePlaceholder creates the placeholder, on the first of nodes that is
 // online, unless it exists. A VM on its VMID that is not this placeholder
-// is ErrForeignVM: kurnik never takes over a VM it did not make.
-func (c *Client) EnsurePlaceholder(ctx context.Context, nodes []string, p Placeholder) error {
+// is ErrForeignVM: kurnik never takes over a VM it did not make. Before it
+// creates one, it looks for volumes the VMID owns on storages, the
+// environment's: any is ErrOrphanVolumes. Storages on a node that is
+// offline are not looked at.
+func (c *Client) EnsurePlaceholder(ctx context.Context, nodes, storages []string, p Placeholder) error {
 	res, err := c.Resources(ctx)
 	if err != nil {
 		return err
 	}
 	if vm := vmOf(res, p.VMID); vm != nil {
-		return p.mine(vm)
+		return c.mine(ctx, vm, p)
 	}
+	vols, err := c.ownedVolumes(ctx, res, nodes, storages, p.VMID, false)
+	if err != nil {
+		return err
+	}
+	if len(vols) > 0 {
+		names := make([]string, 0, len(vols))
+		for _, v := range vols {
+			names = append(names, v.volid)
+		}
+		return fmt.Errorf("%w: VMID %d owns %v", ErrOrphanVolumes, p.VMID, names)
+	}
+	return c.createPlaceholder(ctx, res, nodes, p)
+}
+
+func (c *Client) createPlaceholder(ctx context.Context, res *ClusterResources, nodes []string, p Placeholder) error {
 	i := slices.IndexFunc(nodes, func(n string) bool { return online(res, n) })
 	if i < 0 {
 		return fmt.Errorf("no node of %v is online to create placeholder VM %d on", nodes, p.VMID)
@@ -202,8 +238,8 @@ func (c *Client) placeholderOn(ctx context.Context, vmid int, tag, node string) 
 		return "", err
 	}
 	vm := vmOf(res, vmid)
-	if vm == nil || !IsPlaceholder(*vm, tag) {
-		return "", fmt.Errorf("no placeholder VM on VMID %d", vmid)
+	if vm == nil || !IsPlaceholder(*vm, tag) || vm.Pool != VolumeOwnerPool(tag+"-") {
+		return "", fmt.Errorf("no placeholder VM on VMID %d in pool %s", vmid, VolumeOwnerPool(tag+"-"))
 	}
 	if node == "" || vm.Node == node {
 		return vm.Node, nil
@@ -234,14 +270,12 @@ func (c *Client) placeholderOn(ctx context.Context, vmid int, tag, node string) 
 	return node, nil
 }
 
-// volumeGone tells whether Proxmox, asked from node, says volid does not
-// exist. Any other answer, an error included, is not gone.
-func (c *Client) volumeGone(ctx context.Context, node, volid string) bool {
+// volumeGone tells whether storage content, listed from node, lacks volid.
+// A listing that fails is not gone.
+func (c *Client) volumeGone(ctx context.Context, node string, vmid int, volid string) bool {
 	storage, _, _ := strings.Cut(volid, ":")
-	var out map[string]any
-	err := c.Get(ctx, "/nodes/"+url.PathEscape(node)+"/storage/"+url.PathEscape(storage)+"/content/"+
-		url.PathEscape(volid), nil, &out)
-	return err != nil && IsNotFound(err)
+	vols, err := c.ownedOn(ctx, node, storage, vmid)
+	return err == nil && !slices.Contains(vols, volid)
 }
 
 // DeleteThroughPlaceholder deletes volume volid by adding it to the
@@ -281,7 +315,7 @@ func (c *Client) deleteThrough(ctx context.Context, vmid int, tag, node, volid s
 			}
 		}
 		if err := c.Put(ctx, cfgPath, url.Values{key: {volid}}, nil); err != nil {
-			if c.volumeGone(ctx, at, volid) {
+			if c.volumeGone(ctx, at, vmid, volid) {
 				return nil
 			}
 			return fmt.Errorf("adding %s to placeholder VM %d: %w", volid, vmid, err)
@@ -325,14 +359,22 @@ type ownedVolume struct{ node, volid string }
 
 // ownedVolumes lists the volumes of vmid on the given storages: a shared
 // storage from the first of nodes that is online, any other from each of
-// nodes it is configured on. Such a node that is offline is an error, so
-// nothing is left behind unseen.
-func (c *Client) ownedVolumes(ctx context.Context, res *ClusterResources, nodes, storages []string, vmid int) ([]ownedVolume, error) {
+// nodes it is configured on. When strict, such a node that is offline, or
+// a storage no node lists (disabled, say), is an error, so nothing is left
+// behind unseen; otherwise they are skipped.
+func (c *Client) ownedVolumes(ctx context.Context, res *ClusterResources, nodes, storages []string, vmid int,
+	strict bool) ([]ownedVolume, error) {
 	var out []ownedVolume
 	for _, s := range storages {
+		if strict && !slices.ContainsFunc(nodes, func(n string) bool { return slices.Contains(res.StorageNodes[s], n) }) {
+			return nil, fmt.Errorf("storage %s is on none of the nodes %v, or is disabled", s, nodes)
+		}
 		if res.Shared[s] {
 			i := slices.IndexFunc(nodes, func(n string) bool { return online(res, n) && slices.Contains(res.StorageNodes[s], n) })
 			if i < 0 {
+				if !strict {
+					continue
+				}
 				return nil, fmt.Errorf("no online node of %v reaches storage %s", nodes, s)
 			}
 			vols, err := c.ownedOn(ctx, nodes[i], s, vmid)
@@ -349,6 +391,9 @@ func (c *Client) ownedVolumes(ctx context.Context, res *ClusterResources, nodes,
 				continue
 			}
 			if !online(res, n) {
+				if !strict {
+					continue
+				}
 				return nil, fmt.Errorf("node %s, which holds storage %s, is offline", n, s)
 			}
 			vols, err := c.ownedOn(ctx, n, s, vmid)
@@ -376,13 +421,20 @@ func (c *Client) DeletePlaceholder(ctx context.Context, p Placeholder, nodes, st
 	}
 	vm := vmOf(res, p.VMID)
 	if vm != nil {
-		if err := p.mine(vm); err != nil {
+		if err := c.mine(ctx, vm, p); err != nil {
 			return nil, err
 		}
 	}
-	vols, err := c.ownedVolumes(ctx, res, nodes, storages, p.VMID)
+	vols, err := c.ownedVolumes(ctx, res, nodes, storages, p.VMID, true)
 	if err != nil {
 		return nil, err
+	}
+	// Those the placeholder reaches where it is first: an unused disk left
+	// there by a pass that stopped keeps it from moving until it is gone.
+	if vm != nil {
+		slices.SortStableFunc(vols, func(a, b ownedVolume) int {
+			return boolRank(a.node == "" || a.node == vm.Node) - boolRank(b.node == "" || b.node == vm.Node)
+		})
 	}
 	if vm == nil {
 		if len(vols) == 0 {
@@ -390,7 +442,7 @@ func (c *Client) DeletePlaceholder(ctx context.Context, p Placeholder, nodes, st
 		}
 		// Volumes without their owner, from a placeholder deleted by hand:
 		// make it again to delete them.
-		if err := c.EnsurePlaceholder(ctx, nodes, p); err != nil {
+		if err := c.createPlaceholder(ctx, res, nodes, p); err != nil {
 			return nil, err
 		}
 	}
@@ -420,7 +472,7 @@ func (c *Client) DeletePlaceholder(ctx context.Context, p Placeholder, nodes, st
 	}
 	var upid string
 	if err := c.Delete(ctx, "/nodes/"+url.PathEscape(at)+"/qemu/"+strconv.Itoa(p.VMID),
-		url.Values{"purge": {"1"}}, &upid); err != nil {
+		url.Values{"purge": {"1"}, "destroy-unreferenced-disks": {"0"}}, &upid); err != nil {
 		if IsNotFound(err) {
 			return deleted, nil
 		}
@@ -431,7 +483,24 @@ func (c *Client) DeletePlaceholder(ctx context.Context, p Placeholder, nodes, st
 			return deleted, fmt.Errorf("deleting placeholder VM %d: %w", p.VMID, err)
 		}
 	}
+	c.deletePoolIfEmpty(ctx, p.Pool)
 	return deleted, nil
+}
+
+// deletePoolIfEmpty removes the placeholders' pool with its last VM. A
+// placeholder made meanwhile finds it gone and makes it again, so a failure
+// here is left for the next deletion.
+func (c *Client) deletePoolIfEmpty(ctx context.Context, pool string) {
+	if vms, err := c.PoolVMs(ctx, pool); err == nil && len(vms) == 0 {
+		_ = c.deleteIfExists(ctx, "/pools/"+pool)
+	}
+}
+
+func boolRank(b bool) int {
+	if b {
+		return 0
+	}
+	return 1
 }
 
 func shortHash(s string) string {

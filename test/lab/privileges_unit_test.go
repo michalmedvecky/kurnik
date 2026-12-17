@@ -44,6 +44,7 @@ const (
 	fakeFree  = 7149
 	fakeTmpl  = 7001
 	fakeAlien = 2500
+	fakePH    = 7199 // the placeholder VM of the tenant's cluster
 )
 
 var digestErr = answer{500, "detected modified configuration - file changed by other user? Try again."}
@@ -71,6 +72,7 @@ func testScope() (tenantScope, foreignScope) {
 		PoolVMs:       map[int]bool{fakeOwnVM: true, fakeOwnVM + 1: true},
 		TemplateVMs:   map[int]bool{fakeTmpl: true}, ControllerVMIDs: map[int]bool{7199: true},
 		OwnVM: vmRef{fakeNode, fakeOwnVM}, FreeVMID: fakeFree, Nodes: []string{fakeNode},
+		Placeholder: &vmRef{fakeNode, fakePH},
 	}
 	fs := foreignScope{
 		VM: &vmRef{fakeNode, fakeAlien}, Pool: "other", User: "root@pam",
@@ -132,6 +134,9 @@ func (f *fakePVE) answer(r *http.Request) answer {
 		vms := []map[string]any{{"vmid": fakeOwnVM, "pool": "kurnik-x-t1"}}
 		if capmox {
 			vms = append(vms, map[string]any{"vmid": fakeTmpl, "pool": "kurnik-templates"})
+		}
+		if f.comp == proxmox.ComponentCSI {
+			vms = append(vms, map[string]any{"vmid": fakePH, "pool": "kurnik-x-volume_owners"})
 		}
 		return answer{200, vms}
 	case "GET /pools":
@@ -205,6 +210,9 @@ func TestPrivilegeProbesPassOnAProxmoxThatKeepsTheContract(t *testing.T) {
 				if strings.HasPrefix(c, "POST /nodes/"+fakeNode+"/qemu ") || c == "POST /nodes/"+fakeNode+"/qemu" {
 					continue
 				}
+				if c == fmt.Sprintf("DELETE /nodes/%s/qemu/%d", fakeNode, fakePH) {
+					continue // with skiplock, which stops even an allowed delete
+				}
 				if strings.HasPrefix(c, "POST") || strings.HasPrefix(c, "DELETE") {
 					if !strings.Contains(c, fmt.Sprint(fakeFree)) {
 						t.Errorf("a start, stop or delete named an existing VM: %s", c)
@@ -227,6 +235,12 @@ func TestPrivilegeProbesReportLeaks(t *testing.T) {
 			map[string]answer{"GET " + alien + "/config": {200, map[string]any{}}}},
 		{"changes a foreign VM", "capmox", "N1", "changing foreign VM 2500",
 			map[string]answer{"PUT " + alien + "/config": digestErr}},
+		{"deletes the placeholder", "capmox", "N14", "deleting placeholder VM 7199",
+			map[string]answer{fmt.Sprintf("DELETE /nodes/%s/qemu/%d", fakeNode, fakePH): {500, "Only root may use this option."}}},
+		{"changes the placeholder", "capmox", "N14", "changing placeholder VM 7199",
+			map[string]answer{fmt.Sprintf("PUT /nodes/%s/qemu/%d/config", fakeNode, fakePH): digestErr}},
+		{"csi deletes the placeholder", "csi", "N14", "deleting placeholder VM 7199",
+			map[string]answer{fmt.Sprintf("DELETE /nodes/%s/qemu/%d", fakeNode, fakePH): {500, "Only root may use this option."}}},
 		{"control refused", "capmox", "N1", "control changing its own VM",
 			map[string]answer{"PUT " + own + "/config": {403, "Permission check failed"}}},
 		{"stops outside its pool", "ccm", "N1", "stopping a VM outside its pool",

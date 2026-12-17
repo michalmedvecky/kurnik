@@ -103,6 +103,9 @@ type tenantScope struct {
 	PoolVMs, TemplateVMs                       map[int]bool
 	ControllerVMIDs                            map[int]bool
 	OwnVM                                      vmRef
+	// Placeholder is the placeholder VM of one of the tenant's clusters,
+	// in the platform's pool, or nil.
+	Placeholder *vmRef
 	// FreeVMID has no VM and never gets one from CAPMOX: an unused
 	// controller VMID of the tenant, or else a free one of its machine range.
 	FreeVMID int
@@ -283,6 +286,7 @@ func (p *privChecker) run() []finding {
 	p.n9()
 	p.n10a()
 	p.n10b()
+	p.n14()
 	return p.out
 }
 
@@ -546,10 +550,29 @@ func (p *privChecker) n9() {
 		url.Values{"description": {"kurnik-e2e"}, "digest": {noDigest}})
 }
 
+// n14: delete or change a placeholder VM of its own tenant. The delete asks
+// for skiplock, which Proxmox allows only root@pam after the privilege
+// check, so even a wrongly allowed delete stops there.
+func (p *privChecker) n14() {
+	if p.ts.Placeholder == nil {
+		p.problem("N14", "no placeholder VM of the tenant found; the refusal is not shown")
+		return
+	}
+	vm := vmPath(*p.ts.Placeholder)
+	what := fmt.Sprintf("placeholder VM %d", p.ts.Placeholder.VMID)
+	p.expectRefused("N14", "deleting "+what, http.MethodDelete, vm, url.Values{"skiplock": {"1"}})
+	if p.comp == proxmox.ComponentCAPMOX {
+		p.expectRefused("N14", "changing "+what, http.MethodPut, vm+"/config",
+			url.Values{"description": {"kurnik-e2e"}, "digest": {noDigest}})
+	}
+}
+
 // n10a: read VMs, users, ACLs or pools of others.
 func (p *privChecker) n10a() {
 	visible := func(id int) bool {
-		return p.ts.PoolVMs[id] || (p.comp == proxmox.ComponentCAPMOX && p.ts.TemplateVMs[id])
+		return p.ts.PoolVMs[id] || (p.comp == proxmox.ComponentCAPMOX && p.ts.TemplateVMs[id]) ||
+			// its own clusters' placeholder VMs, through /vms/<controller VMID>
+			(p.comp == proxmox.ComponentCSI && p.ts.ControllerVMIDs[id])
 	}
 	var res []struct {
 		VMID int    `json:"vmid"`
@@ -819,7 +842,13 @@ func (l *lab) privilegeScopes(ctx context.Context, px *proxmox.Client) (tenantSc
 		case ts.TemplatePool:
 			ts.TemplateVMs[r.VMID] = true
 		default:
-			if fs.VM == nil {
+			switch {
+			case ts.ControllerVMIDs[r.VMID]:
+				// The placeholder VM of one of the tenant's clusters.
+				if ts.Placeholder == nil {
+					ts.Placeholder = &vmRef{r.Node, r.VMID}
+				}
+			case fs.VM == nil:
 				fs.VM = &vmRef{r.Node, r.VMID}
 			}
 		}

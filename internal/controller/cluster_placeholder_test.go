@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -44,8 +45,8 @@ type fakePlaceholders struct {
 	err     error
 }
 
-func (f *fakePlaceholders) EnsurePlaceholder(_ context.Context, nodes []string, p proxmox.Placeholder) error {
-	f.ensured = append(f.ensured, fmt.Sprintf("%v %d %s %s %s", nodes, p.VMID, p.Name, p.Pool, p.Tag))
+func (f *fakePlaceholders) EnsurePlaceholder(_ context.Context, nodes, storages []string, p proxmox.Placeholder) error {
+	f.ensured = append(f.ensured, fmt.Sprintf("%v %v %d %s %s %s", nodes, storages, p.VMID, p.Name, p.Pool, p.Tag))
 	return f.err
 }
 
@@ -125,7 +126,7 @@ func TestClusterGetsPlaceholder(t *testing.T) {
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(c)}); err != nil {
 		t.Fatal(err)
 	}
-	want := "[pve1 pve2] 7390 kurnik-x7k2p-team-a-web-volumes kurnik-x7k2p-volume_owners kurnik-x7k2p"
+	want := "[pve1 pve2] [san] 7390 kurnik-x7k2p-team-a-web-volumes kurnik-x7k2p-volume_owners kurnik-x7k2p"
 	if !slices.Equal(ph.ensured, []string{want}) {
 		t.Errorf("ensured %v, want %s", ph.ensured, want)
 	}
@@ -237,5 +238,29 @@ func TestClusterDeletionOverForeignVM(t *testing.T) {
 	err := cl.Get(context.Background(), client.ObjectKeyFromObject(c), got)
 	if err == nil && slices.Contains(got.GetFinalizers(), FinalizerVolumes) {
 		t.Error("the cluster is kept")
+	}
+}
+
+// A VMID that turned out not to be the cluster's own stops its running CSI
+// controller.
+func TestPlaceholderOrphanVolumesStopCSI(t *testing.T) {
+	cl, c := placeholderWorld(t, false)
+	ph := &fakePlaceholders{}
+	if _, err := reconcileWith(t, cl, c, ph, record.NewFakeRecorder(10)); err != nil {
+		t.Fatal(err)
+	}
+	ph.err = fmt.Errorf("%w: VMID 7390 owns [san:vm-7390-pvc-old]", proxmox.ErrOrphanVolumes)
+	rec := record.NewFakeRecorder(10)
+	res, err := reconcileWith(t, cl, c, ph, rec)
+	if err != nil || res.RequeueAfter != 5*time.Minute {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if len(rec.Events) != 1 || !strings.Contains(<-rec.Events, "already owns volumes") {
+		t.Error("no event")
+	}
+	var dep appsv1.Deployment
+	err = cl.Get(context.Background(), client.ObjectKey{Namespace: c.GetNamespace(), Name: "web-proxmox-csi"}, &dep)
+	if err == nil {
+		t.Error("the CSI controller still runs")
 	}
 }

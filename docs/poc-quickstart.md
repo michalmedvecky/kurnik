@@ -274,10 +274,11 @@ the Cluster). On that VMID kurnik keeps a stopped VM without disks or network,
 which no tenant token has a grant. It owns the cluster's volumes on Proxmox,
 counts against no quota, and goes with the cluster, together with its volumes
 on the tenant's storages. Do not start or delete it; if it is deleted by hand,
-kurnik makes it again when the cluster is deleted, to delete what it owned. If that VMID already holds a VM kurnik did not make, kurnik starts
-no CSI controller for the cluster and says so in the event `PlaceholderBlocked` on the Cluster.
-kurnik's volume guard sits in front of the CSI controller and
-lets a cluster use only those volumes and its tenant's storages. A
+kurnik makes it again within ten minutes. If that VMID holds a VM kurnik
+did not make, or already owns volumes left by an earlier cluster, kurnik runs
+no CSI controller for the cluster and says so in the event
+`PlaceholderBlocked` on the Cluster. kurnik's volume guard sits in front of
+the CSI controller and lets a cluster use only those volumes and its tenant's storages. A
 hand-written PersistentVolume that names another volume is refused when a pod
 tries to attach it, with `PermissionDenied` in the VolumeAttachment, and a
 StorageClass with another `storage` provisions nothing:
@@ -470,4 +471,6 @@ it again once that is fixed.
 On Proxmox, the node templates and the template pool stay, and so do the
 installation's four roles, `kurnik-<installation ID>-*` (the ID is in the
 `kurnik init` output, and `kurnik uninstall` prints it at the end). Delete the
-roles in Datacenter, Permissions, Roles if you will not install kurnik again.
+roles in Datacenter, Permissions, Roles if you will not install kurnik again. The pool of placeholder VMs, `kurnik-<installation ID>-volume_owners`,
+goes with the last cluster's placeholder; if it is still there and empty,
+delete it in Datacenter, Permissions, Pools.

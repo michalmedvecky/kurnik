@@ -20,9 +20,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -45,6 +45,7 @@ type fakePVE struct {
 
 type fakeVM struct {
 	name, node, pool, tags string
+	cfgName                string // the name in its configuration; listed as name unless lagging
 	cfg                    map[string]string
 }
 
@@ -88,24 +89,30 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"message":"pool does not exist"}`, http.StatusInternalServerError)
 			return
 		}
-		reply(map[string]any{"members": []any{}})
+		var members []map[string]any
+		for id, vm := range f.vms {
+			if vm.pool == parts[1] {
+				members = append(members, map[string]any{"type": "qemu", "vmid": id})
+			}
+		}
+		reply(map[string]any{"members": members})
+	case len(parts) == 2 && parts[0] == "pools" && r.Method == http.MethodDelete:
+		delete(f.pools, parts[1])
+		reply(nil)
 	case p == "/pools" && r.Method == http.MethodPost:
 		f.pools[r.Form.Get("poolid")] = true
 		reply(nil)
 	case r.Method == http.MethodPost && len(parts) == 3 && parts[2] == "qemu":
 		id := atoi(r.Form.Get("vmid"))
-		f.vms[id] = &fakeVM{name: r.Form.Get("name"), node: parts[1], pool: r.Form.Get("pool"),
+		if !f.pools[r.Form.Get("pool")] {
+			http.Error(w, `{"message":"pool does not exist"}`, http.StatusInternalServerError)
+			return
+		}
+		f.vms[id] = &fakeVM{name: r.Form.Get("name"), cfgName: r.Form.Get("name"), node: parts[1], pool: r.Form.Get("pool"),
 			tags: r.Form.Get("tags"), cfg: map[string]string{}}
 		reply(nil)
 	case len(parts) >= 4 && parts[2] == "qemu":
 		f.qemu(r, parts, reply, fail)
-	case len(parts) == 6 && parts[4] == "content":
-		volid, _ := url.PathUnescape(parts[5])
-		if !f.volumes[vol(parts[1], volid)] {
-			fail("volume does not exist")
-			return
-		}
-		reply(map[string]any{})
 	case len(parts) == 5 && parts[4] == "content":
 		reply(f.content(r, parts))
 	default:
@@ -124,7 +131,9 @@ func (f *fakePVE) qemu(r *http.Request, parts []string, reply func(any), fail fu
 		vm.node = r.Form.Get("target")
 		reply(nil)
 	case len(parts) == 5 && parts[4] == "config" && r.Method == http.MethodGet:
-		reply(vm.cfg)
+		cfg := map[string]string{"name": vm.cfgName, "tags": vm.tags}
+		maps.Copy(cfg, vm.cfg)
+		reply(cfg)
 	case len(parts) == 5 && parts[4] == "config":
 		if d := r.Form.Get("delete"); d != "" {
 			delete(f.volumes, vol(vm.node, vm.cfg[d]))
@@ -194,8 +203,9 @@ func newFakePVE(t *testing.T) (*fakePVE, *Client) {
 }
 
 var (
-	testNodes = []string{"pve1", "pve2"}
-	testPH    = Placeholder{VMID: 104900, Name: PlaceholderName("kurnik-x7k2p-", "team-a", "web"),
+	testNodes    = []string{"pve1", "pve2"}
+	testStorages = []string{"san", "local"}
+	testPH       = Placeholder{VMID: 104900, Name: PlaceholderName("kurnik-x7k2p-", "team-a", "web"),
 		Pool: VolumeOwnerPool("kurnik-x7k2p-"), Tag: "kurnik-x7k2p"}
 )
 
@@ -204,11 +214,11 @@ func TestPlaceholderLifecycle(t *testing.T) {
 	f, c := newFakePVE(t)
 	p := testPH
 	f.nodes["pve1"] = false // made on the first node that is online
-	if err := c.EnsurePlaceholder(ctx, testNodes, p); err != nil {
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, p); err != nil {
 		t.Fatal(err)
 	}
 	f.nodes["pve1"] = true
-	if err := c.EnsurePlaceholder(ctx, testNodes, p); err != nil {
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, p); err != nil {
 		t.Fatalf("second ensure: %v", err)
 	}
 	vm := f.vms[104900]
@@ -264,6 +274,9 @@ func TestPlaceholderLifecycle(t *testing.T) {
 	if !f.volumes["pve2/local:vm-104999-pvc-1"] {
 		t.Error("another cluster's volume was deleted")
 	}
+	if f.pools[p.Pool] {
+		t.Error("the placeholders' pool is left without placeholders")
+	}
 	for _, call := range f.calls {
 		if strings.Contains(call, "destroy-unreferenced") {
 			t.Errorf("call %s", call)
@@ -290,7 +303,7 @@ func TestDeletePlaceholderRemakesMissing(t *testing.T) {
 func TestDeletePlaceholderWaitsForOfflineNode(t *testing.T) {
 	ctx := context.Background()
 	f, c := newFakePVE(t)
-	if err := c.EnsurePlaceholder(ctx, testNodes, testPH); err != nil {
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH); err != nil {
 		t.Fatal(err)
 	}
 	f.nodes["pve2"] = false
@@ -304,7 +317,7 @@ func TestDeletePlaceholderWaitsForOfflineNode(t *testing.T) {
 func TestPlaceholderMoveRefused(t *testing.T) {
 	ctx := context.Background()
 	f, c := newFakePVE(t)
-	if err := c.EnsurePlaceholder(ctx, testNodes, testPH); err != nil {
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH); err != nil {
 		t.Fatal(err)
 	}
 	f.vms[104900].cfg["unused0"] = "san:vm-104900-pvc-9"
@@ -332,7 +345,7 @@ func TestPlaceholderRefusesForeignVM(t *testing.T) {
 	} {
 		vm.cfg = map[string]string{}
 		f.vms[104900] = vm
-		if err := c.EnsurePlaceholder(ctx, testNodes, testPH); !errors.Is(err, ErrForeignVM) {
+		if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH); !errors.Is(err, ErrForeignVM) {
 			t.Errorf("%s: ensure over a foreign VM: %v", name, err)
 		}
 		if _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}); !errors.Is(err, ErrForeignVM) {
@@ -342,10 +355,42 @@ func TestPlaceholderRefusesForeignVM(t *testing.T) {
 			t.Errorf("%s: the foreign VM was deleted", name)
 		}
 	}
-	// Listed without name, pool and tags: maybe just made; retry, not foreign.
-	f.vms[104900] = &fakeVM{node: "pve1", cfg: map[string]string{}}
-	if err := c.EnsurePlaceholder(ctx, testNodes, testPH); err == nil || errors.Is(err, ErrForeignVM) {
-		t.Errorf("lagging listing: %v", err)
+	// Just made: listed in its pool with its tags, but without its name yet.
+	f.vms[104900] = &fakeVM{node: "pve1", pool: testPH.Pool, tags: "kurnik-x7k2p;kurnik-volumes",
+		cfgName: testPH.Name, cfg: map[string]string{}}
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH); err != nil {
+		t.Errorf("listing without the name yet: %v", err)
+	}
+}
+
+// A new cluster does not inherit volumes an earlier one left on its VMID.
+func TestPlaceholderRefusesOrphanVolumes(t *testing.T) {
+	ctx := context.Background()
+	f, c := newFakePVE(t)
+	f.volumes["pve2/local:vm-104900-pvc-old"] = true
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH); !errors.Is(err, ErrOrphanVolumes) {
+		t.Fatalf("ensure over orphan volumes: %v", err)
+	}
+	if len(f.vms) != 0 {
+		t.Error("placeholder made over orphan volumes")
+	}
+}
+
+// Volumes the placeholder reaches where it is go first: a leftover unused
+// disk there would keep it from moving.
+func TestDeletePlaceholderStartsWhereItIs(t *testing.T) {
+	ctx := context.Background()
+	f, c := newFakePVE(t)
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH); err != nil {
+		t.Fatal(err)
+	}
+	f.vms[104900].node = "pve2"
+	f.volumes["pve1/local:vm-104900-pvc-a"] = true
+	f.volumes["pve2/local:vm-104900-pvc-b"] = true
+	f.vms[104900].cfg["unused0"] = "local:vm-104900-pvc-b" // left by a pass that stopped
+	deleted, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"local"})
+	if err != nil || len(deleted) != 2 || len(f.volumes) != 0 || len(f.vms) != 0 {
+		t.Fatalf("deleted %v, %v; volumes %v", deleted, err, f.volumes)
 	}
 }
 
