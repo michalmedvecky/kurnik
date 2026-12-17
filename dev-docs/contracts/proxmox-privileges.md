@@ -85,6 +85,7 @@ Installation roles:
 | `kurnik-<ID>-space` | `Datastore.AllocateSpace`, `Datastore.Audit` |
 | `kurnik-<ID>-csi-vm` | `VM.Audit`, `VM.Config.Disk` |
 | `kurnik-<ID>-ccm-vm` | `VM.Audit`, `VM.GuestAgent.Audit` |
+| `kurnik-<ID>-capmox-vm` | every privilege of `PVEVMAdmin` except `VM.Config.Network`, `VM.Snapshot`, `VM.Snapshot.Rollback` and `VM.Backup` ([0032](../decisions/0032-platform-writes-vm-network-devices.md)) |
 
 ### 3.1 Tenant token `capmox`
 
@@ -92,7 +93,7 @@ Installation roles:
 | --- | --- | --- | --- | --- |
 | `/` | `kurnik-<ID>-audit` | no | `/cluster/status`, to find a VM's node | verified ([0028](../decisions/0028-task-log-access.md)) |
 | `/nodes` | `kurnik-<ID>-audit` | yes | `/nodes/<n>/status`, to choose a node | verified (0028) |
-| `/pool/<pool>` | `PVEVMAdmin` | yes | creating, changing and deleting the tenant's VMs | verified (S3a); not yet reduced |
+| `/pool/<pool>` | `kurnik-<ID>-capmox-vm` | yes | creating, changing and deleting the tenant's VMs | verified (S3a, with `PVEVMAdmin`); not yet reduced further |
 | `/pool/<templates>` | `PVETemplateUser` | yes | cloning node images | verified (S3a) |
 | `<vnet path>` | `PVESDNUser` | yes | attaching VMs to the tenant's network | verified for a vnet of kurnik ([S8](../spikes/reports/s8-2026-12-15.md)); not tested with `existingVnet` |
 | `/storage/<bs>` | `PVEDatastoreAdmin` | yes | uploading and removing bootstrap ISOs | verified (S3a) |
@@ -101,6 +102,20 @@ Installation roles:
 - `Sys.Audit` on `/` and on a node also shows that node's task log, which
   lists every tenant's tasks. The product owner accepted this for CAPMOX
   (0028).
+- **No `VM.Config.Network`.** Proxmox guards a VM's network devices and
+  also its firewall options, rules and ipsets with that one privilege
+  (`pve-firewall`, `rules_modify_permissions`). With it the token could
+  switch off the firewall of the tenant's VMs; the lab run of PR 58 showed
+  it with `PVEVMAdmin`, and the product owner decided on 2026-12-17 that
+  this is a defect. So the platform writes every network device of a
+  tenant VM, with the firewall flag on, right after CAPMOX clones it (the
+  VM firewall reconciler, from the `ProxmoxMachine`'s devices, on the
+  tenant's bridge only). CAPMOX compares the devices with its spec, finds
+  them in place and writes none; until the platform has written them,
+  CAPMOX's first configuration call is refused and retried, and the VM is
+  not started. Snapshots, rollbacks and backups are left out of the role
+  too: a rollback or a restore would bring back an older device
+  ([0032](../decisions/0032-platform-writes-vm-network-devices.md)).
 - `PVEDatastoreAdmin` on `<bs>` includes `Datastore.Allocate` there. That
   storage is the tenant's own, so it reaches only the tenant's own ISOs.
   Whether it also lets the token change or remove that storage entry is not
@@ -143,7 +158,7 @@ tested one by one):
 | installation roles | `Sys.Modify` | `/access` |
 | tenant vnets and subnets; applying SDN | `SDN.Allocate`, `SDN.Audit` | `/sdn/zones/<zone>`; `/sdn` for the apply |
 | tenant firewall groups and ipsets | `Sys.Modify` | `/` (the datacenter firewall) |
-| each tenant VM's firewall options, rules and ipset, and the firewall flag on its NIC | `VM.Config.Network`, `VM.Audit` | `/vms/<id>` |
+| each tenant VM's network devices, firewall options, rules and ipset | `VM.Config.Network`, `VM.Audit` | `/vms/<id>` |
 | bootstrap storages | `Datastore.Allocate` | `/storage` |
 | deleting released volumes | `Datastore.Allocate` | `/storage/<storage>` |
 | reading usage, nodes and host addresses | `Sys.Audit`, `VM.Audit`, `Datastore.Audit` | `/`, `/nodes`, `/vms`, `/storage` |
@@ -169,23 +184,24 @@ tested one by one):
 
 | # | Credential | Must be refused | Shown by |
 | --- | --- | --- | --- |
-| N1 | any tenant token | list, read, start, stop, change or delete a VM outside its pool | S3, S3a |
-| N2 | any tenant token | create a VM outside its pool | S3a |
-| N3 | `capmox` | create a VM in its pool with a VMID outside its range | **allowed by Proxmox.** Control: tenants never write `ProxmoxMachine`; the operator sets the range in the class variable `kurnik`, which the webhook protects (S3 step 7) |
-| N4 | `capmox` | attach a VM to another tenant's vnet, or to a bridge it was not given | S3 (`SDN.Use`), S8. A tenant given a bridge with `existingVnet` shares it with whoever else uses that bridge (section 5) |
-| N5 | `capmox` | read another tenant's bootstrap ISO | S3a (one ISO storage per tenant) |
+| N1 | any tenant token | list, read, start, stop, change or delete a VM outside its pool | S3, S3a; lab test `privilegeChecks` |
+| N2 | any tenant token | create a VM outside its pool | S3a; lab test `privilegeChecks` |
+| N3 | `capmox` | create a VM in its pool with a VMID outside its range | **allowed by Proxmox.** Control: tenants never write `ProxmoxMachine`; the operator sets the range in the class variable `kurnik`, which the webhook protects (S3 step 7); lab test `credentialChecks` |
+| N4 | `capmox` | attach a VM to another tenant's vnet, or to a bridge it was not given | S3 (`SDN.Use`), S8; without `VM.Config.Network` it attaches no VM to any bridge; lab test `privilegeChecks`. A tenant given a bridge with `existingVnet` shares it with whoever else uses that bridge (section 5) |
+| N5 | `capmox` | read another tenant's bootstrap ISO | S3a (one ISO storage per tenant); lab test `privilegeChecks` |
 | N6 | `csi` | read, attach or delete another tenant's volume | S3 (owner VMID privilege); the volume guard refuses volumes of other owners; lab test `volumeGuardCheck` |
 | N7 | `csi` | delete any volume | S2, S3 ("What was learned", item 2): deleting needs `Datastore.Allocate`, which is not granted. Lab test `releasedVolumeCheck` shows deletion through the operator works instead |
 | N8 | `csi`, `ccm` | read the task log | lab test `taskLogCheck` (0028) |
-| N9 | `ccm` | change anything | assumed: its role holds only `VM.Audit` and `VM.GuestAgent.Audit` |
-| N10a | any tenant token | read VMs, users, ACLs or pools of others | S3 |
-| N10b | any tenant token | change an ACL, a storage entry, a vnet or a firewall rule | assumed from the roles' privileges, not run; for `capmox` on `<bs>` see section 7, point 8 |
+| N9 | `ccm` | change anything | lab test `privilegeChecks` (its effective privileges, and a refused change) |
+| N10a | any tenant token | read VMs, users, ACLs or pools of others | S3; lab test `privilegeChecks` |
+| N10b | any tenant token | change an ACL, a storage entry, a vnet, a firewall rule or a VM's firewall | lab test `privilegeChecks`. Exception, open: `capmox` may change the ACL of its own VMs and bootstrap storage (section 7, point 10) |
 | N11 | a VM or pod of a tenant | reach another tenant's network, or anything on a Proxmox host address beyond what the environment's `hostAccess` allows | lab test `isolationChecks` probes another tenant, the API on the endpoint and the gateway, and pings the gateway: closed, opened by `hostAccess`, closed again ([0026](../decisions/0026-tunnel-routing-and-ip-filter.md), [0029](../decisions/0029-proxmox-api-closed-to-tenant-vms.md)) |
 | N12 | the platform token, through kurnik | act on a VMID, pool, zone, user, role, storage or firewall object outside the installation; grant a role that section 3 does not give on that kind of path; grant a tenant's own pool or bootstrap storage to another tenant | guard unit tests (`internal/proxmox/guard_test.go`); not a Proxmox refusal |
-| N13 | a tenant's cluster | use another tenant's `capmox` Secret through a `credentialsRef` to another namespace | [S3a](../spikes/reports/s3a-2026-12-15.md) ("What was learned", item 3): CAPMOX allows it. Control: the tenant role allows only `Cluster` objects, the class writes the reference without a namespace, and only the operator may set the variable that names the Secret (webhook, S3a item 6) |
+| N13 | a tenant's cluster | use another tenant's `capmox` Secret through a `credentialsRef` to another namespace | [S3a](../spikes/reports/s3a-2026-12-15.md) ("What was learned", item 3): CAPMOX allows it. Control: the tenant role allows only `Cluster` objects, the class writes the reference without a namespace, and only the operator may set the variable that names the Secret (webhook, S3a item 6); lab test `credentialChecks` |
 
-Lines N1 to N5 and N10a were run by hand in the spikes, and S3a showed that
-N13 is open on Proxmox itself. None of these is in the end-to-end suite yet.
+The lab tests `privilegeChecks` and `credentialChecks` (`test/lab/privileges_test.go`)
+probe these lines with each tenant token; every probe is harmless if
+Proxmox wrongly allows it.
 
 ## 5. Shared paths
 
@@ -216,14 +232,15 @@ N13 is open on Proxmox itself. None of these is in the end-to-end suite yet.
 | # | Point | Owner |
 | --- | --- | --- |
 | 1 | A platform role narrower than `Administrator`, and how to grant tenant ACLs without `Permissions.Modify` on `/` | team 2 |
-| 2 | Reducing `PVEVMAdmin` for CAPMOX to the privileges it uses | team 3 |
+| 2 | Reducing `kurnik-<ID>-capmox-vm` further, to the privileges CAPMOX uses; `PVESDNUser` on the vnet may no longer be needed now that the platform writes the network devices, but a clone checks `SDN.Use` on every device of its source, so that holds only while node templates have no device | team 3 |
 | 3 | Privileges for HA registration and anti-affinity | team 3, P3 |
 | 4 | Rotation by age: token names that allow two tokens of one component at once | team 2 with team 4 |
-| 5 | Lines N1 to N5, N9, N10a, N10b and N13 in the end-to-end suite | team 5 |
+| 5 | Done: lab tests `privilegeChecks` and `credentialChecks` | team 5 |
 | 6 | The tokens of the tenant `system` when the management cluster moves onto Proxmox ([0012](../decisions/0012-management-cluster-grows-in-steps.md)); its VMs must not carry the rule of 0029 | teams 2 and 4 |
 | 7 | A condition that reports a VM of someone else inside a tenant's VMID range | team 2 |
-| 8 | Whether `Datastore.Allocate` on `/storage/<bs>` lets `capmox` change or remove its own storage entry | team 2 |
+| 8 | Answered by the lab run of PR 58: `capmox` cannot change its own storage entry | team 2 |
 | 9 | The guard ties a `/vms/<id>` or vnet ACL to one tenant: today a bug that granted one tenant's token another tenant's controller VMID or vnet would pass it (N4, N6) | team 2 |
+| 10 | `capmox` may change the ACL of its own VMs and bootstrap storage: Proxmox accepts `VM.Allocate` and `Datastore.Allocate` there instead of `Permissions.Modify` (lab run of PR 58), limited to roles the token itself holds, but for any subject, another tenant's token included: a leaked `capmox` token could give another tenant access to its own VMs. Accept, or take a way to avoid it to the product owner | team 2, product owner |
 
 ## 8. Departures from the specification
 
@@ -234,8 +251,8 @@ N13 is open on Proxmox itself. None of these is in the end-to-end suite yet.
 - **Who uses the platform token.** Section 8 says only the tenant operator
   uses it. `kurnik init` and `kurnik image` use it too.
 - **One role per tenant token.** Section 8 gives each tenant token its own
-  role. CAPMOX holds the built-in roles `PVEVMAdmin`, `PVETemplateUser`,
-  `PVESDNUser` and `PVEDatastoreAdmin`, and the role `kurnik-<ID>-space` is
+  role. CAPMOX holds `kurnik-<ID>-capmox-vm` and the built-in roles
+  `PVETemplateUser`, `PVESDNUser` and `PVEDatastoreAdmin`, and the role `kurnik-<ID>-space` is
   shared by `capmox` and `csi`.
 - **VMID ranges.** Section 3.3 says a tenant's tokens act only on the
   tenant's pool and VMID range. Proxmox cannot limit a token to a VMID range
