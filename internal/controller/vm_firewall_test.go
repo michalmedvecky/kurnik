@@ -157,6 +157,38 @@ func TestVMFirewallWritesTenantGroup(t *testing.T) {
 	}
 }
 
+// The platform writes the devices the machine asks for, on the tenant's
+// bridge only.
+func TestVMFirewallNICs(t *testing.T) {
+	w := newFwWorld()
+	w.tenant.Status.Proxmox.Vnet = "kx7k0001"
+	pm := fwMachine("web-md-1", 7301, "pve1", "web")
+	_ = unstructured.SetNestedSlice(pm.Object, []any{
+		map[string]any{"name": "net0", "bridge": "kx7k0001", "model": "virtio", "firewall": true, "mtu": int64(1450)},
+	}, "spec", "network", "networkDevices")
+	px := &fakeVMFirewall{}
+	if _, _, err := w.run(t, px, pm, fwCluster(nil)); err != nil {
+		t.Fatal(err)
+	}
+	if len(px.calls) != 1 || len(px.calls[0].NICs) != 1 {
+		t.Fatalf("calls = %+v", px.calls)
+	}
+	n := px.calls[0].NICs[0]
+	if n.Name != "net0" || n.Bridge != "kx7k0001" || n.Model != "virtio" || n.MTU == nil || *n.MTU != 1450 || n.VLAN != nil {
+		t.Errorf("NIC = %+v", n)
+	}
+
+	_ = unstructured.SetNestedSlice(pm.Object, []any{map[string]any{"bridge": "vmbr0"}}, "spec", "network", "networkDevices")
+	px = &fakeVMFirewall{}
+	_, events, err := w.run(t, px, pm, fwCluster(nil))
+	if err != nil || len(px.calls) != 0 {
+		t.Fatalf("a device on another bridge: calls %d, err %v", len(px.calls), err)
+	}
+	if len(events) != 1 || !strings.Contains(events[0], `bridge "vmbr0"`) {
+		t.Errorf("events = %v", events)
+	}
+}
+
 func TestVMFirewallRoutingMode(t *testing.T) {
 	yes, no := true, false
 	cases := []struct {

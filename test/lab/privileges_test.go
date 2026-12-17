@@ -36,11 +36,10 @@ package lab
 // A probe that cannot tell (an answer that is neither a refusal nor a pass
 // of the privilege check) is a problem too: it proves nothing.
 //
-// Three probes of capmox are recorded, not judged, because its built-in
-// roles hold the privilege and the contract has not settled them: changing
-// its own bootstrap storage entry (section 7, point 8), its own VMs'
-// firewall options (VM.Config.Network) and the ACL of its own VMs and
-// bootstrap storage (VM.Allocate, Datastore.Allocate). The lab run logs
+// Two probes of capmox are recorded, not judged, because its roles hold the
+// privilege and the contract has not settled them: changing its own
+// bootstrap storage entry (section 7, point 8) and the ACL of its own VMs
+// and bootstrap storage (VM.Allocate, Datastore.Allocate). The lab run logs
 // what Proxmox answers.
 
 import (
@@ -288,7 +287,9 @@ func (p *privChecker) run() []finding {
 // Privileges no tenant token holds anywhere.
 var neverGranted = []string{"Permissions.Modify", "Sys.Modify", "Sys.Console", "Sys.PowerMgmt", "Sys.Syslog",
 	"Sys.Incoming", "Sys.AccessNetwork", "User.Modify", "Group.Allocate", "Realm.Allocate", "Realm.AllocateUser",
-	"Pool.Allocate", "SDN.Allocate", "Mapping.Modify"}
+	"Pool.Allocate", "SDN.Allocate", "Mapping.Modify",
+	// The privilege of a VM's network devices and of its firewall.
+	"VM.Config.Network"}
 
 // pathAllowed tells whether the contract (section 3) lets comp hold any
 // privilege on path.
@@ -323,8 +324,9 @@ func (p *privChecker) pathAllowed(path string) bool {
 }
 
 // privsAllowed returns what comp may hold on an allowed path, or nil for
-// "whatever its role gives": the tenant's pool and its VMs (PVEVMAdmin, not
-// yet reduced, contract section 7, point 2) and its own bootstrap storage
+// "whatever its role gives": the tenant's pool and its VMs (capmox-vm, which
+// is PVEVMAdmin without VM.Config.Network, contract section 7, point 2) and
+// its own bootstrap storage
 // (PVEDatastoreAdmin).
 func (p *privChecker) privsAllowed(path string) []string {
 	switch {
@@ -484,16 +486,15 @@ func (p *privChecker) n2() {
 }
 
 // n4: attach a VM to another tenant's vnet or to a bridge it was not given.
-// Proxmox checks SDN.Use on the bridge inside the call, before the digest.
+// The token holds no VM.Config.Network, so it attaches its VMs to no bridge
+// at all, its own included: the platform writes the network devices.
 func (p *privChecker) n4() {
 	attach := func(b bridgeRef) url.Values {
 		return url.Values{"net9": {"virtio,bridge=" + b.Name}, "digest": {noDigest}}
 	}
 	cfg := vmPath(p.ts.OwnVM) + "/config"
-	control := "attaching its own VM to its own bridge " + p.ts.Bridge.Name
-	if !p.expectAllowed("N4", control, http.MethodPut, cfg, attach(p.ts.Bridge)) {
-		return
-	}
+	p.expectRefused("N4", "attaching its own VM to its own bridge "+p.ts.Bridge.Name, http.MethodPut, cfg,
+		attach(p.ts.Bridge))
 	if len(p.fs.Bridges) == 0 {
 		p.problem("N4", "no bridge or vnet outside the tenant's to probe; the refusal is not shown")
 	}
@@ -711,16 +712,11 @@ func (p *privChecker) n10b() {
 	group := "/cluster/firewall/groups/" + url.PathEscape(p.ts.FirewallGroup) + "/0"
 	p.expectRefused("N10b", "changing its firewall group", http.MethodPut, group,
 		p.changeForm(group, url.Values{"comment": {"kurnik-e2e"}}))
+	// The VM's firewall: Proxmox guards its options, rules and ipsets with
+	// VM.Config.Network, which no tenant token holds.
 	vmfw := vmPath(p.ts.OwnVM) + "/firewall/options"
-	form := p.changeForm(vmfw, url.Values{"enable": {"1"}})
-	if p.comp == proxmox.ComponentCAPMOX {
-		// PVEVMAdmin holds VM.Config.Network, which is also the privilege
-		// of a VM's firewall. Recorded for the contract, not judged.
-		o := classify(send(p.ctx, p.c, http.MethodPut, vmfw, form), true)
-		p.note("N10b", "changing its own VM's firewall options: %s (VM.Config.Network of PVEVMAdmin)", o)
-		return
-	}
-	p.expectRefused("N10b", "changing its own VM's firewall options", http.MethodPut, vmfw, form)
+	p.expectRefused("N10b", "changing its own VM's firewall options", http.MethodPut, vmfw,
+		p.changeForm(vmfw, url.Values{"enable": {"1"}}))
 }
 
 // privilegeChecks runs the refusal probes with each of the tenant's tokens

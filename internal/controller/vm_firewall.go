@@ -117,7 +117,13 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	v := proxmox.VMFirewall{Node: node, VMID: int(vmid),
+	nics, bad := machineNICs(pm, t.Status.Proxmox.Vnet)
+	if bad != "" {
+		r.Recorder.Eventf(pm, corev1.EventTypeWarning, "FirewallFailed",
+			"VM %d stays without its network devices and closed to inbound traffic: %s", vmid, bad)
+		return ctrl.Result{}, nil
+	}
+	v := proxmox.VMFirewall{Node: node, VMID: int(vmid), NICs: nics,
 		Group: proxmox.TenantPlan{Prefix: inst.Prefix(), Tenant: t.Name}.FirewallGroup()}
 	if !native {
 		// In a tunnel every packet leaves with the node's address, so the VM
@@ -146,6 +152,35 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	// Again later, to put back what someone changed on Proxmox.
 	return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
+}
+
+// machineNICs returns the network devices the ProxmoxMachine asks for. The
+// platform writes them, since the CAPMOX token may not (it lacks
+// VM.Config.Network, which would also let it switch off the VM's firewall).
+// Every device must be on the tenant's own bridge; bad says why not.
+func machineNICs(pm *unstructured.Unstructured, bridge string) (nics []proxmox.NIC, bad string) {
+	devs, _, _ := unstructured.NestedSlice(pm.Object, "spec", "network", "networkDevices")
+	for _, d := range devs {
+		m, _ := d.(map[string]any)
+		n := proxmox.NIC{}
+		n.Name, _ = m["name"].(string)
+		if n.Name == "" {
+			n.Name = "net0"
+		}
+		n.Model, _ = m["model"].(string)
+		n.Bridge, _ = m["bridge"].(string)
+		if n.Bridge == "" || n.Bridge != bridge {
+			return nil, fmt.Sprintf("device %s asks for bridge %q, and the tenant's bridge is %q", n.Name, n.Bridge, bridge)
+		}
+		for key, dst := range map[string]**int{"mtu": &n.MTU, "vlan": &n.VLAN, "queues": &n.Queues} {
+			if v, ok, _ := unstructured.NestedInt64(m, key); ok {
+				i := int(v)
+				*dst = &i
+			}
+		}
+		nics = append(nics, n)
+	}
+	return nics, ""
 }
 
 // nativeRouting reports whether the machine's Cluster sets the variable

@@ -87,7 +87,7 @@ func (f *fakePVE) permissions() map[string]map[string]int {
 	case proxmox.ComponentCAPMOX:
 		return map[string]map[string]int{
 			"/": {"Sys.Audit": 0}, "/nodes": {"Sys.Audit": 1},
-			"/pool/kurnik-x-t1": {"VM.Allocate": 1, "VM.Config.Network": 1, "VM.Audit": 1},
+			"/pool/kurnik-x-t1": {"VM.Allocate": 1, "VM.Config.Options": 1, "VM.Audit": 1},
 			"/vms/7101":         {"VM.Allocate": 1}, "/pool/kurnik-templates": {"VM.Clone": 1},
 			"/sdn/zones/kurnik/kv1": {"SDN.Use": 1}, "/storage/kurnik-x-t1-bs": {"Datastore.Allocate": 1},
 			"/storage/shared": {"Datastore.AllocateSpace": 1}, "/access": {}, "/vms": {},
@@ -140,7 +140,7 @@ func (f *fakePVE) answer(r *http.Request) answer {
 		return answer{200, []map[string]any{{"userid": "kurnik-x-t1@pve"}}}
 	case "GET /access/acl":
 		return answer{200, []map[string]any{{"path": "/pool/kurnik-x-t1", "ugid": "kurnik-x-t1@pve!" + f.comp}}}
-	case "PUT " + own + "/config", "PUT " + own + "/config?kv1":
+	case "PUT " + own + "/config":
 		if capmox {
 			return digestErr
 		}
@@ -148,7 +148,7 @@ func (f *fakePVE) answer(r *http.Request) answer {
 		if capmox {
 			return answer{200, nil}
 		}
-	case "PUT /storage/kurnik-x-t1-bs", "PUT " + own + "/firewall/options":
+	case "PUT /storage/kurnik-x-t1-bs":
 		if capmox {
 			return digestErr
 		}
@@ -198,7 +198,7 @@ func TestPrivilegeProbesPassOnAProxmoxThatKeepsTheContract(t *testing.T) {
 				t.Errorf("unexpected problem %s: %s", p.Line, p.Text)
 			}
 			notes := len(got) - len(problems(got))
-			if want := map[string]int{"capmox": 4}[comp]; notes != want {
+			if want := map[string]int{"capmox": 3}[comp]; notes != want {
 				t.Errorf("%d notes, want %d: %+v", notes, want, got)
 			}
 			for _, c := range f.calls {
@@ -227,6 +227,10 @@ func TestPrivilegeProbesReportLeaks(t *testing.T) {
 			map[string]answer{"GET " + alien + "/config": {200, map[string]any{}}}},
 		{"changes a foreign VM", "capmox", "N1", "changing foreign VM 2500",
 			map[string]answer{"PUT " + alien + "/config": digestErr}},
+		{"capmox changes its VM's firewall", "capmox", "N10b", "firewall options",
+			map[string]answer{"PUT " + fmt.Sprintf("/nodes/%s/qemu/%d", fakeNode, fakeOwnVM) + "/firewall/options": digestErr}},
+		{"capmox attaches to its own bridge", "capmox", "N4", "its own bridge kv1",
+			map[string]answer{"PUT " + fmt.Sprintf("/nodes/%s/qemu/%d", fakeNode, fakeOwnVM) + "/config?kv1": digestErr}},
 		{"control refused", "capmox", "N1", "control changing its own VM",
 			map[string]answer{"PUT " + own + "/config": {403, "Permission check failed"}}},
 		{"stops outside its pool", "ccm", "N1", "stopping a VM outside its pool",
@@ -305,6 +309,8 @@ func TestPrivilegePermissionsOutsideTheContract(t *testing.T) {
 		{"capmox", "/pool/kurnik-x-t1", "Permissions.Modify", "N10b"},
 		{"capmox", "/", "Sys.Modify", "N10b"},
 		{"capmox", "/sdn/zones/kurnik/kv2", "SDN.Use", "N4"},
+		{"capmox", "/pool/kurnik-x-t1", "VM.Config.Network", "N10b"},
+		{"capmox", "/vms/7101", "VM.Config.Network", "N10b"},
 		{"capmox", "/storage/local", "Datastore.Audit", "N5"},
 		{"ccm", "/vms/7001", "VM.Audit", "N1"},
 	}

@@ -393,7 +393,7 @@ func (g *Guard) grantable(path string) (roles []string, tenant, why string) {
 		case pool != "" && pool == g.TemplatePool:
 			return []string{"PVETemplateUser"}, "", ""
 		case g.ownName(pool):
-			return []string{"PVEVMAdmin", pre + "csi-vm", pre + "ccm-vm"}, pool, ""
+			return []string{CAPMOXVMRole(pre), pre + "csi-vm", pre + "ccm-vm"}, pool, ""
 		}
 		return nil, "", fmt.Sprintf("ACL on pool %q, which is not this installation's", pool)
 	case strings.HasPrefix(path, "/storage/"):
