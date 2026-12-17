@@ -178,7 +178,7 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 		Pool: proxmox.TenantPlan{Prefix: inst.Prefix(), Tenant: t.Name}.Pool(), Tag: installationTag(inst.ID)}
 	if err := ph.EnsurePlaceholder(ctx, nodes[0], p); err != nil {
 		if errors.Is(err, proxmox.ErrForeignVM) {
-			r.event(c, "VolumeGuardMissing", fmt.Sprintf("kurnik starts no CSI controller for this cluster: its "+
+			r.event(c, "PlaceholderBlocked", fmt.Sprintf("kurnik starts no CSI controller for this cluster: its "+
 				"controller VMID %d holds a VM kurnik did not make (%v). Free that VMID on Proxmox, or remove the "+
 				"VMID from the environment's range.", controllerVMID, err))
 			return ctrl.Result{RequeueAfter: 5 * time.Minute}, nil

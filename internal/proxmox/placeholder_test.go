@@ -55,7 +55,7 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(p, "/"), "/")
 	switch {
 	case p == "/cluster/resources":
-		var out []map[string]any
+		out := make([]map[string]any, 0, len(f.vms))
 		for id, vm := range f.vms {
 			out = append(out, map[string]any{"type": "qemu", "vmid": id, "name": vm.name, "node": vm.node,
 				"pool": vm.pool, "tags": vm.tags})
