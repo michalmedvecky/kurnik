@@ -31,7 +31,9 @@ pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o Se
   -o ConnectTimeout=5 -i "$WORK/id_ed25519" "root@$PVE_IP" "$@"; }
 wait_ssh() {
   for _ in $(seq 120); do pve true 2>/dev/null && return 0; sleep 5; done
-  echo "Proxmox VM does not answer SSH; console:" >&2; tail -50 "$WORK/console.log" >&2; return 1
+  echo "Proxmox VM does not answer SSH; neighbours, then the console:" >&2
+  ip neigh show dev "$BRIDGE" >&2; ip -br link >&2
+  sudo tail -60 "$WORK/console.log" >&2; return 1
 }
 
 mkdir -p "$WORK"

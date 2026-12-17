@@ -12,7 +12,7 @@ pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o Co
   -i "$WORK/id_ed25519" root@192.0.2.10 "$@"; }
 
 free -m > "$OUT/runner-memory.txt"
-cp "$WORK/console.log" "$OUT/pve-console.log" 2>/dev/null
+sudo cat "$WORK/console.log" > "$OUT/pve-console.log" 2>/dev/null
 k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines,kubeadmcontrolplanes,machinedeployments \
   -A -o wide > "$OUT/objects.txt" 2>&1
 k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines -A -o yaml > "$OUT/objects.yaml" 2>&1
