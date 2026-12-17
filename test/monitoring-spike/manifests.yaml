@@ -32,7 +32,7 @@ spec:
             capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: config, mountPath: /etc/mimir }
-            - { name: data, mountPath: /data }
+            - { name: data, mountPath: /data/mimir }
       volumes:
         - name: config
           configMap: { name: mimir }
