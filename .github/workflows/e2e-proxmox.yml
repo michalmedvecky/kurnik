@@ -63,7 +63,7 @@ jobs:
       - name: Build the image
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get install -yq python3-venv qemu-system-x86 qemu-utils >/dev/null
+          sudo apt-get install -yq python3-venv qemu-system-x86 qemu-utils xorriso >/dev/null
           sudo chown "$USER" /mnt
           test/nested/node-image.sh /mnt/node-image.qcow2 2>&1 | tee /mnt/node-image.log
 

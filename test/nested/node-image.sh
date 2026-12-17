@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the kurnik node image (decision 0020) with image-builder's qemu
 # cloud-image target, as docs/poc-quickstart.md does, and writes it
-# compressed to $1 (qcow2). Needs KVM, qemu, python3-venv, git, make.
+# compressed to $1 (qcow2). Needs KVM, qemu, xorriso, python3-venv, git, make.
 set -euo pipefail
 
 OUT="${1:?usage: node-image.sh OUTPUT.qcow2}"
