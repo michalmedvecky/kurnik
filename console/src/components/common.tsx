@@ -1,0 +1,164 @@
+/*
+ * Copyright 2026 The kurnik authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Small pieces the screens share.
+
+import { useTranslation } from '@kinvolk/headlamp-plugin/lib';
+import { StatusLabel } from '@kinvolk/headlamp-plugin/lib/CommonComponents';
+import { Alert, AlertTitle, Box, LinearProgress, Typography } from '@mui/material';
+import { ClusterPhase } from '../lib/clusterState';
+import { QuotaKey, usageLevel, UsageRow } from '../lib/quota';
+import { ReasonedMessage } from '../lib/reasons';
+import { Condition } from '../resources/types';
+
+type T = (key: string, opts?: Record<string, unknown>) => string;
+
+/**
+ * A short translated title for a stable reason of the platform (console
+ * contract, section 6), or null when the console has none: then the
+ * English message speaks for itself. Every key is a literal, so the
+ * catalogue extraction finds it.
+ */
+export function reasonTitle(t: T, reason: string): string | null {
+  switch (reason) {
+    case 'OverQuota':
+      return t('Over the tenant quota');
+    case 'Reservation':
+      return t('Quota this cluster reserves');
+    case 'TenantNotReady':
+      return t('The tenant is not ready yet');
+    case 'TenantNotFound':
+      return t('No tenant for this namespace');
+    case 'NoControllerVMID':
+      return t('The tenant has no free controller VM ID');
+    case 'UnsupportedVersion':
+      return t('Kubernetes version not offered by this class');
+    case 'ClassNotFound':
+      return t('Cluster class not found');
+    case 'InvalidTopology':
+      return t('Invalid cluster shape');
+    case 'ManagedTopologyOnly':
+      return t('Only clusters with a cluster class are allowed');
+    case 'OverPoolMaximum':
+      return t('Node pool above its maximum');
+    case 'NativeRoutingNotAllowed':
+      return t('Native routing is not allowed for this cluster');
+    case 'MeasurementFailed':
+      return t('Usage could not be measured');
+    default:
+      return null;
+  }
+}
+
+/** A platform message: the translated reason as title, the English text below. */
+export function ReasonAlert({
+  message,
+  severity = 'warning',
+}: {
+  message: ReasonedMessage;
+  severity?: 'warning' | 'error' | 'info';
+}) {
+  const { t } = useTranslation();
+  const title = reasonTitle(t, message.reason);
+  return (
+    <Alert severity={severity} sx={{ my: 1 }}>
+      {title && <AlertTitle>{title}</AlertTitle>}
+      {message.text}
+    </Alert>
+  );
+}
+
+export function phaseText(t: T, phase: ClusterPhase): string {
+  switch (phase) {
+    case 'deleting':
+      return t('Deleting');
+    case 'waiting':
+      return t('Waiting for quota');
+    case 'provisioning':
+      return t('Creating');
+    case 'ready':
+      return t('Ready');
+    case 'unavailable':
+      return t('Not available');
+  }
+}
+
+export function PhaseLabel({ phase }: { phase: ClusterPhase }) {
+  const { t } = useTranslation();
+  // Waiting and creating are normal: no colour. Not available is worth a look.
+  const status = phase === 'ready' ? 'success' : phase === 'unavailable' ? 'warning' : '';
+  return <StatusLabel status={status}>{phaseText(t, phase)}</StatusLabel>;
+}
+
+export function quotaLabel(t: T, key: QuotaKey): string {
+  switch (key) {
+    case 'vcpus':
+      return t('vCPUs');
+    case 'memoryGiB':
+      return t('Memory (GiB)');
+    case 'diskGiB':
+      return t('Disk (GiB)');
+    case 'clusters':
+      return t('Clusters');
+  }
+}
+
+/** One quota line: reserved of quota, with what runs on Proxmox. */
+export function UsageBar({ row }: { row: UsageRow }) {
+  const { t } = useTranslation();
+  const level = usageLevel(row.percent);
+  const color = level === 'ok' ? 'primary' : level === 'warning' ? 'warning' : 'error';
+  return (
+    <Box sx={{ mb: 2 }}>
+      <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
+        <Typography variant="body2" sx={{ fontWeight: 500 }}>
+          {quotaLabel(t, row.key)}
+        </Typography>
+        <Typography variant="body2">
+          {t('{{reserved}} of {{quota}} reserved', { reserved: row.reserved, quota: row.quota })}
+        </Typography>
+      </Box>
+      <LinearProgress
+        variant="determinate"
+        value={Math.min(100, row.percent)}
+        color={color}
+        aria-label={quotaLabel(t, row.key)}
+        sx={{ height: 8, borderRadius: 4, my: 0.5 }}
+      />
+      <Typography variant="caption" color="text.secondary">
+        {row.measured !== undefined
+          ? t('{{left}} left, {{measured}} in use on Proxmox', {
+              left: row.left,
+              measured: row.measured,
+            })
+          : t('{{left}} left', { left: row.left })}
+      </Typography>
+    </Box>
+  );
+}
+
+/** A False condition of a Tenant or environment, as an alert; nothing when True. */
+export function ConditionAlert({ condition }: { condition?: Condition }) {
+  if (!condition || condition.status === 'True') {
+    return null;
+  }
+  return (
+    <ReasonAlert
+      message={{ reason: condition.reason ?? '', text: condition.message ?? '' }}
+      severity="warning"
+    />
+  );
+}

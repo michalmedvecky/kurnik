@@ -17,7 +17,13 @@
 import { describe, expect, it } from 'vitest';
 import { ClusterClassObject, ClusterObject, TenantObject } from '../resources/types';
 import { compareReleases, offeredClass, offeredClasses, sizeSchema } from './classes';
-import { clusterState, poolSizes, workerCountLabel } from './clusterState';
+import { clusterState, poolRows, poolSizes, workerCountLabel } from './clusterState';
+import {
+  accessProblem,
+  buildKubeconfig,
+  canBuildKubeconfig,
+  providerFromPlatform,
+} from './kubeconfig';
 import { clusterReserved, usageLevel, usageRows } from './quota';
 import {
   apiErrorMessage,
@@ -170,6 +176,17 @@ describe('cluster state', () => {
     ]);
     expect(workerCountLabel(c)).toBe('3–6');
   });
+  it('joins pools with their MachineDeployments by topology name', () => {
+    const rows = poolRows(cluster({}, undefined), [
+      {
+        metadata: { name: 'web-a-x', labels: { 'topology.cluster.x-k8s.io/deployment-name': 'a' } },
+        spec: { clusterName: 'web' },
+        status: { replicas: 2, readyReplicas: 1 },
+      },
+    ]);
+    expect(rows[0]).toMatchObject({ name: 'a', current: 2, ready: 1 });
+    expect(rows[1]).toMatchObject({ name: 'b', current: undefined });
+  });
   it('reads the reserved annotation', () => {
     expect(
       clusterReserved(cluster({ 'kurnik.run/reserved': '{"vcpus":8,"memoryGiB":16}' }, undefined))
@@ -270,5 +287,41 @@ describe('viewer', () => {
         { verbs: ['*'], apiGroups: ['*'], resources: ['*'] },
       ])
     ).toEqual(['a', 'b']);
+  });
+});
+
+describe('kubeconfig', () => {
+  const access = {
+    server: 'https://198.51.100.10:6443',
+    'ca.crt': '-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n',
+    oidcIssuerURL: 'https://login.example.com',
+    oidcClientID: 'kurnik',
+  };
+  it('builds an OIDC kubeconfig without secrets', () => {
+    const k = buildKubeconfig('web', access)!;
+    expect(k).toContain('server: "https://198.51.100.10:6443"');
+    expect(k).toContain(`certificate-authority-data: ${btoa(access['ca.crt'])}`);
+    expect(k).toContain('- "--oidc-issuer-url=https://login.example.com"');
+    expect(k).toContain('- "--oidc-client-id=kurnik"');
+    expect(k).toContain('current-context: "web"');
+    expect(k).not.toMatch(/secret|token:/i);
+  });
+  it('names what keeps it from being built', () => {
+    expect(accessProblem(access)).toBeNull();
+    expect(accessProblem(null)).toBe('notYet');
+    expect(accessProblem({ server: 'x', 'ca.crt': 'y' })).toBe('noProvider');
+    expect(accessProblem({ ...access, oidcClientID: '' })).toBe('incomplete');
+    expect(accessProblem({ ...access, 'ca.crt': 'ü—' })).toBe('incomplete');
+    expect(buildKubeconfig('web', { ...access, 'ca.crt': 'ü—' })).toBeNull();
+  });
+  it('trusts only the provider the platform marked', () => {
+    expect(providerFromPlatform({ 'kurnik.run/oidc': 'platform' })).toBe(true);
+    expect(providerFromPlatform({ 'kurnik.run/oidc': 'mine' })).toBe(false);
+    expect(providerFromPlatform(undefined)).toBe(false);
+  });
+  it('needs every field', () => {
+    expect(canBuildKubeconfig({ ...access, oidcClientID: undefined })).toBe(false);
+    expect(buildKubeconfig('web', { server: 'x' })).toBeNull();
+    expect(canBuildKubeconfig(null)).toBe(false);
   });
 });
