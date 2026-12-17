@@ -448,6 +448,7 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 // closed again when the entry goes.
 func (l *lab) hostAccessCheck(wl func(string, ...string) (string, error), gateway string) {
 	ping := func() string {
+		_, _ = wl("", "delete", "pod", "probe-ping", "--ignore-not-found", "--wait=true")
 		out, err := wl("", "run", "probe-ping", "--image=busybox:1.36", "--restart=Never", "--rm", "-i", "--quiet",
 			"--command", "--", "sh", "-c", `sleep 2; if ping -c 2 -W 2 "$0" >/dev/null 2>&1; then echo ping=yes; else echo ping=no; fi`, gateway)
 		switch {
