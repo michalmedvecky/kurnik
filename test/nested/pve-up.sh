@@ -126,7 +126,7 @@ EOT
   apt-get update -q
   echo "postfix postfix/main_mailer_type select No configuration" | debconf-set-selections
   if ! apt-get install -yq proxmox-ve postfix open-iscsi chrony >/var/log/pve-install.log 2>&1; then
-    tail -50 /var/log/pve-install.log; exit 1
+    tail -20 /var/log/pve-install.log; exit 1
   fi
   rm -f /etc/apt/sources.list.d/pve-enterprise.sources /etc/apt/sources.list.d/ceph.sources
   # Hand the network to ifupdown2, as on an installed Proxmox node.
