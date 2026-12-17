@@ -119,6 +119,9 @@ jobs:
           sudo install /tmp/clusterctl /usr/local/bin/clusterctl
           kind version; clusterctl version; kubectl version --client
 
+      - name: Start Proxmox VE
+        run: test/nested/pve-up.sh 2>&1 | tee "$WORK/logs/40-pve.log"
+
       - name: Restore the node image
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -137,9 +140,6 @@ jobs:
             rm -rf /tmp/capmox
             docker builder prune -af >/dev/null
           } 2>&1 | tee "$WORK/logs/30-build.log"
-
-      - name: Start Proxmox VE
-        run: test/nested/pve-up.sh 2>&1 | tee "$WORK/logs/40-pve.log"
 
       - name: Import the node template
         run: |
