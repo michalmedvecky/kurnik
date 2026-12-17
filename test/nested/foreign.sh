@@ -44,7 +44,17 @@ print(next(g["group"] for g in json.load(sys.stdin) if g.get("comment", "").ends
 
 # The operator applies the SDN asynchronously; the vnet's bridge follows.
 for _ in $(seq 36); do pve "ip link show $vnet" >/dev/null 2>&1 && break; sleep 5; done
-pve "ip link show $vnet" >/dev/null || { echo "vnet $vnet has no bridge on the node" >&2; exit 1; }
+if ! pve "ip link show $vnet" >/dev/null 2>&1; then
+  echo "vnet $vnet has no bridge on the node. Tenant conditions, SDN, tasks:" >&2
+  k get tenant ci-foreign -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}' >&2
+  pve "pvesh get /cluster/sdn/vnets --pending 1 --output-format json; echo
+    cat /etc/network/interfaces.d/sdn 2>&1 | head -20
+    pvesh get /cluster/tasks --output-format json | python3 -c 'import json,sys
+for t in json.load(sys.stdin)[:8]: print(t.get(\"type\"), t.get(\"user\"), t.get(\"status\"))'
+    journalctl -n 15 --no-pager -u pvedaemon" >&2
+  k -n kurnik-system logs deploy/kurnik-controller-manager --tail=400 | grep -iE "sdn|vnet|error" | tail -15 >&2
+  exit 1
+fi
 
 pve "set -eu
   cat > /var/lib/vz/snippets/ci-foreign.yaml <<'EOT'
