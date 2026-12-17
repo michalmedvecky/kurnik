@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -45,6 +46,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/proxmox"
 	"github.com/michalmedvecky/kurnik/internal/volumeguard"
 )
 
@@ -69,6 +71,28 @@ type ClusterControllersReconciler struct {
 	// front of each CSI controller (decision 0011).
 	VolumeGuardImage string
 	Recorder         record.EventRecorder
+	// Placeholders returns the Proxmox client that makes and removes
+	// placeholder VMs; nil means the platform client of env (tests
+	// replace it).
+	Placeholders func(ctx context.Context, env *kurnikv1.ProxmoxEnvironment) (PlaceholderAPI, error)
+}
+
+// PlaceholderAPI is the part of the Proxmox client that keeps a cluster's
+// placeholder VM (decision 0030, point 2).
+type PlaceholderAPI interface {
+	EnsurePlaceholder(ctx context.Context, node string, p proxmox.Placeholder) error
+	DeletePlaceholder(ctx context.Context, vmid int, tag string, storages []string) ([]string, error)
+}
+
+func (r *ClusterControllersReconciler) placeholders(ctx context.Context, env *kurnikv1.ProxmoxEnvironment) (PlaceholderAPI, error) {
+	if r.Placeholders != nil {
+		return r.Placeholders(ctx, env)
+	}
+	inst, err := readInstallation(ctx, r.Client)
+	if err != nil {
+		return nil, err
+	}
+	return platformClient(ctx, r.Client, inst, env, nil)
 }
 
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
@@ -139,6 +163,27 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 		r.event(c, "VolumeGuardMissing", "kurnik starts no CSI controller for this cluster yet: environment "+
 			env.Name+" lists no Proxmox node, so the volume guard could not count the tenant's volumes")
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
+	}
+	// The placeholder owns the cluster's volumes on Proxmox; without it the
+	// CSI controller would name volumes after a VMID someone else may use.
+	inst, err := readInstallation(ctx, r.Client)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	ph, err := r.placeholders(ctx, &env)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	p := proxmox.Placeholder{VMID: controllerVMID, Name: proxmox.PlaceholderName(inst.Prefix(), t.Name, c.GetName()),
+		Pool: proxmox.TenantPlan{Prefix: inst.Prefix(), Tenant: t.Name}.Pool(), Tag: installationTag(inst.ID)}
+	if err := ph.EnsurePlaceholder(ctx, nodes[0], p); err != nil {
+		if errors.Is(err, proxmox.ErrForeignVM) {
+			r.event(c, "VolumeGuardMissing", fmt.Sprintf("kurnik starts no CSI controller for this cluster: its "+
+				"controller VMID %d holds a VM kurnik did not make (%v). Free that VMID on Proxmox, or remove the "+
+				"VMID from the environment's range.", controllerVMID, err))
+			return ctrl.Result{RequeueAfter: 5 * time.Minute}, nil
+		}
+		return ctrl.Result{}, fmt.Errorf("placeholder VM of cluster %s: %w", c.GetName(), err)
 	}
 	guard := guardSpec{Image: r.VolumeGuardImage, VMID: controllerVMID, Storages: tenantStorages(&t, &env),
 		Tenant: t.Name, Controllers: *t.Status.Proxmox.ControllerVMIDs, Nodes: nodes, Namespace: c.GetNamespace()}
@@ -252,12 +297,14 @@ func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *uns
 	if err != nil {
 		return err
 	}
-	px, err := platformClient(ctx, r.Client, inst, env, nil)
+	px, err := r.placeholders(ctx, env)
 	if err != nil {
 		return err
 	}
-	// The storages are shared, so any node lists every volume on them.
-	deleted, err := px.DeleteOwnedVolumes(ctx, nodes[0], storages, vmid)
+	// Deleting the placeholder deletes its volumes: those on the tenant's
+	// storages one by one through its configuration, then every other one
+	// Proxmox finds for it.
+	deleted, err := px.DeletePlaceholder(ctx, vmid, installationTag(inst.ID), storages)
 	if err != nil {
 		return err
 	}

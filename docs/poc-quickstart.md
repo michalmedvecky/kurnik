@@ -268,7 +268,13 @@ answer ping.
 
 A cluster's volumes are named after its controller VMID,
 `vm-<controller VMID>-pvc-<id>` (the annotation `kurnik.run/controller-vmid` on
-the Cluster). kurnik's volume guard sits in front of the CSI controller and
+the Cluster). On that VMID kurnik keeps a stopped VM without disks or network,
+`kurnik-<installation ID>-<tenant>-<cluster>-volumes`, tagged
+`kurnik-volumes`: it owns the cluster's volumes on Proxmox, counts against no
+quota, and goes with the cluster, together with its volumes. Do not start or
+delete it. If that VMID already holds a VM kurnik did not make, kurnik starts
+no CSI controller for the cluster and says so in an event on the Cluster.
+kurnik's volume guard sits in front of the CSI controller and
 lets a cluster use only those volumes and its tenant's storages. A
 hand-written PersistentVolume that names another volume is refused when a pod
 tries to attach it, with `PermissionDenied` in the VolumeAttachment, and a

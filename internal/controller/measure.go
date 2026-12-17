@@ -67,7 +67,8 @@ func poolUsage(vms []proxmox.VMResource, pool string) (int, int64) {
 	var cpus int
 	var mem int64
 	for _, v := range vms {
-		if v.Pool == pool && !v.Template {
+		// A placeholder VM is never started: it holds no quota.
+		if v.Pool == pool && !v.Template && !slices.Contains(v.Tags, proxmox.TagPlaceholder) {
 			cpus += v.CPUs
 			mem += v.MemoryBytes
 		}

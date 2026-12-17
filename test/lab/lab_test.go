@@ -40,6 +40,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -325,7 +326,21 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 	if err := px.Get(ctx, "/pools/"+pool, nil, &members); err != nil || len(members.Members) == 0 {
 		l.t.Fatalf("pool %s: %v, %d members", pool, err, len(members.Members))
 	}
+	res, err := px.Resources(ctx)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	placeholders := map[int]bool{}
+	for _, v := range res.VMs {
+		if slices.Contains(v.Tags, proxmox.TagPlaceholder) {
+			placeholders[v.VMID] = true
+		}
+	}
 	for _, m := range members.Members {
+		if placeholders[m.VMID] {
+			// The cluster's placeholder (decision 0030) is never started.
+			continue
+		}
 		vm := fmt.Sprintf("/nodes/%s/qemu/%d", m.Node, m.VMID)
 		var opts struct {
 			Enable   int    `json:"enable"`
