@@ -1060,7 +1060,7 @@ func (l *lab) credentialChecks(cluster string) {
 	} {
 		patch := fmt.Sprintf(`[{"op":"replace","path":"/spec/topology/variables/%d/value/%s","value":%s}]`,
 			i, c.field, c.value)
-		refused(c.line+": owner changes the cluster's "+c.field, "set by the platform only",
+		refused(c.line+": owner changes the cluster's "+c.field, "[PlatformField]",
 			"-n", l.ns, "patch", "cluster", cluster, "--type", "json", "-p", patch)
 	}
 	// The class's schema requires a whole kurnik value, so the owner's own
@@ -1076,7 +1076,7 @@ func (l *lab) credentialChecks(cluster string) {
 	foreign, _ := json.Marshal(value)
 	override := `[{"op":"add","path":"/spec/topology/controlPlane/variables","value":{"overrides":[` +
 		`{"name":"kurnik","value":` + string(foreign) + `}]}}]`
-	refused("N13: owner overrides kurnik for the control plane", "set by the platform only",
+	refused("N13: owner overrides kurnik for the control plane", "[PlatformField]",
 		"-n", l.ns, "patch", "cluster", cluster, "--type", "json", "-p", override)
 
 	// A new cluster that brings its own kurnik variable gets it dropped.
