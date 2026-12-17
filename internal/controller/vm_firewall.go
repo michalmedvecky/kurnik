@@ -197,36 +197,47 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			"net0 of VM %d lacked the firewall flag, so no rule applied to it; kurnik set it. The Proxmox "+
 				"provider should set it: run it with kurnik's patch 0002 and run kurnik init again (PATCHES.md).", vmid)
 	}
+	if err := r.record(ctx, pm, t.Name, v, prev, next, changed); err != nil {
+		return ctrl.Result{}, err
+	}
+	// Again soon, to put back what someone changed on Proxmox.
+	return ctrl.Result{RequeueAfter: VMFirewallResync}, nil
+}
+
+// record reports what a pass changed and remembers it: a change of the same
+// wanted firewall on the same VM after a complete pass is someone else's.
+func (r *VMFirewallReconciler) record(ctx context.Context, pm *unstructured.Unstructured, tenant string,
+	v proxmox.VMFirewall, prev, next fwWritten, changed []string) error {
+	key := types.NamespacedName{Namespace: pm.GetNamespace(), Name: pm.GetName()}
 	// Someone else's change: same machine and VM, the same wanted
 	// firewall, and the last pass wrote all of it. Anything else (a new
 	// VM, a changed subnet or routing mode, a failed pass) is kurnik's own.
-	foreign := len(changed) > 0 && sameVM && prev.ok && prev.want == want
+	foreign := len(changed) > 0 && prev.uid == next.uid && prev.vmid == next.vmid && prev.ok && prev.want == next.want
 	switch {
 	case foreign:
-		logf.FromContext(ctx).Info("VM firewall put back", "vmid", vmid, "group", v.Group, "changed", changed)
+		logf.FromContext(ctx).Info("VM firewall put back", "vmid", next.vmid, "group", v.Group, "changed", changed)
 		r.Recorder.Eventf(pm, corev1.EventTypeWarning, ReasonFirewallChanged,
 			"The firewall of VM %d was changed on Proxmox outside kurnik; kurnik put back %v. A tenant's own "+
 				"Proxmox token can do this. If nobody on the platform did it, treat tenant %s's token as leaked: "+
 				"delete Secret %s in namespace %s and kurnik makes a new token.",
-			vmid, changed, t.Name, SecretName("capmox"), req.Namespace)
-		next.pending = &fwChange{vmid: vmid, changed: changed, at: time.Now()}
+			next.vmid, changed, tenant, SecretName("capmox"), pm.GetNamespace())
+		next.pending = &fwChange{vmid: next.vmid, changed: changed, at: time.Now()}
 	case len(changed) > 0:
-		logf.FromContext(ctx).Info("VM firewall written", "vmid", vmid, "group", v.Group, "changed", changed)
+		logf.FromContext(ctx).Info("VM firewall written", "vmid", next.vmid, "group", v.Group, "changed", changed)
 		r.Recorder.Eventf(pm, corev1.EventTypeNormal, "FirewallWritten",
 			"VM %d is behind security group %s of tenant %s (changed: %v)",
-			vmid, v.Group, t.Name, changed)
+			next.vmid, v.Group, tenant, changed)
 	}
 	next.ok = true
 	if next.pending != nil {
-		if err := r.markChanged(ctx, t.Name, *next.pending); err != nil {
-			r.written.Store(req.NamespacedName, next)
-			return ctrl.Result{}, fmt.Errorf("marking tenant %s not isolated: %w", t.Name, err)
+		if err := r.markChanged(ctx, tenant, *next.pending); err != nil {
+			r.written.Store(key, next)
+			return fmt.Errorf("marking tenant %s not isolated: %w", tenant, err)
 		}
 		next.pending = nil
 	}
-	r.written.Store(req.NamespacedName, next)
-	// Again soon, to put back what someone changed on Proxmox.
-	return ctrl.Result{RequeueAfter: VMFirewallResync}, nil
+	r.written.Store(key, next)
+	return nil
 }
 
 // markChanged sets the tenant's condition Isolated to False with reason
