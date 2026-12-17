@@ -232,6 +232,9 @@ spec:
 	l.ownerAndQuotaChecks("app")
 	// 3b. With an identity provider: sign-in settings and the owners' binding.
 	l.oidcChecks("app", wl)
+	// 3c. The controls of N3 and N13: owners cannot pick another VMID range
+	// or another tenant's credentials.
+	l.credentialChecks("app")
 
 	// 4. A workload with a volume behind a LoadBalancer.
 	if out, err := wl(smokeYAML, "apply", "-f", "-"); err != nil {
@@ -260,6 +263,9 @@ spec:
 	l.isolationChecks(ctx, px, status.Proxmox.Pool, lb, wl)
 	// 4b. The CSI and cloud controller tokens see only the tenant's own tasks.
 	l.taskLogCheck(ctx, px, status.Proxmox.User)
+	// 4c. Each tenant token is refused outside its scope (privileges
+	// contract, section 4).
+	l.privilegeChecks(ctx, px)
 
 	// 5. Deleting the cluster leaves nothing in the tenant's pool or on the storage.
 	vmid := l.jsonpath("-n", l.ns, "get", "cluster", "app",
@@ -809,28 +815,8 @@ func (l *lab) taskLogCheck(ctx context.Context, px *proxmox.Client, user string)
 	if err := px.Get(ctx, "/nodes", nil, &nodes); err != nil || len(nodes) == 0 {
 		l.t.Fatalf("listing Proxmox nodes: %v", err)
 	}
-	var env struct {
-		Spec struct {
-			Endpoint struct {
-				URLs               []string `json:"urls"`
-				CABundle           string   `json:"caBundle"`
-				InsecureSkipVerify bool     `json:"insecureSkipVerify"`
-			} `json:"endpoint"`
-		} `json:"spec"`
-	}
-	if err := json.Unmarshal([]byte(l.must("", "get", "proxmoxenvironment", l.environment, "-o", "json")), &env); err != nil {
-		l.t.Fatal(err)
-	}
 	for _, comp := range []string{"csi", "ccm"} {
-		get := func(key string) string {
-			return l.jsonpath("-n", l.ns, "get", "secret", "proxmox-"+comp,
-				"-o", "go-template={{index .data \""+key+"\" | base64decode}}")
-		}
-		c, err := proxmox.NewClient(strings.TrimRight(env.Spec.Endpoint.URLs[0], "/"), get("token"), get("secret"),
-			[]byte(env.Spec.Endpoint.CABundle), env.Spec.Endpoint.InsecureSkipVerify, nil)
-		if err != nil {
-			l.t.Fatal(err)
-		}
+		c := l.tenantClient(comp)
 		paths := []string{"/cluster/tasks"}
 		for _, n := range nodes {
 			paths = append(paths, "/nodes/"+n.Node+"/tasks")
