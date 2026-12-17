@@ -213,6 +213,9 @@ N13 is open on Proxmox itself. None of these is in the end-to-end suite yet.
   token and its Deployment has rolled out. `status.proxmox.tokens` and the
   condition `TokensRotated` show the state; `TokenTooOld` says a consumer
   kept the old token past the maximum age.
+- When a later step fails after tokens were created, their secrets are
+  still written, except a rotation's new token: the old one still works,
+  and the new one is replaced once a reconcile succeeds.
 - The tokens, the user and its ACLs are removed with the tenant.
 - The installation roles of section 3 stay when the last tenant goes, and
   `kurnik uninstall` leaves them: the person removes them by hand, as the

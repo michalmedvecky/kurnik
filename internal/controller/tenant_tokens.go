@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -337,9 +338,9 @@ func tokensCondition(t *kurnikv1.Tenant, states map[string]*tokenState, tokens [
 // before it failed, except a rotation's: while the previous token still
 // works, a new one that may lack its grants is not handed out.
 func (r *TenantReconciler) saveReplacements(ctx context.Context, t *kurnikv1.Tenant, ns string,
-	env *kurnikv1.ProxmoxEnvironment, st *proxmox.TenantState, now time.Time) error {
+	env *kurnikv1.ProxmoxEnvironment, states map[string]*tokenState, st *proxmox.TenantState, now time.Time) error {
 	for comp, tok := range st.NewTokens {
-		if len(st.Tokens[comp]) > 1 {
+		if w := states[comp].want; w.Rotate && slices.Contains(st.Tokens[comp], w.Current) {
 			continue
 		}
 		if err := r.writeTokenSecret(ctx, t, ns, comp, tok, env, now, ""); err != nil {

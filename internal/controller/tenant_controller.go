@@ -165,8 +165,8 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		// Proxmox shows a token's secret only once, so a token made before
 		// the failure is saved, unless it is a rotation's: the old token
 		// still works, and the new one may lack its grants. That one is
-		// deleted by the next reconcile, which makes another.
-		if serr := r.saveReplacements(ctx, &t, ns, &env, st, now); serr != nil {
+		// deleted after a later reconcile succeeds, which makes another.
+		if serr := r.saveReplacements(ctx, &t, ns, &env, tokens, st, now); serr != nil {
 			return ctrl.Result{}, errors.Join(serr, err)
 		}
 	}

@@ -54,7 +54,9 @@ func TestSaveReplacements(t *testing.T) {
 		},
 		Tokens: map[string][]string{"capmox": {"capmox"}, "csi": {"csi-2"}, "ccm": {"ccm-3", "ccm-2"}},
 	}
-	if err := r.saveReplacements(ctx, tenant, ns, env, st, time.Now()); err != nil {
+	states := map[string]*tokenState{"capmox": {}, "csi": {want: proxmox.TokenWant{Current: "csi"}},
+		"ccm": {want: proxmox.TokenWant{Current: "ccm-2", Rotate: true}}}
+	if err := r.saveReplacements(ctx, tenant, ns, env, states, st, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	for comp, tok := range st.NewTokens {
@@ -74,7 +76,7 @@ func TestSaveReplacements(t *testing.T) {
 			t.Errorf("%s: %s", comp, s.Data)
 		}
 	}
-	if err := r.saveReplacements(ctx, tenant, ns, env, &proxmox.TenantState{}, time.Now()); err != nil {
+	if err := r.saveReplacements(ctx, tenant, ns, env, states, &proxmox.TenantState{}, time.Now()); err != nil {
 		t.Errorf("no new tokens: %v", err)
 	}
 }
