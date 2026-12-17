@@ -157,7 +157,20 @@ export function TenantOverviewView({
   return (
     <>
       <QuotaSection tenant={tenant} />
-      <SectionBox title={t('Clusters')}>
+      <SectionBox
+        title={t('Clusters')}
+        headerProps={{
+          actions: [
+            <Link
+              key="new"
+              routeName="kurnik-new-cluster"
+              params={{ tenant: tenant.metadata.name }}
+            >
+              {t('New cluster')}
+            </Link>,
+          ],
+        }}
+      >
         {clusters && <WaitingClusters clusters={clusters} />}
         <ClusterTable clusters={clusters} error={clustersError} />
       </SectionBox>

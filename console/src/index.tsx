@@ -21,6 +21,7 @@
 import { registerRoute, registerSidebarEntry } from '@kinvolk/headlamp-plugin/lib';
 import { ClusterDetail } from './components/ClusterDetail';
 import { Home } from './components/Home';
+import { NewCluster, routeNewCluster } from './components/NewCluster';
 import { routeCluster } from './components/TenantOverview';
 
 registerSidebarEntry({
@@ -45,4 +46,12 @@ registerRoute({
   name: routeCluster,
   exact: true,
   component: () => <ClusterDetail />,
+});
+
+registerRoute({
+  path: '/kurnik/tenants/:tenant/new-cluster',
+  sidebar: 'kurnik',
+  name: routeNewCluster,
+  exact: true,
+  component: () => <NewCluster />,
 });

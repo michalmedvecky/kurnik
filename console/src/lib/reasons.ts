@@ -26,7 +26,9 @@ export interface ReasonedMessage {
   text: string;
 }
 
-const bracketed = /^\s*\[([A-Za-z][A-Za-z0-9]*)\]\s*/;
+// At the start, or after the prefix the API server puts before a webhook's
+// refusal ('admission webhook "..." denied the request: [OverQuota] ...').
+const bracketed = /(?:^|:\s)\s*\[([A-Za-z][A-Za-z0-9]*)\]\s*/;
 
 export function parseReason(message: string | undefined | null): ReasonedMessage {
   const m = message ?? '';
@@ -34,7 +36,7 @@ export function parseReason(message: string | undefined | null): ReasonedMessage
   if (!match) {
     return { reason: '', text: m.trim() };
   }
-  return { reason: match[1], text: m.slice(match[0].length).trim() };
+  return { reason: match[1], text: m.slice(match.index + match[0].length).trim() };
 }
 
 /**
