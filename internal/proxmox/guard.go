@@ -71,6 +71,9 @@ func (e *RefusedError) Error() string {
 const (
 	pathNodes     = "/nodes"
 	paramUsers    = "users"
+	paramRoles    = "roles"
+	paramTokens   = "tokens"
+	paramPath     = "path"
 	paramComment  = "comment"
 	contentImport = "import"
 	paramType     = "type"
@@ -321,7 +324,7 @@ func (g *Guard) whyImage(method, p string, params url.Values) string {
 
 func (g *Guard) whyACL(params url.Values) string {
 	subjects := 0
-	for _, k := range []string{paramUsers, "tokens", paramGroups} {
+	for _, k := range []string{paramUsers, paramTokens, paramGroups} {
 		for _, s := range splitList(params.Get(k)) {
 			subjects++
 			m := reSubject.FindStringSubmatch(s)
@@ -333,8 +336,8 @@ func (g *Guard) whyACL(params url.Values) string {
 	if subjects == 0 {
 		return "ACL change without a subject"
 	}
-	roles := splitList(params.Get("roles"))
-	for _, path := range splitList(params.Get("path")) {
+	roles := splitList(params.Get(paramRoles))
+	for _, path := range splitList(params.Get(paramPath)) {
 		switch {
 		case path == "/" || path == pathNodes:
 			if len(roles) != 1 || roles[0] != g.AuditRole || g.AuditRole == "" {

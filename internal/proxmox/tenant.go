@@ -219,7 +219,7 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, haveSecret map[
 	}
 	for comp, list := range p.revoked() {
 		for _, a := range list {
-			params := url.Values{"path": {a.path}, "roles": {a.role}, "delete": {"1"}, "tokens": {p.User() + "!" + comp}}
+			params := url.Values{paramPath: {a.path}, paramRoles: {a.role}, "delete": {"1"}, paramTokens: {p.User() + "!" + comp}}
 			if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
 				return nil, fmt.Errorf("revoking %s on %s from %s: %w", a.role, a.path, comp, err)
 			}
@@ -228,8 +228,8 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, haveSecret map[
 	for comp, list := range p.acls() {
 		for _, a := range list {
 			params := url.Values{
-				"path": {a.path}, "roles": {a.role}, "propagate": {b2s(a.propagate)},
-				paramUsers: {p.User()}, "tokens": {p.User() + "!" + comp},
+				paramPath: {a.path}, paramRoles: {a.role}, "propagate": {b2s(a.propagate)},
+				paramUsers: {p.User()}, paramTokens: {p.User() + "!" + comp},
 			}
 			if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
 				return nil, fmt.Errorf("granting %s on %s to %s: %w", a.role, a.path, comp, err)
