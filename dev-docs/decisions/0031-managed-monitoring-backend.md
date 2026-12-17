@@ -1,7 +1,9 @@
 # 0031 Managed monitoring: Grafana Mimir behind a tenant gateway
 
-Status: **draft, for the product owner.** Proposed from the
-[managed-monitoring spike](../spikes/reports/monitoring-2026-12-17.md) on 2026-12-17.
+Status: **partly accepted.** Proposed from the
+[managed-monitoring spike](../spikes/reports/monitoring-2026-12-17.md) on 2026-12-17. The product
+owner chose Grafana Mimir on 2026-12-17 (item 1, licence included); items 2-5 are still proposals
+for the product owner.
 
 ## Context
 
@@ -18,7 +20,7 @@ the platform's default rules. Read-side limits (query cost) were configured but 
 
 ## For the product owner
 
-1. **Backend and licence.** Proposed: **Grafana Mimir** (AGPL-3.0), shipped as an unmodified
+1. **Backend and licence. Accepted 2026-12-17: Grafana Mimir** (AGPL-3.0), shipped as an unmodified
    upstream image, monolithic on small installations and split into components when it grows. Of
    the three candidates named in the spec, it is the only one whose open source edition has
    per-tenant limits, per-tenant retention, a multi-tenant ruler and a multi-tenant Alertmanager.
