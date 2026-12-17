@@ -161,7 +161,6 @@ func platformClient(ctx context.Context, c client.Client, inst Installation, env
 		SharedStorage: env.Spec.Storage,
 		TemplatePool:  env.Spec.TemplatePool,
 		Bridges:       bridges,
-		AuditRole:     proxmox.AuditRole(inst.Prefix()),
 	}
 	return proxmox.NewClient(strings.TrimRight(env.Spec.Endpoint.URLs[0], "/"), token, secret,
 		[]byte(env.Spec.Endpoint.CABundle), env.Spec.Endpoint.InsecureSkipVerify, g)
