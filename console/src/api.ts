@@ -19,7 +19,7 @@
 
 import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 import { useEffect, useState } from 'react';
-import { apiErrorMessage } from './lib/reasons';
+import { apiErrorMessage, parseWarningHeader } from './lib/reasons';
 import {
   adminReviewRequest,
   ownedTenants,
@@ -67,4 +67,42 @@ export function useViewer(): ViewerState {
     };
   }, []);
   return state;
+}
+
+export interface AdmissionAnswer {
+  /** Admission warnings, each starting with its reason. */
+  warnings: string[];
+  /** The refusal, when the API server did not admit the object. */
+  error: string | null;
+  /** The API server could not be asked: a timeout or the backend unreachable. */
+  unreachable?: boolean;
+}
+
+/**
+ * Sends a new Cluster to the API server, as a dry run or for real, and
+ * returns what admission said (console contract, section 5). The console
+ * decides nothing itself: it shows these answers.
+ */
+export async function createCluster(
+  obj: { metadata: { name: string; namespace?: string } },
+  dryRun: boolean
+): Promise<AdmissionAnswer> {
+  const path =
+    `/apis/cluster.x-k8s.io/v1beta2/namespaces/${encodeURIComponent(
+      obj.metadata.namespace ?? ''
+    )}/clusters` + (dryRun ? '?dryRun=All' : '');
+  try {
+    const res: Response = await ApiProxy.request(path, {
+      method: 'POST',
+      body: JSON.stringify(obj),
+      headers: { 'Content-Type': 'application/json' },
+      isJSON: false,
+    });
+    return { warnings: parseWarningHeader(res.headers.get('Warning')), error: null };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    const unreachable =
+      status === undefined || status === 408 || status === 502 || status === 503 || status === 504;
+    return { warnings: [], error: apiErrorMessage(err), unreachable };
+  }
 }

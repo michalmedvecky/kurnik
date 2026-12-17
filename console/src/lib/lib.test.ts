@@ -17,6 +17,7 @@
 import { describe, expect, it } from 'vitest';
 import { ClusterClassObject, ClusterObject, TenantObject } from '../resources/types';
 import { compareReleases, offeredClass, offeredClasses, sizeSchema } from './classes';
+import { buildCluster, ClusterForm, formProblems, parseReservation } from './clusterSpec';
 import { clusterState, poolRows, poolSizes, workerCountLabel } from './clusterState';
 import {
   accessProblem,
@@ -39,6 +40,14 @@ describe('reasons', () => {
       reason: 'OverQuota',
       text: 'Cluster "web" cannot grow',
     });
+  });
+  it("finds the reason after the API server's webhook prefix", () => {
+    expect(
+      parseReason(
+        'admission webhook "cluster.kurnik.run" denied the request: [OverQuota] Cluster "web" cannot grow'
+      )
+    ).toEqual({ reason: 'OverQuota', text: 'Cluster "web" cannot grow' });
+    expect(parseReason('see [x] here')).toEqual({ reason: '', text: 'see [x] here' });
   });
   it('keeps a message without a reason', () => {
     expect(parseReason('plain text')).toEqual({ reason: '', text: 'plain text' });
@@ -323,5 +332,124 @@ describe('kubeconfig', () => {
     expect(canBuildKubeconfig({ ...access, oidcClientID: undefined })).toBe(false);
     expect(buildKubeconfig('web', { server: 'x' })).toBeNull();
     expect(canBuildKubeconfig(null)).toBe(false);
+  });
+});
+
+describe('cluster spec', () => {
+  const defaults = {
+    controlPlaneSize: { vcpus: 2, memoryGiB: 4, diskGiB: 40 },
+    workerSize: { vcpus: 4, memoryGiB: 8, diskGiB: 60 },
+  };
+  const form: ClusterForm = {
+    name: 'shop',
+    namespace: 'tenant-team-a',
+    className: 'standard-v0.1.0',
+    version: 'v1.36.7',
+    controlPlaneReplicas: 1,
+    controlPlaneSize: { vcpus: 2, memoryGiB: 4, diskGiB: 40 },
+    pools: [
+      {
+        name: 'default',
+        workerClass: 'worker',
+        autoscale: false,
+        replicas: 2,
+        min: 1,
+        max: 3,
+        size: defaults.workerSize,
+      },
+      {
+        name: 'big',
+        workerClass: 'worker',
+        autoscale: true,
+        replicas: 2,
+        min: 1,
+        max: 5,
+        size: { vcpus: 8, memoryGiB: 32, diskGiB: 60 },
+      },
+    ],
+  };
+  it('writes only the contract fields and leaves defaults out', () => {
+    expect(buildCluster(form, defaults)).toEqual({
+      apiVersion: 'cluster.x-k8s.io/v1beta2',
+      kind: 'Cluster',
+      metadata: { name: 'shop', namespace: 'tenant-team-a' },
+      spec: {
+        topology: {
+          classRef: { name: 'standard-v0.1.0', namespace: 'kurnik-system' },
+          version: 'v1.36.7',
+          controlPlane: { replicas: 1 },
+          workers: {
+            machineDeployments: [
+              { class: 'worker', name: 'default', replicas: 2 },
+              {
+                class: 'worker',
+                name: 'big',
+                metadata: {
+                  annotations: {
+                    'cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size': '1',
+                    'cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size': '5',
+                  },
+                },
+                variables: {
+                  overrides: [
+                    { name: 'workerSize', value: { vcpus: 8, memoryGiB: 32, diskGiB: 60 } },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      },
+    });
+  });
+  it('sets controlPlaneSize when it differs from the default', () => {
+    const c = buildCluster(
+      { ...form, controlPlaneSize: { vcpus: 4, memoryGiB: 8, diskGiB: 40 } },
+      defaults
+    );
+    expect(c.spec.topology?.variables).toEqual([
+      { name: 'controlPlaneSize', value: { vcpus: 4, memoryGiB: 8, diskGiB: 40 } },
+    ]);
+  });
+  it('finds names and ranges Kubernetes would refuse', () => {
+    expect(formProblems(form)).toEqual({});
+    expect(
+      formProblems({
+        ...form,
+        name: 'Shop',
+        pools: [
+          { ...form.pools[0], name: 'a' },
+          { ...form.pools[1], name: 'a', min: 4, max: 2 },
+        ],
+      })
+    ).toEqual({ name: 'name', 'pool1.name': 'duplicate', 'pool1.range': 'range' });
+  });
+  it('catches empty number fields before they reach the object', () => {
+    expect(
+      formProblems({
+        ...form,
+        controlPlaneSize: { vcpus: NaN, memoryGiB: 4, diskGiB: 40 },
+        pools: [
+          { ...form.pools[0], replicas: NaN },
+          { ...form.pools[1], min: NaN, size: { vcpus: 1.5, memoryGiB: 8, diskGiB: 60 } },
+        ],
+      })
+    ).toEqual({
+      controlPlaneSize: 'number',
+      'pool0.range': 'number',
+      'pool1.range': 'number',
+      'pool1.size': 'number',
+    });
+  });
+  it('reads the numbers of a reservation warning', () => {
+    expect(
+      parseReservation(
+        'Cluster "shop" reserves 12 vCPUs, 24 GiB of memory and 220 GiB of disk at its largest; tenant "team-a" has 8 vCPUs, 16 GiB of memory and 440 GiB of disk left.'
+      )
+    ).toEqual({
+      reserves: { vcpus: 12, memoryGiB: 24, diskGiB: 220 },
+      left: { vcpus: 8, memoryGiB: 16, diskGiB: 440 },
+    });
+    expect(parseReservation('Cluster "shop" reserves something')).toBeNull();
   });
 });
