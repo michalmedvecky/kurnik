@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -186,6 +187,36 @@ func TestVMFirewallNICs(t *testing.T) {
 	}
 	if len(events) != 1 || !strings.Contains(events[0], `bridge "vmbr0"`) {
 		t.Errorf("events = %v", events)
+	}
+	for dev, want := range map[string]string{
+		`{"name":"net1","bridge":"kx7k0001"}`:                  "one network device",
+		`{"name":"net0","bridge":"kx7k0001","firewall":false}`: "firewall off",
+	} {
+		var m map[string]any
+		_ = json.Unmarshal([]byte(dev), &m)
+		_ = unstructured.SetNestedSlice(pm.Object, []any{m}, "spec", "network", "networkDevices")
+		px = &fakeVMFirewall{}
+		res, events, _ := w.run(t, px, pm, fwCluster(nil))
+		if len(px.calls) != 0 || len(events) != 1 || !strings.Contains(events[0], want) || res.RequeueAfter == 0 {
+			t.Errorf("%s: calls %d, events %v, requeue %v", dev, len(px.calls), events, res.RequeueAfter)
+		}
+	}
+	w.tenant.Status.Proxmox.Vnet = "vmbr0.100"
+	_ = unstructured.SetNestedSlice(pm.Object, []any{map[string]any{"bridge": "vmbr0.100"}}, "spec", "network", "networkDevices")
+	px = &fakeVMFirewall{}
+	if _, events, _ := w.run(t, px, pm, fwCluster(nil)); len(px.calls) != 0 || len(events) != 1 ||
+		!strings.Contains(events[0], "cannot read") {
+		t.Errorf("a bridge CAPMOX cannot read: calls %d, events %v", len(px.calls), events)
+	}
+}
+
+// A VM still locked by its clone is tried again soon, without an error.
+func TestVMFirewallLockedByClone(t *testing.T) {
+	w := newFwWorld()
+	px := &fakeVMFirewall{err: errors.New("network device net0: proxmox PUT /nodes/pve1/qemu/7301/config: 500 VM is locked (clone)")}
+	res, events, err := w.run(t, px, fwMachine("web-md-1", 7301, "pve1", "web"), fwCluster(nil))
+	if err != nil || res.RequeueAfter != 10*time.Second || len(events) != 0 {
+		t.Errorf("res %v, err %v, events %v", res, err, events)
 	}
 }
 

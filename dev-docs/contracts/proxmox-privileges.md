@@ -85,7 +85,7 @@ Installation roles:
 | `kurnik-<ID>-space` | `Datastore.AllocateSpace`, `Datastore.Audit` |
 | `kurnik-<ID>-csi-vm` | `VM.Audit`, `VM.Config.Disk` |
 | `kurnik-<ID>-ccm-vm` | `VM.Audit`, `VM.GuestAgent.Audit` |
-| `kurnik-<ID>-capmox-vm` | every privilege of `PVEVMAdmin` except `VM.Config.Network` |
+| `kurnik-<ID>-capmox-vm` | every privilege of `PVEVMAdmin` except `VM.Config.Network`, `VM.Snapshot`, `VM.Snapshot.Rollback` and `VM.Backup` ([0032](../decisions/0032-platform-writes-vm-network-devices.md)) |
 
 ### 3.1 Tenant token `capmox`
 
@@ -113,7 +113,9 @@ Installation roles:
   tenant's bridge only). CAPMOX compares the devices with its spec, finds
   them in place and writes none; until the platform has written them,
   CAPMOX's first configuration call is refused and retried, and the VM is
-  not started.
+  not started. Snapshots, rollbacks and backups are left out of the role
+  too: a rollback or a restore would bring back an older device
+  ([0032](../decisions/0032-platform-writes-vm-network-devices.md)).
 - `PVEDatastoreAdmin` on `<bs>` includes `Datastore.Allocate` there. That
   storage is the tenant's own, so it reaches only the tenant's own ISOs.
   Whether it also lets the token change or remove that storage entry is not
@@ -230,7 +232,7 @@ Proxmox wrongly allows it.
 | # | Point | Owner |
 | --- | --- | --- |
 | 1 | A platform role narrower than `Administrator`, and how to grant tenant ACLs without `Permissions.Modify` on `/` | team 2 |
-| 2 | Reducing `kurnik-<ID>-capmox-vm` further, to the privileges CAPMOX uses; `PVESDNUser` on the vnet may no longer be needed now that the platform writes the network devices | team 3 |
+| 2 | Reducing `kurnik-<ID>-capmox-vm` further, to the privileges CAPMOX uses; `PVESDNUser` on the vnet may no longer be needed now that the platform writes the network devices, but a clone checks `SDN.Use` on every device of its source, so that holds only while node templates have no device | team 3 |
 | 3 | Privileges for HA registration and anti-affinity | team 3, P3 |
 | 4 | Rotation by age: token names that allow two tokens of one component at once | team 2 with team 4 |
 | 5 | Done: lab tests `privilegeChecks` and `credentialChecks` | team 5 |
@@ -238,7 +240,7 @@ Proxmox wrongly allows it.
 | 7 | A condition that reports a VM of someone else inside a tenant's VMID range | team 2 |
 | 8 | Answered by the lab run of PR 58: `capmox` cannot change its own storage entry | team 2 |
 | 9 | The guard ties a `/vms/<id>` or vnet ACL to one tenant: today a bug that granted one tenant's token another tenant's controller VMID or vnet would pass it (N4, N6) | team 2 |
-| 10 | `capmox` may change the ACL of its own VMs and bootstrap storage: Proxmox accepts `VM.Allocate` and `Datastore.Allocate` there instead of `Permissions.Modify` (lab run of PR 58), limited to roles the token itself holds. Accept, or take a way to avoid it to the product owner | team 2, product owner |
+| 10 | `capmox` may change the ACL of its own VMs and bootstrap storage: Proxmox accepts `VM.Allocate` and `Datastore.Allocate` there instead of `Permissions.Modify` (lab run of PR 58), limited to roles the token itself holds, but for any subject, another tenant's token included: a leaked `capmox` token could give another tenant access to its own VMs. Accept, or take a way to avoid it to the product owner | team 2, product owner |
 
 ## 8. Departures from the specification
 

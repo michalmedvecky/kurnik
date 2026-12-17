@@ -31,7 +31,12 @@ import (
 // guards a VM's firewall with it.
 func TestCAPMOXCannotChangeFirewalls(t *testing.T) {
 	privs := strings.Split(installationRoles("kurnik-x7k2p-")["kurnik-x7k2p-capmox-vm"], ",")
-	if slices.Contains(privs, "VM.Config.Network") || !slices.Contains(privs, "VM.Allocate") {
+	for _, no := range []string{"VM.Config.Network", "VM.Snapshot.Rollback", "VM.Backup"} {
+		if slices.Contains(privs, no) {
+			t.Errorf("capmox-vm holds %s", no)
+		}
+	}
+	if !slices.Contains(privs, "VM.Allocate") {
 		t.Errorf("capmox-vm privileges = %v", privs)
 	}
 	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", TemplatePool: "kurnik-templates", Zone: "kurnik", VnetPrefix: "k"}

@@ -501,21 +501,10 @@ func (c *Client) EnsureVMFirewall(ctx context.Context, v VMFirewall) (changed []
 		return changed, false, err
 	}
 	net0, _ := cfg["net0"].(string)
-	for _, n := range v.NICs {
-		if !reNIC.MatchString(n.Name) || n.Bridge == "" {
-			return changed, false, fmt.Errorf("network device %q on bridge %q is not valid", n.Name, n.Bridge)
-		}
-		cur, _ := cfg[n.Name].(string)
-		if n.matches(cur) {
-			continue
-		}
-		if err := closeFirst(); err != nil {
-			return changed, false, err
-		}
-		if err := c.Put(ctx, vm+"/config", url.Values{n.Name: {n.value(cur)}}, nil); err != nil {
-			return changed, false, fmt.Errorf("network device %s: %w", n.Name, err)
-		}
-		changed = append(changed, n.Name)
+	nics, err := c.ensureNICs(ctx, vm, cfg, v.NICs, closeFirst)
+	changed = append(changed, nics...)
+	if err != nil {
+		return changed, false, err
 	}
 	if len(v.NICs) == 0 && net0 != "" && !slices.Contains(strings.Split(net0, ","), "firewall=1") {
 		nicFlag = true
@@ -533,6 +522,43 @@ func (c *Client) EnsureVMFirewall(ctx context.Context, v VMFirewall) (changed []
 		return changed, nicFlag, fmt.Errorf("options: %w", err)
 	}
 	return append(changed, "options"), nicFlag, nil
+}
+
+// ensureNICs writes each device of nics that cfg does not hold as asked,
+// closing the VM first, and checks that the change applied.
+func (c *Client) ensureNICs(ctx context.Context, vm string, cfg map[string]any, nics []NIC,
+	closeFirst func() error) (changed []string, err error) {
+	for _, n := range nics {
+		if !reNIC.MatchString(n.Name) || n.Bridge == "" {
+			return changed, fmt.Errorf("network device %q on bridge %q is not valid", n.Name, n.Bridge)
+		}
+		cur, _ := cfg[n.Name].(string)
+		if n.matches(cur) {
+			continue
+		}
+		if err := closeFirst(); err != nil {
+			return changed, err
+		}
+		if err := c.Put(ctx, vm+"/config", url.Values{n.Name: {n.value(cur)}}, nil); err != nil {
+			return changed, fmt.Errorf("network device %s: %w", n.Name, err)
+		}
+		changed = append(changed, n.Name)
+	}
+	if len(changed) > 0 {
+		// On a running VM a device that cannot be hot-plugged stays
+		// pending: the VM stays closed until it applies.
+		var now map[string]any
+		if err := c.Get(ctx, vm+"/config", nil, &now); err != nil {
+			return changed, err
+		}
+		for _, n := range nics {
+			if cur, _ := now[n.Name].(string); !n.matches(cur) {
+				return changed, fmt.Errorf("network device %s is pending until the VM restarts; "+
+					"the VM stays closed to inbound traffic until then", n.Name)
+			}
+		}
+	}
+	return changed, nil
 }
 
 // ensureVMIPFilter makes the VM's ipset ipfilter-net0 hold exactly sources.

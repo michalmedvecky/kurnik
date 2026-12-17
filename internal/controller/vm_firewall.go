@@ -19,6 +19,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -119,9 +121,11 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	nics, bad := machineNICs(pm, t.Status.Proxmox.Vnet)
 	if bad != "" {
+		// A fresh clone stays without a device and closed; on a VM that
+		// has one, kurnik keeps its hands off until the machine is fixed.
 		r.Recorder.Eventf(pm, corev1.EventTypeWarning, "FirewallFailed",
-			"VM %d stays without its network devices and closed to inbound traffic: %s", vmid, bad)
-		return ctrl.Result{}, nil
+			"kurnik writes neither the network devices nor the firewall of VM %d: %s", vmid, bad)
+		return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
 	}
 	v := proxmox.VMFirewall{Node: node, VMID: int(vmid), NICs: nics,
 		Group: proxmox.TenantPlan{Prefix: inst.Prefix(), Tenant: t.Name}.FirewallGroup()}
@@ -133,6 +137,11 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		v.Sources = []string{t.Spec.Network.Subnets[0].CIDR}
 	}
 	changed, nicFlag, err := px.EnsureVMFirewall(ctx, v)
+	if err != nil && strings.Contains(err.Error(), "is locked") {
+		// The clone still holds the VM's lock: come back soon, without
+		// the growing back-off of an error.
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	}
 	if err != nil {
 		r.Recorder.Eventf(pm, corev1.EventTypeWarning, "FirewallFailed",
 			"VM %d stays closed to inbound traffic until its firewall is written: %v. "+
@@ -141,8 +150,8 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	if nicFlag {
 		r.Recorder.Eventf(pm, corev1.EventTypeWarning, "FirewallFlagMissing",
-			"net0 of VM %d lacked the firewall flag, so no rule applied to it; kurnik set it. The Proxmox "+
-				"provider should set it: run it with kurnik's patch 0002 and run kurnik init again (PATCHES.md).", vmid)
+			"net0 of VM %d lacked the firewall flag, so no rule applied to it; kurnik set it. The machine "+
+				"names no network device; the class should name net0 on the tenant's bridge.", vmid)
 	}
 	if len(changed) > 0 {
 		logf.FromContext(ctx).Info("VM firewall written", "vmid", vmid, "group", v.Group, "changed", changed)
@@ -154,10 +163,16 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
 }
 
+// reCAPMOXBridge is what CAPMOX reads as a bridge name (extractNetworkBridge):
+// a device on a bridge it cannot read never compares equal, and CAPMOX
+// would try to write it for ever.
+var reCAPMOXBridge = regexp.MustCompile(`^\w+$`)
+
 // machineNICs returns the network devices the ProxmoxMachine asks for. The
 // platform writes them, since the CAPMOX token may not (it lacks
-// VM.Config.Network, which would also let it switch off the VM's firewall).
-// Every device must be on the tenant's own bridge; bad says why not.
+// VM.Config.Network, which would also let it switch off the VM's firewall;
+// decision 0032). A machine has one device, net0, on the tenant's own
+// bridge, with the firewall on; bad says why a machine does not.
 func machineNICs(pm *unstructured.Unstructured, bridge string) (nics []proxmox.NIC, bad string) {
 	devs, _, _ := unstructured.NestedSlice(pm.Object, "spec", "network", "networkDevices")
 	for _, d := range devs {
@@ -169,8 +184,17 @@ func machineNICs(pm *unstructured.Unstructured, bridge string) (nics []proxmox.N
 		}
 		n.Model, _ = m["model"].(string)
 		n.Bridge, _ = m["bridge"].(string)
-		if n.Bridge == "" || n.Bridge != bridge {
+		switch fw, set := m["firewall"].(bool); {
+		case n.Name != "net0":
+			// The IP filter covers net0 only (ipfilter-net0).
+			return nil, fmt.Sprintf("device %s: a machine has one network device, net0", n.Name)
+		case n.Bridge == "" || n.Bridge != bridge:
 			return nil, fmt.Sprintf("device %s asks for bridge %q, and the tenant's bridge is %q", n.Name, n.Bridge, bridge)
+		case !reCAPMOXBridge.MatchString(n.Bridge):
+			return nil, fmt.Sprintf("bridge %q has a character the Proxmox provider cannot read in a device; "+
+				"give the tenant a bridge named with letters, digits and _ only", n.Bridge)
+		case set && !fw:
+			return nil, fmt.Sprintf("device %s asks for the firewall off; tenant isolation needs it on", n.Name)
 		}
 		for key, dst := range map[string]**int{"mtu": &n.MTU, "vlan": &n.VLAN, "queues": &n.Queues} {
 			if v, ok, _ := unstructured.NestedInt64(m, key); ok {

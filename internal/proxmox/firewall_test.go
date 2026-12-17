@@ -39,6 +39,7 @@ type fwFake struct {
 	comments map[string]string // group -> comment
 	changes  int
 	failOnce string // a DELETE of this path fails once
+	pending  bool   // device changes stay pending, as on a running VM
 }
 
 func newFwFake() *fwFake {
@@ -76,7 +77,7 @@ func (f *fwFake) rulesKey(p string) (string, bool) {
 // config answers a VM's configuration: its network devices. net0 is kept
 // under the VMID, other devices under "<vmid>/<device>".
 func (f *fwFake) config(r *http.Request, id string) map[string]string {
-	if r.Method == http.MethodPut {
+	if r.Method == http.MethodPut && !f.pending {
 		for k := range r.Form {
 			f.net0[id+"/"+k] = r.Form.Get(k)
 		}
@@ -443,6 +444,16 @@ func TestVMFirewallWritesNICs(t *testing.T) {
 	if changed, _, err = c.EnsureVMFirewall(ctx, v); err != nil || !slices.Contains(changed, "net0") {
 		t.Errorf("flag off: changed=%v err=%v", changed, err)
 	}
+	// On a running VM the change stays pending: the VM stays closed.
+	f.pending = true
+	f.net0["104002"] = "virtio=BC:24:11:00:00:02,bridge=kx7k0001,firewall=0"
+	if _, _, err := c.EnsureVMFirewall(ctx, v); err == nil || !strings.Contains(err.Error(), "pending") {
+		t.Errorf("pending device: err=%v", err)
+	}
+	if o := f.options["/nodes/pve1/qemu/104002/firewall/options"]; o.Get("policy_in") != "DROP" {
+		t.Errorf("VM options while the device is pending = %v", o)
+	}
+	f.pending = false
 	v.NICs = []NIC{{Name: "eth0", Bridge: "kx7k0001"}}
 	if _, _, err := c.EnsureVMFirewall(ctx, v); err == nil {
 		t.Error("a device name Proxmox does not know was written")

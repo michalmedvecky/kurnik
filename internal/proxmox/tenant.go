@@ -113,15 +113,17 @@ func installationRoles(prefix string) map[string]string {
 func CAPMOXVMRole(prefix string) string { return prefix + "capmox-vm" }
 
 // capmoxVMPrivs are the privileges of the built-in role PVEVMAdmin
-// (pve-access-control, AccessControl.pm) without VM.Config.Network.
+// (pve-access-control, AccessControl.pm) without VM.Config.Network,
+// VM.Snapshot, VM.Snapshot.Rollback and VM.Backup (decision 0032).
 // Proxmox guards a VM's firewall options, rules and ipsets with
 // VM.Config.Network, so with it the token could switch off its VMs'
-// firewall. The platform writes the VMs' network devices instead
-// (EnsureVMFirewall).
-const capmoxVMPrivs = "VM.Allocate,VM.Audit,VM.Backup,VM.Clone,VM.Config.CDROM,VM.Config.CPU," +
+// firewall; the platform writes the VMs' network devices instead
+// (EnsureVMFirewall). A rollback or a restore over a VM would bring back
+// a network device without the platform, and CAPMOX uses neither.
+const capmoxVMPrivs = "VM.Allocate,VM.Audit,VM.Clone,VM.Config.CDROM,VM.Config.CPU," +
 	"VM.Config.Cloudinit,VM.Config.Disk,VM.Config.HWType,VM.Config.Memory,VM.Config.Options,VM.Console," +
 	"VM.GuestAgent.Audit,VM.GuestAgent.FileRead,VM.GuestAgent.FileSystemMgmt,VM.GuestAgent.FileWrite," +
-	"VM.GuestAgent.Unrestricted,VM.Migrate,VM.PowerMgmt,VM.Replicate,VM.Snapshot,VM.Snapshot.Rollback"
+	"VM.GuestAgent.Unrestricted,VM.Migrate,VM.PowerMgmt,VM.Replicate"
 
 type acl struct {
 	path, role string
