@@ -344,3 +344,24 @@ func TestClassify(t *testing.T) {
 		}
 	}
 }
+
+func TestForeignBridgesLeaveOutVnets(t *testing.T) {
+	own := bridgeRef{"/sdn/zones/kurnik/kv1", "kv1"}
+	vnets := []bridgeRef{own, {"/sdn/zones/kurnik/kv2", "kv2"}, {"/sdn/zones/site/sv1", "sv1"}}
+	// A node lists every vnet as a bridge, the tenant's own too.
+	got := foreignBridges(own, vnets, []string{"vmbr0", "kv1", "kv2", "sv1", "vmbr1"})
+	want := []string{"/sdn/zones/kurnik/kv2", "/sdn/zones/site/sv1",
+		"/sdn/zones/localnetwork/vmbr0", "/sdn/zones/localnetwork/vmbr1"}
+	paths := make([]string, 0, len(got))
+	for _, b := range got {
+		paths = append(paths, b.Path)
+	}
+	if strings.Join(paths, " ") != strings.Join(want, " ") {
+		t.Errorf("foreignBridges = %v, want %v", paths, want)
+	}
+	// With an existing bridge, the tenant's own bridge is not foreign either.
+	got = foreignBridges(bridgeRef{"/sdn/zones/localnetwork/vmbr0", "vmbr0"}, nil, []string{"vmbr0", "vmbr1"})
+	if len(got) != 1 || got[0].Name != "vmbr1" {
+		t.Errorf("with an existing bridge: %+v", got)
+	}
+}

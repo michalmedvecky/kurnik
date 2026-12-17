@@ -628,9 +628,18 @@ func (p *privChecker) n10b() {
 		p.expectRefused("N10b", "changing storage entry "+s, http.MethodPut, path, form)
 	}
 
+	// Its vnet: the vnet API answers a tenant token "could not find vnet"
+	// before any privilege check, which proves nothing, so the refusal is
+	// shown by what Proxmox says the token holds on the vnet's path.
 	if p.ts.Vnet != "" {
-		p.expectRefused("N10b", "changing its vnet", http.MethodPut, "/cluster/sdn/vnets/"+url.PathEscape(p.ts.Vnet),
-			url.Values{"alias": {"kurnik-e2e"}, "digest": {noDigest}})
+		var perms map[string]map[string]json.RawMessage
+		err := p.c.Get(p.ctx, "/access/permissions", url.Values{"path": {p.ts.Bridge.Path}}, &perms)
+		switch {
+		case err != nil:
+			p.problem("N10b", "reading its permissions on its vnet: %v", err)
+		case perms[p.ts.Bridge.Path]["SDN.Allocate"] != nil:
+			p.problem("N10b", "holds SDN.Allocate on its vnet %s", p.ts.Bridge.Path)
+		}
 	}
 	p.expectRefused("N10b", "changing the datacenter firewall", http.MethodPut, "/cluster/firewall/options",
 		url.Values{"enable": {"1"}, "digest": {noDigest}})
@@ -790,20 +799,17 @@ func (l *lab) foreignObjects(ctx context.Context, px *proxmox.Client, ts tenantS
 	// Bridges: other vnets of any zone, and the nodes' own bridges.
 	var vnets []struct{ Vnet, Zone string }
 	_ = px.Get(ctx, "/cluster/sdn/vnets", nil, &vnets)
-	for _, v := range vnets {
-		b := bridgeRef{"/sdn/zones/" + v.Zone + "/" + v.Vnet, v.Vnet}
-		if b.Path != ts.Bridge.Path && len(fs.Bridges) < 3 {
-			fs.Bridges = append(fs.Bridges, b)
-		}
-	}
 	var ifaces []struct{ Iface string }
 	_ = px.Get(ctx, "/nodes/"+url.PathEscape(ts.OwnVM.Node)+"/network", url.Values{"type": {"any_bridge"}}, &ifaces)
-	for _, i := range ifaces {
-		b := bridgeRef{"/sdn/zones/localnetwork/" + i.Iface, i.Iface}
-		if b.Path != ts.Bridge.Path && !slices.ContainsFunc(fs.Bridges, func(x bridgeRef) bool { return x.Name == i.Iface }) {
-			fs.Bridges = append(fs.Bridges, b)
-		}
+	all := make([]bridgeRef, 0, len(vnets))
+	for _, v := range vnets {
+		all = append(all, bridgeRef{"/sdn/zones/" + v.Zone + "/" + v.Vnet, v.Vnet})
 	}
+	names := make([]string, 0, len(ifaces))
+	for _, i := range ifaces {
+		names = append(names, i.Iface)
+	}
+	fs.Bridges = foreignBridges(ts.Bridge, all, names)
 
 	// Storages for ISOs or snippets the tenant was not given; and an ISO on
 	// another tenant's bootstrap storage, if one exists.
@@ -846,6 +852,27 @@ func (l *lab) environmentInto(v any) {
 	if err := json.Unmarshal([]byte(raw), v); err != nil {
 		l.t.Fatal(err)
 	}
+}
+
+// foreignBridges picks the bridges a tenant was not given: up to three
+// vnets of other tenants or zones, and every plain bridge of a node. A node
+// lists each SDN vnet as a bridge too, the tenant's own among them: those
+// are vnets, not bridges of the pseudo zone localnetwork, and are left out.
+func foreignBridges(own bridgeRef, vnets []bridgeRef, nodeBridges []string) []bridgeRef {
+	var out []bridgeRef
+	isVnet := map[string]bool{own.Name: true}
+	for _, v := range vnets {
+		isVnet[v.Name] = true
+		if v.Path != own.Path && v.Name != own.Name && len(out) < 3 {
+			out = append(out, v)
+		}
+	}
+	for _, n := range nodeBridges {
+		if !isVnet[n] {
+			out = append(out, bridgeRef{"/sdn/zones/localnetwork/" + n, n})
+		}
+	}
+	return out
 }
 
 // tenantClient returns a client with the tenant's token of comp, read from
@@ -923,8 +950,19 @@ func (l *lab) credentialChecks(cluster string) {
 		refused(c.line+": owner changes the cluster's "+c.field, "set by the platform only",
 			"-n", l.ns, "patch", "cluster", cluster, "--type", "json", "-p", patch)
 	}
+	// The class's schema requires a whole kurnik value, so the owner's own
+	// value is the cluster's with another tenant's Secret.
+	var value map[string]any
+	raw := l.jsonpath("-n", l.ns, "get", "cluster", cluster,
+		"-o", fmt.Sprintf("jsonpath={.spec.topology.variables[%d].value}", i))
+	if err := json.Unmarshal([]byte(raw), &value); err != nil {
+		t.Errorf("N13: reading the cluster's kurnik variable: %v %q", err, raw)
+		return
+	}
+	value["credentialsSecret"] = "proxmox-capmox-of-another-tenant"
+	foreign, _ := json.Marshal(value)
 	override := `[{"op":"add","path":"/spec/topology/controlPlane/variables","value":{"overrides":[` +
-		`{"name":"kurnik","value":{"credentialsSecret":"proxmox-capmox-of-another-tenant"}}]}}]`
+		`{"name":"kurnik","value":` + string(foreign) + `}]}}]`
 	refused("N13: owner overrides kurnik for the control plane", "set by the platform only",
 		"-n", l.ns, "patch", "cluster", cluster, "--type", "json", "-p", override)
 
@@ -932,7 +970,7 @@ func (l *lab) credentialChecks(cluster string) {
 	manifest := strings.Replace(fmt.Sprintf(clusterYAML, "e2e-own-credentials", l.ns, 1),
 		"    controlPlane: {replicas: 1}\n",
 		"    controlPlane: {replicas: 1}\n    variables:\n    - name: kurnik\n"+
-			"      value: {credentialsSecret: proxmox-capmox-of-another-tenant}\n", 1)
+			"      value: "+string(foreign)+"\n", 1)
 	out, err := l.kubectl(manifest, append([]string{"create", "--dry-run=server", "-f", "-",
 		"-o", "jsonpath={.spec.topology.variables}"}, owner...)...)
 	if err != nil {
