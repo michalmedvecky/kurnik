@@ -1,0 +1,112 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package proxmox
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// MinPackages are the oldest Proxmox packages kurnik's delegated platform
+// role works with (decision 0030): access-control 9.2.3 lets SDN.Allocate
+// set ACLs on a vnet, and 9.2.1 is where a token without privilege
+// separation for another user needs Permissions.Modify, which kurnik's
+// self-created tokens rely on not being bypassable.
+var MinPackages = map[string]string{
+	"libpve-access-control": "9.2.3",
+	"pve-manager":           "9.2.34",
+}
+
+// PackageVersions returns the version of each Proxmox package installed on
+// node. It needs Sys.Audit on /nodes/<node>.
+func (c *Client) PackageVersions(ctx context.Context, node string) (map[string]string, error) {
+	var pkgs []struct {
+		Package string `json:"Package"`
+		Version string `json:"Version"`
+	}
+	if err := c.Get(ctx, "/nodes/"+url.PathEscape(node)+"/apt/versions", nil, &pkgs); err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(pkgs))
+	for _, p := range pkgs {
+		if p.Package != "" && p.Version != "" {
+			out[p.Package] = p.Version
+		}
+	}
+	return out, nil
+}
+
+// TooOld lists, for each node, the packages of MinPackages that are older
+// than required or missing, as "node: package version (needs min)", sorted.
+func TooOld(byNode map[string]map[string]string) []string {
+	var out []string
+	for node, pkgs := range byNode {
+		for name, min := range MinPackages {
+			have, ok := pkgs[name]
+			switch {
+			case !ok:
+				out = append(out, fmt.Sprintf("%s: %s missing (needs %s)", node, name, min))
+			case CompareVersions(have, min) < 0:
+				out = append(out, fmt.Sprintf("%s: %s %s (needs %s)", node, name, have, min))
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// CompareVersions compares two Debian-style versions of the form
+// a.b.c[-rev|~rev|+rev] by their numeric parts, -1, 0 or 1. A missing part
+// counts as 0; a non-numeric part ends the comparison there.
+func CompareVersions(a, b string) int {
+	pa, pb := versionParts(a), versionParts(b)
+	for i := 0; i < len(pa) || i < len(pb); i++ {
+		var x, y int
+		if i < len(pa) {
+			x = pa[i]
+		}
+		if i < len(pb) {
+			y = pb[i]
+		}
+		if x != y {
+			if x < y {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+func versionParts(v string) []int {
+	if i := strings.IndexAny(v, "-~+"); i >= 0 {
+		v = v[:i]
+	}
+	var out []int
+	for _, s := range strings.Split(v, ".") {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			break
+		}
+		out = append(out, n)
+	}
+	return out
+}
