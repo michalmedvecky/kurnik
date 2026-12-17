@@ -2,8 +2,10 @@
 
 Result: **Grafana Mimir is recommended; the choice is the product owner's** (draft
 [decision 0031](../../decisions/0031-managed-monitoring-backend.md)). A prototype of Mimir behind a
-gateway passed 21 isolation checks: two tenants cannot read, overwrite or exhaust each other's
-metrics, rules or alerting configuration, and cannot change the platform's default alerts.
+gateway passed 39 isolation checks: two tenants cannot read or overwrite each other's metrics,
+rules or alerting configuration, cannot exceed their series limit at the other's cost, cannot reach
+Mimir's admin and cross-tenant endpoints, and cannot change the platform's default alerts. The same
+checks fail against a gateway that only authenticates (negative control).
 Run by: Claude, spike thread for spec section 13a, on a local machine; the same checks run on kind
 in CI (`.github/workflows/monitoring-spike.yml`).
 Versions: Grafana Mimir 3.2.7 (monolithic, filesystem storage), nginx 1.29 as the gateway. Compared
@@ -51,7 +53,7 @@ tried; it is the fallback if the AGPL licence of Mimir is not acceptable.
 
 ## Recommendation: Mimir
 
-- It is the only candidate whose open source edition already has every per-tenant feature that
+- Of the three candidates named in the spec, it is the only one whose open source edition already has every per-tenant feature that
   section 13a asks for: limits, retention, ruler, Alertmanager, all switched by one header. With
   VictoriaMetrics, kurnik would run a vmalert and an Alertmanager per tenant and a storage group
   per retention class, or buy the Enterprise edition. With Thanos, it would run a ruler, an
@@ -105,26 +107,45 @@ autoscaler, the CSI and cloud controllers, and the operator's quota metrics. Mim
 per write request, so the management cluster's collector needs one remote-write per tenant that
 keeps only that tenant's series (by namespace). The tenant operator generates that configuration.
 
-**Write credential.** The tenant operator issues one token per workload cluster, write only, and
-delivers it with the cluster's add-ons; deleting the cluster revokes it. The gateway maps token to
-tenant and replaces any tenant header the caller sent. The prototype uses basic auth with user name
-= tenant; the real gateway is an implementation choice (nginx with a token map written by the
-operator, or an existing proxy that validates tokens). The gateway is the security boundary:
-the prototype shows what it must do, and the end-to-end suite must test it.
+**The gateway is the security boundary.** Mimir trusts the tenant header, and several of its
+endpoints ignore it altogether: admin actions (`/ingester/shutdown`, `/ingester/flush`), status and
+configuration (`/config`, `/runtime_config`) and listings across tenants
+(`/multitenant_alertmanager/configs` returns every tenant's receivers,
+`/distributor/all_user_stats` every tenant's id and volume). So the gateway must:
 
-**Network.** Workload clusters must reach the gateway. Today a tenant's VMs reach nothing of the
-management cluster: the operator's firewall rules (decisions 0023, 0029) would need an allowed
-destination, the gateway's address and port, for every tenant subnet. That changes what a tenant
-can reach, so it is in decision 0031 for the product owner.
+- authenticate every request and set the tenant from the credential, replacing any tenant header
+  the caller sent;
+- pass only the per-tenant APIs (write: `/otlp/v1/metrics`, `/api/v1/push`; read: the Prometheus
+  query API; the tenant's rule groups and Alertmanager configuration) and refuse every other path;
+- drop the header that overrides protected rule namespaces;
+- let a write credential only write.
+
+The prototype does all four with nginx and basic auth (user name = tenant, `<tenant>-writer` for
+write only). In kurnik the tenant operator issues one write-only token per workload cluster,
+delivers it with the cluster's add-ons and revokes it when the cluster is deleted; the gateway
+maps tokens to tenants (nginx with a map the operator writes, or an existing proxy that validates
+tokens; implementation choice). Mimir's own port is reachable only from the gateway and the
+platform (network policy).
+
+**Network.** Workload clusters must reach the gateway. The default firewall policy of spec
+section 7 allows tenant networks to reach the tenant's gateway, the management cluster's API and
+the hosted control plane addresses, and nothing else of the management cluster; decisions 0023 and
+0029 add drop rules against other tenants and the Proxmox hosts. The gateway's address and port
+would be one more allowed destination for every tenant network. That changes what a tenant can
+reach, so it is for the product owner (decision 0031).
 
 **Reading: the console and dashboards.** The console is a client of the Kubernetes API and nothing
 else (section 13a). Two ways to keep that:
 
 - *A read proxy per tenant behind the Kubernetes API.* The operator runs a small proxy in each
-  tenant namespace, fixed to that tenant, and owners get `services/proxy` on it through RBAC. The
-  console queries `…/namespaces/<tenant>/services/metrics:http/proxy/prometheus/api/v1/query`. No
-  separate sign-in, isolation is the tenant RBAC that exists already. Cost: one small pod per
-  tenant, and the API server carries query traffic.
+  tenant namespace, fixed to that tenant, and owners get `get` and `create` on `services/proxy`
+  for it through RBAC (`create` to change their rules and receivers). The console queries
+  `…/namespaces/<tenant>/services/metrics:http/proxy/prometheus/api/v1/query`. No separate
+  sign-in; isolation is the tenant RBAC that exists already. The API server passes the caller's
+  headers on, so the proxy must apply the same rules as the gateway: set the tenant, drop the
+  override header, pass only the per-tenant paths. It reaches Mimir like the gateway (admitted by
+  network policy), or through the gateway with a read credential of its tenant. Cost: one small
+  pod per tenant, and the API server carries query traffic.
 - *The gateway accepts OIDC tokens too* and maps the user's group to the tenant. One component, but
   the console then talks to something besides the Kubernetes API, and the group-to-tenant mapping
   is a second copy of what tenant RBAC says.
@@ -153,12 +174,21 @@ rate. The operator writes them into Mimir's runtime overrides; Mimir enforces th
 shown by the prototype; the overrides file is reread on a period, 10 s in the prototype, but a
 change while running was not tried). Storage volume is not limited in
 bytes by Mimir; it follows from series × retention, and the quota is stated in those two. Adding
-these fields changes the `kurnik.run` API contract (team 2, product owner).
+these fields changes the public `kurnik.run` API (product owner, then the contract, team 2).
 
 **Opting out.** A class variable turns managed monitoring off for a cluster; the remote-write
 variable of 0.1 is unchanged.
 
-**Logs.** Not in this spike. If 0.2 adds them, Loki has the same tenant header and gateway.
+**Logs.** Section 13a leaves logs in 0.2 to this design. Recommended: not in 0.2. Metrics, alerts
+and the console are enough work for the release, and logs double the storage to size. If they come
+later, Loki has the same tenant header, the same gateway rules and the same object store, so
+choosing Mimir keeps that door open. This is the product owner's call (decision 0031).
+
+**Effort.** Managed monitoring alone, as designed here: gateway and tokens 0.5, operator work
+(limits, default rules, per-tenant remote-write of what the management cluster collects) 0.75,
+collector in the class 0.25, default alerts 0.5, object store requirement and `kurnik init` check
+0.25, end-to-end checks and sizing 0.5: about **2.5-3.5 person-months**, a guess. The console's
+dashboards are counted with the console.
 
 ## Prototype
 
@@ -173,19 +203,27 @@ Checks (all passed locally; CI runs the same on kind):
 | Writes | each tenant writes; a write that names another tenant in `X-Scope-OrgID` lands in the writer's own tenant |
 | Reads | each tenant sees only its own series; naming another tenant in the header, or both tenants (`a|b`, federation), still returns only its own; label values do not leak |
 | Authentication | no credential: 401; another tenant's password: 401 |
-| Rules and alerting | a tenant's rule groups and Alertmanager configuration are invisible to the other |
+| Write-only credential | writes; cannot query or read rules (403) |
+| Rules and alerting | each tenant stores and reads back its rule groups and Alertmanager configuration; the other tenant sees neither |
+| Mimir endpoints that are not per tenant | admin, status, configuration and cross-tenant listings answer 403 to a tenant (13 paths, among them `/multitenant_alertmanager/configs`, `/distributor/all_user_stats`, `/ingester/shutdown`) |
 | Default rules | the platform writes a protected rule group; the tenant reads it but cannot change or delete it, even with the override header |
-| Limits | a tenant over its series limit is refused with a clear message (`per-user series limit of 20 exceeded`); the other tenant is unaffected |
+| Limits | a tenant over its series limit is refused with a clear message (`per-user series limit of 20 exceeded`); the other tenant's writes are all accepted |
 
-A negative control: the same checks against an nginx that authenticates but passes the client's
-headers through fail at once, so they do test the gateway.
+Negative control: `kind.sh` then swaps in `gateway-passthrough.conf`, an nginx that authenticates
+but passes every path and the caller's headers through, and requires `check.sh` to fail. Locally
+32 of 35 checks failed against it.
+
+What "cannot exhaust" covers, and what not: the prototype tests the series limit on writes only.
+Query cost (`max_fetched_series_per_query`, `max_query_parallelism`), rule groups per tenant and
+Alertmanager configuration size and alert count have limits in `mimir.yaml`, with placeholder
+values, but no check; read-side fairness under load is open (sizing, below).
 
 Deviations:
 
 - kind does not start in the spike's sandbox (the container runtime may not lower a process's
   OOM score, so no pod starts). The checks ran against the same Mimir binary (taken from the
-  `grafana/mimir:3.2.7` image) and nginx on the host; `kind.sh` and the CI workflow run them on
-  kind.
+  `grafana/mimir:3.2.7` image), as user 10001 from a read-only working directory like the pod,
+  and nginx on the host; `kind.sh` and the CI workflow run them on kind.
 - Filesystem storage, one replica: fine for isolation, says nothing about capacity or HA.
 - Per-tenant retention was configured but not observed expiring; that takes days.
 
@@ -197,14 +235,25 @@ Findings:
   gateway stops a caller who reaches Mimir directly from choosing a tenant: Mimir's own port must
   be reachable only by the gateway and the platform (network policy), and the end-to-end suite
   must check that.
+- A gateway that only authenticates is not enough: the first version of the prototype proxied every
+  path, and a tenant could read every other tenant's Alertmanager receivers and shut the ingester
+  down. Found by the independent review; the allow-list of paths fixes it, and the checks above
+  keep it fixed.
+- Mimir writes some files relative to its working directory unless configured
+  (`activity_tracker.filepath`, `blocks_storage.bucket_store.sync_dir`, `compactor.data_dir`);
+  as a non-root user it does not start without them.
 
 ## Open points
 
-1. Backend: Mimir (recommended), VictoriaMetrics or Cortex (decision 0031, product owner).
-2. Object store: required from the site, or shipped with kurnik, and which (decision 0031).
+1. Backend and its licence: Mimir (AGPL-3.0, recommended), VictoriaMetrics or Cortex (decision
+   0031, product owner).
+2. Object store: required from the site, or shipped with kurnik (decision 0031, product owner).
 3. Tenant networks reach the gateway: a new allowed destination (decision 0031, product owner).
-4. Metrics part of the Tenant quota (API contract, team 2).
-5. Console read path: read proxy per tenant behind the Kubernetes API (recommended) or OIDC at
+4. Metrics part of the Tenant quota: a public API change (decision 0031, product owner; then the
+   `kurnik.run` contract, team 2).
+5. Logs in 0.2 or later (decision 0031, product owner).
+6. Console read path: read proxy per tenant behind the Kubernetes API (recommended) or OIDC at
    the gateway (console contract, team 4).
-6. Collector: Prometheus agent or Alloy (class contract, team 1).
-7. Sizing: memory and object store per 1,000 series and day, measured on the lab before 0.2.
+7. Collector: Prometheus agent or Alloy (class contract, team 1).
+8. Sizing and read-side limits: memory, object store per 1,000 series and day, and query limits,
+   measured on the lab before 0.2.

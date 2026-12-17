@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Deploys the monitoring spike (Mimir in monolithic mode behind a gateway) to
 # the current kubectl context, for example a fresh kind cluster, and runs
-# check.sh against it. Passwords are made per run and never written to disk
-# outside the cluster.
+# check.sh against it. Then, as a negative control, it swaps in a gateway that
+# passes every path and header through and expects check.sh to fail.
+# Passwords are made per run and stored only in a Secret in the cluster.
 #
 # Usage: kind create cluster --name monitoring && test/monitoring-spike/kind.sh
 set -euo pipefail
@@ -10,17 +11,34 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 ns=kurnik-monitoring-spike
 
+# gateway_config FILE: (re)writes the gateway's ConfigMap from FILE.
+gateway_config() {
+  sed "s/MIMIR_ADDRESS/mimir.$ns.svc:9009/" "$1" |
+    kubectl -n "$ns" create configmap gateway --from-file=default.conf=/dev/stdin --dry-run=client -o yaml |
+    kubectl apply -f -
+}
+
+# wait_for URL NAME: waits until URL answers at all (401 counts).
+wait_for() {
+  for _ in $(seq 60); do
+    curl -s -o /dev/null "$1" && return 0
+    sleep 1
+  done
+  echo "$2 did not answer at $1 within 60 s" >&2
+  return 1
+}
+
 kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n "$ns" create configmap mimir \
   --from-file="$here/mimir.yaml" --from-file="$here/overrides.yaml" \
   --from-file="$here/alertmanager-fallback.yaml" --dry-run=client -o yaml | kubectl apply -f -
-sed "s/MIMIR_ADDRESS/mimir.$ns.svc:9009/" "$here/gateway.conf" |
-  kubectl -n "$ns" create configmap gateway --from-file=default.conf=/dev/stdin --dry-run=client -o yaml |
-  kubectl apply -f -
+gateway_config "$here/gateway.conf"
 
 pa=$(openssl rand -hex 12)
 pb=$(openssl rand -hex 12)
-printf 'tenant-a:%s\ntenant-b:%s\n' "$(openssl passwd -apr1 "$pa")" "$(openssl passwd -apr1 "$pb")" |
+pw=$(openssl rand -hex 12)
+printf 'tenant-a:%s\ntenant-b:%s\ntenant-a-writer:%s\n' \
+  "$(openssl passwd -apr1 "$pa")" "$(openssl passwd -apr1 "$pb")" "$(openssl passwd -apr1 "$pw")" |
   kubectl -n "$ns" create secret generic gateway-htpasswd --from-file=htpasswd=/dev/stdin \
     --dry-run=client -o yaml | kubectl apply -f -
 
@@ -28,19 +46,28 @@ kubectl -n "$ns" apply -f "$here/manifests.yaml"
 kubectl -n "$ns" rollout status deployment/mimir --timeout=300s
 kubectl -n "$ns" rollout status deployment/gateway --timeout=120s
 
+pf=()
+trap 'kill "${pf[@]}" 2>/dev/null || true' EXIT
 kubectl -n "$ns" port-forward service/gateway 18080:8080 >/dev/null 2>&1 &
-pf_gateway=$!
+pf+=($!)
 kubectl -n "$ns" port-forward service/mimir 19009:9009 >/dev/null 2>&1 &
-pf_mimir=$!
-trap 'kill $pf_gateway $pf_mimir' EXIT
-for _ in $(seq 30); do
-  curl -s -o /dev/null http://127.0.0.1:18080/ && break
-  sleep 1
-done
+pf+=($!)
+wait_for http://127.0.0.1:18080/ gateway
+wait_for http://127.0.0.1:19009/ready Mimir
 
-for _ in $(seq 30); do
-  curl -s -o /dev/null http://127.0.0.1:19009/ready && break
-  sleep 1
-done
+"$here/check.sh" http://127.0.0.1:18080 "$pa" "$pb" "$pw" http://127.0.0.1:19009
 
-"$here/check.sh" http://127.0.0.1:18080 "$pa" "$pb" http://127.0.0.1:19009
+echo
+echo "== negative control: a gateway that passes everything through"
+gateway_config "$here/gateway-passthrough.conf"
+kubectl -n "$ns" rollout restart deployment/gateway
+kubectl -n "$ns" rollout status deployment/gateway --timeout=120s
+kill "${pf[0]}"
+kubectl -n "$ns" port-forward service/gateway 18081:8080 >/dev/null 2>&1 &
+pf+=($!)
+wait_for http://127.0.0.1:18081/ "pass-through gateway"
+if "$here/check.sh" http://127.0.0.1:18081 "$pa" "$pb" "$pw" >/dev/null; then
+  echo "FAIL  check.sh passed against the pass-through gateway: the checks do not test the gateway" >&2
+  exit 1
+fi
+echo "PASS  check.sh fails against the pass-through gateway"

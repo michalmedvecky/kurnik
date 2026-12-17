@@ -14,10 +14,20 @@ common:
     filesystem:
       dir: /data/mimir/blocks
 
+# Every path Mimir writes is under /data, so it runs as a non-root user from a
+# read-only working directory.
+activity_tracker:
+  filepath: /data/mimir/metrics-activity.log
+
 blocks_storage:
   storage_prefix: blocks
   tsdb:
     dir: /data/mimir/tsdb
+  bucket_store:
+    sync_dir: /data/mimir/tsdb-sync
+
+compactor:
+  data_dir: /data/mimir/compactor
 
 ruler_storage:
   storage_prefix: rules
@@ -58,6 +68,14 @@ limits:
   max_global_series_per_user: 150000
   ingestion_rate: 10000
   compactor_blocks_retention_period: 15d
+  # What one tenant may cost the others on the read and alerting paths. Values
+  # are placeholders; the spike does not test them under load.
+  max_fetched_series_per_query: 100000
+  max_query_parallelism: 14
+  ruler_max_rule_groups_per_tenant: 100
+  ruler_max_rules_per_rule_group: 50
+  alertmanager_max_config_size_bytes: 1048576
+  alertmanager_max_alerts_count: 1000
   # The platform's default alerts live in this rule namespace of every
   # tenant; tenants can read but not change it. The gateway drops the header
   # that would override this, so only kurnik's own writer can.

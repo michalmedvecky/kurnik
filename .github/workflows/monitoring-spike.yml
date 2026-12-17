@@ -44,4 +44,5 @@ jobs:
         run: |
           kubectl -n kurnik-monitoring-spike get pods -o wide
           kubectl -n kurnik-monitoring-spike logs deployment/mimir --tail=100
+          kubectl -n kurnik-monitoring-spike logs deployment/mimir --tail=100 --previous || true
           kubectl -n kurnik-monitoring-spike logs deployment/gateway --tail=100
