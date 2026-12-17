@@ -580,7 +580,7 @@ func (c *Client) Version(ctx context.Context) (release, cluster string, nodes []
 		switch s.Type {
 		case "cluster":
 			cluster = s.Name
-		case "node":
+		case resourceNode:
 			nodes = append(nodes, s.Name)
 		}
 	}

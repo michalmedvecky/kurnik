@@ -57,6 +57,9 @@ const (
 	paramEnable  = "enable"
 	paramName    = "name"
 	ruleGroup    = "group"
+	paramCIDR    = "cidr"
+	paramForce   = "force"
+	resourceNode = "node"
 )
 const pathFwGroups = "/cluster/firewall/groups/"
 
@@ -181,7 +184,7 @@ func (c *Client) ensureIPSet(ctx context.Context, name, setComment, cidr, commen
 	if have {
 		return nil
 	}
-	return c.Post(ctx, pathFwIPSet+name, url.Values{"cidr": {cidr}, paramComment: {comment}}, nil)
+	return c.Post(ctx, pathFwIPSet+name, url.Values{paramCIDR: {cidr}, paramComment: {comment}}, nil)
 }
 
 // ensureIPSetExact makes the entries of the ipset marked with comment
@@ -206,7 +209,7 @@ func (c *Client) ensureIPSetExact(ctx context.Context, name, setComment string, 
 	// is being corrected.
 	for _, cidr := range cidrs {
 		if !have[cidr] {
-			if err := c.Post(ctx, pathFwIPSet+name, url.Values{"cidr": {cidr}, paramComment: {comment}}, nil); err != nil {
+			if err := c.Post(ctx, pathFwIPSet+name, url.Values{paramCIDR: {cidr}, paramComment: {comment}}, nil); err != nil {
 				return err
 			}
 		}
@@ -283,7 +286,7 @@ func (c *Client) DeleteTenantFirewall(ctx context.Context, p TenantPlan) error {
 	if err := c.deleteIfExists(ctx, group); err != nil {
 		return err
 	}
-	err := c.Delete(ctx, pathFwIPSet+p.IPSet(), url.Values{"force": {"1"}}, nil)
+	err := c.Delete(ctx, pathFwIPSet+p.IPSet(), url.Values{paramForce: {"1"}}, nil)
 	if err != nil && !IsNotFound(err) {
 		return err
 	}
@@ -312,7 +315,7 @@ func (c *Client) DeleteTenantFirewall(ctx context.Context, p TenantPlan) error {
 		return err
 	}
 	// The last tenant's group, the only one that used it, is gone.
-	err = c.Delete(ctx, pathFwIPSet+ProxmoxIPSet(p.Prefix), url.Values{"force": {"1"}}, nil)
+	err = c.Delete(ctx, pathFwIPSet+ProxmoxIPSet(p.Prefix), url.Values{paramForce: {"1"}}, nil)
 	if err != nil && !IsNotFound(err) {
 		return err
 	}
@@ -372,7 +375,7 @@ func (c *Client) EnsureVMFirewall(ctx context.Context, v VMFirewall) (changed []
 	if len(v.Sources) == 0 {
 		// Proxmox filters on ipfilter-net0 whenever it exists, whatever the
 		// option says.
-		err := c.Delete(ctx, base+"/ipset/ipfilter-net0", url.Values{"force": {"1"}}, nil)
+		err := c.Delete(ctx, base+"/ipset/ipfilter-net0", url.Values{paramForce: {"1"}}, nil)
 		switch {
 		case err == nil:
 			changed = append(changed, "ipfilter-net0")
@@ -428,7 +431,7 @@ func (c *Client) ensureVMIPFilter(ctx context.Context, base string, sources []st
 	changed := false
 	for _, src := range sources {
 		if !slices.ContainsFunc(entries, func(e ipsetEntry) bool { return e.CIDR == src }) {
-			if err := c.Post(ctx, path, url.Values{"cidr": {src}}, nil); err != nil {
+			if err := c.Post(ctx, path, url.Values{paramCIDR: {src}}, nil); err != nil {
 				return false, err
 			}
 			changed = true
@@ -475,7 +478,7 @@ func (c *Client) HostAddresses(ctx context.Context) ([]string, error) {
 	}
 	var nodes []string
 	for _, s := range status {
-		if s.Type == "node" {
+		if s.Type == resourceNode {
 			add(s.IP)
 			if s.Online == 1 {
 				nodes = append(nodes, s.Name)
