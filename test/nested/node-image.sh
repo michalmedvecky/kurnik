@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Builds the kurnik node image (decision 0020) with image-builder's qemu
+# cloud-image target, as docs/poc-quickstart.md does, and writes it
+# compressed to $1 (qcow2). Needs KVM, qemu, python3-venv, git, make.
+set -euo pipefail
+
+OUT="${1:?usage: node-image.sh OUTPUT.qcow2}"
+IMAGE_BUILDER_REF="${IMAGE_BUILDER_REF:-v0.1.55}"
+KUBERNETES_VERSION="${KUBERNETES_VERSION:-v1.36.7}"
+BUILD="${BUILD:-/mnt/kurnik-image}"
+
+series="${KUBERNETES_VERSION%.*}"
+mkdir -p "$BUILD"
+git clone -q --depth 1 --branch "$IMAGE_BUILDER_REF" https://github.com/kubernetes-sigs/image-builder "$BUILD/image-builder"
+cd "$BUILD/image-builder/images/capi"
+export PATH="$PWD/.local/bin:$HOME/.local/bin:$PATH"
+export PACKER_FLAGS="--var kubernetes_semver=$KUBERNETES_VERSION --var kubernetes_series=$series \
+  --var kubernetes_deb_version=${KUBERNETES_VERSION#v}-1.1 --var kubernetes_rpm_version=${KUBERNETES_VERSION#v} \
+  --var accelerator=kvm --var disk_size=20480 --var extra_debs=qemu-guest-agent \
+  --var output_directory=$BUILD/out"
+export PACKER_LOG=0
+make build-qemu-ubuntu-2404-cloudimg
+qemu-img convert -c -p -O qcow2 "$BUILD/out/ubuntu-2404-kube-$KUBERNETES_VERSION" "$OUT"
+ls -lh "$OUT"

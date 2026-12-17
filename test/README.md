@@ -10,3 +10,6 @@ serves a page from a volume behind a `LoadBalancer`, deletes the cluster and
 the tenant, and checks on Proxmox that nothing is left. It needs a
 management cluster made by `kurnik init`; the environment variables are in
 `lab/lab_test.go`.
+
+`nested/` runs `lab/` in CI against a Proxmox VE that runs in a virtual
+machine on the runner; see its README.

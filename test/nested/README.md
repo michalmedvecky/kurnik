@@ -1,0 +1,27 @@
+# test/nested
+
+Runs the lab suite (`test/lab`) in CI against a throwaway Proxmox VE 9 that
+runs as a KVM virtual machine on the GitHub-hosted runner, so a pull request
+shows regressions without the real lab. Workflow:
+`.github/workflows/e2e-proxmox.yml`. Owned by team 5.
+
+Three levels of virtual machines: the runner, Proxmox in it, the cluster
+nodes in Proxmox. GitHub's standard Linux runners have `/dev/kvm` with nested
+virtualization; a private repository's runner has 2 vCPUs and 8 GB, so the
+nodes get 2 GiB each (`KURNIK_LAB_NODE_MEMORY_GIB`) and the run is slow.
+
+| Script | Does |
+| --- | --- |
+| `enable-kvm.sh` | Opens `/dev/kvm` to the runner user. |
+| `node-image.sh` | Builds the node image with image-builder, as the quick start does. The workflow caches it per Kubernetes version and image-builder release. |
+| `pve-up.sh` | Debian 13 VM at 192.0.2.10 on bridge `kurnikbr0`, Proxmox VE installed in it; thin LVM `ci-thin`, SDN zone `kurnik`, firewall on, token `kurnik@pve!ci`. Writes `environment.yaml` and `token` to `$WORK`. |
+| `foreign.sh` | Tenant `ci-foreign` and a VM behind its security group answering HTTP on 203.0.113.20: the other tenant the isolation check needs. |
+| `collect.sh` | Diagnostics on failure, uploaded as the artifact `e2e-diagnostics`. |
+
+Networks are documentation ranges: 192.0.2.0/24 between the runner and
+Proxmox, 198.51.100.0/24 for the suite's tenant, 203.0.113.0/24 for the
+foreign one. The runner routes both tenant subnets through Proxmox, so the
+kind management cluster reaches the workload clusters as in the lab.
+
+The scripts change the machine's network and need root: run them only on a
+throwaway machine with KVM.

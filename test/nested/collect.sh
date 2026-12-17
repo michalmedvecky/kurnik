@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Collects what explains a failed run into $1: the management cluster's
+# objects and controller logs, and the Proxmox node's tasks, firewall, SDN
+# and journal. Never fails; secrets are not collected.
+set -uo pipefail
+OUT="${1:?usage: collect.sh DIR}"
+WORK="${WORK:-/mnt/kurnik-ci}"
+CONTEXT="${CONTEXT:-kind-kurnik}"
+mkdir -p "$OUT"
+k() { kubectl --context "$CONTEXT" "$@"; }
+pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
+  -i "$WORK/id_ed25519" root@192.0.2.10 "$@"; }
+
+free -m > "$OUT/runner-memory.txt"
+cp "$WORK/console.log" "$OUT/pve-console.log" 2>/dev/null
+k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines,kubeadmcontrolplanes,machinedeployments \
+  -A -o wide > "$OUT/objects.txt" 2>&1
+k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines -A -o yaml > "$OUT/objects.yaml" 2>&1
+k get events -A --sort-by=.lastTimestamp > "$OUT/events.txt" 2>&1
+k get pods -A -o wide > "$OUT/pods.txt" 2>&1
+for ns in kurnik-system capi-system capmox-system capi-kubeadm-bootstrap-system capi-kubeadm-control-plane-system \
+  caaph-system capi-ipam-in-cluster-system; do
+  for d in $(k -n "$ns" get deploy -o name 2>/dev/null); do
+    k -n "$ns" logs "$d" --all-containers --tail=3000 > "$OUT/log-$ns-${d#*/}.txt" 2>&1
+  done
+done
+pve 'pvesh get /cluster/tasks --output-format json-pretty' > "$OUT/pve-tasks.json" 2>&1
+pve 'qm list; pvesm status; pvesh get /cluster/resources --output-format json-pretty' > "$OUT/pve-resources.txt" 2>&1
+pve 'cat /etc/pve/firewall/cluster.fw /etc/pve/firewall/*.fw; cat /etc/pve/sdn/*.cfg; ip -br a; ip r' \
+  > "$OUT/pve-network.txt" 2>&1
+pve 'free -m; journalctl -b --no-pager -n 3000' > "$OUT/pve-journal.txt" 2>&1
+exit 0
