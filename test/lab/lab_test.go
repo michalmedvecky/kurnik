@@ -40,6 +40,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -923,12 +924,24 @@ func (l *lab) firewallTamperCheck(ctx context.Context, px *proxmox.Client, pool 
 		Members []struct {
 			VMID int    `json:"vmid"`
 			Node string `json:"node"`
+			Name string `json:"name"`
 		} `json:"members"`
 	}
 	if err := px.Get(ctx, "/pools/"+pool, nil, &members); err != nil || len(members.Members) == 0 {
 		l.t.Fatalf("pool %s: %v, %d members", pool, err, len(members.Members))
 	}
-	m := members.Members[0]
+	// A node of the cluster, not its placeholder VM (decision 0030).
+	i := slices.IndexFunc(members.Members, func(m struct {
+		VMID int    `json:"vmid"`
+		Node string `json:"node"`
+		Name string `json:"name"`
+	}) bool {
+		return !strings.HasSuffix(m.Name, "-volumes")
+	})
+	if i < 0 {
+		l.t.Fatalf("pool %s holds no node VM", pool)
+	}
+	m := members.Members[i]
 	opts := fmt.Sprintf("/nodes/%s/qemu/%d/firewall/options", m.Node, m.VMID)
 	if err := l.tenantToken("capmox").Put(ctx, opts, map[string][]string{"enable": {"0"}}, nil); err != nil {
 		l.t.Errorf("the capmox token could not turn off VM %d's firewall (%v): the check proves nothing", m.VMID, err)
