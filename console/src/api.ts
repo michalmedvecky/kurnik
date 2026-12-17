@@ -17,7 +17,7 @@
 // Calls to the management cluster's API that the Headlamp classes do not
 // cover. All go through Headlamp's backend with the user's own token.
 
-import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
+import { ApiProxy, Utils } from '@kinvolk/headlamp-plugin/lib';
 import { useEffect, useState } from 'react';
 import { apiErrorMessage, parseWarningHeader } from './lib/reasons';
 import {
@@ -49,6 +49,24 @@ export async function fetchViewer(): Promise<Viewer> {
   };
 }
 
+// Permissions rarely change while a page is open, and the cluster overview
+// and the console's home both ask, one right after the other. One answer per
+// cluster is kept for a minute; a failed lookup is not kept.
+const viewerCacheMs = 60_000;
+const viewerCache = new Map<string, { at: number; viewer: Promise<Viewer> }>();
+
+function cachedViewer(): Promise<Viewer> {
+  const key = Utils.getCluster() ?? '';
+  const hit = viewerCache.get(key);
+  if (hit && Date.now() - hit.at < viewerCacheMs) {
+    return hit.viewer;
+  }
+  const viewer = fetchViewer();
+  viewerCache.set(key, { at: Date.now(), viewer });
+  viewer.catch(() => viewerCache.delete(key));
+  return viewer;
+}
+
 export interface ViewerState {
   viewer: Viewer | null;
   error: string | null;
@@ -59,7 +77,7 @@ export function useViewer(): ViewerState {
   const [state, setState] = useState<ViewerState>({ viewer: null, error: null });
   useEffect(() => {
     let live = true;
-    fetchViewer()
+    cachedViewer()
       .then(viewer => live && setState({ viewer, error: null }))
       .catch(err => live && setState({ viewer: null, error: apiErrorMessage(err) }));
     return () => {

@@ -80,3 +80,28 @@ export function adminReviewRequest() {
     spec: { resourceAttributes: { group: 'kurnik.run', resource: 'tenants', verb: 'list' } },
   };
 }
+
+/**
+ * What the cluster overview route ("/") shows. A tenant owner cannot read
+ * anything Headlamp's overview shows (nodes, events of every namespace), so
+ * it greets them with permission errors: owners go to the console instead.
+ * Administrators and people who own no tenant (Headlamp may point at a
+ * cluster without kurnik) keep Headlamp's overview. So does a failed lookup,
+ * on purpose: it must never lock an administrator out of the overview. A
+ * view of several clusters at once is Headlamp's and is left alone.
+ */
+export type Landing = 'wait' | 'console' | 'overview';
+
+export function clusterLanding(
+  viewer: Viewer | null,
+  failed: boolean,
+  severalClusters: boolean
+): Landing {
+  if (severalClusters || failed) {
+    return 'overview';
+  }
+  if (!viewer) {
+    return 'wait';
+  }
+  return !viewer.admin && viewer.tenants.length > 0 ? 'console' : 'overview';
+}

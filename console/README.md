@@ -33,6 +33,7 @@ console never shows what the user could not read with `kubectl`.
 
 | Route | Who | What |
 | --- | --- | --- |
+| `/` (cluster overview) | everyone | tenant owners are sent to `/kurnik`, so the management cluster opens on their tenant (Headlamp's overview lists nodes and events they cannot read); everyone else, and any view of several clusters, gets Headlamp's own overview. Headlamp's **Cluster** sidebar item therefore also leads owners to the console. |
 | `/kurnik` | everyone | owners: their tenant's quota and clusters; administrators: tenants, Proxmox environments, all clusters |
 | `/kurnik/tenants/:tenant` | owners of it, administrators | one tenant's quota and clusters |
 | `/kurnik/tenants/:tenant/new-cluster` | owners, administrators | the create-cluster form with the platform's dry-run answer |
@@ -56,7 +57,8 @@ server answers.
 
 ## Develop
 
-Node 22. In this directory:
+Node 22. Built with `@kinvolk/headlamp-plugin` 0.14 and tested with Headlamp
+0.46; older Headlamp releases are not supported. In this directory:
 
 ```sh
 npm ci

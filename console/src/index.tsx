@@ -22,6 +22,7 @@ import { registerRoute, registerSidebarEntry } from '@kinvolk/headlamp-plugin/li
 import { routeTenant } from './components/Admin';
 import { ClusterDetail } from './components/ClusterDetail';
 import { Home } from './components/Home';
+import { ClusterLanding, routeHome } from './components/Landing';
 import { NewCluster, routeNewCluster } from './components/NewCluster';
 import { routeCluster, TenantPage } from './components/TenantOverview';
 
@@ -36,7 +37,7 @@ registerSidebarEntry({
 registerRoute({
   path: '/kurnik',
   sidebar: 'kurnik',
-  name: 'kurnik',
+  name: routeHome,
   exact: true,
   component: () => <Home />,
 });
@@ -63,4 +64,18 @@ registerRoute({
   name: routeTenant,
   exact: true,
   component: () => <TenantPage />,
+});
+
+// Headlamp's cluster overview ("/") shows nodes and events of every
+// namespace, which a tenant owner cannot read. Plugin routes are matched
+// before Headlamp's own, so this route takes "/" and sends owners to the
+// console; everyone else gets Headlamp's overview unchanged. Routes are
+// kept by path, so another plugin that registers "/" replaces this one (or
+// is replaced by it), whichever loads last.
+registerRoute({
+  path: '/',
+  sidebar: 'cluster',
+  name: 'Cluster',
+  exact: true,
+  component: () => <ClusterLanding />,
 });
