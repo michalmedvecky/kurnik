@@ -77,6 +77,28 @@ type ProxmoxEnvironmentSpec struct {
 	// vmidsPerTenant is the size of each tenant's VMID range.
 	// +kubebuilder:default=100
 	VMIDsPerTenant int `json:"vmidsPerTenant,omitempty"`
+	// hostAccess is the traffic that tenant VMs may still send to the Proxmox
+	// hosts. Every other packet from a tenant VM to a host address is dropped
+	// (decision 0029). Empty by default.
+	// +optional
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=atomic
+	HostAccess []HostAccess `json:"hostAccess,omitempty"`
+}
+
+// HostAccess lets tenant VMs reach the Proxmox hosts with one protocol.
+// +kubebuilder:validation:XValidation:rule="!(self.protocol in ['icmp', 'icmpv6']) || !has(self.ports)",message="icmp and icmpv6 have no ports"
+type HostAccess struct {
+	// protocol: icmp is IPv4 only, icmpv6 is IPv6.
+	// +kubebuilder:validation:Enum=tcp;udp;icmp;icmpv6
+	Protocol string `json:"protocol"`
+	// ports on the hosts; empty means every port. Proxmox takes at most 15.
+	// +optional
+	// +kubebuilder:validation:MaxItems=15
+	// +kubebuilder:validation:items:Minimum=1
+	// +kubebuilder:validation:items:Maximum=65535
+	// +listType=atomic
+	Ports []int32 `json:"ports,omitempty"`
 }
 
 // LocalRef names an object in a known namespace.

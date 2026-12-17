@@ -235,7 +235,7 @@ func TestTenantFirewall(t *testing.T) {
 	want := []fwRule{
 		{Pos: 0, Type: "in", Action: "ACCEPT", Source: "+kurnik-x7k2p-team-a", Enable: 1},
 		{Pos: 1, Type: "in", Action: "DROP", Source: "+kurnik-x7k2p-_tenants", Enable: 1},
-		{Pos: 2, Type: "out", Action: "DROP", Dest: "+kurnik-x7k2p-_proxmox", Proto: "tcp", Dport: "22,3128,8006", Enable: 1},
+		{Pos: 2, Type: "out", Action: "DROP", Dest: "+kurnik-x7k2p-_proxmox", Enable: 1},
 	}
 	var got []fwRule
 	if err := c.Get(ctx, pathFwGroups+a.FirewallGroup(), nil, &got); err != nil || !slices.Equal(got, want) {
@@ -304,6 +304,39 @@ func TestTenantFirewall(t *testing.T) {
 	// Deleting again is fine.
 	if err := c.DeleteTenantFirewall(ctx, b); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An exception goes ahead of the drop; taking it away closes it again.
+func TestTenantFirewallHostAccess(t *testing.T) {
+	f := newFwFake()
+	c := fwClient(t, f)
+	ctx := context.Background()
+	a := fwPlan("team-a", "192.0.2.0/24")
+	want := []fwRule{
+		{Pos: 0, Type: "in", Action: "ACCEPT", Source: "+kurnik-x7k2p-team-a", Enable: 1},
+		{Pos: 1, Type: "in", Action: "DROP", Source: "+kurnik-x7k2p-_tenants", Enable: 1},
+		{Pos: 2, Type: "out", Action: "DROP", Dest: "+kurnik-x7k2p-_proxmox", Enable: 1},
+	}
+	var got []fwRule
+	open := a
+	open.HostAccess = []HostRule{{Proto: "udp", Dport: "53"}, {Proto: "icmp"}}
+	if err := c.EnsureTenantFirewall(ctx, open); err != nil {
+		t.Fatal(err)
+	}
+	hosts := "+kurnik-x7k2p-_proxmox"
+	wantOpen := append(slices.Clone(want[:2]),
+		fwRule{Pos: 2, Type: "out", Action: "ACCEPT", Dest: hosts, Proto: "udp", Dport: "53", Enable: 1},
+		fwRule{Pos: 3, Type: "out", Action: "ACCEPT", Dest: hosts, Proto: "icmp", Enable: 1},
+		fwRule{Pos: 4, Type: "out", Action: "DROP", Dest: hosts, Enable: 1})
+	if err := c.Get(ctx, pathFwGroups+a.FirewallGroup(), nil, &got); err != nil || !slices.Equal(got, wantOpen) {
+		t.Fatalf("group rules with host access = %+v, %v", got, err)
+	}
+	if err := c.EnsureTenantFirewall(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, pathFwGroups+a.FirewallGroup(), nil, &got); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("group rules after host access is taken away = %+v, %v", got, err)
 	}
 }
 
@@ -393,11 +426,7 @@ func TestHostAddresses(t *testing.T) {
 	}
 }
 
-func TestManagementPorts(t *testing.T) {
-	p := TenantPlan{EndpointPorts: []int{8006, 443}}
-	if got := p.managementPorts(); got != "22,443,3128,8006" {
-		t.Errorf("managementPorts = %q", got)
-	}
+func TestHostCIDR(t *testing.T) {
 	for in, want := range map[string]string{"192.0.2.1/32": "192.0.2.1", "2001:0db8::0001/128": "2001:db8::1",
 		"fe80::/10": "fe80::/10", "192.0.2.1": "192.0.2.1"} {
 		if got := hostCIDR(in); got != want {

@@ -325,13 +325,31 @@ API servers or load balancer addresses. kurnik keeps, on Proxmox:
   Proxmox hosts: each node's cluster address and configured interface
   addresses, every SDN subnet gateway, all IPv6 link-local addresses
   (`fe80::/10`), and the addresses the API endpoints resolve to in the
-  management cluster. The tenant's security group drops TCP from the
-  tenant's node VMs to them on ports 22 (SSH), 3128 (SPICE proxy), 8006 (API
-  and web UI) and the port of each endpoint URL (443 if it names none).
-  Other traffic to the hosts, such as DNS on a gateway, passes;
+  management cluster. The tenant's security group drops everything the
+  tenant's node VMs send to them, except what the environment's
+  `hostAccess` allows (see below);
 - on every node VM of the tenant, the VM firewall on with that group as its
   only rule. Anything else, such as the management cluster or users of a
   load balancer address, gets through.
+
+Nothing is allowed to the hosts by default. If tenant VMs need a service
+there, for example DNS when a host is the tenant's DNS server, allow it in
+the environment, and the operator rewrites every tenant's security group:
+
+```yaml
+spec:
+  hostAccess:
+  - protocol: udp        # tcp, udp, icmp (IPv4) or icmpv6
+    ports: [53]          # up to 15; leave out for every port; icmp has none
+  - protocol: tcp
+    ports: [53]
+```
+
+Removing an entry closes it again the same way. Only who may edit the
+`ProxmoxEnvironment` can change it; tenant owners cannot. A tenant whose DNS
+servers are Proxmox hosts reports `DNSReachable=False` until UDP port 53 is
+allowed. The API endpoint's addresses are closed on every port too, so an
+endpoint URL that names a shared load balancer closes everything on it.
 
 kurnik rereads the hosts' addresses at least every 10 minutes. It sees only
 addresses that Proxmox lists: an address a host gets at runtime (DHCP,
