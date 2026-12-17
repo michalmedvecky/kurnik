@@ -367,10 +367,19 @@ func setIsolated(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment, group str
 		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, false, c.Reason,
 			"The tenant's firewall rules are written but not enforced: "+c.Message)
 	default:
+		if prev := meta.FindStatusCondition(t.Status.Conditions, ConditionIsolated); prev != nil &&
+			prev.Reason == ReasonFirewallChanged && time.Since(prev.LastTransitionTime.Time) < FirewallChangedHold {
+			// A VM's firewall was put back recently: keep saying so.
+			return
+		}
 		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, true, "FirewallRules",
 			"other tenants' subnets are dropped by security group "+group)
 	}
 }
+
+// FirewallChangedHold is how long a tenant's condition Isolated stays False
+// after kurnik put back a VM firewall that was changed outside kurnik.
+const FirewallChangedHold = 30 * time.Minute
 
 func (r *TenantReconciler) writeTokenSecret(ctx context.Context, t *kurnikv1.Tenant, ns, comp string, tok proxmox.Token, env *kurnikv1.ProxmoxEnvironment) error {
 	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: SecretName(comp)}}

@@ -378,6 +378,12 @@ its nodes for a minute or two, while Cilium restarts.
 The tenant's condition `Isolated` says whether this is in force; it is False
 while the datacenter firewall is off, and before the environment has checked
 it (reason `FirewallUnknown`; see the environment's condition `FirewallOn`).
+It is also False, with reason `FirewallChanged`, for 30 minutes after kurnik
+had to put back a node's firewall that was changed on Proxmox outside kurnik.
+kurnik checks every node's firewall once a minute. The tenant's own Proxmox
+token for the cluster provider can make such a change, so if nobody on the
+platform did, treat that token as leaked. The event `FirewallChanged` on the
+node's ProxmoxMachine names what was put back.
 
 A node starts closed (its template's firewall drops inbound traffic) and opens
 when kurnik has written its rules, a few seconds after the clone. The event

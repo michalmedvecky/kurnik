@@ -25,6 +25,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -149,8 +150,8 @@ func TestVMFirewallWritesTenantGroup(t *testing.T) {
 	if !slices.Equal(v.Sources, []string{"198.51.100.0/24"}) {
 		t.Errorf("sources = %v", v.Sources)
 	}
-	if res.RequeueAfter != 10*time.Minute {
-		t.Errorf("requeue after %v, want 10m to put back drift", res.RequeueAfter)
+	if res.RequeueAfter != VMFirewallResync {
+		t.Errorf("requeue after %v, want %v to put back drift", res.RequeueAfter, VMFirewallResync)
 	}
 	if len(events) != 1 || !strings.Contains(events[0], "FirewallWritten") {
 		t.Errorf("events = %v", events)
@@ -292,5 +293,83 @@ func TestVMFirewallMachinesOf(t *testing.T) {
 	slices.Sort(names)
 	if !slices.Equal(names, []string{"web-cp-1", "web-md-1"}) {
 		t.Errorf("machines = %v", names)
+	}
+}
+
+// A change after kurnik's own first write is someone else's: kurnik puts it
+// back, warns, and marks the tenant not isolated (decision 0030).
+func TestVMFirewallPutsBackChange(t *testing.T) {
+	w := newFwWorld()
+	pm := fwMachine("web-md-1", 7301, "pve1", "web")
+	objs := append([]client.Object{w.tenant, w.ns, pm, fwCluster(nil)}, w.objects...)
+	cl := fake.NewClientBuilder().WithScheme(vmFirewallScheme(t)).WithObjects(objs...).
+		WithStatusSubresource(&kurnikv1.Tenant{}).Build()
+	rec := record.NewFakeRecorder(10)
+	px := &fakeVMFirewall{changed: []string{"rules", "options"}}
+	r := &VMFirewallReconciler{Client: cl, Recorder: rec,
+		Firewall: func(context.Context, Installation, *kurnikv1.ProxmoxEnvironment) (VMFirewallAPI, error) {
+			return px, nil
+		}}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pm)}
+	reconcileAndRead := func() []string {
+		t.Helper()
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+		var events []string
+		for len(rec.Events) > 0 {
+			events = append(events, <-rec.Events)
+		}
+		return events
+	}
+	isolated := func() *metav1.Condition {
+		var got kurnikv1.Tenant
+		if err := cl.Get(context.Background(), client.ObjectKey{Name: "team-a"}, &got); err != nil {
+			t.Fatal(err)
+		}
+		return meta.FindStatusCondition(got.Status.Conditions, ConditionIsolated)
+	}
+
+	if ev := reconcileAndRead(); len(ev) != 1 || !strings.Contains(ev[0], "FirewallWritten") {
+		t.Fatalf("first write: events = %v", ev)
+	}
+	if c := isolated(); c != nil {
+		t.Fatalf("first write must not touch Isolated, got %+v", c)
+	}
+	// Nothing changed since: no event.
+	px.changed = nil
+	if ev := reconcileAndRead(); len(ev) != 0 {
+		t.Fatalf("clean pass: events = %v", ev)
+	}
+	// Someone turned the firewall off on Proxmox.
+	px.changed = []string{"options"}
+	ev := reconcileAndRead()
+	if len(ev) != 1 || !strings.Contains(ev[0], "Warning "+ReasonFirewallChanged) {
+		t.Fatalf("put back: events = %v", ev)
+	}
+	c := isolated()
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonFirewallChanged ||
+		!strings.Contains(c.Message, "VM 7301") {
+		t.Fatalf("Isolated = %+v, want False/%s naming VM 7301", c, ReasonFirewallChanged)
+	}
+}
+
+// The tenant controller keeps FirewallChanged for a while, then reports
+// isolation again.
+func TestSetIsolatedHoldsFirewallChanged(t *testing.T) {
+	env := &kurnikv1.ProxmoxEnvironment{ObjectMeta: metav1.ObjectMeta{Name: "lab"}}
+	meta.SetStatusCondition(&env.Status.Conditions, metav1.Condition{Type: ConditionFirewallOn,
+		Status: metav1.ConditionTrue, Reason: "On"})
+	for _, tc := range []struct {
+		age  time.Duration
+		want string
+	}{{time.Minute, ReasonFirewallChanged}, {FirewallChangedHold + time.Minute, "FirewallRules"}} {
+		tn := &kurnikv1.Tenant{}
+		tn.Status.Conditions = []metav1.Condition{{Type: ConditionIsolated, Status: metav1.ConditionFalse,
+			Reason: ReasonFirewallChanged, LastTransitionTime: metav1.NewTime(time.Now().Add(-tc.age))}}
+		setIsolated(tn, env, "grp")
+		if c := meta.FindStatusCondition(tn.Status.Conditions, ConditionIsolated); c.Reason != tc.want {
+			t.Errorf("after %v: reason %s, want %s", tc.age, c.Reason, tc.want)
+		}
 	}
 }
