@@ -252,6 +252,7 @@ spec:
 		t.Errorf("LoadBalancer address %s is not from the tenant's range", lb)
 	}
 	l.volumeGuardCheck(wl)
+	l.releasedVolumeCheck(wl)
 
 	// 5. Deleting the cluster leaves nothing in the tenant's pool or on the storage.
 	vmid := l.jsonpath("-n", l.ns, "get", "cluster", "app",
@@ -573,5 +574,67 @@ spec:
 	})
 	if out, err := wl("", "delete", "pv", "e2e-foreign", "--wait=true", "--timeout=3m"); err != nil {
 		l.t.Errorf("deleting the foreign PersistentVolume: %v\n%s", err, out)
+	}
+}
+
+// releasedVolumeCheck deletes a claim and expects its volume gone from the
+// cluster and from Proxmox: the operator deletes it for the volume guard
+// (decision 0027).
+func (l *lab) releasedVolumeCheck(wl func(string, ...string) (string, error)) {
+	const claim = `apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: e2e-released}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}, storageClassName: kurnik-default}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: e2e-released}
+spec:
+  containers: [{name: c, image: nginx:1.29, volumeMounts: [{name: v, mountPath: /data}]}]
+  volumes: [{name: v, persistentVolumeClaim: {claimName: e2e-released}}]
+`
+	if out, err := wl(claim, "apply", "-f", "-"); err != nil {
+		l.t.Fatalf("claim to release: %v\n%s", err, out)
+	}
+	var pv, handle string
+	l.eventually("the claim to release is bound", 5*time.Minute, func() string {
+		pv, _ = wl("", "get", "pvc", "e2e-released", "-o", "jsonpath={.spec.volumeName}")
+		if pv == "" {
+			return "not bound"
+		}
+		handle, _ = wl("", "get", "pv", pv, "-o", "jsonpath={.spec.csi.volumeHandle}")
+		return ""
+	})
+	parts := strings.SplitN(handle, "/", 4)
+	if len(parts) != 4 {
+		l.t.Fatalf("volume handle %q is not region/zone/storage/disk", handle)
+	}
+	if out, err := wl("", "delete", "pod,pvc", "e2e-released", "--wait=true", "--timeout=3m"); err != nil {
+		l.t.Fatalf("deleting the claim: %v\n%s", err, out)
+	}
+	l.eventually("the released PersistentVolume is gone", 5*time.Minute, func() string {
+		if out, err := wl("", "get", "pv", pv, "--ignore-not-found", "-o", "name"); err != nil || out != "" {
+			return fmt.Sprintf("%q %v", out, err)
+		}
+		return ""
+	})
+	px := l.proxmoxReader()
+	var nodes []struct{ Node string }
+	if err := px.Get(context.Background(), "/nodes", nil, &nodes); err != nil || len(nodes) == 0 {
+		l.t.Fatalf("listing Proxmox nodes: %v", err)
+	}
+	node := parts[1] // the node of a node-local storage, empty for a shared one
+	if node == "" {
+		node = nodes[0].Node
+	}
+	volid := parts[2] + ":" + parts[3]
+	var vols []struct{ VolID string }
+	if err := px.Get(context.Background(), "/nodes/"+node+"/storage/"+parts[2]+"/content", nil, &vols); err != nil {
+		l.t.Fatalf("listing %s: %v", parts[2], err)
+	}
+	for _, v := range vols {
+		if v.VolID == volid {
+			l.t.Errorf("volume %s is still on Proxmox after its PersistentVolume is gone", volid)
+		}
 	}
 }
