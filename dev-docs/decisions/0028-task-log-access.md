@@ -1,7 +1,7 @@
 # 0028 Task log: only CAPMOX keeps Sys.Audit
 
-Status: accepted for the CSI and cloud controller tokens. What to do about CAPMOX is a question
-for the product owner (decision 0023, item 3).
+Status: accepted. The product owner accepted on 2026-12-17 that CAPMOX's token keeps `Sys.Audit`
+(decision 0023, item 3).
 
 ## Context
 
@@ -38,5 +38,6 @@ Measured with a token holding only a tenant's pool and storage grants:
 
 - The end-to-end test checks that a tenant's CSI and cloud controller tokens see only the tenant's
   own tasks.
-- Open for the product owner: accept the CAPMOX exposure, or carry a CAPMOX patch with an upstream
-  pull request that removes the need for `Sys.Audit`.
+- CAPMOX's token sees the whole task log. This is a known limit, accepted by the product owner.
+  A CAPMOX change that removes the need for `Sys.Audit` (finding VMs and scheduling without node
+  status) would close it; it is not planned.
