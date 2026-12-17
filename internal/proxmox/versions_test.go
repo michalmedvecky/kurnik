@@ -54,7 +54,6 @@ func TestPackageVersionsAndTooOld(t *testing.T) {
 	want := []string{
 		"pve1: libpve-access-control 9.2.2 (needs 9.2.3)",
 		"pve3: libpve-access-control missing (needs 9.2.3)",
-		"pve3: pve-manager 9.2.9 (needs 9.2.34)",
 	}
 	if !slices.Equal(old, want) {
 		t.Errorf("TooOld = %q, want %q", old, want)

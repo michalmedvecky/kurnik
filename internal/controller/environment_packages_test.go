@@ -54,7 +54,8 @@ func TestCheckPackages(t *testing.T) {
 	}{
 		{[]string{"pve1"}, true, "Supported", ""},
 		{[]string{"pve1", "pve2"}, false, "TooOld", "pve2: libpve-access-control 9.2.2 (needs 9.2.3)"},
-		{[]string{"pve1", "pve9"}, false, "ReadFailed", "node pve9"},
+		{[]string{"pve1", "pve9"}, false, "ReadFailed", "node(s) pve9"},
+		{[]string{"pve2", "pve9"}, false, "TooOld", "could not be read"},
 	} {
 		env := &kurnikv1.ProxmoxEnvironment{}
 		checkPackages(context.Background(), px, env, tc.nodes)

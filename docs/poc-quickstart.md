@@ -14,8 +14,8 @@ On Proxmox VE 9.2 or later:
   what the `ProxmoxEnvironment` below allows (VMIDs, pools, zone, kurnik's
   own users, roles and storages); it checks object names, not every
   parameter, so it is a safety net, not a privilege boundary. A narrower
-  platform role is planned; it needs `libpve-access-control` 9.2.3 and
-  `pve-manager` 9.2.34 or later on every node. The environment's condition
+  platform role is planned; it needs `libpve-access-control` 9.2.3 or later
+  on every node. The environment's condition
   `PackagesSupported` says whether your nodes have them.
 - A block of free VMIDs, for example `7000-7999`.
 - An SDN zone of type Simple for the tenant networks, for example `kurnik`.

@@ -26,13 +26,13 @@ import (
 )
 
 // MinPackages are the oldest Proxmox packages kurnik's delegated platform
-// role works with (decision 0030): access-control 9.2.3 lets SDN.Allocate
-// set ACLs on a vnet, and 9.2.1 is where a token without privilege
-// separation for another user needs Permissions.Modify, which kurnik's
-// self-created tokens rely on not being bypassable.
+// role works with (decision 0030): libpve-access-control 9.2.3 lets
+// SDN.Allocate set ACLs on a vnet, and is newer than 9.2.1, from which a
+// token without privilege separation for another user needs
+// Permissions.Modify. pve-manager 9.2.34 (vnets as pool members) is not
+// needed while kurnik grants vnets directly.
 var MinPackages = map[string]string{
 	"libpve-access-control": "9.2.3",
-	"pve-manager":           "9.2.34",
 }
 
 // PackageVersions returns the version of each Proxmox package installed on
@@ -75,7 +75,9 @@ func TooOld(byNode map[string]map[string]string) []string {
 
 // CompareVersions compares two Debian-style versions of the form
 // a.b.c[-rev|~rev|+rev] by their numeric parts, -1, 0 or 1. A missing part
-// counts as 0; a non-numeric part ends the comparison there.
+// counts as 0; a non-numeric part ends the comparison there. A pre-release
+// (a.b.c~rc1) counts as a.b.c, unlike Debian; Proxmox's repositories ship
+// none.
 func CompareVersions(a, b string) int {
 	pa, pb := versionParts(a), versionParts(b)
 	for i := 0; i < len(pa) || i < len(pb); i++ {
