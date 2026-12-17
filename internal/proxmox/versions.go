@@ -20,7 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -69,7 +69,7 @@ func TooOld(byNode map[string]map[string]string) []string {
 			}
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -101,7 +101,7 @@ func versionParts(v string) []int {
 		v = v[:i]
 	}
 	var out []int
-	for _, s := range strings.Split(v, ".") {
+	for s := range strings.SplitSeq(v, ".") {
 		n, err := strconv.Atoi(s)
 		if err != nil {
 			break
