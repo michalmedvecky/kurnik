@@ -1,0 +1,85 @@
+# Mimir and its gateway for the monitoring spike. Applied by kind.sh into the
+# namespace kurnik-monitoring-spike; the ConfigMaps and the Secret come from
+# kind.sh as well.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mimir
+  labels: { app.kubernetes.io/name: mimir }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: mimir }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: mimir }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: mimir
+          image: grafana/mimir:3.2.7
+          args: ["-config.file=/etc/mimir/mimir.yaml"]
+          ports:
+            - { name: http, containerPort: 9009 }
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: config, mountPath: /etc/mimir }
+            - { name: data, mountPath: /data/mimir }
+      volumes:
+        - name: config
+          configMap: { name: mimir }
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mimir
+spec:
+  selector: { app.kubernetes.io/name: mimir }
+  ports:
+    - { name: http, port: 9009, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  labels: { app.kubernetes.io/name: gateway }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: gateway }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: gateway }
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.29-alpine
+          ports:
+            - { name: http, containerPort: 8080 }
+          volumeMounts:
+            - { name: config, mountPath: /etc/nginx/conf.d }
+            - { name: htpasswd, mountPath: /etc/gateway }
+      volumes:
+        - name: config
+          configMap: { name: gateway }
+        - name: htpasswd
+          secret: { secretName: gateway-htpasswd }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+spec:
+  selector: { app.kubernetes.io/name: gateway }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
