@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -129,7 +130,17 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if err := r.Get(ctx, client.ObjectKey{Name: t.Spec.EnvironmentName}, &env); err != nil {
 		return ctrl.Result{}, err
 	}
-	guard := guardSpec{Image: r.VolumeGuardImage, VMID: controllerVMID, Storages: tenantStorages(&t, &env)}
+	nodes := env.Spec.Nodes
+	if len(nodes) == 0 {
+		nodes = env.Status.Nodes
+	}
+	if len(nodes) == 0 {
+		r.event(c, "VolumeGuardMissing", "kurnik starts no CSI controller for this cluster yet: environment "+
+			env.Name+" lists no Proxmox node, so the volume guard could not count the tenant's volumes")
+		return ctrl.Result{RequeueAfter: time.Minute}, nil
+	}
+	guard := guardSpec{Image: r.VolumeGuardImage, VMID: controllerVMID, Storages: tenantStorages(&t, &env),
+		Tenant: t.Name, Controllers: *t.Status.Proxmox.ControllerVMIDs, Nodes: nodes}
 
 	owner := metav1.OwnerReference{
 		APIVersion: gvkCluster.GroupVersion().String(), Kind: kindCluster,
@@ -276,9 +287,12 @@ func tenantStorages(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment) []stri
 
 // guardSpec is what the volume guard of one cluster enforces.
 type guardSpec struct {
-	Image    string
-	VMID     int
-	Storages []string
+	Image       string
+	VMID        int
+	Storages    []string
+	Tenant      string
+	Controllers kurnikv1.Range
+	Nodes       []string
 }
 
 // cloudConfig is the config file both Proxmox controllers read.
@@ -359,7 +373,17 @@ func controllerPod(comp, cluster string, guard guardSpec) corev1.PodSpec {
 	sock := "--csi-address=unix:///csi/csi.sock"
 	common := []string{"--v=2", sock, "--kubeconfig=" + kubeconfig, "--timeout=3m",
 		"--leader-election", "--leader-election-namespace=kube-system"}
+	// Only the guard mounts the service account's token.
+	spec.ServiceAccountName = VolumeGuardServiceAccount
 	spec.Volumes = append(spec.Volumes,
+		corev1.Volume{Name: "guard-token", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+			Sources: []corev1.VolumeProjection{
+				{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "token", ExpirationSeconds: ptr.To[int64](3600)}},
+				{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "kube-root-ca.crt"},
+					Items: []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}}}},
+				{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{
+					{Path: "namespace", FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.namespace"}}}}},
+			}}}},
 		corev1.Volume{Name: "socket-dir", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		corev1.Volume{Name: "plugin-dir", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 	socketMount := corev1.VolumeMount{Name: "socket-dir", MountPath: "/csi"}
@@ -378,8 +402,14 @@ func controllerPod(comp, cluster string, guard guardSpec) corev1.PodSpec {
 		{
 			Name: "volume-guard", Image: guard.Image, Command: []string{"/volume-guard"},
 			Args: []string{"--listen=/csi/csi.sock", "--upstream=unix:///plugin/csi.sock",
-				"--controller-vmid=" + strconv.Itoa(guard.VMID), "--storages=" + strings.Join(guard.Storages, ",")},
-			SecurityContext: restricted, VolumeMounts: []corev1.VolumeMount{socketMount, pluginMount},
+				"--controller-vmid=" + strconv.Itoa(guard.VMID), "--storages=" + strings.Join(guard.Storages, ","),
+				"--tenant=" + guard.Tenant, "--nodes=" + strings.Join(guard.Nodes, ","),
+				fmt.Sprintf("--controller-vmids=%d-%d", guard.Controllers.Start, guard.Controllers.End),
+				"--proxmox-config=/etc/proxmox/config.yaml"},
+			// The guard reads the tenant's quota with its own account, and
+			// Proxmox with the CSI token; it changes neither.
+			SecurityContext: restricted, VolumeMounts: []corev1.VolumeMount{socketMount, pluginMount, mounts[1],
+				{Name: "guard-token", MountPath: "/var/run/secrets/kubernetes.io/serviceaccount", ReadOnly: true}},
 			Resources: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"),
 					corev1.ResourceMemory: resource.MustParse("16Mi")},
@@ -423,10 +453,18 @@ func (r *ClusterControllersReconciler) SetupWithManager(mgr ctrl.Manager) error 
 		Watches(&kurnikv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.clustersOf),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&kurnikv1.ProxmoxEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.clustersOf),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, nodesChanged))).
 		Named("cluster-controllers").
 		Complete(r)
 }
+
+// nodesChanged passes an environment whose list of nodes changed: the
+// volume guards read volumes on each.
+var nodesChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+	o, ok1 := e.ObjectOld.(*kurnikv1.ProxmoxEnvironment)
+	n, ok2 := e.ObjectNew.(*kurnikv1.ProxmoxEnvironment)
+	return ok1 && ok2 && !slices.Equal(o.Status.Nodes, n.Status.Nodes)
+}}
 
 // clustersOf lists the Clusters of a Tenant, or of every tenant for an
 // environment.

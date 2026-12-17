@@ -24,6 +24,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
+
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 )
 
 func tokenSecret() *corev1.Secret {
@@ -82,9 +84,10 @@ func TestControllerPodsUseClusterKubeconfig(t *testing.T) {
 }
 
 // The sidecars reach the CSI controller only through the volume guard,
-// which holds no credentials.
+// which reads Proxmox with the CSI token but changes nothing.
 func TestCSIBehindVolumeGuard(t *testing.T) {
-	spec := controllerPod("csi", "web", guardSpec{Image: "kurnik-operator:test", VMID: 7150, Storages: []string{"san", "nfs"}})
+	spec := controllerPod("csi", "web", guardSpec{Image: "kurnik-operator:test", VMID: 7150, Storages: []string{"san", "nfs"},
+		Tenant: "a", Controllers: kurnikv1.Range{Start: 7150, End: 7159}, Nodes: []string{"pve1"}})
 	seen := map[string]bool{}
 	for _, c := range spec.Containers {
 		seen[c.Name] = true
@@ -96,19 +99,24 @@ func TestCSIBehindVolumeGuard(t *testing.T) {
 		has := func(n string) bool { return slices.Contains(mounts, n) }
 		switch c.Name {
 		case "csi-controller":
-			if !strings.Contains(args, "--csi-address=unix:///plugin/csi.sock") || !has("plugin-dir") || has("socket-dir") {
+			if !strings.Contains(args, "--csi-address=unix:///plugin/csi.sock") || !has("plugin-dir") || has("socket-dir") || has("guard-token") {
 				t.Errorf("CSI controller: args %s, mounts %v", args, mounts)
 			}
 		case "volume-guard":
-			if c.Image != "kurnik-operator:test" || !has("plugin-dir") || !has("socket-dir") || len(mounts) != 2 ||
-				!strings.Contains(args, "--controller-vmid=7150") || !strings.Contains(args, "--storages=san,nfs") {
+			if c.Image != "kurnik-operator:test" || !has("plugin-dir") || !has("socket-dir") || !has("guard-token") ||
+				!has("cloud-config") || len(mounts) != 4 || !strings.Contains(args, "--controller-vmid=7150") ||
+				!strings.Contains(args, "--storages=san,nfs") || !strings.Contains(args, "--controller-vmids=7150-7159") ||
+				!strings.Contains(args, "--tenant=a") || !strings.Contains(args, "--nodes=pve1") {
 				t.Errorf("volume guard: image %s, args %s, mounts %v", c.Image, args, mounts)
 			}
 		default:
-			if has("plugin-dir") || has("cloud-config") || !has("socket-dir") || !strings.Contains(args, "--csi-address=unix:///csi/csi.sock") {
+			if has("plugin-dir") || has("cloud-config") || has("guard-token") || !has("socket-dir") || !strings.Contains(args, "--csi-address=unix:///csi/csi.sock") {
 				t.Errorf("%s reaches the CSI controller past the guard: args %s, mounts %v", c.Name, args, mounts)
 			}
 		}
+	}
+	if spec.ServiceAccountName != "kurnik-volume-guard" || *spec.AutomountServiceAccountToken {
+		t.Errorf("service account %q, automount %v", spec.ServiceAccountName, *spec.AutomountServiceAccountToken)
 	}
 	if !seen["volume-guard"] || !seen["csi-controller"] {
 		t.Errorf("containers: %v", seen)

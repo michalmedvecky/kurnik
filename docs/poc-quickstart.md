@@ -275,6 +275,19 @@ KUBECONFIG=web.kubeconfig kubectl get volumeattachment \
   -o custom-columns=PV:.spec.source.persistentVolumeName,ERROR:.status.attachError.message
 ```
 
+Volumes count against the tenant's quota `diskGiB`, together with what its
+clusters reserve for their nodes. A claim, an expansion or a restore that
+does not fit is refused with `ResourceExhausted`; the claim's events say how
+much is left:
+
+```shell
+KUBECONFIG=web.kubeconfig kubectl describe pvc <claim>
+```
+
+To count volumes on a storage that is local to each node, kurnik reads it on
+every node; while one of the environment's nodes cannot be read, new and
+growing volumes of the tenant wait (`Unavailable`).
+
 A deleted claim's volume stays on Proxmox, as the PersistentVolume shows
 `Released`, until its cluster is deleted.
 

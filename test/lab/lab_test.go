@@ -39,6 +39,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -148,13 +149,13 @@ func TestTenantClusterLifecycle(t *testing.T) {
 	px := l.proxmoxReader()
 	t.Logf("tenant %s", l.tenant)
 
-	// 1. A tenant.
+	// 1. A tenant, with 10 GiB of disk beyond what its cluster reserves, for volumes.
 	l.must(fmt.Sprintf(`apiVersion: kurnik.run/v1alpha1
 kind: Tenant
 metadata: {name: %[1]s}
 spec:
   environmentName: %[2]s
-  quota: {vcpus: 12, memoryGiB: 24, diskGiB: 200, clusters: 1}
+  quota: {vcpus: 12, memoryGiB: 24, diskGiB: 210, clusters: 1}
   owners: ["group:%[1]s-owners"]
   network:
     subnets:
@@ -643,6 +644,42 @@ spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}, stor
 	})
 	if out, err := wl("", "delete", "pvc,sc", "e2e-foreign-storage", "--wait=true", "--timeout=3m"); err != nil {
 		l.t.Errorf("deleting the foreign storage class: %v\n%s", err, out)
+	}
+
+	// A claim of all the disk the clusters do not reserve: it would fit if
+	// the smoke workload's volume were not counted, so its refusal shows the
+	// guard counts the volumes that exist.
+	quota, _ := strconv.Atoi(l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.spec.quota.diskGiB}"))
+	reserved, _ := strconv.Atoi(l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.status.usage.reserved.diskGiB}"))
+	if quota-reserved < 1 {
+		l.t.Fatalf("tenant %s has no disk left for volumes: quota %d GiB, reserved %d GiB", l.tenant, quota, reserved)
+	}
+	big := fmt.Sprintf(`apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: e2e-over-quota}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: %dGi}}, storageClassName: kurnik-default}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: e2e-over-quota}
+spec:
+  containers: [{name: c, image: nginx:1.29, volumeMounts: [{name: v, mountPath: /data}]}]
+  volumes: [{name: v, persistentVolumeClaim: {claimName: e2e-over-quota}}]
+`, quota-reserved)
+	if out, err := wl(big, "apply", "-f", "-"); err != nil {
+		l.t.Fatalf("claim over the quota: %v\n%s", err, out)
+	}
+	l.eventually("the volume guard refuses a claim over the quota", 3*time.Minute, func() string {
+		out, _ := wl("", "get", "events", "--field-selector", "involvedObject.name=e2e-over-quota",
+			"-o", "jsonpath={.items[*].message}")
+		if !strings.Contains(out, "ResourceExhausted") || !strings.Contains(out, "diskGiB") ||
+			strings.Contains(out, "its volumes take 0.0 GiB") {
+			return fmt.Sprintf("events %q", out)
+		}
+		return ""
+	})
+	if out, err := wl("", "delete", "pod,pvc", "e2e-over-quota", "--wait=true", "--timeout=3m"); err != nil {
+		l.t.Errorf("deleting the claim over the quota: %v\n%s", err, out)
 	}
 	if out, err := wl("", "delete", "pod,pvc", "e2e-foreign", "--wait=true", "--timeout=3m"); err != nil {
 		l.t.Errorf("deleting the foreign volume's pod and claim: %v\n%s", err, out)
