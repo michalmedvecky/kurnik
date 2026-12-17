@@ -2,7 +2,7 @@
 
 Result: **Grafana Mimir is recommended; the choice is the product owner's** (draft
 [decision 0031](../../decisions/0031-managed-monitoring-backend.md)). A prototype of Mimir behind a
-gateway passed 39 isolation checks: two tenants cannot read or overwrite each other's metrics,
+gateway passed 41 isolation checks: two tenants cannot read or overwrite each other's metrics,
 rules or alerting configuration, cannot exceed their series limit at the other's cost, cannot reach
 Mimir's admin and cross-tenant endpoints, and cannot change the platform's default alerts. The same
 checks fail against a gateway that only authenticates (negative control).
@@ -122,8 +122,8 @@ configuration (`/config`, `/runtime_config`) and listings across tenants
 
 The prototype does all four with nginx and basic auth, and derives tenant and role from the user
 name (`tenant-a`, `tenant-a-writer` for write only); that is a shortcut of the prototype, and
-kurnik looks both up from the token instead. The gateway also refuses request paths with encoded
-slashes or dots and dot segments, so its allow-list does not depend on how Mimir cleans paths.
+kurnik looks both up from the token instead. The gateway also refuses request paths (not query
+strings) with encoded slashes, dots or backslashes and dot segments, so its allow-list does not depend on how Mimir cleans paths.
 The allow-list is the minimum for collection, queries, rules and receivers; the console may need
 more (build info, the Alertmanager v2 API for alerts and silences), added path by path. In kurnik the tenant operator issues one write-only token per workload cluster,
 delivers it with the cluster's add-ons and revokes it when the cluster is deleted; the gateway
@@ -218,7 +218,7 @@ Negative control: `kind.sh` then starts Mimir afresh and swaps in `gateway-passt
 gateway with the mistakes the real one must not make (it trusts a tenant header the caller sends,
 passes every path and passes the override header). It requires `check.sh` to fail, and each mistake
 to be caught by its own check: header spoofing, federation, the write-only credential, the
-cross-tenant Alertmanager listing, the ingester shutdown and the protected rules. Locally 26 of 39
+cross-tenant Alertmanager listing, the ingester shutdown and the protected rules. Locally 27 of 41
 checks failed against it; one of them, `POST /ingester/shutdown`, really did stop the ingester.
 
 What "cannot exhaust" covers, and what not: the prototype tests the series limit on writes only.

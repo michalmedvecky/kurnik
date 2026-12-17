@@ -10,7 +10,7 @@ configuration. Results and the design are in the
 | --- | --- |
 | `mimir.yaml`, `overrides.yaml`, `alertmanager-fallback.yaml` | Mimir configuration; `overrides.yaml` holds the per-tenant limits |
 | `gateway.conf` | nginx: authenticates the caller, sets the tenant header from the credential, passes only per-tenant APIs |
-| `gateway-passthrough.conf` | negative control: authenticates but passes every path and header; `check.sh` must fail against it |
+| `gateway-passthrough.conf` | negative control: trusts the caller's tenant header and passes every path; `kind.sh` requires named checks to fail against it |
 | `manifests.yaml` | Deployments and Services for a Kubernetes cluster |
 | `kind.sh` | Deploys to the current kubectl context, runs `check.sh`, then the negative control |
 | `check.sh` | The isolation checks; needs only `curl` and `jq` |

@@ -19,9 +19,9 @@ common:
     filesystem:
       dir: /data/mimir/blocks
 
-# Every path Mimir writes is under /data/mimir (an emptyDir in the pod), so it
-# runs as a non-root user from a
-# read-only working directory. Mimir does not create /data/mimir itself.
+# Every path Mimir writes is under /data/mimir (an emptyDir in the pod; Mimir
+# does not create it), so it runs as a non-root user from a read-only working
+# directory.
 activity_tracker:
   filepath: /data/mimir/metrics-activity.log
 

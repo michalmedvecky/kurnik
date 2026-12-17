@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Deploys the monitoring spike (Mimir in monolithic mode behind a gateway) to
 # the current kubectl context, for example a fresh kind cluster, and runs
-# check.sh against it. Then, as a negative control, it swaps in a gateway that
-# passes every path and header through and expects check.sh to fail.
+# check.sh against it. Then, as a negative control, it starts Mimir afresh,
+# swaps in a gateway that trusts the caller's tenant header and passes every
+# path, and requires each of its mistakes to fail a named check.
 # Passwords are made per run and stored only in a Secret in the cluster.
 #
 # Usage: kind create cluster --name monitoring && test/monitoring-spike/kind.sh
