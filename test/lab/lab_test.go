@@ -257,6 +257,8 @@ spec:
 	// 4a. Tenant isolation: every node behind the tenant's firewall group,
 	// the tenant reaches itself and not another tenant.
 	l.isolationChecks(ctx, px, status.Proxmox.Pool, lb, wl)
+	// 4b. The CSI and cloud controller tokens see only the tenant's own tasks.
+	l.taskLogCheck(ctx, px, status.Proxmox.User)
 
 	// 5. Deleting the cluster leaves nothing in the tenant's pool or on the storage.
 	vmid := l.jsonpath("-n", l.ns, "get", "cluster", "app",
@@ -760,6 +762,56 @@ spec:
 	for _, v := range vols {
 		if v.VolID == volid {
 			l.t.Errorf("volume %s is still on Proxmox after its PersistentVolume is gone", volid)
+		}
+	}
+}
+
+// taskLogCheck reads the task log with the tenant's CSI and cloud controller
+// tokens, after the cluster has run, and expects only the tenant's own tasks
+// (decision 0023, item 3). CAPMOX keeps Sys.Audit, which shows all.
+func (l *lab) taskLogCheck(ctx context.Context, px *proxmox.Client, user string) {
+	var nodes []struct{ Node string }
+	if err := px.Get(ctx, "/nodes", nil, &nodes); err != nil || len(nodes) == 0 {
+		l.t.Fatalf("listing Proxmox nodes: %v", err)
+	}
+	var env struct {
+		Spec struct {
+			Endpoint struct {
+				URLs               []string `json:"urls"`
+				CABundle           string   `json:"caBundle"`
+				InsecureSkipVerify bool     `json:"insecureSkipVerify"`
+			} `json:"endpoint"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal([]byte(l.must("", "get", "proxmoxenvironment", l.environment, "-o", "json")), &env); err != nil {
+		l.t.Fatal(err)
+	}
+	for _, comp := range []string{"csi", "ccm"} {
+		get := func(key string) string {
+			return l.jsonpath("-n", l.ns, "get", "secret", "proxmox-"+comp,
+				"-o", "go-template={{index .data \""+key+"\" | base64decode}}")
+		}
+		c, err := proxmox.NewClient(strings.TrimRight(env.Spec.Endpoint.URLs[0], "/"), get("token"), get("secret"),
+			[]byte(env.Spec.Endpoint.CABundle), env.Spec.Endpoint.InsecureSkipVerify, nil)
+		if err != nil {
+			l.t.Fatal(err)
+		}
+		paths := []string{"/cluster/tasks"}
+		for _, n := range nodes {
+			paths = append(paths, "/nodes/"+n.Node+"/tasks")
+		}
+		for _, p := range paths {
+			var tasks []struct{ User string }
+			if err := c.Get(ctx, p, nil, &tasks); err != nil {
+				l.t.Errorf("%s token reading %s: %v", comp, p, err)
+				continue
+			}
+			for _, tk := range tasks {
+				if !strings.HasPrefix(tk.User, user) {
+					l.t.Errorf("the %s token sees a task of %s in %s", comp, tk.User, p)
+					break
+				}
+			}
 		}
 	}
 }
