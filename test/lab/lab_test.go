@@ -361,7 +361,7 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 		// The pause first: kubectl run -i can miss what the pod prints
 		// before it attaches.
 		args = append(args, "--command", "--", "sh", "-c",
-			`sleep 2; curl -s -m 5 -o /dev/null -w "code=%{http_code}\n" "$0"; true`, url)
+			`sleep 2; curl -k -s -m 5 -o /dev/null -w "code=%{http_code}\n" "$0"; true`, url)
 		out, err := wl("", args...)
 		code := ""
 		if _, after, ok := strings.Cut(out, "code="); ok && len(after) >= 3 {
@@ -413,6 +413,22 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 		l.t.Logf("a pod of tenant %s does not reach %s in another tenant", l.tenant, foreign)
 	default:
 		l.t.Errorf("a pod of tenant %s reaches %s in another tenant: HTTP %s", l.tenant, foreign, code)
+	}
+	// The Proxmox API, on the endpoint and on the tenant's gateway, which a
+	// Proxmox host holds (decision 0029).
+	endpoint := l.jsonpath("get", "proxmoxenvironment", l.environment, "-o", "jsonpath={.spec.endpoint.urls[0]}")
+	gateway := l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.spec.network.subnets[0].gateway}")
+	api := []string{strings.TrimSuffix(strings.TrimSuffix(endpoint, "/"), "/api2/json") + "/api2/json/version"}
+	if gateway != "" {
+		api = append(api, "https://"+gateway+":8006/api2/json/version")
+	}
+	for i, u := range api {
+		switch code := probe(fmt.Sprintf("probe-api-%d", i), u); code {
+		case "000":
+			l.t.Logf("a pod of tenant %s does not reach the Proxmox API at %s", l.tenant, u)
+		default:
+			l.t.Errorf("a pod of tenant %s reaches the Proxmox API at %s: HTTP %s", l.tenant, u, code)
+		}
 	}
 }
 

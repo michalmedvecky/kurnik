@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -161,6 +163,11 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			reason = "RefusedByGuard"
 		}
 		return r.fail(ctx, &t, "ProxmoxReady", reason, err)
+	}
+	plan.ProxmoxAddresses, err = proxmoxAddresses(ctx, px, &env)
+	if err != nil {
+		return r.fail(ctx, &t, "NetworkReady", "FirewallError",
+			fmt.Errorf("reading the Proxmox hosts' addresses, which the tenant's VMs may not reach: %w", err))
 	}
 	if err := px.EnsureTenantFirewall(ctx, plan); err != nil {
 		return r.fail(ctx, &t, "NetworkReady", "FirewallError",
@@ -614,4 +621,35 @@ func (r *TenantReconciler) allTenants(ctx context.Context, _ client.Object) []ct
 		reqs = append(reqs, ctrl.Request{NamespacedName: client.ObjectKey{Name: t.Name}})
 	}
 	return reqs
+}
+
+// proxmoxAddresses are the addresses of the Proxmox hosts and of the API
+// endpoints: the tenant's VMs may not reach them on the management ports
+// (decision 0029).
+func proxmoxAddresses(ctx context.Context, px *proxmox.Client, env *kurnikv1.ProxmoxEnvironment) ([]string, error) {
+	out, err := px.HostAddresses(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, u := range env.Spec.Endpoint.URLs {
+		pu, err := url.Parse(u)
+		if err != nil {
+			return nil, fmt.Errorf("endpoint %q: %w", u, err)
+		}
+		ips, err := net.DefaultResolver.LookupIP(ctx, "ip", pu.Hostname())
+		if err != nil {
+			return nil, fmt.Errorf("resolving endpoint %s: %w", pu.Hostname(), err)
+		}
+		for _, ip := range ips {
+			cidr := ip.String() + "/32"
+			if ip.To4() == nil {
+				cidr = ip.String() + "/128"
+			}
+			if !slices.Contains(out, cidr) {
+				out = append(out, cidr)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }

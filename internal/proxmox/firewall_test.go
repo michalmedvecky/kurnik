@@ -150,7 +150,8 @@ func (f *fwFake) serve(w http.ResponseWriter, r *http.Request) {
 			reply(rules)
 		case r.Method == http.MethodPost:
 			e, _ := strconv.Atoi(r.Form.Get("enable"))
-			nr := fwRule{Type: r.Form.Get("type"), Action: r.Form.Get("action"), Source: r.Form.Get("source"), Enable: e}
+			nr := fwRule{Type: r.Form.Get("type"), Action: r.Form.Get("action"), Source: r.Form.Get("source"),
+				Dest: r.Form.Get("dest"), Proto: r.Form.Get("proto"), Dport: r.Form.Get("dport"), Enable: e}
 			f.rules[name] = append([]fwRule{nr}, rules...)
 			reply(nil)
 		case hasPos:
@@ -200,7 +201,8 @@ func fwClient(t *testing.T, f *fwFake) *Client {
 }
 
 func fwPlan(tenant, cidr string) TenantPlan {
-	return TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: tenant, SubnetCIDR: cidr}
+	return TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: tenant, SubnetCIDR: cidr,
+		ProxmoxAddresses: []string{"192.0.2.1/32", "198.51.100.10/32"}}
 }
 
 func TestTenantFirewall(t *testing.T) {
@@ -222,6 +224,7 @@ func TestTenantFirewall(t *testing.T) {
 	want := []fwRule{
 		{Pos: 0, Type: "in", Action: "ACCEPT", Source: "+kurnik-x7k2p-team-a", Enable: 1},
 		{Pos: 1, Type: "in", Action: "DROP", Source: "+kurnik-x7k2p-_tenants", Enable: 1},
+		{Pos: 2, Type: "out", Action: "DROP", Dest: "+kurnik-x7k2p-_proxmox", Proto: "tcp", Dport: "22,3128,8006", Enable: 1},
 	}
 	var got []fwRule
 	if err := c.Get(ctx, pathFwGroups+a.FirewallGroup(), nil, &got); err != nil || !slices.Equal(got, want) {
@@ -229,6 +232,9 @@ func TestTenantFirewall(t *testing.T) {
 	}
 	if n := len(f.ipsets["kurnik-x7k2p-_tenants"]); n != 2 {
 		t.Errorf("tenants ipset has %d entries", n)
+	}
+	if n := len(f.ipsets["kurnik-x7k2p-_proxmox"]); n != 2 {
+		t.Errorf("Proxmox hosts ipset has %d entries", n)
 	}
 	// Reconciling an unchanged tenant changes nothing.
 	before := f.changes
@@ -324,5 +330,35 @@ func TestVMFirewall(t *testing.T) {
 	v.VMID = 2001
 	if _, _, err := c.EnsureVMFirewall(ctx, v); err == nil {
 		t.Error("a VM outside the range was changed")
+	}
+}
+
+func TestHostAddresses(t *testing.T) {
+	answers := map[string]string{
+		"/api2/json/cluster/status": `{"data":[{"type":"cluster","name":"lab"},` +
+			`{"type":"node","name":"pve1","ip":"192.0.2.11","online":1},{"type":"node","name":"pve2","ip":"192.0.2.12","online":0}]}`,
+		"/api2/json/nodes/pve1/network": `{"data":[{"iface":"vmbr0","address":"192.0.2.11"},` +
+			`{"iface":"eno2","address":"198.51.100.11","address6":"2001:db8::11"},{"iface":"lo","address":"127.0.0.1"},{"iface":"eno3"}]}`,
+		"/api2/json/cluster/sdn/vnets":                  `{"data":[{"vnet":"kx7k0001"},{"vnet":"other"}]}`,
+		"/api2/json/cluster/sdn/vnets/kx7k0001/subnets": `{"data":[{"gateway":"203.0.113.1"}]}`,
+		"/api2/json/cluster/sdn/vnets/other/subnets":    `{"data":[{"gateway":""}]}`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a, ok := answers[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(a))
+	}))
+	t.Cleanup(srv.Close)
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client()}
+	got, err := c.HostAddresses(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"192.0.2.11/32", "192.0.2.12/32", "198.51.100.11/32", "2001:db8::11/128", "203.0.113.1/32"}
+	if !slices.Equal(got, want) {
+		t.Errorf("HostAddresses = %v, want %v", got, want)
 	}
 }

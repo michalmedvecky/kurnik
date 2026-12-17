@@ -317,9 +317,20 @@ API servers or load balancer addresses. kurnik keeps, on Proxmox:
   and one `kurnik-<installation ID>-<tenant>` with the tenant's own;
 - a security group per tenant that accepts traffic from the tenant's own
   subnet and drops traffic from every other tenant subnet;
+- an ipset `kurnik-<installation ID>-_proxmox` with every address of the
+  Proxmox hosts: each node's cluster address and interface addresses, every
+  SDN subnet gateway, and the addresses of the API endpoints. The tenant's
+  security group drops TCP from the tenant's node VMs to them on ports 22
+  (SSH), 3128 (SPICE proxy) and 8006 (API and web UI). Other traffic to the
+  hosts, such as DNS on a gateway, passes;
 - on every node VM of the tenant, the VM firewall on with that group as its
   only rule. Anything else, such as the management cluster or users of a
   load balancer address, gets through.
+
+kurnik rereads the hosts' addresses at least every 10 minutes. A host
+address that is not on a Proxmox node or in the SDN configuration, such as
+a load balancer in front of the API under another name, is covered only if
+an endpoint URL in the environment names it.
 
 The rules look at source addresses, so each node VM also has Proxmox's IP
 filter on: it may send only from its tenant's subnet (the VM ipset

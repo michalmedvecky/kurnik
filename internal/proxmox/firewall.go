@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"math/big"
+	"net"
 	"net/url"
 	"slices"
 	"strconv"
@@ -35,7 +36,9 @@ import (
 //
 //	ipset <prefix>_tenants  every tenant's subnet, comment "tenant <name>"
 //	ipset <prefix><tenant>  the tenant's own subnet
-//	group <prefix><hash>    IN ACCEPT +<prefix><tenant>, IN DROP +<prefix>_tenants
+//	ipset <prefix>_proxmox  every address of the Proxmox hosts
+//	group <prefix><hash>    IN ACCEPT +<prefix><tenant>, IN DROP +<prefix>_tenants,
+//	                        OUT DROP tcp to +<prefix>_proxmox on the management ports
 //
 // The IP filter (ipset ipfilter-net0) is on only when the caller names the
 // source addresses a VM may use: pod traffic between nodes carries pod
@@ -62,6 +65,18 @@ const pathFwGroups = "/cluster/firewall/groups/"
 // are DNS labels.
 func TenantsIPSet(prefix string) string { return prefix + "_tenants" }
 
+// ProxmoxIPSet holds every address of the Proxmox hosts: their node
+// addresses, the addresses of their interfaces and the gateways of every
+// SDN subnet, which the hosts hold.
+func ProxmoxIPSet(prefix string) string { return prefix + "_proxmox" }
+
+// ManagementPorts are the Proxmox hosts' ports a tenant VM may not reach:
+// SSH, the API and web UI, and the SPICE proxy (decision 0029).
+const ManagementPorts = "22,3128,8006"
+
+// proxmoxComment marks the entries kurnik keeps in ProxmoxIPSet.
+const proxmoxComment = "Proxmox host"
+
 // IPSet holds the tenant's own subnet.
 func (p TenantPlan) IPSet() string { return p.Prefix + p.Tenant }
 
@@ -81,6 +96,9 @@ type fwRule struct {
 	Type   string `json:"type"`
 	Action string `json:"action"`
 	Source string `json:"source"`
+	Dest   string `json:"dest"`
+	Proto  string `json:"proto"`
+	Dport  string `json:"dport"`
 	Enable int    `json:"enable"`
 }
 
@@ -98,6 +116,13 @@ func (c *Client) EnsureTenantFirewall(ctx context.Context, p TenantPlan) error {
 		return err
 	}
 	if err := c.ensureIPSet(ctx, p.IPSet(), inst+" "+p.tenantComment(), p.SubnetCIDR, p.tenantComment()); err != nil {
+		return err
+	}
+	if len(p.ProxmoxAddresses) == 0 {
+		return fmt.Errorf("no address of the Proxmox hosts is known; the tenant's VMs would reach the Proxmox API")
+	}
+	if err := c.ensureIPSetExact(ctx, ProxmoxIPSet(p.Prefix), inst+" Proxmox hosts", p.ProxmoxAddresses,
+		proxmoxComment); err != nil {
 		return err
 	}
 	group := p.FirewallGroup()
@@ -126,6 +151,7 @@ func (c *Client) EnsureTenantFirewall(ctx context.Context, p TenantPlan) error {
 	want := []fwRule{
 		{Type: "in", Action: policyAccept, Source: "+" + p.IPSet(), Enable: 1},
 		{Type: "in", Action: policyDrop, Source: "+" + all, Enable: 1},
+		{Type: "out", Action: policyDrop, Dest: "+" + ProxmoxIPSet(p.Prefix), Proto: "tcp", Dport: ManagementPorts, Enable: 1},
 	}
 	return c.ensureRules(ctx, pathFwGroups+group, want)
 }
@@ -158,6 +184,43 @@ func (c *Client) ensureIPSet(ctx context.Context, name, setComment, cidr, commen
 	return c.Post(ctx, pathFwIPSet+name, url.Values{"cidr": {cidr}, paramComment: {comment}}, nil)
 }
 
+// ensureIPSetExact makes the entries of the ipset marked with comment
+// exactly cidrs; entries with another comment are left alone.
+func (c *Client) ensureIPSetExact(ctx context.Context, name, setComment string, cidrs []string, comment string) error {
+	if err := c.ensure(ctx, pathFwIPSet+name, "/cluster/firewall/ipset",
+		url.Values{paramName: {name}, paramComment: {setComment}}); err != nil {
+		return err
+	}
+	var entries []ipsetEntry
+	if err := c.Get(ctx, pathFwIPSet+name, nil, &entries); err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for _, e := range entries {
+		if e.Comment != comment {
+			continue
+		}
+		have[e.CIDR] = true
+	}
+	// New entries first, so that no address is let through while the set
+	// is being corrected.
+	for _, cidr := range cidrs {
+		if !have[cidr] {
+			if err := c.Post(ctx, pathFwIPSet+name, url.Values{"cidr": {cidr}, paramComment: {comment}}, nil); err != nil {
+				return err
+			}
+		}
+	}
+	for cidr := range have {
+		if !slices.Contains(cidrs, cidr) {
+			if err := c.Delete(ctx, pathFwIPSet+name+"/"+url.PathEscape(cidr), nil, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // ensureRules makes the rules at path exactly want, in order. New rules go
 // to the top, so they are written last first.
 func (c *Client) ensureRules(ctx context.Context, path string, want []fwRule) error {
@@ -172,8 +235,10 @@ func (c *Client) ensureRules(ctx context.Context, path string, want []fwRule) er
 	// them; then the old ones, now below them, go.
 	for _, r := range slices.Backward(want) {
 		params := url.Values{paramType: {r.Type}, "action": {r.Action}, paramEnable: {strconv.Itoa(r.Enable)}, "pos": {"0"}}
-		if r.Source != "" {
-			params.Set("source", r.Source)
+		for k, v := range map[string]string{"source": r.Source, "dest": r.Dest, "proto": r.Proto, "dport": r.Dport} {
+			if v != "" {
+				params.Set(k, v)
+			}
 		}
 		if err := c.Post(ctx, path, params, nil); err != nil {
 			return err
@@ -193,7 +258,8 @@ func sameRules(have, want []fwRule) bool {
 	}
 	for i := range want {
 		h, w := have[i], want[i]
-		if h.Pos != i || h.Type != w.Type || h.Action != w.Action || h.Source != w.Source || h.Enable != w.Enable {
+		if h.Pos != i || h.Type != w.Type || h.Action != w.Action || h.Source != w.Source || h.Dest != w.Dest ||
+			h.Proto != w.Proto || h.Dport != w.Dport || h.Enable != w.Enable {
 			return false
 		}
 	}
@@ -239,8 +305,16 @@ func (c *Client) DeleteTenantFirewall(ctx context.Context, p TenantPlan) error {
 			return err
 		}
 	}
-	if left == 0 {
-		return c.deleteIfExists(ctx, all)
+	if left > 0 {
+		return nil
+	}
+	if err := c.deleteIfExists(ctx, all); err != nil {
+		return err
+	}
+	// The last tenant's group, the only one that used it, is gone.
+	err = c.Delete(ctx, pathFwIPSet+ProxmoxIPSet(p.Prefix), url.Values{"force": {"1"}}, nil)
+	if err != nil && !IsNotFound(err) {
+		return err
 	}
 	return nil
 }
@@ -369,4 +443,68 @@ func (c *Client) ensureVMIPFilter(ctx context.Context, base string, sources []st
 		}
 	}
 	return changed, nil
+}
+
+// HostAddresses returns every address the Proxmox hosts hold, as /32 or
+// /128: each node's cluster address and interface addresses, and the
+// gateway of every SDN subnet, which the nodes route for. A tenant VM can
+// reach a host on any of them. An offline node's interfaces cannot be read;
+// its cluster address is still listed.
+func (c *Client) HostAddresses(ctx context.Context) ([]string, error) {
+	var out []string
+	add := func(a string) {
+		a, _, _ = strings.Cut(a, "/")
+		ip := net.ParseIP(a)
+		if ip == nil || ip.IsLoopback() {
+			return
+		}
+		cidr := a + "/32"
+		if ip.To4() == nil {
+			cidr = ip.String() + "/128"
+		}
+		if !slices.Contains(out, cidr) {
+			out = append(out, cidr)
+		}
+	}
+	var status []struct {
+		Type, Name, IP string
+		Online         int
+	}
+	if err := c.Get(ctx, "/cluster/status", nil, &status); err != nil {
+		return nil, err
+	}
+	var nodes []string
+	for _, s := range status {
+		if s.Type == "node" {
+			add(s.IP)
+			if s.Online == 1 {
+				nodes = append(nodes, s.Name)
+			}
+		}
+	}
+	for _, n := range nodes {
+		var ifaces []struct{ Address, Address6 string }
+		if err := c.Get(ctx, "/nodes/"+url.PathEscape(n)+"/network", nil, &ifaces); err != nil {
+			return nil, fmt.Errorf("interfaces of node %s: %w", n, err)
+		}
+		for _, i := range ifaces {
+			add(i.Address)
+			add(i.Address6)
+		}
+	}
+	var vnets []struct{ Vnet string }
+	if err := c.Get(ctx, "/cluster/sdn/vnets", nil, &vnets); err != nil {
+		return nil, err
+	}
+	for _, v := range vnets {
+		var subnets []struct{ Gateway string }
+		if err := c.Get(ctx, "/cluster/sdn/vnets/"+url.PathEscape(v.Vnet)+"/subnets", nil, &subnets); err != nil {
+			return nil, fmt.Errorf("subnets of vnet %s: %w", v.Vnet, err)
+		}
+		for _, s := range subnets {
+			add(s.Gateway)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
