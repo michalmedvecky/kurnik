@@ -28,7 +28,7 @@ and the site's node firewall is often off or not kurnik's to change.
   port, as the specification says (a tenant cannot reach the Proxmox hosts). Every tenant VM
   carries the group, so pods are covered too: their traffic leaves through the VM.
 - Exceptions are configuration: `ProxmoxEnvironment.spec.hostAccess` lists protocols (`tcp`,
-  `udp`, `icmp`) and ports. The operator writes an `OUT ACCEPT` to `+<prefix>_proxmox` for each,
+  `udp`, `icmp` for IPv4, `icmpv6`) and up to 15 ports each. The operator writes an `OUT ACCEPT` to `+<prefix>_proxmox` for each,
   ahead of the drop, in every tenant's group, and rewrites the groups when the list changes. It
   is empty by default. Tenant owners cannot change it.
 - No host firewall rule is required of the site, and `kurnik init` checks nothing about it.
@@ -41,8 +41,19 @@ and the site's node firewall is often off or not kurnik's to change.
   host is the DNS server, DHCP or NTP on a gateway, NFS or Ceph on a host address. kurnik's own
   defaults use none of them (addresses are static, DNS servers are named in the environment).
 - An exception opens that port on every host address, for every tenant: it cannot name one host.
-- The end-to-end test probes HTTP on the endpoint and the gateway; other ports are covered by the
-  rule's unit test.
+- When a tenant's DNS servers are host addresses and `hostAccess` does not open UDP port 53, the
+  tenant reports `DNSReachable=False` with reason `DNSServerOnProxmoxHost`.
+- The specification allows a tenant "the tenant's gateway". We read that as routing through it:
+  where a Proxmox host holds the gateway, the tenant's VMs route through it but cannot reach the
+  gateway address itself (no ping, no service on it).
+- Endpoint addresses are closed on every port. If an endpoint URL names a load balancer or proxy
+  that also serves something tenant VMs need, that needs a `hostAccess` entry, or another address.
+- IPv6 neighbour discovery to the hosts' link-local addresses keeps working because the Proxmox VM
+  firewall accepts NDP (and DHCP) ahead of the group's rules unless the VM options turn them off;
+  kurnik leaves those options unset. Other link-local traffic between a tenant's own VMs is
+  dropped too; kurnik's defaults use none.
+- The end-to-end test probes HTTP on the endpoint and the gateway, and pings the gateway: closed,
+  opened by a `hostAccess` entry, closed again when the entry goes.
 - An address in front of the API that is not on a node, such as a load balancer, is covered only
   when an endpoint URL names it. Addresses a host gets at runtime (DHCP, SLAAC, `post-up`, a
   routing daemon's loopback) are not listed by Proxmox and are not covered. Endpoint names are

@@ -99,27 +99,30 @@ spec:
                     with one protocol.
                   properties:
                     ports:
-                      description: ports on the hosts; empty means every port.
+                      description: ports on the hosts; empty means every port. Proxmox
+                        takes at most 15.
                       items:
                         format: int32
                         maximum: 65535
                         minimum: 1
                         type: integer
-                      maxItems: 16
+                      maxItems: 15
                       type: array
                       x-kubernetes-list-type: atomic
                     protocol:
+                      description: 'protocol: icmp is IPv4 only, icmpv6 is IPv6.'
                       enum:
                       - tcp
                       - udp
                       - icmp
+                      - icmpv6
                       type: string
                   required:
                   - protocol
                   type: object
                   x-kubernetes-validations:
-                  - message: icmp has no ports
-                    rule: self.protocol != 'icmp' || !has(self.ports)
+                  - message: icmp and icmpv6 have no ports
+                    rule: '!(self.protocol in [''icmp'', ''icmpv6'']) || !has(self.ports)'
                 maxItems: 16
                 type: array
                 x-kubernetes-list-type: atomic

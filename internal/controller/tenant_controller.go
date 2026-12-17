@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -209,6 +210,18 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	t.Status.Proxmox.BootstrapStorage = plan.BootstrapStorage()
 	setCond(&t.Status.Conditions, t.Generation, "ProxmoxReady", true, "Ready", "pool, user, tokens, ACLs and bootstrap storage exist")
 	setCond(&t.Status.Conditions, t.Generation, "NetworkReady", true, "Ready", "network "+st.Bridge+" and address pools exist")
+	dns := t.Spec.Network.DNSServers
+	if len(dns) == 0 {
+		dns = env.Spec.Network.DNSServers
+	}
+	if blocked := dnsOnHosts(dns, plan.ProxmoxAddresses, env.Spec.HostAccess); len(blocked) > 0 {
+		setCond(&t.Status.Conditions, t.Generation, ConditionDNSReachable, false, "DNSServerOnProxmoxHost",
+			fmt.Sprintf("DNS servers %s are Proxmox hosts, which the tenant's VMs may not reach, so its nodes "+
+				"cannot resolve names; allow udp and tcp port 53 in the environment's hostAccess, or name "+
+				"other DNS servers", strings.Join(blocked, ", ")))
+	} else {
+		meta.RemoveStatusCondition(&t.Status.Conditions, ConditionDNSReachable)
+	}
 	if c := meta.FindStatusCondition(env.Status.Conditions, ConditionFirewallOn); c != nil && c.Status == metav1.ConditionFalse {
 		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, false, c.Reason,
 			"The tenant's firewall rules are written but not enforced: "+c.Message)
@@ -614,6 +627,38 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return b.Complete(r)
 }
 
+// ConditionDNSReachable is False when the tenant's DNS servers are Proxmox
+// hosts that its VMs may not reach.
+const ConditionDNSReachable = "DNSReachable"
+
+// dnsOnHosts are the DNS servers among the Proxmox host addresses that no
+// hostAccess entry lets UDP port 53 reach.
+func dnsOnHosts(dns, hosts []string, access []kurnikv1.HostAccess) []string {
+	for _, h := range access {
+		if h.Protocol == "udp" && (len(h.Ports) == 0 || slices.Contains(h.Ports, 53)) {
+			return nil
+		}
+	}
+	var out []string
+	for _, d := range dns {
+		ip, err := netip.ParseAddr(d)
+		if err != nil {
+			continue
+		}
+		for _, h := range hosts {
+			if pfx, err := netip.ParsePrefix(h); err == nil && pfx.Contains(ip.Unmap()) {
+				out = append(out, d)
+				break
+			}
+			if a, err := netip.ParseAddr(h); err == nil && a == ip.Unmap() {
+				out = append(out, d)
+				break
+			}
+		}
+	}
+	return out
+}
+
 // hostRules turns the environment's hostAccess into firewall rules.
 func hostRules(in []kurnikv1.HostAccess) []proxmox.HostRule {
 	out := make([]proxmox.HostRule, 0, len(in))
@@ -622,7 +667,11 @@ func hostRules(in []kurnikv1.HostAccess) []proxmox.HostRule {
 		for i, n := range h.Ports {
 			ports[i] = strconv.Itoa(int(n))
 		}
-		out = append(out, proxmox.HostRule{Proto: h.Protocol, Dport: strings.Join(ports, ",")})
+		proto := h.Protocol
+		if proto == "icmpv6" {
+			proto = "ipv6-icmp" // the name Proxmox knows it by
+		}
+		out = append(out, proxmox.HostRule{Proto: proto, Dport: strings.Join(ports, ",")})
 	}
 	return out
 }

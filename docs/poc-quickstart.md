@@ -339,14 +339,17 @@ the environment, and the operator rewrites every tenant's security group:
 ```yaml
 spec:
   hostAccess:
-  - protocol: udp        # tcp, udp or icmp
-    ports: [53]          # leave out for every port; icmp has none
+  - protocol: udp        # tcp, udp, icmp (IPv4) or icmpv6
+    ports: [53]          # up to 15; leave out for every port; icmp has none
   - protocol: tcp
     ports: [53]
 ```
 
 Removing an entry closes it again the same way. Only who may edit the
-`ProxmoxEnvironment` can change it; tenant owners cannot.
+`ProxmoxEnvironment` can change it; tenant owners cannot. A tenant whose DNS
+servers are Proxmox hosts reports `DNSReachable=False` until UDP port 53 is
+allowed. The API endpoint's addresses are closed on every port too, so an
+endpoint URL that names a shared load balancer closes everything on it.
 
 kurnik rereads the hosts' addresses at least every 10 minutes. It sees only
 addresses that Proxmox lists: an address a host gets at runtime (DHCP,

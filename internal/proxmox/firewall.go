@@ -39,7 +39,8 @@ import (
 //	ipset <prefix><tenant>  the tenant's own subnet
 //	ipset <prefix>_proxmox  every address of the Proxmox hosts
 //	group <prefix><hash>    IN ACCEPT +<prefix><tenant>, IN DROP +<prefix>_tenants,
-//	                        OUT DROP tcp to +<prefix>_proxmox on the management ports
+//	                        OUT ACCEPT to +<prefix>_proxmox per hostAccess entry,
+//	                        OUT DROP to +<prefix>_proxmox, everything else
 //
 // The IP filter (ipset ipfilter-net0) is on only when the caller names the
 // source addresses a VM may use: pod traffic between nodes carries pod

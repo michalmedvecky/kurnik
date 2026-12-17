@@ -54,9 +54,24 @@ func TestEndpointAddresses(t *testing.T) {
 }
 
 func TestHostRules(t *testing.T) {
-	got := hostRules([]kurnikv1.HostAccess{{Protocol: "udp", Ports: []int32{53, 123}}, {Protocol: "icmp"}})
-	want := []proxmox.HostRule{{Proto: "udp", Dport: "53,123"}, {Proto: "icmp"}}
+	got := hostRules([]kurnikv1.HostAccess{{Protocol: "udp", Ports: []int32{53, 123}}, {Protocol: "icmp"}, {Protocol: "icmpv6"}})
+	want := []proxmox.HostRule{{Proto: "udp", Dport: "53,123"}, {Proto: "icmp"}, {Proto: "ipv6-icmp"}}
 	if !slices.Equal(got, want) {
 		t.Errorf("hostRules = %+v, want %+v", got, want)
+	}
+}
+
+func TestDNSOnHosts(t *testing.T) {
+	hosts := []string{"192.0.2.1/32", "2001:db8::1/128", "fe80::/10"}
+	dns := []string{"192.0.2.1", "198.51.100.53", "2001:db8::1"}
+	if got := dnsOnHosts(dns, hosts, nil); !slices.Equal(got, []string{"192.0.2.1", "2001:db8::1"}) {
+		t.Errorf("dnsOnHosts = %v", got)
+	}
+	open := []kurnikv1.HostAccess{{Protocol: "udp", Ports: []int32{53}}}
+	if got := dnsOnHosts(dns, hosts, open); got != nil {
+		t.Errorf("dnsOnHosts with udp 53 allowed = %v", got)
+	}
+	if got := dnsOnHosts(dns, hosts, []kurnikv1.HostAccess{{Protocol: "tcp", Ports: []int32{53}}}); len(got) != 2 {
+		t.Errorf("dnsOnHosts with only tcp 53 = %v", got)
 	}
 }

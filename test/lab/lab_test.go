@@ -436,6 +436,57 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 			l.t.Errorf("a pod of tenant %s reaches the Proxmox API at %s: HTTP %s", l.tenant, u, code)
 		}
 	}
+	if gateway != "" {
+		l.hostAccessCheck(wl, gateway)
+	}
+}
+
+// hostAccessCheck proves that every protocol to the Proxmox hosts is
+// closed, not only the management ports, and that the environment's
+// hostAccess opens and closes it again (decision 0029). Ping to the
+// gateway, which a Proxmox host holds: closed, opened by an icmp entry,
+// closed again when the entry goes.
+func (l *lab) hostAccessCheck(wl func(string, ...string) (string, error), gateway string) {
+	ping := func() string {
+		out, err := wl("", "run", "probe-ping", "--image=busybox:1.36", "--restart=Never", "--rm", "-i", "--quiet",
+			"--command", "--", "sh", "-c", `sleep 2; if ping -c 2 -W 2 "$0" >/dev/null 2>&1; then echo ping=yes; else echo ping=no; fi`, gateway)
+		switch {
+		case strings.Contains(out, "ping=yes"):
+			return "yes"
+		case strings.Contains(out, "ping=no"):
+			return "no"
+		}
+		l.t.Fatalf("ping of %s from a pod gave no answer: %v %q", gateway, err, out)
+		return ""
+	}
+	if got := ping(); got != "no" {
+		l.t.Errorf("a pod of tenant %s pings the gateway %s, which a Proxmox host holds", l.tenant, gateway)
+	}
+	old := l.jsonpath("get", "proxmoxenvironment", l.environment, "-o", "jsonpath={.spec.hostAccess}")
+	if old != "" {
+		l.t.Fatalf("environment %s already has hostAccess %s; the check needs it empty", l.environment, old)
+	}
+	patch := func(v string) {
+		l.must("", "patch", "proxmoxenvironment", l.environment, "--type", "merge", "-p", `{"spec":{"hostAccess":`+v+`}}`)
+	}
+	patch(`[{"protocol":"icmp"}]`)
+	l.t.Cleanup(func() {
+		_, _ = l.kubectl("", "patch", "proxmoxenvironment", l.environment, "--type", "merge", "-p", `{"spec":{"hostAccess":null}}`)
+	})
+	l.eventually("ping to the gateway opened by hostAccess", 2*time.Minute, func() string {
+		if ping() != "yes" {
+			return "no answer"
+		}
+		return ""
+	})
+	patch("null")
+	l.eventually("ping to the gateway closed again", 2*time.Minute, func() string {
+		if ping() != "no" {
+			return "still answers"
+		}
+		return ""
+	})
+	l.t.Logf("ping to the gateway %s: closed, opened by hostAccess, closed again", gateway)
 }
 
 // ownerAndQuotaChecks runs against a running cluster that fills the

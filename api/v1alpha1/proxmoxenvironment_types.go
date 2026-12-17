@@ -87,13 +87,14 @@ type ProxmoxEnvironmentSpec struct {
 }
 
 // HostAccess lets tenant VMs reach the Proxmox hosts with one protocol.
-// +kubebuilder:validation:XValidation:rule="self.protocol != 'icmp' || !has(self.ports)",message="icmp has no ports"
+// +kubebuilder:validation:XValidation:rule="!(self.protocol in ['icmp', 'icmpv6']) || !has(self.ports)",message="icmp and icmpv6 have no ports"
 type HostAccess struct {
-	// +kubebuilder:validation:Enum=tcp;udp;icmp
+	// protocol: icmp is IPv4 only, icmpv6 is IPv6.
+	// +kubebuilder:validation:Enum=tcp;udp;icmp;icmpv6
 	Protocol string `json:"protocol"`
-	// ports on the hosts; empty means every port.
+	// ports on the hosts; empty means every port. Proxmox takes at most 15.
 	// +optional
-	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:MaxItems=15
 	// +kubebuilder:validation:items:Minimum=1
 	// +kubebuilder:validation:items:Maximum=65535
 	// +listType=atomic
