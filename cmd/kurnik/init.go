@@ -260,7 +260,8 @@ func (o initOptions) run() error {
 	}
 
 	step("Cluster classes and add-on sets")
-	if err := applyClasses(kubectl, dir); err != nil {
+	applyFile := func(args ...string) error { return kubectlUntilWebhooksAnswer(ctx, args...) }
+	if err := applyClasses(applyFile, dir); err != nil {
 		return err
 	}
 
@@ -463,6 +464,41 @@ func patchCAPMOXCRDs(ctx string) error {
 		}
 	}
 	return nil
+}
+
+// webhookWait is how long kubectlUntilWebhooksAnswer waits for the
+// operator's webhooks, trying every webhookRetry.
+var webhookWait, webhookRetry = 2 * time.Minute, 5 * time.Second
+
+// kubectlUntilWebhooksAnswer runs kubectl and, while the API server cannot
+// call a webhook yet (the operator's are served some seconds after its
+// rollout, once its certificate is mounted and the Service has endpoints),
+// runs it again, for up to webhookWait. Any other error returns at once.
+func kubectlUntilWebhooksAnswer(ctx string, args ...string) error {
+	deadline := time.Now().Add(webhookWait)
+	for {
+		var stdout, stderr bytes.Buffer
+		cmd := exec.Command("kubectl", append([]string{flagContext, ctx}, args...)...)
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		webhook := strings.Contains(stderr.String(), "failed calling webhook")
+		if err == nil || !webhook || time.Now().After(deadline) {
+			_, _ = os.Stdout.Write(stdout.Bytes())
+			_, _ = os.Stderr.Write(stderr.Bytes())
+			switch {
+			case err == nil:
+				return nil
+			case webhook:
+				return fmt.Errorf("the API server could not call a webhook for %s (above); check that "+
+					"deploy/kurnik-controller-manager in kurnik-system is ready and its logs, then run kurnik init again",
+					webhookWait)
+			default:
+				return fmt.Errorf("kubectl %s: %w", strings.Join(args, " "), err)
+			}
+		}
+		fmt.Println("waiting for the operator's webhooks to answer...")
+		time.Sleep(webhookRetry)
+	}
 }
 
 func step(format string, a ...any) {
