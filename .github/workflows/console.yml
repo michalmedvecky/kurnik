@@ -1,0 +1,90 @@
+name: Console
+
+on:
+  push:
+    branches: [main]
+    paths: [console/**, classes/**, config/crd/**, internal/controller/tenant_controller.go, .github/workflows/console.yml]
+  pull_request:
+    paths: [console/**, classes/**, config/crd/**, internal/controller/tenant_controller.go, .github/workflows/console.yml]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: console
+
+jobs:
+  plugin:
+    permissions:
+      contents: read
+    name: Lint, types, tests, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: console/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+      - run: scripts/check-licence
+      - run: npm run lint
+      - run: npm run tsc
+      - run: npm test
+      - run: npm run build
+
+      - name: The message catalogue holds every string of the code
+        run: |
+          npm run i18n
+          if [ -n "$(git status --porcelain -- locales)" ]; then
+            git status --porcelain -- locales
+            git diff -- locales
+            echo "Run 'npm run i18n' in console/ and translate the new strings." >&2
+            exit 1
+          fi
+
+  fixtures:
+    permissions:
+      contents: read
+    name: Fixtures load against the CRDs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: console/package-lock.json
+
+      - name: Create a kind cluster
+        run: |
+          go install sigs.k8s.io/kind@v0.33.0
+          kind create cluster --name console --wait 120s
+
+      - run: npm ci --no-audit --no-fund
+      - run: node fixtures/load.mjs --crds
+
+      - name: An owner finds and reads only their tenant
+        run: scripts/check-owner-view
