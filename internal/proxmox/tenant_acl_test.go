@@ -27,6 +27,26 @@ import (
 
 // Sys.Audit on / or a node opens the task log of every tenant and of the
 // platform (decision 0023, item 3): only CAPMOX may hold it.
+// The CAPMOX token's role on the pool holds no VM.Config.Network: Proxmox
+// guards a VM's firewall with it.
+func TestCAPMOXCannotChangeFirewalls(t *testing.T) {
+	privs := strings.Split(installationRoles("kurnik-x7k2p-")["kurnik-x7k2p-capmox-vm"], ",")
+	for _, no := range []string{"VM.Config.Network", "VM.Snapshot.Rollback", "VM.Backup"} {
+		if slices.Contains(privs, no) {
+			t.Errorf("capmox-vm holds %s", no)
+		}
+	}
+	if !slices.Contains(privs, "VM.Allocate") {
+		t.Errorf("capmox-vm privileges = %v", privs)
+	}
+	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", TemplatePool: "kurnik-templates", Zone: "kurnik", VnetPrefix: "k"}
+	for _, a := range p.acls()[ComponentCAPMOX] {
+		if a.role == "PVEVMAdmin" {
+			t.Errorf("capmox holds PVEVMAdmin on %s", a.path)
+		}
+	}
+}
+
 func TestTaskLogOnlyForCAPMOX(t *testing.T) {
 	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", TemplatePool: "kurnik-templates",
 		Storage: []string{"san"}, ControllerVMIDs: []int{7390}, Zone: "kurnik", VnetPrefix: "k"}
@@ -58,9 +78,12 @@ func TestStaleGrants(t *testing.T) {
 		{"/storage/old", "kurnik-x7k2p-space", "user", "kurnik-x7k2p-team-b@pve"},
 		{"/storage/old", "kurnik-x7k2p-space", "token", "kurnik-x7k2p-team-ab@pve!csi"},
 		{"/storage/old", "kurnik-x7k2p-space", "group", u},
+		// Before the CAPMOX token lost VM.Config.Network.
+		{"/pool/kurnik-x7k2p-team-a", "PVEVMAdmin", "token", u + "!capmox"},
+		{"/pool/kurnik-x7k2p-team-a", "kurnik-x7k2p-capmox-vm", "token", u + "!capmox"},
 	}
 	got := p.staleGrants(entries)
-	want := []aclEntry{entries[2], entries[3], entries[6], entries[7]}
+	want := []aclEntry{entries[2], entries[3], entries[6], entries[7], entries[11]}
 	if !slices.Equal(got, want) {
 		t.Errorf("stale grants = %+v, want %+v", got, want)
 	}
