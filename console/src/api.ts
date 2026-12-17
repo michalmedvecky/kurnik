@@ -106,3 +106,27 @@ export async function createCluster(
     return { warnings: [], error: apiErrorMessage(err), unreachable };
   }
 }
+
+/**
+ * Changes a tenant's quota with a merge patch, as a dry run or for real
+ * (platform administrators only; contract section 2).
+ */
+export async function patchTenantQuota(
+  name: string,
+  quota: { vcpus: number; memoryGiB: number; diskGiB: number; clusters: number },
+  dryRun: boolean
+): Promise<AdmissionAnswer> {
+  const path =
+    `/apis/kurnik.run/v1alpha1/tenants/${encodeURIComponent(name)}` + (dryRun ? '?dryRun=All' : '');
+  try {
+    const res: Response = await ApiProxy.request(path, {
+      method: 'PATCH',
+      body: JSON.stringify({ spec: { quota } }),
+      headers: { 'Content-Type': 'application/merge-patch+json' },
+      isJSON: false,
+    });
+    return { warnings: parseWarningHeader(res.headers.get('Warning')), error: null };
+  } catch (err) {
+    return { warnings: [], error: apiErrorMessage(err) };
+  }
+}
