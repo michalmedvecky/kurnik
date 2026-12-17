@@ -198,30 +198,45 @@ func (c *Client) ensureIPSetExact(ctx context.Context, name, setComment string, 
 	if err := c.Get(ctx, pathFwIPSet+name, nil, &entries); err != nil {
 		return err
 	}
-	have := map[string]bool{}
+	// Proxmox lists a single address without its /32 or /128.
+	want := map[string]string{}
+	for _, cidr := range cidrs {
+		want[hostCIDR(cidr)] = cidr
+	}
+	have := map[string]string{}
 	for _, e := range entries {
-		if e.Comment != comment {
-			continue
+		if e.Comment == comment {
+			have[hostCIDR(e.CIDR)] = e.CIDR
 		}
-		have[e.CIDR] = true
 	}
 	// New entries first, so that no address is let through while the set
 	// is being corrected.
-	for _, cidr := range cidrs {
-		if !have[cidr] {
+	for k, cidr := range want {
+		if _, ok := have[k]; !ok {
 			if err := c.Post(ctx, pathFwIPSet+name, url.Values{paramCIDR: {cidr}, paramComment: {comment}}, nil); err != nil {
 				return err
 			}
 		}
 	}
-	for cidr := range have {
-		if !slices.Contains(cidrs, cidr) {
+	for k, cidr := range have {
+		if _, ok := want[k]; !ok {
 			if err := c.Delete(ctx, pathFwIPSet+name+"/"+url.PathEscape(cidr), nil, nil); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// hostCIDR is cidr without a /32 or /128, as Proxmox lists single addresses.
+func hostCIDR(cidr string) string {
+	if a, ok := strings.CutSuffix(cidr, "/32"); ok {
+		return a
+	}
+	if a, ok := strings.CutSuffix(cidr, "/128"); ok {
+		return a
+	}
+	return cidr
 }
 
 // ensureRules makes the rules at path exactly want, in order. New rules go

@@ -180,7 +180,12 @@ func (f *fwFake) serveIPSet(w http.ResponseWriter, r *http.Request, pre, rest st
 	case r.Method == http.MethodGet:
 		reply(entries)
 	case r.Method == http.MethodPost:
-		f.ipsets[name] = append(entries, ipsetEntry{CIDR: r.Form.Get("cidr"), Comment: r.Form.Get("comment")})
+		cidr := hostCIDR(r.Form.Get("cidr")) // as Proxmox lists it
+		if slices.ContainsFunc(entries, func(e ipsetEntry) bool { return e.CIDR == cidr }) {
+			http.Error(w, `{"message":"address already exists"}`, http.StatusBadRequest)
+			return
+		}
+		f.ipsets[name] = append(entries, ipsetEntry{CIDR: cidr, Comment: r.Form.Get("comment")})
 		reply(nil)
 	case cidr != "":
 		f.ipsets[name] = slices.DeleteFunc(entries, func(e ipsetEntry) bool { return e.CIDR == cidr })
@@ -243,6 +248,14 @@ func TestTenantFirewall(t *testing.T) {
 	}
 	if f.changes != before {
 		t.Errorf("an unchanged tenant made %d changes", f.changes-before)
+	}
+	// A host address that is gone leaves the set; a new one joins it.
+	a.ProxmoxAddresses = []string{"192.0.2.1/32", "2001:db8::1/128"}
+	if err := c.EnsureTenantFirewall(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if e := f.ipsets["kurnik-x7k2p-_proxmox"]; len(e) != 2 || e[0].CIDR != "192.0.2.1" || e[1].CIDR != "2001:db8::1" {
+		t.Errorf("Proxmox hosts ipset = %+v", e)
 	}
 	// A new subnet replaces the old one.
 	a.SubnetCIDR = "203.0.113.0/24"
