@@ -32,7 +32,7 @@ import {
   parseRefusedAnnotation,
   parseWarningHeader,
 } from './reasons';
-import { ownedTenants } from './whoami';
+import { landsOnConsole, ownedTenants } from './whoami';
 
 describe('reasons', () => {
   it('splits a bracketed reason from the text', () => {
@@ -276,6 +276,13 @@ describe('classes', () => {
 });
 
 describe('viewer', () => {
+  it('sends only tenant owners from the cluster overview to the console', () => {
+    expect(landsOnConsole(null)).toBe(false);
+    expect(landsOnConsole({ admin: false, tenants: ['team-a'], incomplete: false })).toBe(true);
+    expect(landsOnConsole({ admin: true, tenants: ['team-a'], incomplete: false })).toBe(false);
+    expect(landsOnConsole({ admin: false, tenants: [], incomplete: false })).toBe(false);
+  });
+
   it('finds owned tenants from named rules', () => {
     expect(
       ownedTenants([

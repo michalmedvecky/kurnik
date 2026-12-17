@@ -80,3 +80,14 @@ export function adminReviewRequest() {
     spec: { resourceAttributes: { group: 'kurnik.run', resource: 'tenants', verb: 'list' } },
   };
 }
+
+/**
+ * Whether a viewer should land on the console instead of Headlamp's cluster
+ * overview. A tenant owner cannot read anything that overview shows (nodes,
+ * events of every namespace), so it greets them with two permission errors.
+ * Administrators and people who own no tenant (Headlamp may point at a
+ * cluster without kurnik) keep Headlamp's overview.
+ */
+export function landsOnConsole(viewer: Viewer | null): boolean {
+  return !!viewer && !viewer.admin && viewer.tenants.length > 0;
+}
