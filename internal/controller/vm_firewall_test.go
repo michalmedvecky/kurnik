@@ -211,7 +211,7 @@ func TestVMFirewallLeavesAlone(t *testing.T) {
 		{name: "controller VMID", pm: func() *unstructured.Unstructured { return fwMachine("m", 7390, "pve1", "web") },
 			warning: "outside tenant team-a's VMID range"},
 		{name: "tenant has no range yet", pm: func() *unstructured.Unstructured { return fwMachine("m", 7301, "pve1", "web") },
-			world: func(w *fwWorld) { w.tenant.Status.Proxmox.MachineVMIDs = nil }, warning: "outside"},
+			world: func(w *fwWorld) { w.tenant.Status.Proxmox.MachineVMIDs = nil }, warning: "outside tenant team-a's VMID range"},
 		{name: "tenant has no subnet", pm: func() *unstructured.Unstructured { return fwMachine("m", 7301, "pve1", "web") },
 			world: func(w *fwWorld) { w.tenant.Spec.Network.Subnets = nil }},
 	}
@@ -247,6 +247,20 @@ func TestVMFirewallFailure(t *testing.T) {
 	}
 	if len(events) != 1 || !strings.Contains(events[0], "FirewallFailed") || !strings.Contains(events[0], "NetworkReady") {
 		t.Errorf("events = %v", events)
+	}
+}
+
+// The machine range is inclusive: its first and last VMID are written.
+func TestVMFirewallRangeEdges(t *testing.T) {
+	for _, id := range []int64{7300, 7389} {
+		w := newFwWorld()
+		px := &fakeVMFirewall{}
+		if _, _, err := w.run(t, px, fwMachine("m", id, "pve1", "web")); err != nil {
+			t.Fatal(err)
+		}
+		if len(px.calls) != 1 || px.calls[0].VMID != int(id) {
+			t.Errorf("VMID %d: calls = %+v", id, px.calls)
+		}
 	}
 }
 
