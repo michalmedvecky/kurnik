@@ -74,6 +74,9 @@ func TestTokenPlan(t *testing.T) {
 			keep: []string{"csi-2", "csi-3"}, create: "csi-4"},
 		{name: "stale Secret", existing: []string{"csi", "csi-2"}, want: TokenWant{Current: "csi", Rotate: true},
 			keep: []string{"csi", "csi-2"}, create: "csi-3"},
+		// Only the newest stays: failed retries do not pile tokens up.
+		{name: "retries failed", existing: []string{"csi-2", "csi-3", "csi-4"}, want: TokenWant{Current: "csi-2", Rotate: true},
+			keep: []string{"csi-2", "csi-4"}, del: []string{"csi-3"}, create: "csi-5"},
 		// ...and goes once the caller holds a newer token.
 		{name: "orphan after the switch", existing: []string{"csi-2", "csi-3", "csi-4"}, want: TokenWant{Current: "csi-4", Previous: "csi-2"},
 			keep: []string{"csi-4", "csi-2"}, del: []string{"csi-3"}},
