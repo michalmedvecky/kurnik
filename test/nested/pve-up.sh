@@ -86,7 +86,8 @@ cloud-localds -N network-config seed.iso user-data
 start_vm() {
   sudo qemu-system-x86_64 -name pve -accel kvm -cpu host -smp "$PVE_CPUS" -m "$PVE_MEMORY_MIB" \
     -drive file=root.qcow2,if=virtio,cache=unsafe,discard=unmap \
-    -drive file=data.qcow2,if=virtio,serial=data,cache=unsafe,discard=unmap \
+    -drive file=data.qcow2,if=none,id=data,cache=unsafe,discard=unmap \
+    -device virtio-blk-pci,drive=data,serial=data \
     -drive file=seed.iso,media=cdrom \
     -netdev tap,id=n0,ifname=tap-pve,script=no,downscript=no \
     -device virtio-net-pci,netdev=n0,mac="$MAC" \
