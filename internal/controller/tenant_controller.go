@@ -651,7 +651,7 @@ type ipResolver interface {
 }
 
 // endpointAddresses resolves the endpoint URLs to host addresses and returns
-// their ports, 443 when a URL names none.
+// their ports: 443 when a URL names none, 80 for http.
 func endpointAddresses(ctx context.Context, r ipResolver, urls []string) ([]string, []int, error) {
 	var out []string
 	var ports []int
@@ -661,6 +661,9 @@ func endpointAddresses(ctx context.Context, r ipResolver, urls []string) ([]stri
 			return nil, nil, fmt.Errorf("endpoint %q is not a URL: %v", u, err)
 		}
 		port := 443
+		if pu.Scheme == "http" {
+			port = 80
+		}
 		if s := pu.Port(); s != "" {
 			if port, err = strconv.Atoi(s); err != nil {
 				return nil, nil, fmt.Errorf("endpoint %q: %w", u, err)
@@ -674,9 +677,9 @@ func endpointAddresses(ctx context.Context, r ipResolver, urls []string) ([]stri
 			return nil, nil, fmt.Errorf("resolving endpoint %s: %w", pu.Hostname(), err)
 		}
 		for _, ip := range ips {
-			cidr := ip.String() + "/32"
-			if ip.To4() == nil {
-				cidr = ip.String() + "/128"
+			cidr := ip.String() + "/128"
+			if v4 := ip.To4(); v4 != nil {
+				cidr = v4.String() + "/32"
 			}
 			if !slices.Contains(out, cidr) {
 				out = append(out, cidr)

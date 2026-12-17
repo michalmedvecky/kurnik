@@ -45,3 +45,13 @@ and the site's node firewall is often off or not kurnik's to change.
 - A node that comes online after the last reconcile is covered when the tenants next reconcile, up
   to 10 minutes later. Its cluster address is covered from the start.
 - The rule relies on the datacenter firewall being on, as tenant isolation already does.
+- Gateways of other vnets are in the set even where the gateway is a router outside Proxmox (a
+  VLAN zone). Tenant VMs then also lose these ports on that router.
+- Reading the addresses needs every online node's interfaces and every endpoint name to resolve.
+  While one of them fails, every tenant reports `NetworkReady=False` with reason `FirewallError`;
+  the set and rules already written stay in place, so nothing opens.
+- The set must hold a host address other than `fe80::/10`, or the tenant fails the same way.
+- When the management cluster becomes a system tenant (decision 0012), its VMs must not carry this
+  rule: CAPMOX, the CSI plugin and the cloud controller run there and need the API.
+- The spec says a tenant cannot reach the Proxmox hosts. This decision closes the management ports
+  only; the rest is left to the site's network, as listed above.

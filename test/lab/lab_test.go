@@ -32,6 +32,7 @@ package lab
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -422,6 +423,11 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 	if gateway != "" {
 		api = append(api, "https://"+gateway+":8006/api2/json/version")
 	}
+	// The endpoint must answer from here, or a 000 from the pod proves
+	// nothing; the operator reaches it the same way.
+	if err := httpsAnswers(api[0]); err != nil {
+		l.t.Fatalf("the Proxmox API at %s does not answer from here (%v); the probe would prove nothing", api[0], err)
+	}
 	for i, u := range api {
 		switch code := probe(fmt.Sprintf("probe-api-%d", i), u); code {
 		case "000":
@@ -589,6 +595,19 @@ func httpGet(url string) (string, error) {
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(resp.Body)
 	return string(b), err
+}
+
+// httpsAnswers reports whether a server answers at url, with any status,
+// without checking its certificate.
+func httpsAnswers(url string) error {
+	c := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // reachability only
+	}}
+	resp, err := c.Get(url)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
 }
 
 func writeFile(path, content string) string {

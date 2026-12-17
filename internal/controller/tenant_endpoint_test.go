@@ -38,14 +38,14 @@ func (f fakeResolver) LookupIP(_ context.Context, _, host string) ([]net.IP, err
 func TestEndpointAddresses(t *testing.T) {
 	r := fakeResolver{"pve.example.com": {net.ParseIP("192.0.2.10"), net.ParseIP("2001:db8::10")}}
 	addrs, ports, err := endpointAddresses(context.Background(), r,
-		[]string{"https://pve.example.com/", "https://192.0.2.11:8006", "https://pve.example.com:8443/api2/json"})
+		[]string{"https://pve.example.com/", "https://192.0.2.11:8006", "https://pve.example.com:8443/api2/json", "http://pve.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"192.0.2.10/32", "2001:db8::10/128", "192.0.2.11/32"}; !slices.Equal(addrs, want) {
 		t.Errorf("addresses = %v, want %v", addrs, want)
 	}
-	if want := []int{443, 8006, 8443}; !slices.Equal(ports, want) {
+	if want := []int{443, 8006, 8443, 80}; !slices.Equal(ports, want) {
 		t.Errorf("ports = %v, want %v", ports, want)
 	}
 	if _, _, err := endpointAddresses(context.Background(), r, []string{"https://unknown.example.com"}); err == nil {

@@ -38,6 +38,7 @@ type fwFake struct {
 	net0     map[string]string // vmid -> net0
 	comments map[string]string // group -> comment
 	changes  int
+	failOnce string // a DELETE of this path fails once
 }
 
 func newFwFake() *fwFake {
@@ -82,6 +83,11 @@ func (f *fwFake) serve(w http.ResponseWriter, r *http.Request) {
 	notFound := func() { http.Error(w, `{"message":"no such object"}`, http.StatusInternalServerError) }
 	if r.Method != http.MethodGet {
 		f.changes++
+	}
+	if r.Method == http.MethodDelete && p == f.failOnce {
+		f.failOnce = ""
+		http.Error(w, `{"message":"try again"}`, http.StatusServiceUnavailable)
+		return
 	}
 	pre, rest, isIPSet := ipsetPath(p)
 	switch {
@@ -249,6 +255,12 @@ func TestTenantFirewall(t *testing.T) {
 	if f.changes != before {
 		t.Errorf("an unchanged tenant made %d changes", f.changes-before)
 	}
+	// Link-local alone is no known host: the tenant fails instead.
+	only := a
+	only.ProxmoxAddresses = []string{linkLocal6}
+	if err := c.EnsureTenantFirewall(ctx, only); err == nil {
+		t.Error("a tenant is closed off with no known Proxmox host address")
+	}
 	// A host address that is gone leaves the set; a new one joins it.
 	a.ProxmoxAddresses = []string{"192.0.2.1/32", "2001:db8::1/128"}
 	if err := c.EnsureTenantFirewall(ctx, a); err != nil {
@@ -277,6 +289,11 @@ func TestTenantFirewall(t *testing.T) {
 	}
 	if e := f.ipsets["kurnik-x7k2p-_tenants"]; len(e) != 1 || e[0].CIDR != b.SubnetCIDR {
 		t.Errorf("tenants ipset after team-a = %+v", e)
+	}
+	// A failure while the last tenant goes leaves nothing behind on retry.
+	f.failOnce = pathFwIPSet + "kurnik-x7k2p-_proxmox"
+	if err := c.DeleteTenantFirewall(ctx, b); err == nil {
+		t.Fatal("the failed delete of the Proxmox hosts ipset is not reported")
 	}
 	if err := c.DeleteTenantFirewall(ctx, b); err != nil {
 		t.Fatal(err)
@@ -351,7 +368,7 @@ func TestHostAddresses(t *testing.T) {
 		"/api2/json/cluster/status": `{"data":[{"type":"cluster","name":"lab"},` +
 			`{"type":"node","name":"pve1","ip":"192.0.2.11","online":1},{"type":"node","name":"pve2","ip":"192.0.2.12","online":0}]}`,
 		"/api2/json/nodes/pve1/network": `{"data":[{"iface":"vmbr0","address":"192.0.2.11"},` +
-			`{"iface":"eno2","address":"198.51.100.11","address6":"2001:db8::11"},{"iface":"lo","address":"127.0.0.1"},{"iface":"eno3"}]}`,
+			`{"iface":"eno2","address":"198.51.100.11","address6":"2001:db8::11"},{"iface":"lo","address":"127.0.0.1"},{"iface":"eno3"},{"iface":"eno4","address":"::ffff:198.51.100.12"}]}`,
 		"/api2/json/cluster/sdn/vnets":                  `{"data":[{"vnet":"kx7k0001"},{"vnet":"other"}]}`,
 		"/api2/json/cluster/sdn/vnets/kx7k0001/subnets": `{"data":[{"gateway":"203.0.113.1"}]}`,
 		"/api2/json/cluster/sdn/vnets/other/subnets":    `{"data":[{"gateway":""}]}`,
@@ -370,7 +387,7 @@ func TestHostAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"192.0.2.11/32", "192.0.2.12/32", "198.51.100.11/32", "2001:db8::11/128", "203.0.113.1/32", "fe80::/10"}
+	want := []string{"192.0.2.11/32", "192.0.2.12/32", "198.51.100.11/32", "198.51.100.12/32", "2001:db8::11/128", "203.0.113.1/32", "fe80::/10"}
 	if !slices.Equal(got, want) {
 		t.Errorf("HostAddresses = %v, want %v", got, want)
 	}

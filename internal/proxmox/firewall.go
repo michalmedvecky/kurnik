@@ -127,7 +127,7 @@ func (c *Client) EnsureTenantFirewall(ctx context.Context, p TenantPlan) error {
 	if err := c.ensureIPSet(ctx, p.IPSet(), inst+" "+p.tenantComment(), p.SubnetCIDR, p.tenantComment()); err != nil {
 		return err
 	}
-	if len(p.ProxmoxAddresses) == 0 {
+	if !slices.ContainsFunc(p.ProxmoxAddresses, func(a string) bool { return a != linkLocal6 }) {
 		return fmt.Errorf("no address of the Proxmox hosts is known; the tenant's VMs would reach the Proxmox API")
 	}
 	if err := c.ensureIPSetExact(ctx, ProxmoxIPSet(p.Prefix), inst+" Proxmox hosts", p.ProxmoxAddresses,
@@ -353,15 +353,14 @@ func (c *Client) DeleteTenantFirewall(ctx context.Context, p TenantPlan) error {
 	if left > 0 {
 		return nil
 	}
-	if err := c.deleteIfExists(ctx, all); err != nil {
-		return err
-	}
-	// The last tenant's group, the only one that used it, is gone.
+	// The last tenant's group, the only one that used it, is gone. It goes
+	// before the tenants' set, so a retry after a failure here finds the
+	// tenants' set and comes back to it.
 	err = c.Delete(ctx, pathFwIPSet+ProxmoxIPSet(p.Prefix), url.Values{paramForce: {"1"}}, nil)
 	if err != nil && !IsNotFound(err) {
 		return err
 	}
-	return nil
+	return c.deleteIfExists(ctx, all)
 }
 
 // VMFirewall is what EnsureVMFirewall writes on one VM.
@@ -503,9 +502,9 @@ func (c *Client) HostAddresses(ctx context.Context) ([]string, error) {
 		if ip == nil || ip.IsLoopback() {
 			return
 		}
-		cidr := a + "/32"
-		if ip.To4() == nil {
-			cidr = ip.String() + "/128"
+		cidr := ip.String() + "/128"
+		if v4 := ip.To4(); v4 != nil {
+			cidr = v4.String() + "/32"
 		}
 		if !slices.Contains(out, cidr) {
 			out = append(out, cidr)
