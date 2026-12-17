@@ -147,12 +147,35 @@ func (p TenantPlan) acls() map[string][]acl {
 	return map[string][]acl{ComponentCAPMOX: capmox, ComponentCSI: csi, ComponentCCM: ccm}
 }
 
-// revoked are grants that earlier versions made and this one does not:
-// they are removed from existing tenants' tokens. Removing an absent grant
-// does nothing. TODO: drop once no installation from before 0.2 is left.
-func (p TenantPlan) revoked() map[string][]acl {
-	audit := []acl{{"/", AuditRole(p.Prefix), false}, {pathNodes, AuditRole(p.Prefix), true}}
-	return map[string][]acl{ComponentCSI: audit, ComponentCCM: audit}
+// aclEntry is one entry of /access/acl.
+type aclEntry struct {
+	Path   string `json:"path"`
+	RoleID string `json:"roleid"`
+	Type   string `json:"type"`
+	UGID   string `json:"ugid"`
+}
+
+// staleGrants returns the entries of the tenant's user and tokens that the
+// plan does not grant: a storage taken from the tenant, a changed template
+// pool or bridge, or a grant an earlier version made. The user holds what
+// any of its tokens holds.
+func (p TenantPlan) staleGrants(entries []aclEntry) []aclEntry {
+	want := map[string]bool{}
+	for comp, list := range p.acls() {
+		for _, a := range list {
+			want[p.User()+"\x00"+a.path+"\x00"+a.role] = true
+			want[p.User()+"!"+comp+"\x00"+a.path+"\x00"+a.role] = true
+		}
+	}
+	var out []aclEntry
+	for _, e := range entries {
+		mine := (e.Type == "user" && e.UGID == p.User()) ||
+			(e.Type == "token" && strings.HasPrefix(e.UGID, p.User()+"!"))
+		if mine && !want[e.UGID+"\x00"+e.Path+"\x00"+e.RoleID] {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // Token is a new token secret; Proxmox shows it only once.
@@ -223,12 +246,18 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, haveSecret map[
 		}
 		st.NewTokens[comp] = Token{ID: tok.FullTokenID, Secret: tok.Value}
 	}
-	for comp, list := range p.revoked() {
-		for _, a := range list {
-			params := url.Values{paramPath: {a.path}, paramRoles: {a.role}, "delete": {"1"}, paramTokens: {p.User() + "!" + comp}}
-			if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
-				return nil, fmt.Errorf("revoking %s on %s from %s: %w", a.role, a.path, comp, err)
-			}
+	var entries []aclEntry
+	if err := c.Get(ctx, "/access/acl", nil, &entries); err != nil {
+		return nil, err
+	}
+	for _, e := range p.staleGrants(entries) {
+		subject := paramUsers
+		if e.Type == "token" {
+			subject = paramTokens
+		}
+		params := url.Values{paramPath: {e.Path}, paramRoles: {e.RoleID}, "delete": {"1"}, subject: {e.UGID}}
+		if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
+			return nil, fmt.Errorf("removing %s on %s from %s: %w", e.RoleID, e.Path, e.UGID, err)
 		}
 	}
 	for comp, list := range p.acls() {

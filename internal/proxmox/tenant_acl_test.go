@@ -16,7 +16,10 @@ limitations under the License.
 
 package proxmox
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // Sys.Audit on / or a node opens the task log of every tenant and of the
 // platform (decision 0023, item 3): only CAPMOX may hold it.
@@ -30,12 +33,31 @@ func TestTaskLogOnlyForCAPMOX(t *testing.T) {
 			}
 		}
 	}
-	for comp := range p.revoked() {
-		if comp == ComponentCAPMOX {
-			t.Error("CAPMOX's audit grant is revoked; it needs node status")
-		}
+}
+
+// A grant the plan no longer holds is removed: a storage taken from the
+// tenant, the audit role that csi and ccm held before 0028. Grants of
+// other subjects and current grants stay.
+func TestStaleGrants(t *testing.T) {
+	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", TemplatePool: "kurnik-templates",
+		Storage: []string{"san"}, ControllerVMIDs: []int{7390}, Zone: "kurnik", VnetPrefix: "k"}
+	u := p.User()
+	entries := []aclEntry{
+		{"/storage/san", "kurnik-x7k2p-space", "user", u},
+		{"/storage/san", "kurnik-x7k2p-space", "token", u + "!csi"},
+		{"/storage/old", "kurnik-x7k2p-space", "user", u},
+		{"/storage/old", "kurnik-x7k2p-space", "token", u + "!csi"},
+		{"/", "kurnik-x7k2p-audit", "user", u},
+		{"/", "kurnik-x7k2p-audit", "token", u + "!capmox"},
+		{"/", "kurnik-x7k2p-audit", "token", u + "!ccm"},
+		{"/pool/kurnik-old-templates", "PVETemplateUser", "token", u + "!capmox"},
+		{"/storage/old", "kurnik-x7k2p-space", "user", "kurnik-x7k2p-team-b@pve"},
+		{"/storage/old", "kurnik-x7k2p-space", "token", "kurnik-x7k2p-team-ab@pve!csi"},
+		{"/storage/old", "kurnik-x7k2p-space", "group", u},
 	}
-	if len(p.revoked()[ComponentCSI]) != 2 || len(p.revoked()[ComponentCCM]) != 2 {
-		t.Errorf("revoked = %v", p.revoked())
+	got := p.staleGrants(entries)
+	want := []aclEntry{entries[2], entries[3], entries[6], entries[7]}
+	if !slices.Equal(got, want) {
+		t.Errorf("stale grants = %+v, want %+v", got, want)
 	}
 }

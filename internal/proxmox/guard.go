@@ -336,6 +336,12 @@ func (g *Guard) whyACL(params url.Values) string {
 	if subjects == 0 {
 		return "ACL change without a subject"
 	}
+	if params.Get("delete") == "1" {
+		// Taking a grant away from this installation's own subjects only
+		// narrows them, on any path: a storage the environment no longer
+		// lists, a template pool that changed.
+		return ""
+	}
 	roles := splitList(params.Get(paramRoles))
 	for _, path := range splitList(params.Get(paramPath)) {
 		switch {
