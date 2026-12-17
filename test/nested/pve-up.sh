@@ -30,7 +30,7 @@ step() { printf '\n==> %s\n' "$*"; }
 pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=30 \
   -o ConnectTimeout=5 -i "$WORK/id_ed25519" "root@$PVE_IP" "$@"; }
 wait_ssh() {
-  for _ in $(seq 120); do pve true 2>/dev/null && return 0; sleep 5; done
+  for _ in $(seq 60); do pve true 2>/dev/null && return 0; sleep 5; done
   echo "Proxmox VM does not answer SSH; neighbours, then the console:" >&2
   ip neigh show dev "$BRIDGE" >&2; ip -br link >&2
   pgrep -a qemu-system >&2 || echo "qemu is not running" >&2
