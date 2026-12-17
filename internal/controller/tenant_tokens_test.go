@@ -143,6 +143,10 @@ func TestTokenRotation(t *testing.T) {
 	if status[1].Component != "csi" || status[1].ID != rotUser+"!csi-2" || status[1].Previous != "csi" {
 		t.Errorf("status = %+v", status)
 	}
+	tokensCondition(tenant, states, status, now)
+	if c := meta.FindStatusCondition(tenant.Status.Conditions, ConditionTokensRotated); c == nil || c.Reason != "Rotating" {
+		t.Errorf("condition when the rotation starts = %+v", c)
+	}
 
 	later := now.Add(20 * time.Minute)
 	states = waitForConsumers(t, ctx, r, cl, tenant, &s, now, later, status)

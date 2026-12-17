@@ -36,7 +36,8 @@ import (
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
 
-// Annotations on a token Secret (privileges contract, section 6).
+// Annotations on a token Secret (contract "Proxmox privileges per
+// component", section 6, "Life of a token").
 const (
 	// AnnotationTokenCreationTime is when the Secret's token was created
 	// (RFC 3339). A Secret without it counts from its own creation.
@@ -58,8 +59,11 @@ const (
 	// the old Secret just before the switch may still run with it.
 	tokenSwitchGrace = 15 * time.Minute
 	// tokenRotationPoll is how often a tenant with a rotation under way is
-	// looked at again: the copies' Deployments roll out in minutes.
-	tokenRotationPoll = time.Minute
+	// looked at again: the copies' Deployments roll out in minutes. A
+	// rotation still waiting after the grace time is looked at less often,
+	// as each look calls Proxmox.
+	tokenRotationPoll     = time.Minute
+	tokenRotationSlowPoll = 5 * time.Minute
 )
 
 // tokenMaxAge is the tenant's tokenMaxAgeDays as a duration.
@@ -110,8 +114,12 @@ func (r *TenantReconciler) readTokens(ctx context.Context, t *kurnikv1.Tenant, n
 	for _, comp := range proxmox.Components {
 		st := &tokenState{}
 		out[comp] = st
+		// Past the cache: a stale copy from before a switch would name the
+		// old token as current, and the new one, already in use, would
+		// look like an orphan. The write in writeTokenSecret is safe the
+		// other way: a stale copy fails it with a conflict.
 		var s corev1.Secret
-		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: SecretName(comp)}, &s)
+		err := uncached(r.APIReader, r.Client).Get(ctx, client.ObjectKey{Namespace: ns, Name: SecretName(comp)}, &s)
 		if apierrors.IsNotFound(err) {
 			continue
 		}
@@ -205,7 +213,9 @@ func copiedTokenID(conf []byte) string {
 }
 
 // rolledOut is true when every pod of the Deployment runs the template with
-// the given config hash, and no older pod is left.
+// the given config hash, and no older pod is left. It relies on the
+// Recreate strategy the cluster controller sets (cluster_addons.go): with
+// a rolling update, a terminating old pod is not counted in the status.
 func rolledOut(d *appsv1.Deployment, configHash string) bool {
 	if d.Spec.Template.Annotations["kurnik.run/config-hash"] != configHash {
 		return false
@@ -250,6 +260,9 @@ func (r *TenantReconciler) writeTokens(ctx context.Context, t *kurnikv1.Tenant, 
 				return nil, 0, err
 			}
 			id, created = tok.ID, now
+			if previous != "" {
+				cur.waiting = fmt.Sprintf("kept %s longer for requests that started with it", tokenSwitchGrace)
+			}
 			logf.FromContext(ctx).Info("token created", "tenant", t.Name, "component", comp, "token", tok.Name, "replaces", previous)
 		} else if cur.secret != nil {
 			id = string(cur.secret.Data["token"])
@@ -262,9 +275,12 @@ func (r *TenantReconciler) writeTokens(ctx context.Context, t *kurnikv1.Tenant, 
 				}
 			}
 		}
-		if previous != "" {
+		switch {
+		case previous != "" && now.Sub(created) < tokenSwitchGrace+tokenRotationSlowPoll:
 			next = min(next, tokenRotationPoll)
-		} else {
+		case previous != "":
+			next = min(next, tokenRotationSlowPoll)
+		default:
 			next = min(next, max(time.Second, rotateAt(created, tokenMaxAge(t)).Sub(now)))
 		}
 		status = append(status, kurnikv1.TenantToken{Component: comp, ID: id,
@@ -293,19 +309,22 @@ func tokensCondition(t *kurnikv1.Tenant, states map[string]*tokenState, tokens [
 	maxAge := tokenMaxAge(t)
 	var waiting, old []string
 	for _, tok := range tokens {
-		if st := states[tok.Component]; tok.Previous != "" && st.waiting != "" {
-			waiting = append(waiting, fmt.Sprintf("%s replaces %s: %s", tokenNameOf(tok.ID), tok.Previous, st.waiting))
+		st := states[tok.Component]
+		if tok.Previous == "" || st == nil || st.waiting == "" {
+			continue
 		}
-		// The previous token was created at least one rotation earlier.
-		if tok.Previous != "" && now.Sub(tok.CreationTime.Time) > maxAge/10 {
-			old = append(old, tok.Previous)
+		line := fmt.Sprintf("%s replaces %s: %s", tokenNameOf(tok.ID), tok.Previous, st.waiting)
+		waiting = append(waiting, line)
+		// The previous token was made at least one rotation before the
+		// current one (or earlier, for a tenant older than rotation).
+		if now.Sub(tok.CreationTime.Time) > maxAge/10 {
+			old = append(old, line)
 		}
 	}
 	switch {
 	case len(old) > 0:
 		setCond(&t.Status.Conditions, t.Generation, ConditionTokensRotated, false, "TokenTooOld",
-			fmt.Sprintf("tokens %s are past tokenMaxAgeDays (%d) and still in use: %s",
-				strings.Join(old, ", "), int(maxAge.Hours()/24), strings.Join(waiting, "; ")))
+			fmt.Sprintf("past tokenMaxAgeDays (%d) and still kept: %s", int(maxAge.Hours()/24), strings.Join(old, "; ")))
 	case len(waiting) > 0:
 		setCond(&t.Status.Conditions, t.Generation, ConditionTokensRotated, false, "Rotating", strings.Join(waiting, "; "))
 	default:

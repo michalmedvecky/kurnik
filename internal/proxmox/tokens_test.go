@@ -68,9 +68,17 @@ func TestTokenPlan(t *testing.T) {
 		{name: "previous retired", existing: []string{"csi", "csi-2"}, want: TokenWant{Current: "csi-2"},
 			keep: []string{"csi-2"}, del: []string{"csi"}},
 		// Created on Proxmox, then the operator stopped before the Secret
-		// was written: the orphan goes, a new one is made.
+		// was written. csi-3 could as well be in use, read from an old copy
+		// of the Secret: it stays while a new one is made...
 		{name: "rotation interrupted", existing: []string{"csi-2", "csi-3"}, want: TokenWant{Current: "csi-2", Rotate: true},
-			keep: []string{"csi-2"}, del: []string{"csi-3"}, create: "csi-4"},
+			keep: []string{"csi-2", "csi-3"}, create: "csi-4"},
+		{name: "stale Secret", existing: []string{"csi", "csi-2"}, want: TokenWant{Current: "csi", Rotate: true},
+			keep: []string{"csi", "csi-2"}, create: "csi-3"},
+		// ...and goes once the caller holds a newer token.
+		{name: "orphan after the switch", existing: []string{"csi-2", "csi-3", "csi-4"}, want: TokenWant{Current: "csi-4", Previous: "csi-2"},
+			keep: []string{"csi-4", "csi-2"}, del: []string{"csi-3"}},
+		{name: "newer token, no rotation", existing: []string{"csi-2", "csi-3"}, want: TokenWant{Current: "csi-2"},
+			keep: []string{"csi-2"}, del: []string{"csi-3"}},
 		{name: "others untouched", existing: []string{"capmox", "ccm-2", "backup"}, want: TokenWant{Current: "csi"},
 			create: "csi"},
 	}
@@ -173,5 +181,20 @@ func TestStaleGrantsKeepBothTokens(t *testing.T) {
 	got := p.staleGrants(entries, map[string][]string{"csi": {"csi-2", "csi"}})
 	if !slices.Equal(got, entries[2:]) {
 		t.Errorf("stale grants = %+v, want only csi-3's", got)
+	}
+}
+
+// Grants during a rotation go to both tokens in one call; the guard takes
+// the list apart and checks each.
+func TestGuardTakesTokenLists(t *testing.T) {
+	g := testGuard()
+	params := map[string][]string{paramPath: {"/pool/kurnik-x7k2p-team-a"}, paramRoles: {"kurnik-x7k2p-csi-vm"}, "propagate": {"1"},
+		paramUsers: {"kurnik-x7k2p-team-a@pve"}, paramTokens: {"kurnik-x7k2p-team-a@pve!csi-2,kurnik-x7k2p-team-a@pve!csi"}}
+	if err := g.Check(http.MethodPut, "/access/acl", params); err != nil {
+		t.Errorf("own tokens refused: %v", err)
+	}
+	params[paramTokens] = []string{"kurnik-x7k2p-team-a@pve!csi-2,someone@pve!csi"}
+	if err := g.Check(http.MethodPut, "/access/acl", params); err == nil {
+		t.Error("a list with a foreign token was accepted")
 	}
 }

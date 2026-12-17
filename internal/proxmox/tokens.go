@@ -89,18 +89,28 @@ func tokenPlan(comp string, existing []string, w TokenWant) (keep, del []string,
 	if w.Previous != "" && w.Previous != w.Current && mine[w.Previous] {
 		keep = append(keep, w.Previous)
 	}
-	for _, name := range existing {
-		// A token nobody holds a secret of: a lost Secret, a rotation that
-		// stopped between creating the token and writing its Secret, or a
-		// previous token whose consumers have all moved.
-		if mine[name] && !slices.Contains(keep, name) {
-			del = append(del, name)
-		}
-	}
 	if w.Current == "" || !mine[w.Current] || w.Rotate {
 		// Higher than any name that existed, deleted ones included, so a
 		// new token never takes the name of one deleted in the same call.
 		create = TokenName(comp, highest+1)
+	}
+	cur, _ := tokenNumber(comp, w.Current)
+	for _, name := range existing {
+		if !mine[name] || slices.Contains(keep, name) {
+			continue
+		}
+		// A token newer than the one the caller holds, while a new one is
+		// made: the caller may have read an old copy of its Secret, so the
+		// token may be in use. It stays for now; once the caller holds a
+		// newer token it is an orphan and goes.
+		if n, _ := tokenNumber(comp, name); create != "" && w.Current != "" && mine[w.Current] && n > cur {
+			keep = append(keep, name)
+			continue
+		}
+		// A token nobody holds a secret of: a lost Secret, a rotation that
+		// stopped between creating the token and writing its Secret, or a
+		// previous token whose consumers have all moved.
+		del = append(del, name)
 	}
 	return keep, del, create
 }

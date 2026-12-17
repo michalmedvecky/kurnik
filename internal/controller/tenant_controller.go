@@ -164,8 +164,10 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		return r.fail(ctx, &t, "ProxmoxReady", reason, err)
 	}
-	// At once: Proxmox shows a new token's secret only once, so nothing
-	// that can fail goes between creating it and writing it down.
+	// At once: Proxmox shows a new token's secret only once. If its grants
+	// failed above, the secret is lost on purpose (a token without its
+	// grants would break its consumers): the next reconcile deletes that
+	// token and makes another under the next name.
 	tokenStatus, next, err := r.writeTokens(ctx, &t, ns, &env, tokens, st, now)
 	if err != nil {
 		return ctrl.Result{}, err
