@@ -196,6 +196,10 @@ spec:
 show `Ready`. The tenant's namespace is `tenant-team-a`; its Proxmox pool is
 `kurnik-<installation>-team-a`, where `<installation>` is a short ID that
 `kurnik init` chose, so two installations on one Proxmox do not collide. A
+storage counts only while the environment lists it too. Taking a storage
+out of `storage` (or out of the environment) takes the tenant's right to
+allocate on it away, and its volumes there can no longer be attached: move
+or delete them first. A
 cluster:
 
 ```yaml

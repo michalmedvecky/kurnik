@@ -246,20 +246,6 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, haveSecret map[
 		}
 		st.NewTokens[comp] = Token{ID: tok.FullTokenID, Secret: tok.Value}
 	}
-	var entries []aclEntry
-	if err := c.Get(ctx, "/access/acl", nil, &entries); err != nil {
-		return nil, err
-	}
-	for _, e := range p.staleGrants(entries) {
-		subject := paramUsers
-		if e.Type == "token" {
-			subject = paramTokens
-		}
-		params := url.Values{paramPath: {e.Path}, paramRoles: {e.RoleID}, "delete": {"1"}, subject: {e.UGID}}
-		if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
-			return nil, fmt.Errorf("removing %s on %s from %s: %w", e.RoleID, e.Path, e.UGID, err)
-		}
-	}
 	for comp, list := range p.acls() {
 		for _, a := range list {
 			params := url.Values{
@@ -271,7 +257,32 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, haveSecret map[
 			}
 		}
 	}
+	// After the grants, which it never touches: a removal that fails does
+	// not hold back a grant.
+	if err := c.removeStaleGrants(ctx, p); err != nil {
+		return nil, err
+	}
 	return st, nil
+}
+
+// removeStaleGrants removes the grants of the tenant's user and tokens that
+// the plan does not hold (staleGrants).
+func (c *Client) removeStaleGrants(ctx context.Context, p TenantPlan) error {
+	var entries []aclEntry
+	if err := c.Get(ctx, "/access/acl", nil, &entries); err != nil {
+		return err
+	}
+	for _, e := range p.staleGrants(entries) {
+		subject := paramUsers
+		if e.Type == "token" {
+			subject = paramTokens
+		}
+		params := url.Values{paramPath: {e.Path}, paramRoles: {e.RoleID}, "delete": {"1"}, subject: {e.UGID}}
+		if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
+			return fmt.Errorf("removing %s on %s from %s: %w", e.RoleID, e.Path, e.UGID, err)
+		}
+	}
+	return nil
 }
 
 func b2s(b bool) string {

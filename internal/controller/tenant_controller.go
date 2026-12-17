@@ -229,7 +229,7 @@ func (r *TenantReconciler) plan(inst Installation, env *kurnikv1.ProxmoxEnvironm
 		Prefix:         inst.Prefix(),
 		Tenant:         t.Name,
 		TemplatePool:   env.Spec.TemplatePool,
-		Storage:        t.Spec.Storage,
+		Storage:        tenantStorages(t, env),
 		Nodes:          env.Spec.Nodes,
 		BootstrapDir:   env.Spec.BootstrapStorageRoot,
 		Zone:           env.Spec.Network.Zone,

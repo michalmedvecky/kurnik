@@ -17,6 +17,9 @@ limitations under the License.
 package proxmox
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 )
@@ -59,5 +62,37 @@ func TestStaleGrants(t *testing.T) {
 	want := []aclEntry{entries[2], entries[3], entries[6], entries[7]}
 	if !slices.Equal(got, want) {
 		t.Errorf("stale grants = %+v, want %+v", got, want)
+	}
+}
+
+// The removal reads /access/acl and takes each stale grant away from the
+// user or the token it belongs to, through the guard.
+func TestRemoveStaleGrants(t *testing.T) {
+	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", TemplatePool: "kurnik-templates",
+		Storage: []string{"san"}, ControllerVMIDs: []int{104990}, Zone: "kurnik", VnetPrefix: "k"}
+	var removed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/access/acl":
+			_, _ = w.Write([]byte(`{"data":[` +
+				`{"type":"user","ugid":"kurnik-x7k2p-team-a@pve","path":"/storage/old","roleid":"kurnik-x7k2p-space"},` +
+				`{"type":"token","ugid":"kurnik-x7k2p-team-a@pve!csi","path":"/storage/old","roleid":"kurnik-x7k2p-space"},` +
+				`{"type":"token","ugid":"kurnik-x7k2p-team-a@pve!csi","path":"/storage/san","roleid":"kurnik-x7k2p-space"}]}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api2/json/access/acl":
+			removed = append(removed, r.Form.Get("delete")+" "+r.Form.Get("path")+" "+r.Form.Get("users")+r.Form.Get("tokens"))
+			_, _ = w.Write([]byte(`{"data":null}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Guard: testGuard()}
+	if err := c.removeStaleGrants(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"1 /storage/old kurnik-x7k2p-team-a@pve", "1 /storage/old kurnik-x7k2p-team-a@pve!csi"}
+	if !slices.Equal(removed, want) {
+		t.Errorf("removed %v, want %v", removed, want)
 	}
 }
