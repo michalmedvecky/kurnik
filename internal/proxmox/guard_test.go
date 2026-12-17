@@ -61,6 +61,7 @@ func TestGuard(t *testing.T) {
 		{"ACL on foreign pool", "PUT", "/access/acl", v("path", "/pool/dev", "roles", "PVEVMAdmin", "users", "kurnik-x7k2p-team-a@pve"), false},
 		{"admin on root", "PUT", "/access/acl", v("path", "/", "roles", "Administrator", "users", "kurnik-x7k2p-team-a@pve"), false},
 		{"audit on root", "PUT", "/access/acl", v("path", "/", "roles", "kurnik-x7k2p-audit", "users", "kurnik-x7k2p-team-a@pve"), true},
+		{"revoke audit on root", "PUT", "/access/acl", v("path", "/", "roles", "kurnik-x7k2p-audit", "delete", "1", "tokens", "kurnik-x7k2p-team-a@pve!csi"), true},
 		{"ACL on own controller VMID", "PUT", "/access/acl", v("path", "/vms/104990", "roles", "kurnik-x7k2p-csi-vm", "tokens", "kurnik-x7k2p-team-a@pve!csi"), true},
 		{"ACL on foreign VMID", "PUT", "/access/acl", v("path", "/vms/4000", "roles", "kurnik-x7k2p-csi-vm", "tokens", "kurnik-x7k2p-team-a@pve!csi"), false},
 		{"ACL on all VMs", "PUT", "/access/acl", v("path", "/vms", "roles", "kurnik-x7k2p-csi-vm", "tokens", "kurnik-x7k2p-team-a@pve!csi"), false},

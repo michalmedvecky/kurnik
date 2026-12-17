@@ -122,8 +122,11 @@ func (p TenantPlan) acls() map[string][]acl {
 		{sdnPath, "PVESDNUser", true},
 		{"/storage/" + p.BootstrapStorage(), "PVEDatastoreAdmin", true},
 	}...)
-	csi := make([]acl, 0, 2+len(p.ControllerVMIDs)+len(p.Storage))
-	csi = append(csi, acl{pathNodes, AuditRole(pre), true}, acl{"/pool/" + p.Pool(), pre + "csi-vm", true})
+	// Sys.Audit on / or on a node shows that node's task log, which holds
+	// every tenant's and the platform's tasks (decision 0023, item 3). The
+	// CSI and cloud controllers work without it; only CAPMOX needs it.
+	csi := make([]acl, 0, 1+len(p.ControllerVMIDs)+len(p.Storage))
+	csi = append(csi, acl{"/pool/" + p.Pool(), pre + "csi-vm", true})
 	for _, id := range p.ControllerVMIDs {
 		csi = append(csi, acl{fmt.Sprintf("/vms/%d", id), pre + "csi-vm", false})
 	}
@@ -131,12 +134,19 @@ func (p TenantPlan) acls() map[string][]acl {
 		capmox = append(capmox, acl{"/storage/" + s, pre + "space", true})
 		csi = append(csi, acl{"/storage/" + s, pre + "space", true})
 	}
+	// The cloud controller reads HA groups on / for node labels; without
+	// Sys.Audit it logs that and sets no HA group label. kurnik uses none.
 	ccm := []acl{
-		{"/", AuditRole(pre), false}, // HA groups are read on /
-		{pathNodes, AuditRole(pre), true},
 		{"/pool/" + p.Pool(), pre + "ccm-vm", true},
 	}
 	return map[string][]acl{ComponentCAPMOX: capmox, ComponentCSI: csi, ComponentCCM: ccm}
+}
+
+// revoked are grants that earlier versions made and this one does not:
+// they are removed from existing tenants' tokens.
+func (p TenantPlan) revoked() map[string][]acl {
+	audit := []acl{{"/", AuditRole(p.Prefix), false}, {pathNodes, AuditRole(p.Prefix), true}}
+	return map[string][]acl{ComponentCSI: audit, ComponentCCM: audit}
 }
 
 // Token is a new token secret; Proxmox shows it only once.
@@ -206,6 +216,14 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, haveSecret map[
 			return nil, err
 		}
 		st.NewTokens[comp] = Token{ID: tok.FullTokenID, Secret: tok.Value}
+	}
+	for comp, list := range p.revoked() {
+		for _, a := range list {
+			params := url.Values{"path": {a.path}, "roles": {a.role}, "delete": {"1"}, "tokens": {p.User() + "!" + comp}}
+			if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
+				return nil, fmt.Errorf("revoking %s on %s from %s: %w", a.role, a.path, comp, err)
+			}
+		}
 	}
 	for comp, list := range p.acls() {
 		for _, a := range list {
