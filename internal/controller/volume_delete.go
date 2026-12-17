@@ -96,6 +96,13 @@ func (r *VolumeDeletionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		cm.Annotations[volumeguard.AnnotationRefused] = why
 		return ctrl.Result{RequeueAfter: recheckRefused}, r.Update(ctx, &cm)
 	case err != nil:
+		// No longer refused, but not done yet: drop a stale reason.
+		if cm.Annotations[volumeguard.AnnotationRefused] != "" {
+			delete(cm.Annotations, volumeguard.AnnotationRefused)
+			if uerr := r.Update(ctx, &cm); uerr != nil {
+				return ctrl.Result{}, uerr
+			}
+		}
 		return ctrl.Result{}, err
 	}
 	logf.FromContext(ctx).Info("deleted a released volume", "namespace", cm.Namespace,

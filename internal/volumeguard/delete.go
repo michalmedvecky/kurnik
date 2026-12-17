@@ -86,7 +86,11 @@ type Deletions struct {
 // Delete returns nil once the volume is gone. Until then it asks for the
 // deletion and returns Unavailable, so that the CSI provisioner calls again.
 func (d *Deletions) Delete(ctx context.Context, id string) error {
-	if zone := strings.SplitN(id, "/", 4)[1]; zone != "" && !slices.Contains(d.Nodes, zone) {
+	parts := strings.SplitN(id, "/", 4)
+	if len(parts) != 4 {
+		return status.Errorf(codes.InvalidArgument, "%q is not a volume ID of the form region/zone/storage/disk", id)
+	}
+	if zone := parts[1]; zone != "" && !slices.Contains(d.Nodes, zone) {
 		return status.Errorf(codes.InvalidArgument, "volume %s names zone %q, which is not one of the environment's "+
 			"nodes %v; kurnik's volume guard does not ask to delete it. Correct the PersistentVolume's volumeHandle", id, zone, d.Nodes)
 	}

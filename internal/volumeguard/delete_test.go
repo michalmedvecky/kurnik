@@ -83,6 +83,9 @@ func TestDeletions(t *testing.T) {
 	if DeletionName("other/pve1/san/vm-7150-pvc-1") != key.Name {
 		t.Error("a region or zone makes another request for the same volume")
 	}
+	if err := d.Delete(ctx, "not-an-id"); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("Delete of a malformed ID = %v, want InvalidArgument", err)
+	}
 	// A zone that is no node is refused, and asks for nothing.
 	if err := d.Delete(ctx, "lab/nowhere/san/vm-7150-pvc-2"); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("Delete with a foreign zone = %v, want InvalidArgument", err)
