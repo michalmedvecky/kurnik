@@ -153,10 +153,13 @@ tested one by one):
   anything, so Proxmox does not bound it. kurnik's guard
   (`internal/proxmox/guard.go`) refuses, before the call is sent, any
   change outside the installation's VMID range, pools, zone, users, roles,
-  storages and firewall objects. For an ACL it also checks the role
-  against the roles section 3 grants on that kind of path, lets a tenant's
-  own pool and bootstrap storage be granted only to that tenant's subjects,
-  and refuses a parameter given twice. Elsewhere it checks object names,
+  storages and firewall objects. When it grants an ACL it also checks the
+  role against the roles section 3 grants on that kind of path, and lets a
+  tenant's own pool and bootstrap storage be granted only to that tenant's
+  subjects; it lets the installation's own subjects lose a grant on any
+  path. It refuses an ACL parameter given twice. A controller VMID or a
+  vnet is checked against the installation, not against one tenant
+  (section 7, point 9). Elsewhere it checks object names,
   not every parameter. It is a safety net against kurnik's own bugs, not a
   privilege boundary: whoever holds the token's secret goes around it.
 - The Secret holding this token, in `kurnik-system`, is the most sensitive
@@ -178,7 +181,7 @@ tested one by one):
 | N10a | any tenant token | read VMs, users, ACLs or pools of others | S3 |
 | N10b | any tenant token | change an ACL, a storage entry, a vnet or a firewall rule | assumed from the roles' privileges, not run; for `capmox` on `<bs>` see section 7, point 8 |
 | N11 | a VM or pod of a tenant | reach another tenant's network, or anything on a Proxmox host address beyond what the environment's `hostAccess` allows | lab test `isolationChecks` probes another tenant, the API on the endpoint and the gateway, and pings the gateway: closed, opened by `hostAccess`, closed again ([0026](../decisions/0026-tunnel-routing-and-ip-filter.md), [0029](../decisions/0029-proxmox-api-closed-to-tenant-vms.md)) |
-| N12 | the platform token, through kurnik | act on a VMID, pool, zone, user, role, storage or firewall object outside the installation | guard unit tests (`internal/proxmox/guard_test.go`); not a Proxmox refusal |
+| N12 | the platform token, through kurnik | act on a VMID, pool, zone, user, role, storage or firewall object outside the installation; grant a role that section 3 does not give on that kind of path; grant a tenant's own pool or bootstrap storage to another tenant | guard unit tests (`internal/proxmox/guard_test.go`); not a Proxmox refusal |
 | N13 | a tenant's cluster | use another tenant's `capmox` Secret through a `credentialsRef` to another namespace | [S3a](../spikes/reports/s3a-2026-12-15.md) ("What was learned", item 3): CAPMOX allows it. Control: the tenant role allows only `Cluster` objects, the class writes the reference without a namespace, and only the operator may set the variable that names the Secret (webhook, S3a item 6) |
 
 Lines N1 to N5 and N10a were run by hand in the spikes, and S3a showed that
@@ -220,6 +223,7 @@ N13 is open on Proxmox itself. None of these is in the end-to-end suite yet.
 | 6 | The tokens of the tenant `system` when the management cluster moves onto Proxmox ([0012](../decisions/0012-management-cluster-grows-in-steps.md)); its VMs must not carry the rule of 0029 | teams 2 and 4 |
 | 7 | A condition that reports a VM of someone else inside a tenant's VMID range | team 2 |
 | 8 | Whether `Datastore.Allocate` on `/storage/<bs>` lets `capmox` change or remove its own storage entry | team 2 |
+| 9 | The guard ties a `/vms/<id>` or vnet ACL to one tenant: today a bug that granted one tenant's token another tenant's controller VMID or vnet would pass it (N4, N6) | team 2 |
 
 ## 8. Departures from the specification
 
