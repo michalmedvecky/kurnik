@@ -197,7 +197,9 @@ type TenantState struct {
 
 // EnsureTenant creates or corrects everything a tenant has on Proxmox. It is
 // idempotent. want tells, per component, which tokens the caller holds and
-// whether to rotate; see TokenWant and ensureTokens.
+// whether to rotate; see TokenWant and ensureTokens. Once tokens are being
+// created, an error comes with the state so far: its NewTokens hold the
+// secrets of the tokens already created, which Proxmox shows only once.
 func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, want map[string]TokenWant) (*TenantState, error) {
 	st := &TenantState{}
 	if err := c.ensureRoles(ctx, p.Prefix); err != nil {
@@ -222,7 +224,7 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, want map[string
 	}
 	var err error
 	if st.Tokens, st.NewTokens, err = c.ensureTokens(ctx, p, comment, want); err != nil {
-		return nil, err
+		return st, err
 	}
 	for comp, list := range p.acls() {
 		ids := make([]string, 0, len(st.Tokens[comp]))
@@ -235,14 +237,14 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, want map[string
 				paramUsers: {p.User()}, paramTokens: {strings.Join(ids, ",")},
 			}
 			if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
-				return nil, fmt.Errorf("granting %s on %s to %s: %w", a.role, a.path, comp, err)
+				return st, fmt.Errorf("granting %s on %s to %s: %w", a.role, a.path, comp, err)
 			}
 		}
 	}
 	// After the grants, which it never touches: a removal that fails does
 	// not hold back a grant.
 	if err := c.removeStaleGrants(ctx, p, st.Tokens); err != nil {
-		return nil, err
+		return st, err
 	}
 	return st, nil
 }

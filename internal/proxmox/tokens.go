@@ -117,6 +117,7 @@ func tokenPlan(comp string, existing []string, w TokenWant) (keep, del []string,
 
 // ensureTokens creates, keeps and deletes each component's tokens as want
 // asks, and returns the names that exist afterwards, the current one first.
+// On an error it returns what it did so far, new secrets included.
 func (c *Client) ensureTokens(ctx context.Context, p TenantPlan, comment string, want map[string]TokenWant) (map[string][]string, map[string]Token, error) {
 	var list []struct {
 		TokenID string `json:"tokenid"`
@@ -134,7 +135,7 @@ func (c *Client) ensureTokens(ctx context.Context, p TenantPlan, comment string,
 		keep, del, create := tokenPlan(comp, existing, want[comp])
 		for _, name := range del {
 			if err := c.deleteIfExists(ctx, "/access/users/"+p.User()+"/token/"+name); err != nil {
-				return nil, nil, err
+				return live, created, err
 			}
 		}
 		if create != "" {
@@ -144,7 +145,7 @@ func (c *Client) ensureTokens(ctx context.Context, p TenantPlan, comment string,
 			}
 			params := url.Values{"privsep": {"1"}, paramComment: {comment + ": " + comp}}
 			if err := c.Post(ctx, "/access/users/"+p.User()+"/token/"+create, params, &tok); err != nil {
-				return nil, nil, err
+				return live, created, err
 			}
 			created[comp] = Token{ID: tok.FullTokenID, Name: create, Secret: tok.Value}
 			live[comp] = append([]string{create}, keep...)

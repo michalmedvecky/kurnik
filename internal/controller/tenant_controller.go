@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -40,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -81,6 +83,11 @@ type TenantReconciler struct {
 	// APIReader reads past the cache, so that two tenants never get the
 	// same VMID range.
 	APIReader client.Reader
+
+	// hosts caches the Proxmox hosts' addresses per environment for a short
+	// while: a change of an environment reconciles all its tenants at once,
+	// and each would otherwise read every node's interfaces again.
+	hosts hostAddressCache
 }
 
 // +kubebuilder:rbac:groups=kurnik.run,resources=tenants;proxmoxenvironments,verbs=get;list;watch;update;patch
@@ -154,6 +161,15 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, err
 	}
 	st, err := px.EnsureTenant(ctx, plan, tokenWants(tokens))
+	if err != nil && st != nil {
+		// Proxmox shows a token's secret only once, so a token made before
+		// the failure is saved, unless it is a rotation's: the old token
+		// still works, and the new one may lack its grants. That one is
+		// deleted by the next reconcile, which makes another.
+		if serr := r.saveReplacements(ctx, &t, ns, &env, st, now); serr != nil {
+			return ctrl.Result{}, errors.Join(serr, err)
+		}
+	}
 	if err != nil {
 		reason := "ProxmoxError"
 		if errors.Is(err, proxmox.ErrForeignPending) {
@@ -164,15 +180,13 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		return r.fail(ctx, &t, "ProxmoxReady", reason, err)
 	}
-	// At once: Proxmox shows a new token's secret only once. If its grants
-	// failed above, the secret is lost on purpose (a token without its
-	// grants would break its consumers): the next reconcile deletes that
-	// token and makes another under the next name.
 	tokenStatus, next, err := r.writeTokens(ctx, &t, ns, &env, tokens, st, now)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	plan.ProxmoxAddresses, err = proxmoxAddresses(ctx, px, &env)
+	plan.ProxmoxAddresses, err = r.hosts.get(ctx, env.Name, hostCacheVersion(&env), time.Now(), func(ctx context.Context) ([]string, error) {
+		return proxmoxAddresses(ctx, px, &env)
+	})
 	if err != nil {
 		return r.fail(ctx, &t, "NetworkReady", "FirewallError",
 			fmt.Errorf("reading the Proxmox hosts' addresses, which the tenant's VMs may not reach: %w", err))
@@ -213,13 +227,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	setCond(&t.Status.Conditions, t.Generation, "ProxmoxReady", true, "Ready", "pool, user, tokens, ACLs and bootstrap storage exist")
 	setCond(&t.Status.Conditions, t.Generation, "NetworkReady", true, "Ready", "network "+st.Bridge+" and address pools exist")
 	setDNSReachable(&t, &env, plan.ProxmoxAddresses)
-	if c := meta.FindStatusCondition(env.Status.Conditions, ConditionFirewallOn); c != nil && c.Status == metav1.ConditionFalse {
-		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, false, c.Reason,
-			"The tenant's firewall rules are written but not enforced: "+c.Message)
-	} else {
-		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, true, "FirewallRules",
-			"other tenants' subnets are dropped by security group "+plan.FirewallGroup())
-	}
+	setIsolated(&t, &env, plan.FirewallGroup())
 	setCond(&t.Status.Conditions, t.Generation, "Ready", true, "Ready", "")
 	if err := r.Status().Update(ctx, &t); err != nil {
 		return ctrl.Result{}, err
@@ -337,6 +345,25 @@ func (r *TenantReconciler) ensureNamespace(ctx context.Context, t *kurnikv1.Tena
 		return nil
 	})
 	return err
+}
+
+// setIsolated sets the tenant's condition Isolated: True only while the
+// environment reports the datacenter firewall on. Before the environment has
+// checked, nobody knows whether the rules are enforced.
+func setIsolated(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment, group string) {
+	c := meta.FindStatusCondition(env.Status.Conditions, ConditionFirewallOn)
+	switch {
+	case c == nil || c.Status == metav1.ConditionUnknown:
+		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, false, "FirewallUnknown",
+			"The tenant's firewall rules are written, but environment "+env.Name+" has not yet reported "+
+				"whether the datacenter firewall enforces them; see its condition "+ConditionFirewallOn+".")
+	case c.Status == metav1.ConditionFalse:
+		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, false, c.Reason,
+			"The tenant's firewall rules are written but not enforced: "+c.Message)
+	default:
+		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, true, "FirewallRules",
+			"other tenants' subnets are dropped by security group "+group)
+	}
 }
 
 func (r *TenantReconciler) writeTokenSecret(ctx context.Context, t *kurnikv1.Tenant, ns, comp string, tok proxmox.Token,
@@ -615,8 +642,10 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&kurnikv1.Tenant{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.Secret{}, secretToTenant).
 		// hostAccess reaches every tenant's firewall at once.
+		// So does a change of the environment's FirewallOn, which decides
+		// each tenant's Isolated.
 		Watches(&kurnikv1.ProxmoxEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.tenantsOfEnvironment),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, firewallOnChanged))).
 		Named("tenant")
 	// A new release's add-on set reaches the tenants' copies at once, not
 	// at the next periodic reconcile. Only where the add-on provider is
@@ -724,6 +753,71 @@ func (r *TenantReconciler) allTenants(ctx context.Context, _ client.Object) []ct
 		reqs = append(reqs, ctrl.Request{NamespacedName: client.ObjectKey{Name: t.Name}})
 	}
 	return reqs
+}
+
+// firewallOnChanged passes an update of a ProxmoxEnvironment whose condition
+// FirewallOn changed status.
+var firewallOnChanged = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		status := func(o client.Object) metav1.ConditionStatus {
+			env, ok := o.(*kurnikv1.ProxmoxEnvironment)
+			if !ok {
+				return ""
+			}
+			if c := meta.FindStatusCondition(env.Status.Conditions, ConditionFirewallOn); c != nil {
+				return c.Status
+			}
+			return ""
+		}
+		return status(e.ObjectOld) != status(e.ObjectNew)
+	},
+}
+
+// hostCacheVersion changes with the environment's spec (its endpoints) and
+// when it is created anew under the same name: a cached entry of another
+// version is read again.
+func hostCacheVersion(env *kurnikv1.ProxmoxEnvironment) string {
+	return fmt.Sprintf("%s/%d", env.UID, env.Generation)
+}
+
+// hostAddressTTL is how long the Proxmox hosts' addresses are reused.
+const hostAddressTTL = time.Minute
+
+// hostAddressCache keeps the Proxmox hosts' addresses per environment for
+// hostAddressTTL. Errors are not kept.
+type hostAddressCache struct {
+	mu      sync.Mutex
+	entries map[string]hostAddresses
+}
+
+type hostAddresses struct {
+	version string
+	addrs   []string
+	at      time.Time
+}
+
+func (c *hostAddressCache) get(ctx context.Context, env, version string, now time.Time,
+	read func(context.Context) ([]string, error)) ([]string, error) {
+	c.mu.Lock()
+	e, ok := c.entries[env]
+	c.mu.Unlock()
+	if ok && e.version == version && now.Sub(e.at) < hostAddressTTL && !now.Before(e.at) {
+		return slices.Clone(e.addrs), nil
+	}
+	addrs, err := read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = map[string]hostAddresses{}
+	}
+	c.entries[env] = hostAddresses{version: version, addrs: slices.Clone(addrs), at: now}
+	c.mu.Unlock()
+	return addrs, nil
 }
 
 // proxmoxAddresses are the addresses of the Proxmox hosts and of the API

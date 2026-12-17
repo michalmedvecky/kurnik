@@ -332,3 +332,20 @@ func tokensCondition(t *kurnikv1.Tenant, states map[string]*tokenState, tokens [
 			fmt.Sprintf("every token is replaced before it is %d days old", int(maxAge.Hours()/24)))
 	}
 }
+
+// saveReplacements writes the Secrets of the tokens EnsureTenant created
+// before it failed, except a rotation's: while the previous token still
+// works, a new one that may lack its grants is not handed out.
+func (r *TenantReconciler) saveReplacements(ctx context.Context, t *kurnikv1.Tenant, ns string,
+	env *kurnikv1.ProxmoxEnvironment, st *proxmox.TenantState, now time.Time) error {
+	for comp, tok := range st.NewTokens {
+		if len(st.Tokens[comp]) > 1 {
+			continue
+		}
+		if err := r.writeTokenSecret(ctx, t, ns, comp, tok, env, now, ""); err != nil {
+			return fmt.Errorf("saving the new %s token of tenant %s: %w", comp, t.Name, err)
+		}
+		logf.FromContext(ctx).Info("token created", "tenant", t.Name, "component", comp, "token", tok.Name)
+	}
+	return nil
+}

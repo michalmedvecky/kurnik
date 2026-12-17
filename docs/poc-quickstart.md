@@ -386,7 +386,8 @@ Switching a running cluster between the modes interrupts pod traffic between
 its nodes for a minute or two, while Cilium restarts.
 
 The tenant's condition `Isolated` says whether this is in force; it is False
-while the datacenter firewall is off.
+while the datacenter firewall is off, and before the environment has checked
+it (reason `FirewallUnknown`; see the environment's condition `FirewallOn`).
 
 A node starts closed (its template's firewall drops inbound traffic) and opens
 when kurnik has written its rules, a few seconds after the clone. The event
