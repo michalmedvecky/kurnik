@@ -99,8 +99,10 @@ got=$(curl -s -u "tenant-b:$pb" -G "$gw/prometheus/api/v1/label/cluster/values" 
 [[ $got == "b1,injected" ]] && pass "label values of tenant-b are tenant-b's ($got)" || fail "label values: $got"
 code=$(status tenant-a "$pa" GET /prometheus/api/v1/query -G --data-urlencode "query=sum(kurnik_spike_probe{run=\"$run\"}) / 2")
 [[ $code == 200 ]] && pass "a GET query with / and quotes in the query string passes the gateway" || fail "GET query with /: $code"
-code=$(status tenant-a "$pa" GET /prometheus/api/v1/%2e%2e/%2e%2e/config)
-[[ $code == 400 ]] && pass "an encoded dot segment in the path: 400" || fail "encoded dot segment: $code"
+# Some curl versions resolve encoded dot segments themselves; --path-as-is
+# sends them as written. Either way the request must not reach Mimir's /config.
+code=$(status tenant-a "$pa" GET /prometheus/api/v1/%2e%2e/%2e%2e/config --path-as-is)
+[[ $code =~ ^(400|403)$ ]] && pass "an encoded dot segment in the path is refused ($code)" || fail "encoded dot segment: $code"
 code=$(status tenant-a-writer "$pw" GET /prometheus/api/v1/query -G --data-urlencode 'query=up')
 [[ $code == 403 ]] && pass "the write-only credential cannot query: 403" || fail "write-only credential queries: $code"
 
