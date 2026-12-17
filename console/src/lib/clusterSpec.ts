@@ -59,7 +59,7 @@ export function defaultSize(schema: SizeSchema | null, fallback: Size): Size {
   };
 }
 
-const sameSize = (a: Size, b: Size) =>
+export const sameSize = (a: Size, b: Size) =>
   a.vcpus === b.vcpus && a.memoryGiB === b.memoryGiB && a.diskGiB === b.diskGiB;
 
 export function buildCluster(
@@ -100,10 +100,18 @@ export function buildCluster(
 /**
  * Checks the form can be sent at all: names Kubernetes would refuse, and
  * pool bounds that contradict each other. Not a platform rule: those come
- * from the dry run. Returns a key per broken field.
+ * from the dry run. Empty number fields are caught here, so no NaN or null
+ * reaches the object. Returns a key per broken field.
  */
-export function formProblems(f: ClusterForm): Record<string, 'name' | 'range' | 'duplicate'> {
-  const out: Record<string, 'name' | 'range' | 'duplicate'> = {};
+export type FormProblem = 'name' | 'range' | 'duplicate' | 'number';
+
+export function formProblems(f: ClusterForm): Record<string, FormProblem> {
+  const out: Record<string, FormProblem> = {};
+  const whole = (n: number) => Number.isInteger(n) && n >= 0;
+  const sizeOk = (s: Size) => whole(s.vcpus) && whole(s.memoryGiB) && whole(s.diskGiB);
+  if (!sizeOk(f.controlPlaneSize)) {
+    out.controlPlaneSize = 'number';
+  }
   const dns = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
   if (!dns.test(f.name) || f.name.length > 63) {
     out.name = 'name';
@@ -116,11 +124,17 @@ export function formProblems(f: ClusterForm): Record<string, 'name' | 'range' | 
       out[`pool${i}.name`] = 'duplicate';
     }
     seen.add(p.name);
-    if (p.autoscale && (p.min < 0 || p.max < 1 || p.min > p.max)) {
-      out[`pool${i}.range`] = 'range';
+    if (p.autoscale) {
+      if (!whole(p.min) || !whole(p.max)) {
+        out[`pool${i}.range`] = 'number';
+      } else if (p.max < 1 || p.min > p.max) {
+        out[`pool${i}.range`] = 'range';
+      }
+    } else if (!whole(p.replicas)) {
+      out[`pool${i}.range`] = 'number';
     }
-    if (!p.autoscale && p.replicas < 0) {
-      out[`pool${i}.range`] = 'range';
+    if (!sizeOk(p.size)) {
+      out[`pool${i}.size`] = 'number';
     }
   });
   return out;

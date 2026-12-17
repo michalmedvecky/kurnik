@@ -424,6 +424,23 @@ describe('cluster spec', () => {
       })
     ).toEqual({ name: 'name', 'pool1.name': 'duplicate', 'pool1.range': 'range' });
   });
+  it('catches empty number fields before they reach the object', () => {
+    expect(
+      formProblems({
+        ...form,
+        controlPlaneSize: { vcpus: NaN, memoryGiB: 4, diskGiB: 40 },
+        pools: [
+          { ...form.pools[0], replicas: NaN },
+          { ...form.pools[1], min: NaN, size: { vcpus: 1.5, memoryGiB: 8, diskGiB: 60 } },
+        ],
+      })
+    ).toEqual({
+      controlPlaneSize: 'number',
+      'pool0.range': 'number',
+      'pool1.range': 'number',
+      'pool1.size': 'number',
+    });
+  });
   it('reads the numbers of a reservation warning', () => {
     expect(
       parseReservation(

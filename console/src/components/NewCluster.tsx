@@ -106,7 +106,10 @@ function SizeFields({
   const field = (key: keyof Size, label: string) => {
     const lim = schema?.[key];
     const v = value[key];
-    const out = (lim?.min !== undefined && v < lim.min) || (lim?.max !== undefined && v > lim.max);
+    const out =
+      !Number.isInteger(v) ||
+      (lim?.min !== undefined && v < lim.min) ||
+      (lim?.max !== undefined && v > lim.max);
     return (
       <TextField
         id={`${idPrefix}-${key}`}
@@ -215,8 +218,10 @@ function PoolCard({
                 value={Number.isNaN(pool.max) ? '' : pool.max}
                 error={!!problems[`pool${index}.range`]}
                 helperText={
-                  problems[`pool${index}.range`]
+                  problems[`pool${index}.range`] === 'range'
                     ? t('The minimum is above the maximum.')
+                    : problems[`pool${index}.range`]
+                    ? t('Enter whole numbers.')
                     : undefined
                 }
                 onChange={e => onChange({ ...pool, max: parseInt(e.target.value, 10) })}
@@ -254,6 +259,15 @@ function PoolCard({
   );
 }
 
+/** Whether Create may be offered for this answer. */
+export function admits(answer: AdmissionAnswer | null): boolean {
+  return (
+    !!answer &&
+    !answer.error &&
+    !answer.warnings.some(w => parseReason(w).reason === 'InvalidTopology')
+  );
+}
+
 /** What the platform answered to the dry run. */
 export function AdmissionPanel({
   answer,
@@ -276,6 +290,14 @@ export function AdmissionPanel({
       </Box>
     );
   }
+  if (answer.error && answer.unreachable) {
+    return (
+      <Alert severity="warning">
+        <AlertTitle>{t('The platform could not be asked')}</AlertTitle>
+        {answer.error}
+      </Alert>
+    );
+  }
   if (answer.error) {
     const m = parseReason(answer.error);
     return (
@@ -288,7 +310,12 @@ export function AdmissionPanel({
     );
   }
   const reasoned = answer.warnings.map(parseReason);
+  const reservation = reasoned
+    .filter(w => w.reason === 'Reservation')
+    .map(w => parseReservation(w.text))
+    .find(r => r !== null);
   const waits = reasoned.some(w => w.reason === 'OverQuota');
+  const invalid = reasoned.some(w => w.reason === 'InvalidTopology');
   return (
     <>
       {reasoned.map((w, i) => {
@@ -313,17 +340,18 @@ export function AdmissionPanel({
             );
           }
         }
-        return (
-          <ReasonAlert
-            key={i}
-            message={w}
-            severity={w.reason === 'OverQuota' ? 'warning' : 'info'}
-          />
-        );
+        const severity =
+          w.reason === 'InvalidTopology' ? 'error' : w.reason === 'OverQuota' ? 'warning' : 'info';
+        return <ReasonAlert key={i} message={w} severity={severity} />;
       })}
-      {!waits && (
+      {reservation && !waits && !invalid && (
         <Alert severity="success" sx={{ my: 1 }}>
           {t('The platform accepts this cluster and it fits the quota.')}
+        </Alert>
+      )}
+      {!reservation && !waits && !invalid && (
+        <Alert severity="info" sx={{ my: 1 }}>
+          {t('The platform accepts this cluster. It said nothing about quota.')}
         </Alert>
       )}
     </>
@@ -381,24 +409,24 @@ export function NewClusterForm({
   const obj = buildCluster(form, defaults);
   const key = JSON.stringify(obj);
 
-  const [answer, setAnswer] = useState<AdmissionAnswer | null>(null);
-  const [checking, setChecking] = useState(false);
+  // The answer belongs to the object it was asked about: an answer for an
+  // older form is never shown as the answer for this one.
+  const [asked, setAsked] = useState<{ key: string; answer: AdmissionAnswer } | null>(null);
+  const answer = asked?.key === key ? asked.answer : null;
+  const checking = formOk && !answer;
   const [showYaml, setShowYaml] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!formOk) {
-      setAnswer(null);
       return;
     }
     let live = true;
-    setChecking(true);
     const timer = setTimeout(() => {
       createCluster(JSON.parse(key), true).then(a => {
         if (live) {
-          setAnswer(a);
-          setChecking(false);
+          setAsked({ key, answer: a });
         }
       });
     }, 600);
@@ -577,8 +605,8 @@ export function NewClusterForm({
             </Button>
             <Button
               variant="contained"
-              onClick={create}
-              disabled={!formOk || creating || checking || !!answer?.error}
+              onClick={() => setShowYaml(true)}
+              disabled={!formOk || creating || !admits(answer)}
             >
               {creating
                 ? t('Creating')
@@ -610,6 +638,16 @@ export function NewClusterForm({
             {t('Copy')}
           </Button>
           <Button onClick={() => setShowYaml(false)}>{t('Close')}</Button>
+          <Button
+            variant="contained"
+            onClick={() => {
+              setShowYaml(false);
+              create();
+            }}
+            disabled={!formOk || creating || !admits(answer)}
+          >
+            {t('Create cluster')}
+          </Button>
         </DialogActions>
       </Dialog>
     </Grid>

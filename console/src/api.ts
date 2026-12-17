@@ -74,6 +74,8 @@ export interface AdmissionAnswer {
   warnings: string[];
   /** The refusal, when the API server did not admit the object. */
   error: string | null;
+  /** The API server could not be asked: a timeout or the backend unreachable. */
+  unreachable?: boolean;
 }
 
 /**
@@ -98,6 +100,9 @@ export async function createCluster(
     });
     return { warnings: parseWarningHeader(res.headers.get('Warning')), error: null };
   } catch (err) {
-    return { warnings: [], error: apiErrorMessage(err) };
+    const status = (err as { status?: number })?.status;
+    const unreachable =
+      status === undefined || status === 408 || status === 502 || status === 503 || status === 504;
+    return { warnings: [], error: apiErrorMessage(err), unreachable };
   }
 }
