@@ -112,6 +112,40 @@ kurnik's groups.
    for applying). Grants on a vnet use `SDN.Allocate` there (fact 1). A bridge given with
    `existingVnet` needs the person to grant the platform `PVESDNAdmin` on that bridge's path.
 
+### A tenant's own token can switch off its VMs' firewall
+
+The lab run of the privilege checks (PR 58) showed that the `capmox` token changes its own VMs'
+firewall options: Proxmox guards a VM's firewall options, rules and ipsets with
+`VM.Config.Network`, which `PVEVMAdmin` holds and which CAPMOX needs anyway to set the network
+device of every clone. So whoever holds a leaked `capmox` token can turn off the firewall or the
+IP filter of that tenant's VMs, and with that the tenant's side of isolation (0023). This is
+true today as well; point 4 makes it slightly easier, since the rules themselves then sit on the
+VM instead of in a datacenter group that the token cannot edit. Proxmox has no separate firewall
+privilege, so no role fixes it.
+
+How the design handles it:
+
+- **What a leaked `capmox` token cannot do.** Other tenants' VMs keep their own firewalls, so they
+  still drop the leaking tenant's traffic: isolation *towards* every other tenant holds. What is
+  lost is the leaking tenant's own protection and the IP filter of its VMs, so its VMs can send
+  from addresses outside their subnet.
+- **The operator puts it back.** The VM firewall reconciler already corrects a changed VM, but
+  only every 10 minutes and without saying so (`internal/controller/vm_firewall.go`). With 0030 it
+  checks every tenant VM at least once a minute, and when it had to correct one it records a
+  warning event and sets `Isolated=False` with reason `FirewallChanged` until the next clean pass.
+  The window is then up to a minute.
+- **Recommended second layer, not yet tested: the VNet firewall.** Proxmox VE 9 filters traffic
+  forwarded through an SDN vnet with rules on the vnet itself (`/cluster/sdn/vnets/<vnet>/firewall`).
+  Changing them needs `SDN.Allocate` on the vnet, which the platform has and the tenant tokens do
+  not. A vnet rule that accepts only sources from the tenant's subnet and drops the other tenants'
+  subnets would hold even if a VM's firewall is off. It needs the nftables firewall
+  (`proxmox-firewall`) on every node, which is opt-in, and does not cover a bridge given with
+  `existingVnet`. It would be test T13 of S9.
+
+Open risk for the product owner: without the VNet firewall, a leaked `capmox` token removes its
+own tenant's isolation and IP filter for up to a minute at a time. The alternative is to accept
+it, or to require the nftables firewall as a prerequisite and add the vnet layer.
+
 ### The platform user's ACLs
 
 `<ID>` is the installation ID. All roles are created by `kurnik init`.

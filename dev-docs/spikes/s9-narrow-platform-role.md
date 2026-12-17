@@ -56,6 +56,7 @@ Show on a real Proxmox VE 9 cluster that a platform user with the ACLs of decisi
 | T9 | As platform: set the VM's firewall options, its own ipset and rules (point 4) | VM-level firewall without `Sys.Modify` |
 | T10 | List `/access/acl`: every entry is returned | contract rule 6 still possible |
 | T11 | Read `/nodes/<n>/apt/versions` | the version check of 0030 |
+| T13 | *Not run on 2026-12-17.* With the nftables firewall on every node: as platform, set vnet firewall rules (accept the tenant's subnet, drop the other tenants'); as capmox, turn off its VM's firewall and send from another tenant's subnet and from an address outside its own; both are dropped. As capmox, change the vnet rules: refused | VNet firewall as a second layer that tenant tokens cannot change |
 | T12 | Teardown as platform: delete VM, placeholder, ISO, vnet (and apply), grants, tokens, users, sub-pool; empty `kurnik-s9-bs-1` | the operator can undo all it did |
 
 ## Negative tests (platform token; each must be refused)
