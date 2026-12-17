@@ -87,13 +87,17 @@ func fakeKubectl(t *testing.T, failures int, message string) string {
 
 func countCalls(t *testing.T, calls string) int {
 	t.Helper()
-	b, _ := os.ReadFile(calls)
+	b, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return strings.Count(string(b), "\n")
 }
 
 func TestKubectlUntilWebhooksAnswer(t *testing.T) {
+	wait, retry := webhookWait, webhookRetry
+	t.Cleanup(func() { webhookWait, webhookRetry = wait, retry })
 	webhookWait, webhookRetry = time.Second, time.Millisecond
-	t.Cleanup(func() { webhookWait, webhookRetry = 2*time.Minute, 5*time.Second })
 
 	calls := fakeKubectl(t, 2, `Internal error occurred: failed calling webhook "credentials-namespace.kurnik.run"`)
 	if err := kubectlUntilWebhooksAnswer("kind-test", "apply", "-f", "x.yaml"); err != nil {
@@ -113,8 +117,9 @@ func TestKubectlUntilWebhooksAnswer(t *testing.T) {
 
 	webhookWait = 50 * time.Millisecond
 	calls = fakeKubectl(t, 1000000, `failed calling webhook "x"`)
-	if err := kubectlUntilWebhooksAnswer("kind-test", "apply", "-f", "x.yaml"); err == nil {
-		t.Fatal("a webhook that never answers was not reported")
+	if err := kubectlUntilWebhooksAnswer("kind-test", "apply", "-f", "x.yaml"); err == nil ||
+		!strings.Contains(err.Error(), "run kurnik init again") {
+		t.Fatalf("a webhook that never answers: %v, want an error that says what to do", err)
 	}
 	if n := countCalls(t, calls); n < 2 {
 		t.Errorf("kubectl ran %d times for a webhook that never answers, want retries", n)
