@@ -352,8 +352,10 @@ management cluster itself. The quota charges a hosted cluster a fixed amount for
   `loadBalancerAddresses` and renders the Cilium pool from the claimed addresses. Nothing is sliced in advance.
 - The API server of a hosted cluster has an address from the environment's `hostedControlPlaneAddresses`, in the
   management network (section 4a).
-- Cilium runs in native routing mode when all nodes share one layer-2 segment, to avoid a tunnel inside a tunnel on
-  Proxmox SDN (VXLAN) networks; tunnel mode is a class variable.
+- Cilium runs in tunnel mode (VXLAN) by default, so every packet a node sends carries the node's own address and the
+  Proxmox IP filter can hold each node VM to its tenant's subnet. Native routing, which avoids a tunnel inside a tunnel
+  on Proxmox SDN (VXLAN) networks, is the class variable `nativeRouting`; it turns the IP filter off, so a tenant may
+  use it only when an admin allows it on the `Tenant` (decided 2026-12-16, decision 0026).
 - **One network per tenant, from 0.1** (decided 2026-12-09). The `ProxmoxEnvironment` names an SDN zone (VLAN or VXLAN)
   and a tag range; for each tenant the operator creates a vnet and subnet in it, applies the SDN configuration, and
   grants the tenant token use of that vnet and no other. Default firewall policy: tenants cannot reach each other or the

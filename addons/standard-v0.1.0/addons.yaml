@@ -19,7 +19,11 @@ spec:
     waitForJobs: true
     wait: true
     timeout: 10m0s
+  # Tunnel (VXLAN) by default: every packet a node sends carries the node's
+  # own address, so the Proxmox IP filter binds each VM to its tenant subnet
+  # (decision 0026). Native routing is the class variable nativeRouting.
   valuesTemplate: |
+    {{- $native := false }}{{- range .Cluster.spec.topology.variables }}{{ if eq .name "nativeRouting" }}{{ $native = .value }}{{ end }}{{ end }}
     kubeProxyReplacement: true
     k8sServiceHost: {{ .Cluster.spec.controlPlaneEndpoint.host }}
     k8sServicePort: {{ .Cluster.spec.controlPlaneEndpoint.port }}
@@ -27,16 +31,25 @@ spec:
       mode: cluster-pool
       operator:
         clusterPoolIPv4PodCIDRList: ["10.244.0.0/16"]
+    {{- if $native }}
     routingMode: native
     autoDirectNodeRoutes: true
     ipv4NativeRoutingCIDR: 10.244.0.0/16
+    {{- else }}
+    routingMode: tunnel
+    tunnelProtocol: vxlan
+    {{- end }}
     l2announcements:
       enabled: true
     externalIPs:
       enabled: true
     k8sClientRateLimit: { qps: 20, burst: 40 }
+    # Restart the agents when their configuration changes, such as the
+    # routing mode; they read it only at start.
+    rollOutCiliumPods: true
     operator:
       replicas: 1
+      rollOutPods: true
     hubble:
       enabled: false
 ---

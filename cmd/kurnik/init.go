@@ -205,6 +205,9 @@ func (o initOptions) run() error {
 			return fmt.Errorf("clusterctl init: %w", err)
 		}
 	}
+	if err := patchCAPMOXCRDs(ctx); err != nil {
+		return err
+	}
 
 	step("Tenant operator")
 	dir, err := os.MkdirTemp("", "kurnik-init-")
@@ -431,6 +434,35 @@ func apply(ctx string, manifest []byte) error {
 	cmd.Stdin = bytes.NewReader(manifest)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
+}
+
+// capmoxCRDPatches add to the provider's CRDs what kurnik's carried patches
+// add to its API (PATCHES.md): clusterctl installs the CRDs of the upstream
+// release.
+var capmoxCRDPatches = map[string]string{
+	"proxmoxmachines": "/spec/versions/1/schema/openAPIV3Schema/properties/spec/properties/network/" +
+		"properties/networkDevices/items/properties/firewall",
+	"proxmoxmachinetemplates": "/spec/versions/1/schema/openAPIV3Schema/properties/spec/properties/template/" +
+		"properties/spec/properties/network/properties/networkDevices/items/properties/firewall",
+}
+
+// patchCAPMOXCRDs adds the firewall field of patch 0002 to the v1alpha2
+// network devices.
+func patchCAPMOXCRDs(ctx string) error {
+	for crd, path := range capmoxCRDPatches {
+		name := crd + ".infrastructure.cluster.x-k8s.io"
+		v, err := output("kubectl", flagContext, ctx, "get", "crd", name, "-o", "jsonpath={.spec.versions[1].name}")
+		if err != nil || strings.TrimSpace(v) != "v1alpha2" {
+			return fmt.Errorf("CRD %s: version 1 is %q, not v1alpha2 (%v); "+
+				"this kurnik expects the CAPMOX release in PATCHES.md", name, v, err)
+		}
+		patch := `[{"op":"add","path":"` + path + `","value":{"type":"boolean","description":` +
+			`"firewall enables the Proxmox VE firewall on the network device (kurnik patch 0002)."}}]`
+		if err := run("kubectl", flagContext, ctx, "patch", "crd", name, "--type=json", "-p", patch); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func step(format string, a ...any) {
