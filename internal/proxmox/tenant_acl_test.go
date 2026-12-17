@@ -16,7 +16,13 @@ limitations under the License.
 
 package proxmox
 
-import "testing"
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+)
 
 // Sys.Audit on / or a node opens the task log of every tenant and of the
 // platform (decision 0023, item 3): only CAPMOX may hold it.
@@ -30,12 +36,64 @@ func TestTaskLogOnlyForCAPMOX(t *testing.T) {
 			}
 		}
 	}
-	for comp := range p.revoked() {
-		if comp == ComponentCAPMOX {
-			t.Error("CAPMOX's audit grant is revoked; it needs node status")
-		}
+}
+
+// A grant the plan no longer holds is removed: a storage taken from the
+// tenant, the audit role that csi and ccm held before 0028. Grants of
+// other subjects and current grants stay.
+func TestStaleGrants(t *testing.T) {
+	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", TemplatePool: "kurnik-templates",
+		Storage: []string{"san"}, ControllerVMIDs: []int{7390}, Zone: "kurnik", VnetPrefix: "k"}
+	u := p.User()
+	entries := []aclEntry{
+		{"/storage/san", "kurnik-x7k2p-space", "user", u},
+		{"/storage/san", "kurnik-x7k2p-space", "token", u + "!csi"},
+		{"/storage/old", "kurnik-x7k2p-space", "user", u},
+		{"/storage/old", "kurnik-x7k2p-space", "token", u + "!csi"},
+		{"/", "kurnik-x7k2p-audit", "user", u},
+		{"/", "kurnik-x7k2p-audit", "token", u + "!capmox"},
+		{"/", "kurnik-x7k2p-audit", "token", u + "!ccm"},
+		{"/pool/kurnik-old-templates", "PVETemplateUser", "token", u + "!capmox"},
+		{"/storage/old", "kurnik-x7k2p-space", "user", "kurnik-x7k2p-team-b@pve"},
+		{"/storage/old", "kurnik-x7k2p-space", "token", "kurnik-x7k2p-team-ab@pve!csi"},
+		{"/storage/old", "kurnik-x7k2p-space", "group", u},
 	}
-	if len(p.revoked()[ComponentCSI]) != 2 || len(p.revoked()[ComponentCCM]) != 2 {
-		t.Errorf("revoked = %v", p.revoked())
+	got := p.staleGrants(entries)
+	want := []aclEntry{entries[2], entries[3], entries[6], entries[7]}
+	if !slices.Equal(got, want) {
+		t.Errorf("stale grants = %+v, want %+v", got, want)
+	}
+}
+
+// The removal reads /access/acl and takes each stale grant away from the
+// user or the token it belongs to, through the guard.
+func TestRemoveStaleGrants(t *testing.T) {
+	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", TemplatePool: "kurnik-templates",
+		Storage: []string{"san"}, ControllerVMIDs: []int{104990}, Zone: "kurnik", VnetPrefix: "k"}
+	var removed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/access/acl":
+			_, _ = w.Write([]byte(`{"data":[` +
+				`{"type":"user","ugid":"kurnik-x7k2p-team-a@pve","path":"/storage/old","roleid":"kurnik-x7k2p-space"},` +
+				`{"type":"token","ugid":"kurnik-x7k2p-team-a@pve!csi","path":"/storage/old","roleid":"kurnik-x7k2p-space"},` +
+				`{"type":"token","ugid":"kurnik-x7k2p-team-a@pve!csi","path":"/storage/san","roleid":"kurnik-x7k2p-space"}]}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api2/json/access/acl":
+			removed = append(removed, r.Form.Get("delete")+" "+r.Form.Get("path")+" users="+r.Form.Get("users")+" tokens="+r.Form.Get("tokens"))
+			_, _ = w.Write([]byte(`{"data":null}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Guard: testGuard()}
+	if err := c.removeStaleGrants(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"1 /storage/old users=kurnik-x7k2p-team-a@pve tokens=",
+		"1 /storage/old users= tokens=kurnik-x7k2p-team-a@pve!csi"}
+	if !slices.Equal(removed, want) {
+		t.Errorf("removed %v, want %v", removed, want)
 	}
 }

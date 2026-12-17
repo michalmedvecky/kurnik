@@ -148,7 +148,10 @@ spec:
                 - vcpus
                 type: object
               storage:
-                description: storage IDs this tenant may use; the first is the default.
+                description: |-
+                  storage IDs this tenant may use; the first is the default. Only IDs the
+                  environment also lists count. Removing one takes the tenant's right to
+                  allocate on it away: its volumes there can no longer be attached.
                 items:
                   type: string
                 minItems: 1

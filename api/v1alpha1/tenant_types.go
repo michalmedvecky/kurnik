@@ -69,7 +69,9 @@ type TenantSpec struct {
 	EnvironmentName string        `json:"environmentName"`
 	Quota           Quota         `json:"quota"`
 	Network         TenantNetwork `json:"network"`
-	// storage IDs this tenant may use; the first is the default.
+	// storage IDs this tenant may use; the first is the default. Only IDs the
+	// environment also lists count. Removing one takes the tenant's right to
+	// allocate on it away: its volumes there can no longer be attached.
 	// +kubebuilder:validation:MinItems=1
 	Storage []string `json:"storage"`
 	// owners: group:<name> or user:<name>.
