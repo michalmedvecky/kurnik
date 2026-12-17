@@ -260,7 +260,7 @@ func (o initOptions) run() error {
 	}
 
 	step("Cluster classes and add-on sets")
-	if err := applyClasses(kubectl, dir); err != nil {
+	if err := applyClasses(func(args ...string) error { return kubectlUntilWebhooksAnswer(ctx, args...) }, dir); err != nil {
 		return err
 	}
 
@@ -463,6 +463,30 @@ func patchCAPMOXCRDs(ctx string) error {
 		}
 	}
 	return nil
+}
+
+// webhookWait is how long kubectlUntilWebhooksAnswer waits for the
+// operator's webhooks, trying every webhookRetry.
+var webhookWait, webhookRetry = 2 * time.Minute, 5 * time.Second
+
+// kubectlUntilWebhooksAnswer runs kubectl and, while the API server cannot
+// call a webhook yet (the operator's are served some seconds after its
+// rollout, once its certificate is mounted and the Service has endpoints),
+// runs it again, for up to webhookWait. Any other error returns at once.
+func kubectlUntilWebhooksAnswer(ctx string, args ...string) error {
+	deadline := time.Now().Add(webhookWait)
+	for {
+		out, err := exec.Command("kubectl", append([]string{flagContext, ctx}, args...)...).CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "failed calling webhook") || time.Now().After(deadline) {
+			_, _ = os.Stdout.Write(out)
+			if err != nil {
+				return fmt.Errorf("kubectl %s: %w", strings.Join(args, " "), err)
+			}
+			return nil
+		}
+		fmt.Println("waiting for the operator's webhooks to answer...")
+		time.Sleep(webhookRetry)
+	}
 }
 
 func step(format string, a ...any) {
