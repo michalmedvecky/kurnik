@@ -258,6 +258,9 @@ spec:
 	// 4a. Tenant isolation: every node behind the tenant's firewall group,
 	// the tenant reaches itself and not another tenant.
 	l.isolationChecks(ctx, px, status.Proxmox.Pool, lb, wl)
+	// 4a'. A firewall the tenant's own token turned off is put back and
+	// reported (decision 0030).
+	l.firewallTamperCheck(ctx, px, status.Proxmox.Pool)
 	// 4b. The CSI and cloud controller tokens see only the tenant's own tasks.
 	l.taskLogCheck(ctx, px, status.Proxmox.User)
 
@@ -861,28 +864,8 @@ func (l *lab) taskLogCheck(ctx context.Context, px *proxmox.Client, user string)
 	if err := px.Get(ctx, "/nodes", nil, &nodes); err != nil || len(nodes) == 0 {
 		l.t.Fatalf("listing Proxmox nodes: %v", err)
 	}
-	var env struct {
-		Spec struct {
-			Endpoint struct {
-				URLs               []string `json:"urls"`
-				CABundle           string   `json:"caBundle"`
-				InsecureSkipVerify bool     `json:"insecureSkipVerify"`
-			} `json:"endpoint"`
-		} `json:"spec"`
-	}
-	if err := json.Unmarshal([]byte(l.must("", "get", "proxmoxenvironment", l.environment, "-o", "json")), &env); err != nil {
-		l.t.Fatal(err)
-	}
 	for _, comp := range []string{"csi", "ccm"} {
-		get := func(key string) string {
-			return l.jsonpath("-n", l.ns, "get", "secret", "proxmox-"+comp,
-				"-o", "go-template={{index .data \""+key+"\" | base64decode}}")
-		}
-		c, err := proxmox.NewClient(strings.TrimRight(env.Spec.Endpoint.URLs[0], "/"), get("token"), get("secret"),
-			[]byte(env.Spec.Endpoint.CABundle), env.Spec.Endpoint.InsecureSkipVerify, nil)
-		if err != nil {
-			l.t.Fatal(err)
-		}
+		c := l.tenantToken(comp)
 		paths := []string{"/cluster/tasks"}
 		for _, n := range nodes {
 			paths = append(paths, "/nodes/"+n.Node+"/tasks")
@@ -901,4 +884,78 @@ func (l *lab) taskLogCheck(ctx context.Context, px *proxmox.Client, user string)
 			}
 		}
 	}
+}
+
+// tenantToken is a Proxmox client with the tenant's token of component
+// comp, read from its Secret.
+func (l *lab) tenantToken(comp string) *proxmox.Client {
+	var env struct {
+		Spec struct {
+			Endpoint struct {
+				URLs               []string `json:"urls"`
+				CABundle           string   `json:"caBundle"`
+				InsecureSkipVerify bool     `json:"insecureSkipVerify"`
+			} `json:"endpoint"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal([]byte(l.must("", "get", "proxmoxenvironment", l.environment, "-o", "json")), &env); err != nil {
+		l.t.Fatal(err)
+	}
+	get := func(key string) string {
+		return l.jsonpath("-n", l.ns, "get", "secret", "proxmox-"+comp,
+			"-o", "go-template={{index .data \""+key+"\" | base64decode}}")
+	}
+	c, err := proxmox.NewClient(strings.TrimRight(env.Spec.Endpoint.URLs[0], "/"), get("token"), get("secret"),
+		[]byte(env.Spec.Endpoint.CABundle), env.Spec.Endpoint.InsecureSkipVerify, nil)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return c
+}
+
+// firewallTamperCheck turns off the firewall of one of the tenant's VMs
+// with the tenant's own CAPMOX token, which Proxmox allows (it holds
+// VM.Config.Network). kurnik must put it back within two minutes, record
+// the event FirewallChanged and set the tenant's Isolated to False with
+// that reason (decision 0030).
+func (l *lab) firewallTamperCheck(ctx context.Context, px *proxmox.Client, pool string) {
+	var members struct {
+		Members []struct {
+			VMID int    `json:"vmid"`
+			Node string `json:"node"`
+		} `json:"members"`
+	}
+	if err := px.Get(ctx, "/pools/"+pool, nil, &members); err != nil || len(members.Members) == 0 {
+		l.t.Fatalf("pool %s: %v, %d members", pool, err, len(members.Members))
+	}
+	m := members.Members[0]
+	opts := fmt.Sprintf("/nodes/%s/qemu/%d/firewall/options", m.Node, m.VMID)
+	if err := l.tenantToken("capmox").Put(ctx, opts, map[string][]string{"enable": {"0"}}, nil); err != nil {
+		l.t.Errorf("the capmox token could not turn off VM %d's firewall (%v): the check proves nothing", m.VMID, err)
+		return
+	}
+	l.eventually("kurnik puts back the firewall of VM "+fmt.Sprint(m.VMID), 3*time.Minute, func() string {
+		var o struct {
+			Enable int `json:"enable"`
+		}
+		if err := px.Get(ctx, opts, nil, &o); err != nil || o.Enable != 1 {
+			return fmt.Sprintf("enable=%d %v", o.Enable, err)
+		}
+		return ""
+	})
+	l.eventually("event FirewallChanged in "+l.ns, time.Minute, func() string {
+		out, _ := l.kubectl("", "-n", l.ns, "get", "events", "--field-selector", "reason=FirewallChanged", "-o", "name")
+		if strings.TrimSpace(out) == "" {
+			return "no event"
+		}
+		return ""
+	})
+	l.eventually("tenant Isolated=False/FirewallChanged", time.Minute, func() string {
+		r := l.jsonpath("get", "tenant", l.tenant, "-o",
+			`jsonpath={.status.conditions[?(@.type=="Isolated")].status}/{.status.conditions[?(@.type=="Isolated")].reason}`)
+		if r != "False/FirewallChanged" {
+			return r
+		}
+		return ""
+	})
 }

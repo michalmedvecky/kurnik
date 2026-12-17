@@ -34,6 +34,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
@@ -296,61 +297,189 @@ func TestVMFirewallMachinesOf(t *testing.T) {
 	}
 }
 
-// A change after kurnik's own first write is someone else's: kurnik puts it
-// back, warns, and marks the tenant not isolated (decision 0030).
-func TestVMFirewallPutsBackChange(t *testing.T) {
-	w := newFwWorld()
-	pm := fwMachine("web-md-1", 7301, "pve1", "web")
-	objs := append([]client.Object{w.tenant, w.ns, pm, fwCluster(nil)}, w.objects...)
-	cl := fake.NewClientBuilder().WithScheme(vmFirewallScheme(t)).WithObjects(objs...).
-		WithStatusSubresource(&kurnikv1.Tenant{}).Build()
-	rec := record.NewFakeRecorder(10)
-	px := &fakeVMFirewall{changed: []string{"rules", "options"}}
-	r := &VMFirewallReconciler{Client: cl, Recorder: rec,
-		Firewall: func(context.Context, Installation, *kurnikv1.ProxmoxEnvironment) (VMFirewallAPI, error) {
-			return px, nil
-		}}
-	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pm)}
-	reconcileAndRead := func() []string {
-		t.Helper()
-		if _, err := r.Reconcile(context.Background(), req); err != nil {
-			t.Fatal(err)
-		}
-		var events []string
-		for len(rec.Events) > 0 {
-			events = append(events, <-rec.Events)
-		}
-		return events
-	}
-	isolated := func() *metav1.Condition {
-		var got kurnikv1.Tenant
-		if err := cl.Get(context.Background(), client.ObjectKey{Name: "team-a"}, &got); err != nil {
-			t.Fatal(err)
-		}
-		return meta.FindStatusCondition(got.Status.Conditions, ConditionIsolated)
-	}
+// fwHarness is one reconciler over one fake API server, for tests that
+// need several passes.
+type fwHarness struct {
+	t   *testing.T
+	cl  client.Client
+	rec *record.FakeRecorder
+	px  *fakeVMFirewall
+	r   *VMFirewallReconciler
+	pm  *unstructured.Unstructured
+}
 
-	if ev := reconcileAndRead(); len(ev) != 1 || !strings.Contains(ev[0], "FirewallWritten") {
+func newFwHarness(t *testing.T, w *fwWorld, pm *unstructured.Unstructured, fns *interceptor.Funcs, more ...client.Object) *fwHarness {
+	t.Helper()
+	objs := append([]client.Object{w.tenant, w.ns, pm}, w.objects...)
+	objs = append(objs, more...)
+	b := fake.NewClientBuilder().WithScheme(vmFirewallScheme(t)).WithObjects(objs...).
+		WithStatusSubresource(&kurnikv1.Tenant{})
+	if fns != nil {
+		b = b.WithInterceptorFuncs(*fns)
+	}
+	h := &fwHarness{t: t, cl: b.Build(), rec: record.NewFakeRecorder(20), px: &fakeVMFirewall{}, pm: pm}
+	h.r = &VMFirewallReconciler{Client: h.cl, Recorder: h.rec,
+		Firewall: func(context.Context, Installation, *kurnikv1.ProxmoxEnvironment) (VMFirewallAPI, error) {
+			return h.px, nil
+		}}
+	return h
+}
+
+// pass reconciles once with changed as Proxmox's answer and returns the
+// events and the error.
+func (h *fwHarness) pass(changed ...string) ([]string, error) {
+	h.t.Helper()
+	h.px.changed = changed
+	_, err := h.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(h.pm)})
+	var events []string
+	for len(h.rec.Events) > 0 {
+		events = append(events, <-h.rec.Events)
+	}
+	return events, err
+}
+
+func (h *fwHarness) mustPass(changed ...string) []string {
+	h.t.Helper()
+	ev, err := h.pass(changed...)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return ev
+}
+
+func (h *fwHarness) isolated() *metav1.Condition {
+	h.t.Helper()
+	var got kurnikv1.Tenant
+	if err := h.cl.Get(context.Background(), client.ObjectKey{Name: "team-a"}, &got); err != nil {
+		h.t.Fatal(err)
+	}
+	return meta.FindStatusCondition(got.Status.Conditions, ConditionIsolated)
+}
+
+func hasEvent(events []string, prefix string) bool {
+	return slices.ContainsFunc(events, func(e string) bool { return strings.HasPrefix(e, prefix) })
+}
+
+// A change after kurnik's own write of the same firewall is someone else's:
+// kurnik puts it back, warns, and marks the tenant not isolated (decision
+// 0030).
+func TestVMFirewallPutsBackChange(t *testing.T) {
+	h := newFwHarness(t, newFwWorld(), fwMachine("web-md-1", 7301, "pve1", "web"), nil, fwCluster(nil))
+	if ev := h.mustPass("rules", "options"); len(ev) != 1 || !hasEvent(ev, "Normal FirewallWritten") {
 		t.Fatalf("first write: events = %v", ev)
 	}
-	if c := isolated(); c != nil {
+	if c := h.isolated(); c != nil {
 		t.Fatalf("first write must not touch Isolated, got %+v", c)
 	}
-	// Nothing changed since: no event.
-	px.changed = nil
-	if ev := reconcileAndRead(); len(ev) != 0 {
+	if ev := h.mustPass(); len(ev) != 0 {
 		t.Fatalf("clean pass: events = %v", ev)
 	}
-	// Someone turned the firewall off on Proxmox.
-	px.changed = []string{"options"}
-	ev := reconcileAndRead()
-	if len(ev) != 1 || !strings.Contains(ev[0], "Warning "+ReasonFirewallChanged) {
+	ev := h.mustPass("options")
+	if len(ev) != 1 || !hasEvent(ev, "Warning "+ReasonFirewallChanged) || !strings.Contains(ev[0], "Secret proxmox-capmox") {
 		t.Fatalf("put back: events = %v", ev)
 	}
-	c := isolated()
-	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonFirewallChanged ||
-		!strings.Contains(c.Message, "VM 7301") {
+	c := h.isolated()
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonFirewallChanged || !strings.Contains(c.Message, "VM 7301") {
 		t.Fatalf("Isolated = %+v, want False/%s naming VM 7301", c, ReasonFirewallChanged)
+	}
+}
+
+// kurnik's own changes are not someone else's: a new routing mode, a pass
+// that failed half way, a new machine on a reused VMID.
+func TestVMFirewallOwnChangesNoWarning(t *testing.T) {
+	t.Run("routing mode", func(t *testing.T) {
+		h := newFwHarness(t, newFwWorld(), fwMachine("web-md-1", 7301, "pve1", "web"), nil, fwCluster(nil))
+		h.mustPass("rules")
+		on := true
+		if err := h.cl.Update(context.Background(), withResourceVersion(t, h.cl, fwCluster(&on))); err != nil {
+			t.Fatal(err)
+		}
+		if ev := h.mustPass("ipset", "options"); hasEvent(ev, "Warning") {
+			t.Errorf("events = %v", ev)
+		}
+	})
+	t.Run("failed pass", func(t *testing.T) {
+		h := newFwHarness(t, newFwWorld(), fwMachine("web-md-1", 7301, "pve1", "web"), nil, fwCluster(nil))
+		h.mustPass("rules")
+		h.px.err = errors.New("rules: 500")
+		if _, err := h.pass("options"); err == nil {
+			t.Fatal("want the error")
+		}
+		h.px.err = nil
+		if ev := h.mustPass("rules"); hasEvent(ev, "Warning") {
+			t.Errorf("completing a failed pass: events = %v", ev)
+		}
+		// From here on a change is foreign again.
+		if ev := h.mustPass("options"); !hasEvent(ev, "Warning "+ReasonFirewallChanged) {
+			t.Errorf("after recovery: events = %v", ev)
+		}
+	})
+	t.Run("reused VMID", func(t *testing.T) {
+		h := newFwHarness(t, newFwWorld(), fwMachine("web-md-1", 7301, "pve1", "web"), nil, fwCluster(nil))
+		h.mustPass("rules")
+		ctx := context.Background()
+		if err := h.cl.Delete(ctx, h.pm.DeepCopy()); err != nil {
+			t.Fatal(err)
+		}
+		h.mustPass() // NotFound forgets the machine
+		pm := fwMachine("web-md-1", 7301, "pve1", "web")
+		pm.SetUID("second")
+		if err := h.cl.Create(ctx, pm); err != nil {
+			t.Fatal(err)
+		}
+		if ev := h.mustPass("rules", "options"); hasEvent(ev, "Warning") {
+			t.Errorf("new VM on a reused VMID: events = %v", ev)
+		}
+	})
+}
+
+// A change whose condition could not be written is retried on the next
+// pass, even though the firewall is back by then.
+func TestVMFirewallRetriesCondition(t *testing.T) {
+	fail := true
+	fns := &interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+		if fail {
+			return errors.New("apiserver down")
+		}
+		return c.SubResource(sub).Update(ctx, obj, opts...)
+	}}
+	h := newFwHarness(t, newFwWorld(), fwMachine("web-md-1", 7301, "pve1", "web"), fns, fwCluster(nil))
+	h.mustPass("rules")
+	if _, err := h.pass("options"); err == nil {
+		t.Fatal("want the error of the condition write")
+	}
+	fail = false
+	h.mustPass()
+	if c := h.isolated(); c == nil || c.Reason != ReasonFirewallChanged {
+		t.Fatalf("Isolated = %+v, want %s after the retry", c, ReasonFirewallChanged)
+	}
+}
+
+// The hold runs from the change, also when Isolated was False already.
+func TestVMFirewallHoldStartsAtChange(t *testing.T) {
+	w := newFwWorld()
+	old := metav1.NewTime(time.Now().Add(-3 * time.Hour))
+	w.tenant.Status.Conditions = []metav1.Condition{{Type: ConditionIsolated, Status: metav1.ConditionFalse,
+		Reason: "FirewallUnknown", LastTransitionTime: old}}
+	h := newFwHarness(t, w, fwMachine("web-md-1", 7301, "pve1", "web"), nil, fwCluster(nil))
+	h.mustPass("rules")
+	h.mustPass("options")
+	c := h.isolated()
+	if c == nil || c.Reason != ReasonFirewallChanged || time.Since(c.LastTransitionTime.Time) > time.Minute {
+		t.Fatalf("Isolated = %+v, want %s from now", c, ReasonFirewallChanged)
+	}
+}
+
+func TestTenantRequeueEndsHold(t *testing.T) {
+	now := time.Now()
+	tn := &kurnikv1.Tenant{}
+	if d := tenantRequeue(tn, now); d != 10*time.Minute {
+		t.Errorf("no hold: %v", d)
+	}
+	tn.Status.Conditions = []metav1.Condition{{Type: ConditionIsolated, Status: metav1.ConditionFalse,
+		Reason: ReasonFirewallChanged, LastTransitionTime: metav1.NewTime(now.Add(-FirewallChangedHold + 2*time.Minute))}}
+	if d := tenantRequeue(tn, now); d < time.Minute || d > 3*time.Minute {
+		t.Errorf("hold ends in 2m: requeue %v", d)
 	}
 }
 
@@ -372,4 +501,17 @@ func TestSetIsolatedHoldsFirewallChanged(t *testing.T) {
 			t.Errorf("after %v: reason %s, want %s", tc.age, c.Reason, tc.want)
 		}
 	}
+}
+
+// withResourceVersion copies the stored resource version into o, for an
+// Update.
+func withResourceVersion(t *testing.T, cl client.Client, o *unstructured.Unstructured) *unstructured.Unstructured {
+	t.Helper()
+	cur := &unstructured.Unstructured{}
+	cur.SetGroupVersionKind(o.GroupVersionKind())
+	if err := cl.Get(context.Background(), client.ObjectKeyFromObject(o), cur); err != nil {
+		t.Fatal(err)
+	}
+	o.SetResourceVersion(cur.GetResourceVersion())
+	return o
 }

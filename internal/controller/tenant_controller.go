@@ -226,7 +226,19 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.Status().Update(ctx, &t); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
+	return ctrl.Result{RequeueAfter: tenantRequeue(&t, time.Now())}, nil
+}
+
+// tenantRequeue is ten minutes, or less when a FirewallChanged hold ends
+// sooner, so Isolated turns True again when the hold ends.
+func tenantRequeue(t *kurnikv1.Tenant, now time.Time) time.Duration {
+	d := 10 * time.Minute
+	if c := meta.FindStatusCondition(t.Status.Conditions, ConditionIsolated); c != nil && c.Reason == ReasonFirewallChanged {
+		if left := c.LastTransitionTime.Add(FirewallChangedHold).Sub(now) + time.Second; left > 0 && left < d {
+			d = left
+		}
+	}
+	return d
 }
 
 func (r *TenantReconciler) plan(inst Installation, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) proxmox.TenantPlan {

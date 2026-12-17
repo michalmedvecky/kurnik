@@ -382,8 +382,16 @@ It is also False, with reason `FirewallChanged`, for 30 minutes after kurnik
 had to put back a node's firewall that was changed on Proxmox outside kurnik.
 kurnik checks every node's firewall once a minute. The tenant's own Proxmox
 token for the cluster provider can make such a change, so if nobody on the
-platform did, treat that token as leaked. The event `FirewallChanged` on the
-node's ProxmoxMachine names what was put back.
+platform did, treat that token as leaked: delete the Secret `proxmox-capmox`
+in the tenant's namespace and kurnik makes a new token. The event
+`FirewallChanged` on the node's ProxmoxMachine names what was put back:
+
+```shell
+kubectl -n tenant-team-a get events --field-selector reason=FirewallChanged
+```
+
+kurnik remembers what it wrote only while it runs: a change made while the
+operator was restarting is put back without this warning.
 
 A node starts closed (its template's firewall drops inbound traffic) and opens
 when kurnik has written its rules, a few seconds after the clone. The event
@@ -395,8 +403,8 @@ firewall flag on the network device (kurnik then sets it):
 kubectl -n tenant-team-a get events --field-selector reason=FirewallFailed
 ```
 
-kurnik checks the firewall rules every ten minutes and puts back what was
-changed. A template imported before kurnik closed templates is open: its
+kurnik checks the tenant's security group and ipsets every ten minutes, and
+each node's own firewall every minute, and puts back what was changed. A template imported before kurnik closed templates is open: its
 clones accept traffic until kurnik writes their rules. Re-import it, or turn
 its firewall on with inbound policy DROP (VM, Firewall, Options).
 
