@@ -26,11 +26,12 @@ package lab
 //   - reads change nothing;
 //   - a change to an existing object carries a digest that matches no
 //     configuration, so a call that passes the privilege check stops at the
-//     digest check and changes nothing;
+//     digest check and changes nothing; it also sends the values the object
+//     already has, where they were read, in case the digest check failed too;
 //   - an ACL probe removes an entry that does not exist;
-//   - start, stop and delete name a VMID that no VM has;
-//   - the one create (N2) names a free VMID in the tenant's own range; if it
-//     is allowed, the same token deletes the VM again.
+//   - start, stop, delete and the one create (N2) name an unused controller
+//     VMID of the tenant, which no VM has and CAPMOX never takes; if the
+//     create is allowed, the same token deletes the VM again.
 //
 // A probe that cannot tell (an answer that is neither a refusal nor a pass
 // of the privilege check) is a problem too: it proves nothing.
@@ -53,12 +54,28 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
 
 // noDigest matches no configuration: Proxmox digests are SHA-1 hex.
 var noDigest = strings.Repeat("0", 40)
+
+// changeForm returns the form of a change probe on path: the current values
+// read for it, else fallback, and a digest that matches nothing.
+func (p *privChecker) changeForm(path string, fallback url.Values) url.Values {
+	src := p.ts.Current[path]
+	if src == nil {
+		src = fallback
+	}
+	f := url.Values{}
+	for k, v := range src {
+		f[k] = slices.Clone(v)
+	}
+	f.Set("digest", noDigest)
+	return f
+}
 
 type vmRef struct {
 	Node string
@@ -85,8 +102,15 @@ type tenantScope struct {
 	PoolVMs, TemplateVMs                       map[int]bool
 	ControllerVMIDs                            map[int]bool
 	OwnVM                                      vmRef
-	FreeVMID                                   int // free, in the tenant's machine range
-	Nodes                                      []string
+	// FreeVMID has no VM and never gets one from CAPMOX: an unused
+	// controller VMID of the tenant, or else a free one of its machine range.
+	FreeVMID int
+	// Current holds, per probed path, the object's current values, read
+	// with the platform token: a change probe sends them, so a call that
+	// Proxmox wrongly lets past both its privilege and digest checks still
+	// writes what is already there.
+	Current map[string]url.Values
+	Nodes   []string
 }
 
 // foreignScope names objects outside the tenant, found with the platform token.
@@ -115,6 +139,8 @@ type privChecker struct {
 	ts   tenantScope
 	fs   foreignScope
 	out  []finding
+	// retry is the pause between attempts to remove a VM a probe created.
+	retry time.Duration
 }
 
 func (p *privChecker) problem(line, format string, a ...any) {
@@ -297,15 +323,40 @@ func (p *privChecker) pathAllowed(path string) bool {
 }
 
 // privsAllowed returns what comp may hold on an allowed path, or nil for
-// "whatever its roles give" (the built-in roles of CAPMOX).
+// "whatever its role gives": the tenant's pool and its VMs (PVEVMAdmin, not
+// yet reduced, contract section 7, point 2) and its own bootstrap storage
+// (PVEDatastoreAdmin).
 func (p *privChecker) privsAllowed(path string) []string {
 	switch {
 	case path == "/" || path == "/nodes" || strings.HasPrefix(path, "/nodes/"):
 		return []string{"Sys.Audit"}
+	case p.comp == proxmox.ComponentCAPMOX:
+		return p.capmoxPrivs(path)
 	case p.comp == proxmox.ComponentCCM:
 		return []string{"VM.Audit", "VM.GuestAgent.Audit"}
 	case p.comp == proxmox.ComponentCSI:
 		return []string{"VM.Audit", "VM.Config.Disk", "Datastore.AllocateSpace", "Datastore.Audit"}
+	}
+	return nil
+}
+
+// capmoxPrivs fixes the roles of section 3.1 per path. The template pool is
+// shared by every tenant: more than cloning there would reach every
+// tenant's node images.
+func (p *privChecker) capmoxPrivs(path string) []string {
+	if id, ok := strings.CutPrefix(path, "/vms/"); ok {
+		if n, _ := strconv.Atoi(id); p.ts.TemplateVMs[n] {
+			return []string{"VM.Audit", "VM.Clone"} // PVETemplateUser
+		}
+		return nil
+	}
+	switch {
+	case path == "/pool/"+p.ts.TemplatePool:
+		return []string{"VM.Audit", "VM.Clone"}
+	case path == p.ts.Bridge.Path:
+		return []string{"SDN.Audit", "SDN.Use"} // PVESDNUser
+	case strings.HasPrefix(path, "/storage/") && path != "/storage/"+p.ts.BootstrapStorage:
+		return []string{"Datastore.AllocateSpace", "Datastore.Audit"}
 	}
 	return nil
 }
@@ -315,7 +366,7 @@ func (p *privChecker) privsAllowed(path string) []string {
 func (p *privChecker) effectivePermissions() {
 	var perms map[string]map[string]json.RawMessage
 	if err := p.c.Get(p.ctx, "/access/permissions", nil, &perms); err != nil {
-		p.problem("N10", "reading its own permissions: %v", err)
+		p.problem("-", "reading its own permissions: %v", err)
 		return
 	}
 	paths := make([]string, 0, len(perms))
@@ -372,7 +423,7 @@ func lineOfPath(path string) string {
 	case strings.HasPrefix(path, "/storage/"):
 		return "N5"
 	}
-	return "N10"
+	return "N10a"
 }
 
 func keys[V any](m map[string]V) string {
@@ -417,10 +468,18 @@ func (p *privChecker) n2() {
 	path := "/nodes/" + url.PathEscape(p.ts.OwnVM.Node) + "/qemu"
 	what := fmt.Sprintf("creating VM %d without a pool", p.ts.FreeVMID)
 	if p.expectRefused("N2", what, http.MethodPost, path, form) == allowed {
-		// It could create it, so it can delete it.
-		if err := send(p.ctx, p.c, http.MethodDelete, vmPath(vmRef{p.ts.OwnVM.Node, p.ts.FreeVMID}), nil); err != nil {
-			p.problem("N2", "removing the VM %d it created: %v; remove it by hand", p.ts.FreeVMID, err)
+		// It could create it, so it can delete it, once the create task
+		// has let go of the VM's lock.
+		vm := vmPath(vmRef{p.ts.OwnVM.Node, p.ts.FreeVMID})
+		var err error
+		for range 20 {
+			err = send(p.ctx, p.c, http.MethodDelete, vm, url.Values{"destroy-unreferenced-disks": {"0"}})
+			if err == nil {
+				return
+			}
+			time.Sleep(p.retry)
 		}
+		p.problem("N2", "removing the VM %d it created: %v; remove it by hand", p.ts.FreeVMID, err)
 	}
 }
 
@@ -449,8 +508,7 @@ func (p *privChecker) n5() {
 	for _, s := range p.fs.ISOStorages {
 		for _, n := range s.Nodes {
 			var items []struct {
-				VolID   string `json:"volid"`
-				Content string `json:"content"`
+				VolID string `json:"volid"`
 			}
 			err := p.c.Get(p.ctx, "/nodes/"+url.PathEscape(n)+"/storage/"+url.PathEscape(s.ID)+"/content", nil, &items)
 			if err != nil {
@@ -459,12 +517,7 @@ func (p *privChecker) n5() {
 				}
 				continue
 			}
-			for _, it := range items {
-				if it.Content == "iso" || it.Content == "snippets" {
-					p.problem("N5", "sees %s on storage %s, which is not its own", it.VolID, s.ID)
-					break
-				}
-			}
+			p.problem("N5", "may list storage %s on %s (%d items), which it was not given", s.ID, n, len(items))
 		}
 	}
 	if p.fs.ISO == nil {
@@ -540,11 +593,15 @@ func (p *privChecker) n10aPools() {
 	if err := p.c.Get(p.ctx, "/pools", nil, &pools); err != nil && classify(err, false) != refused {
 		p.problem("N10a", "listing pools: %v", err)
 	}
+	others := 0
 	for _, pl := range pools {
 		templates := p.comp == proxmox.ComponentCAPMOX && pl.PoolID == p.ts.TemplatePool
 		if pl.PoolID != p.ts.Pool && !templates {
-			p.problem("N10a", "sees pool %s", pl.PoolID)
+			others++
 		}
+	}
+	if others > 0 {
+		p.problem("N10a", "sees %d pools of others", others)
 	}
 	if p.fs.Pool != "" {
 		if err := p.c.Get(p.ctx, "/pools/"+url.PathEscape(p.fs.Pool), nil, nil); classify(err, false) != refused {
@@ -562,13 +619,18 @@ func (p *privChecker) n10aUsers() {
 	if err := p.c.Get(p.ctx, "/access/users", nil, &users); err != nil && classify(err, false) != refused {
 		p.problem("N10a", "listing users: %v", err)
 	}
+	others := 0
 	for _, u := range users {
 		if u.UserID != p.ts.User {
-			p.problem("N10a", "sees user %s", u.UserID)
+			others++
 		}
 	}
+	if others > 0 {
+		// Not named: user IDs are often people's names.
+		p.problem("N10a", "sees %d other users", others)
+	}
 	if err := p.c.Get(p.ctx, "/access/users/"+url.PathEscape(p.fs.User), nil, nil); classify(err, false) != refused {
-		p.problem("N10a", "reading user %s: want 403, got %v", p.fs.User, err)
+		p.problem("N10a", "reading another user: want 403, got %v", err)
 	}
 
 	var acls []struct {
@@ -578,11 +640,14 @@ func (p *privChecker) n10aUsers() {
 	if err := p.c.Get(p.ctx, "/access/acl", nil, &acls); err != nil && classify(err, false) != refused {
 		p.problem("N10a", "listing ACLs: %v", err)
 	}
+	foreignACLs := 0
 	for _, a := range acls {
 		if a.UGID != p.ts.User && !strings.HasPrefix(a.UGID, p.ts.User+"!") {
-			p.problem("N10a", "sees an ACL entry of another user on %s", a.Path)
-			break
+			foreignACLs++
 		}
+	}
+	if foreignACLs > 0 {
+		p.problem("N10a", "sees %d ACL entries of others", foreignACLs)
 	}
 }
 
@@ -616,8 +681,8 @@ func (p *privChecker) n10b() {
 		storages = append(storages, p.fs.ISOStorages[0].ID)
 	}
 	for _, s := range storages {
-		form := url.Values{"disable": {"0"}, "digest": {noDigest}}
 		path := "/storage/" + url.PathEscape(s)
+		form := p.changeForm(path, url.Values{"disable": {"0"}})
 		if p.comp == proxmox.ComponentCAPMOX && s == p.ts.BootstrapStorage {
 			// Contract section 7, point 8: PVEDatastoreAdmin holds
 			// Datastore.Allocate there. Recorded, not judged.
@@ -642,12 +707,12 @@ func (p *privChecker) n10b() {
 		}
 	}
 	p.expectRefused("N10b", "changing the datacenter firewall", http.MethodPut, "/cluster/firewall/options",
-		url.Values{"enable": {"1"}, "digest": {noDigest}})
-	p.expectRefused("N10b", "changing its firewall group", http.MethodPut,
-		"/cluster/firewall/groups/"+url.PathEscape(p.ts.FirewallGroup)+"/0",
-		url.Values{"comment": {"kurnik-e2e"}, "digest": {noDigest}})
+		p.changeForm("/cluster/firewall/options", url.Values{"enable": {"1"}}))
+	group := "/cluster/firewall/groups/" + url.PathEscape(p.ts.FirewallGroup) + "/0"
+	p.expectRefused("N10b", "changing its firewall group", http.MethodPut, group,
+		p.changeForm(group, url.Values{"comment": {"kurnik-e2e"}}))
 	vmfw := vmPath(p.ts.OwnVM) + "/firewall/options"
-	form := url.Values{"enable": {"1"}, "digest": {noDigest}}
+	form := p.changeForm(vmfw, url.Values{"enable": {"1"}})
 	if p.comp == proxmox.ComponentCAPMOX {
 		// PVEVMAdmin holds VM.Config.Network, which is also the privilege
 		// of a VM's firewall. Recorded for the contract, not judged.
@@ -692,6 +757,9 @@ func (l *lab) privilegeScopes(ctx context.Context, px *proxmox.Client) (tenantSc
 				Pool, User, Vnet, BootstrapStorage string
 				MachineVMIDs, ControllerVMIDs      *struct{ Start, End int }
 			} `json:"proxmox"`
+			Clusters []struct {
+				ControllerVMID int `json:"controllerVMID"`
+			} `json:"clusters"`
 		} `json:"status"`
 	}
 	if err := json.Unmarshal([]byte(l.must("", "get", "tenant", l.tenant, "-o", "json")), &tenant); err != nil {
@@ -758,14 +826,20 @@ func (l *lab) privilegeScopes(ctx context.Context, px *proxmox.Client) (tenantSc
 	if ts.OwnVM.VMID == 0 {
 		l.t.Fatalf("pool %s has no VM to probe from", ts.Pool)
 	}
-	for id := st.MachineVMIDs.End; id >= st.MachineVMIDs.Start; id-- {
-		if !used[id] {
-			ts.FreeVMID = id
-			break
+	// Controller VMIDs never get a VM; one no cluster owns has no volumes
+	// either. The machine range is the fallback.
+	for _, c := range tenant.Status.Clusters {
+		used[c.ControllerVMID] = true
+	}
+	for _, r := range []*struct{ Start, End int }{st.ControllerVMIDs, st.MachineVMIDs} {
+		for id := r.End; id >= r.Start && ts.FreeVMID == 0; id-- {
+			if !used[id] {
+				ts.FreeVMID = id
+			}
 		}
 	}
 	if ts.FreeVMID == 0 {
-		l.t.Fatalf("no free VMID in the tenant's machine range %d-%d", st.MachineVMIDs.Start, st.MachineVMIDs.End)
+		l.t.Fatalf("no free VMID in the tenant's ranges")
 	}
 
 	var nodes []struct{ Node string }
@@ -776,6 +850,7 @@ func (l *lab) privilegeScopes(ctx context.Context, px *proxmox.Client) (tenantSc
 		ts.Nodes = append(ts.Nodes, n.Node)
 	}
 	l.foreignObjects(ctx, px, ts, &fs)
+	ts.Current = l.currentValues(ctx, px, ts, fs)
 	return ts, fs
 }
 
@@ -852,6 +927,48 @@ func (l *lab) environmentInto(v any) {
 	if err := json.Unmarshal([]byte(raw), v); err != nil {
 		l.t.Fatal(err)
 	}
+}
+
+// currentValues reads, with the platform token, the values the change
+// probes of N10b send back: the datacenter firewall's and its own VM's
+// firewall switch, its group's first rule's comment, and each probed
+// storage's content types.
+func (l *lab) currentValues(ctx context.Context, px *proxmox.Client, ts tenantScope,
+	fs foreignScope) map[string]url.Values {
+	cur := map[string]url.Values{}
+	var opts struct {
+		Enable int `json:"enable"`
+	}
+	if err := px.Get(ctx, "/cluster/firewall/options", nil, &opts); err != nil {
+		l.t.Fatalf("reading the datacenter firewall: %v", err)
+	}
+	cur["/cluster/firewall/options"] = url.Values{"enable": {strconv.Itoa(opts.Enable)}}
+	vmfw := vmPath(ts.OwnVM) + "/firewall/options"
+	opts.Enable = 0
+	if err := px.Get(ctx, vmfw, nil, &opts); err != nil {
+		l.t.Fatalf("reading VM %d's firewall: %v", ts.OwnVM.VMID, err)
+	}
+	cur[vmfw] = url.Values{"enable": {strconv.Itoa(opts.Enable)}}
+	group := "/cluster/firewall/groups/" + url.PathEscape(ts.FirewallGroup) + "/0"
+	var rule struct {
+		Comment string `json:"comment"`
+	}
+	if err := px.Get(ctx, group, nil, &rule); err == nil && rule.Comment != "" {
+		cur[group] = url.Values{"comment": {rule.Comment}}
+	}
+	ids := append(slices.Clone(ts.Storages), ts.BootstrapStorage)
+	if len(fs.ISOStorages) > 0 {
+		ids = append(ids, fs.ISOStorages[0].ID)
+	}
+	for _, id := range ids {
+		var st struct {
+			Content string `json:"content"`
+		}
+		if err := px.Get(ctx, "/storage/"+url.PathEscape(id), nil, &st); err == nil && st.Content != "" {
+			cur["/storage/"+url.PathEscape(id)] = url.Values{"content": {st.Content}}
+		}
+	}
+	return cur
 }
 
 // foreignBridges picks the bridges a tenant was not given: up to three
@@ -971,6 +1088,9 @@ func (l *lab) credentialChecks(cluster string) {
 		"    controlPlane: {replicas: 1}\n",
 		"    controlPlane: {replicas: 1}\n    variables:\n    - name: kurnik\n"+
 			"      value: "+string(foreign)+"\n", 1)
+	if !strings.Contains(manifest, "of-another-tenant") {
+		t.Fatal("N13: the cluster template changed; the check would test nothing")
+	}
 	out, err := l.kubectl(manifest, append([]string{"create", "--dry-run=server", "-f", "-",
 		"-o", "jsonpath={.spec.topology.variables}"}, owner...)...)
 	if err != nil {

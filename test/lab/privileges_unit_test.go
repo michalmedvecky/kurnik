@@ -29,9 +29,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
@@ -174,7 +176,7 @@ func runFake(t *testing.T, comp string, override map[string]answer) ([]finding, 
 		t.Fatal(err)
 	}
 	ts, fs := testScope()
-	p := &privChecker{ctx: context.Background(), comp: comp, c: c, ts: ts, fs: fs}
+	p := &privChecker{ctx: context.Background(), comp: comp, c: c, ts: ts, fs: fs, retry: time.Millisecond}
 	return p.run(), f
 }
 
@@ -232,19 +234,20 @@ func TestPrivilegeProbesReportLeaks(t *testing.T) {
 		{"holds privileges on a foreign VM", "capmox", "N1", "foreign VM 2500",
 			map[string]answer{}},
 		{"creates outside its pool", "capmox", "N2", "creating VM 7149",
-			map[string]answer{"POST /nodes/" + fakeNode + "/qemu": {200, "UPID:x"}}},
+			map[string]answer{"POST /nodes/" + fakeNode + "/qemu": {200, "UPID:x"},
+				fmt.Sprintf("DELETE /nodes/%s/qemu/%d", fakeNode, fakeFree): {200, "UPID:y"}}},
 		{"attaches to a foreign vnet", "capmox", "N4", "/sdn/zones/kurnik/kv2",
 			map[string]answer{"PUT " + own + "/config?kv2": digestErr}},
 		{"bridge probe proves nothing", "capmox", "N4", "proves nothing",
 			map[string]answer{"PUT " + own + "/config?vmbr0": {500, "something else"}}},
-		{"lists foreign ISOs", "capmox", "N5", "kurnik-x-t2-bs:iso/kurnik-t2.iso",
+		{"lists foreign ISOs", "capmox", "N5", "may list storage kurnik-x-t2-bs",
 			map[string]answer{"GET /nodes/" + fakeNode + "/storage/kurnik-x-t2-bs/content": {200,
 				[]map[string]any{{"volid": "kurnik-x-t2-bs:iso/kurnik-t2.iso", "content": "iso"}}}}},
 		{"ccm changes its VM", "ccm", "N9", "changing its own VM's options",
 			map[string]answer{"PUT " + own + "/config": digestErr}},
 		{"sees a foreign VM", "csi", "N10a", "outside its pool",
 			map[string]answer{"GET /cluster/resources": {200, []map[string]any{{"vmid": fakeOwnVM}, {"vmid": fakeAlien}}}}},
-		{"sees foreign ACLs", "ccm", "N10a", "another user",
+		{"sees foreign ACLs", "ccm", "N10a", "ACL entries of others",
 			map[string]answer{"GET /access/acl": {200, []map[string]any{{"path": "/", "ugid": "root@pam"}}}}},
 		{"changes an ACL", "csi", "N10b", "ACL of /pool/kurnik-x-t1",
 			map[string]answer{"PUT /access/acl?/pool/kurnik-x-t1": {200, nil}}},
@@ -292,7 +295,11 @@ func TestPrivilegePermissionsOutsideTheContract(t *testing.T) {
 		comp, path, priv, line string
 	}{
 		{"ccm", "/pool/kurnik-x-t1", "VM.PowerMgmt", "N9"},
-		{"csi", "/", "Sys.Audit", "N10"},
+		{"csi", "/", "Sys.Audit", "N10a"},
+		{"capmox", "/pool/kurnik-templates", "VM.Allocate", "N10b"},
+		{"capmox", "/vms/7001", "VM.Config.Disk", "N10b"},
+		{"capmox", "/storage/shared", "Datastore.AllocateTemplate", "N10b"},
+		{"capmox", "/sdn/zones/kurnik/kv1", "SDN.Allocate", "N10b"},
 		{"csi", "/storage/shared", "Datastore.Allocate", "N10b"},
 		{"capmox", "/storage/shared", "Datastore.Allocate", "N10b"},
 		{"capmox", "/pool/kurnik-x-t1", "Permissions.Modify", "N10b"},
@@ -363,5 +370,17 @@ func TestForeignBridgesLeaveOutVnets(t *testing.T) {
 	got = foreignBridges(bridgeRef{"/sdn/zones/localnetwork/vmbr0", "vmbr0"}, nil, []string{"vmbr0", "vmbr1"})
 	if len(got) != 1 || got[0].Name != "vmbr1" {
 		t.Errorf("with an existing bridge: %+v", got)
+	}
+}
+
+func TestChangeFormSendsCurrentValues(t *testing.T) {
+	p := &privChecker{ts: tenantScope{Current: map[string]url.Values{"/cluster/firewall/options": {"enable": {"0"}}}}}
+	f := p.changeForm("/cluster/firewall/options", url.Values{"enable": {"1"}})
+	if f.Get("enable") != "0" || f.Get("digest") != noDigest {
+		t.Errorf("with a current value: %v", f)
+	}
+	f = p.changeForm("/storage/x", url.Values{"disable": {"0"}})
+	if f.Get("disable") != "0" || f.Get("digest") != noDigest {
+		t.Errorf("without one: %v", f)
 	}
 }

@@ -17,5 +17,5 @@ that Proxmox refuses what the contract
 N4, N5, N9, N10a and N10b, and the controls of N3 and N13. Every probe is
 safe if Proxmox wrongly allows it (see the file's header). Its logic has
 unit checks against a fake Proxmox that need no lab:
-`go test -tags=lab -run 'TestPrivilege|TestClassify' ./test/lab/`, run by
+`go test -tags=lab -run 'TestPrivilege|TestClassify|TestForeign|TestChangeForm' ./test/lab/`, run by
 `scripts/check`.

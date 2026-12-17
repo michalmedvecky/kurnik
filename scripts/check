@@ -33,7 +33,7 @@ go vet -tags=e2e ./test/...
 
 step "lab suite compiles and its probes pass their unit checks"
 go vet -tags=lab ./test/lab/
-go test -tags=lab -count=1 -run 'TestPrivilege|TestClassify' ./test/lab/
+go test -tags=lab -count=1 -run 'TestPrivilege|TestClassify|TestForeign|TestChangeForm' ./test/lab/
 
 step "build"
 make build
