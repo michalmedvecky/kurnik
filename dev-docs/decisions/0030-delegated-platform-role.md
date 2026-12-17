@@ -73,9 +73,14 @@ kurnik's groups.
    template pool `kurnik-<ID>/templates`. The platform's VM rights come from its role on the
    parent pool, so they reach only kurnik's VMs (fact 8).
 2. **A placeholder VM per controller VMID.** The operator creates a stopped VM without disks,
-   named `kurnik-<ID>-<tenant>-<cluster>-volumes`, on each reserved controller VMID, in the
-   tenant's sub-pool. The CSI token's rights on `/vms/<controller VMID>` then come from its pool
-   grant, and the VMID can no longer be taken by anyone else (contract, open point 7).
+   named `kurnik-<ID>-<tenant>-<cluster>-volumes`, on each cluster's controller VMID, in the
+   sub-pool `kurnik-<ID>/volume_owners`, on which no tenant token has a grant: the `capmox` token,
+   `PVEVMAdmin` on the tenant's sub-pool, can neither delete nor change it. The CSI token keeps its
+   grant on `/vms/<controller VMID>`, and the VMID can no longer be taken by anyone else (contract,
+   open point 7). Implemented in PR 65 with a top-level pool `kurnik-<ID>-volume_owners`, which
+   moves under the parent pool with point 1. The CSI token's `VM.Config.Disk` on the placeholder
+   lets it delete its own clusters' volumes the same way as point 3; the product owner accepted
+   that on 2026-12-17 (only its own tenant, through placeholder VMs).
 3. **Released volumes are deleted through their owner VM.** The operator puts the volume into
    the placeholder VM's configuration as an unused disk and removes it from there, which needs
    `VM.Config.Disk` on the placeholder and `Datastore.AllocateSpace` on the storage, not
@@ -147,6 +152,13 @@ How the design handles it:
 Open risk for the product owner: without the VNet firewall, a leaked `capmox` token removes its
 own tenant's isolation and IP filter for up to a minute at a time. The alternative is to accept
 it, or to require the nftables firewall as a prerequisite and add the vnet layer.
+
+Update, 2026-12-17: the product owner decided to treat this as a bug to fix. PR 68 (decision
+0032) gives the `capmox` token a role without `VM.Config.Network` and has the operator write the
+VM's network device itself, so Proxmox refuses the change described above. Once it is merged, a
+changed VM firewall can come only from the platform token or a person; the resync and warning of
+PR 63 stay for that. The platform role of point 4 keeps `VM.Config.Network` on tenant VMs through
+its role on the parent pool.
 
 ### The platform user's ACLs
 
