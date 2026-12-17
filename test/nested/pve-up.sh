@@ -135,20 +135,32 @@ EOT
   rm -f /etc/netplan/*.yaml /etc/network/interfaces.d/50-cloud-init*
   echo "network: {config: disabled}" > /etc/cloud/cloud.cfg.d/99-no-network.cfg
   systemctl disable systemd-networkd.service systemd-networkd.socket 2>/dev/null || true
-  # netplan named the interface; keep the name without it.
-  printf "[Match]\nMACAddress='"$MAC"'\n\n[Link]\nName=eth0\n" > /etc/systemd/network/10-eth0.link
-  update-initramfs -u >/dev/null 2>&1
+  # netplan named the interface eth0; without it, udev gives it its path name.
+  ids=$(udevadm test-builtin net_id /sys/class/net/eth0 2>/dev/null)
+  nic=$(for k in ONBOARD SLOT PATH; do echo "$ids" | sed -n "s/^ID_NET_NAME_$k=//p"; done | head -1)
+  echo "network device: ${nic:?no path name for eth0}"
+  # Shows the network on the serial console at boot, for when SSH does not answer.
+  cat > /etc/systemd/system/kurnik-netinfo.service <<EOT
+[Unit]
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c "ip -br link >/dev/ttyS0; ip -br addr >/dev/ttyS0; ip route >/dev/ttyS0"
+[Install]
+WantedBy=multi-user.target
+EOT
+  systemctl enable kurnik-netinfo.service
   cat > /etc/network/interfaces <<EOT
 auto lo
 iface lo inet loopback
 
-iface eth0 inet manual
+iface $nic inet manual
 
 auto vmbr0
 iface vmbr0 inet static
 	address '"$PVE_IP"'/24
 	gateway '"$HOST_IP"'
-	bridge-ports eth0
+	bridge-ports $nic
 	bridge-stp off
 	bridge-fd 0
 
