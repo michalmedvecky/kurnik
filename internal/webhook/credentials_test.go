@@ -81,6 +81,20 @@ func TestCredentialsNamespace(t *testing.T) {
 			t.Errorf("%s: message %q", c.name, r.Result.Message)
 		}
 	}
+	// A class template in kurnik-system that names its own namespace would
+	// be copied into every tenant's namespace with the platform's Secret.
+	own := template["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	own["credentialsRef"] = map[string]any{"name": "main-platform-token", "namespace": "kurnik-system"}
+	template["metadata"].(map[string]any)["namespace"] = "kurnik-system"
+	if r := credentialsRequest(t, "kurnik-system", template); r.Allowed ||
+		!strings.Contains(r.Result.Message, "a template names no namespace") {
+		t.Errorf("template naming its own namespace: allowed %v, %q", r.Allowed, r.Result.Message)
+	}
+	own["credentialsRef"] = map[string]any{"name": "proxmox-capmox"}
+	if r := credentialsRequest(t, "kurnik-system", template); !r.Allowed {
+		t.Errorf("template with a name only refused: %v", r.Result)
+	}
+	own["credentialsRef"] = map[string]any{"name": "proxmox-capmox", "namespace": "tenant-b"}
 	if r := credentialsRequest(t, "tenant-a", template); !strings.Contains(r.Result.Message, "spec.template.spec.credentialsRef") {
 		t.Errorf("template: message does not name the field: %q", r.Result.Message)
 	}

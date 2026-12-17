@@ -195,7 +195,7 @@ func atMost(others, want, quota kurnikv1.Quota) string {
 
 // exceeds reports whether others plus want is more than the quota, without
 // adding them: a sum could overflow and wrap to an amount that fits.
-func exceeds(others, want, quota int) bool { return want > quota-others }
+func exceeds(others, want, quota int) bool { return controller.OverQuota(others, want, quota) }
 
 // remaining is what the quota has left after others.
 func remaining(others, quota kurnikv1.Quota) kurnikv1.Quota {

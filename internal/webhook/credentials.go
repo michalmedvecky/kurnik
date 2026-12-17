@@ -37,10 +37,13 @@ const reasonForeignCredentials = "[ForeignCredentials]"
 // the reference with a name only, which CAPMOX resolves in the object's own
 // namespace (decision 0019).
 //
-// Every credentialsRef anywhere in the object is checked, so the templates
-// and a credentialsRef added to another kind by a later CAPMOX release are
-// covered too. Unlike the other webhooks, no caller is exempt: no controller
-// of the platform writes such a reference with another namespace.
+// Every credentialsRef anywhere in the object is checked, so a credentialsRef
+// added to another kind by a later CAPMOX release is covered too. A template
+// may name no namespace at all, not even its own: Cluster API copies it into
+// every cluster's namespace, where that copy is made by an exempt platform
+// controller and is not checked again. The platform's controllers are
+// exempt by matchConditions (config/webhook), so CAPMOX and Cluster API never
+// wait on the operator.
 type CredentialsNamespace struct{}
 
 // +kubebuilder:webhook:path=/validate-credentials-namespace,mutating=false,failurePolicy=fail,sideEffects=None,groups=infrastructure.cluster.x-k8s.io,resources=proxmoxclusters;proxmoxclustertemplates;proxmoxmachines;proxmoxmachinetemplates,verbs=create;update,versions=v1alpha2,name=credentials-namespace.kurnik.run,admissionReviewVersions=v1
@@ -57,12 +60,23 @@ func (CredentialsNamespace) Handle(_ context.Context, req admission.Request) adm
 	if ns == "" {
 		ns = u.GetNamespace()
 	}
-	foreign := foreignCredentials(u.Object, ns)
+	template := strings.HasSuffix(u.GetKind(), "Template")
+	allowedNS := ns
+	if template {
+		allowedNS = ""
+	}
+	foreign := foreignCredentials(u.Object, allowedNS)
 	if len(foreign) == 0 {
 		return admission.Allowed("")
 	}
 	broken := make([]string, 0, len(foreign))
 	for _, f := range foreign {
+		if template {
+			broken = append(broken, fmt.Sprintf("%s %s %q: %s.namespace is %q, but a template names no namespace: "+
+				"it is copied into each cluster's own namespace, where the Secret is looked up. Remove %s.namespace.",
+				reasonForeignCredentials, u.GetKind(), u.GetName(), f.path, f.namespace, f.path))
+			continue
+		}
 		broken = append(broken, fmt.Sprintf("%s %s %q: %s.namespace is %q, but credentials are read only from "+
 			"the object's own namespace %q, so that one tenant cannot use another's Proxmox token. Remove %s.namespace; "+
 			"the Secret is then looked up in %q.", reasonForeignCredentials, u.GetKind(), u.GetName(), f.path,
@@ -74,7 +88,8 @@ func (CredentialsNamespace) Handle(_ context.Context, req admission.Request) adm
 type foreignRef struct{ path, namespace string }
 
 // foreignCredentials walks obj and returns every credentialsRef whose
-// namespace is set and is not ns, by its path in the object.
+// namespace is set and is not ns, by its path in the object. With ns empty,
+// every namespace that is set is foreign.
 func foreignCredentials(obj any, ns string) []foreignRef {
 	var out []foreignRef
 	var walk func(v any, path string)

@@ -65,28 +65,49 @@ func FuzzWorstCase(f *testing.F) {
 	f.Fuzz(func(t *testing.T, cpReplicas, replicas int64, maxSize string, vcpus, mem, disk int64) {
 		u := fuzzCluster(cpReplicas, replicas, maxSize, vcpus, mem, disk)
 		q, err := controller.WorstCase(u)
-		if err != nil {
+		// Which inputs are invalid, and the exact worst case in arbitrary
+		// precision: control plane at the default size, the pool at the
+		// larger of replicas and max-size.
+		pool := replicas
+		invalid := cpReplicas < 1 || cpReplicas > math.MaxInt32 || replicas < 0 ||
+			vcpus < 1 || mem < 1 || disk < 1
+		if maxSize != "" {
+			v, perr := strconv.Atoi(maxSize)
+			invalid = invalid || perr != nil || v < 0
+			pool = max(pool, int64(v))
+		}
+		invalid = invalid || pool > math.MaxInt32
+		if invalid {
+			if err == nil {
+				t.Fatalf("invalid input accepted: %+v", q)
+			}
 			return
 		}
-		if q.VCPUs < 0 || q.MemoryGiB < 0 || q.DiskGiB < 0 || q.Clusters != 1 {
-			t.Fatalf("negative reservation %+v", q)
-		}
-		// The exact worst case, in arbitrary precision: control plane at
-		// the default size, the pool at the larger of replicas and max-size.
-		n := big.NewInt(replicas)
-		if v, err := strconv.ParseInt(maxSize, 10, 64); err == nil && v > replicas {
-			n = big.NewInt(v)
-		}
-		n.Add(n, big.NewInt(1))
+		n := big.NewInt(pool + 1)
 		cp := big.NewInt(cpReplicas + 1)
-		for _, c := range []struct {
-			got      int
-			cp, pool int64
-		}{{q.VCPUs, 2, vcpus}, {q.MemoryGiB, 4, mem}, {q.DiskGiB, 40, disk}} {
+		tooLarge := false
+		exact := make([]*big.Int, 0, 3)
+		for _, c := range []struct{ cp, pool int64 }{{2, vcpus}, {4, mem}, {40, disk}} {
 			want := new(big.Int).Mul(cp, big.NewInt(c.cp))
 			want.Add(want, new(big.Int).Mul(n, big.NewInt(c.pool)))
-			if big.NewInt(int64(c.got)).Cmp(want) != 0 {
-				t.Fatalf("reservation %d, exact %s (%+v)", c.got, want, q)
+			tooLarge = tooLarge || want.Cmp(big.NewInt(math.MaxInt64)) > 0
+			exact = append(exact, want)
+		}
+		if tooLarge {
+			if err == nil {
+				t.Fatalf("an amount past MaxInt was accepted: %+v", q)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatalf("valid input refused: %v", err)
+		}
+		if q.Clusters != 1 {
+			t.Fatalf("clusters %d", q.Clusters)
+		}
+		for i, got := range []int{q.VCPUs, q.MemoryGiB, q.DiskGiB} {
+			if big.NewInt(int64(got)).Cmp(exact[i]) != 0 {
+				t.Fatalf("reservation %d, exact %s (%+v)", got, exact[i], q)
 			}
 		}
 	})
@@ -137,6 +158,8 @@ func admissionSeeds(f *testing.F) {
 	f.Add([]byte(`{"metadata":{"annotations":{"kurnik.run/granted":"true","kurnik.run/reserved":"{"}}}`),
 		[]byte(`{"metadata":{"annotations":{"kurnik.run/granted":"true","kurnik.run/reserved":"{"}}}`), uint8(1))
 	f.Add([]byte(`{"spec":{"credentialsRef":[{"credentialsRef":{"namespace":{}}}]}}`), []byte(``), uint8(0))
+	f.Add([]byte(`{"kind":"ProxmoxClusterTemplate","spec":{"template":{"spec":{"credentialsRef":{"namespace":"tenant-b"}}}}}`),
+		[]byte(``), uint8(0))
 }
 
 func fuzzRequest(obj, old []byte, op uint8) admission.Request {
@@ -190,9 +213,11 @@ func FuzzCredentialsAdmission(f *testing.F) {
 		if u.UnmarshalJSON(obj) != nil {
 			return
 		}
-		if ns, found, err := unstructured.NestedString(u.Object, "spec", "credentialsRef", "namespace"); err == nil &&
-			found && ns != "" && ns != "tenant-a" && r.Allowed {
-			t.Fatalf("a credentialsRef into namespace %q was allowed", ns)
+		for _, path := range [][]string{{"spec", "credentialsRef"}, {"spec", "template", "spec", "credentialsRef"}} {
+			ns, found, err := unstructured.NestedString(u.Object, append(path, "namespace")...)
+			if err == nil && found && ns != "" && ns != "tenant-a" && r.Allowed {
+				t.Fatalf("a credentialsRef into namespace %q at %v was allowed", ns, path)
+			}
 		}
 	})
 }

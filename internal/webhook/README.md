@@ -3,13 +3,15 @@
 The tenant operator's admission webhooks (team 2, work package W8). Every
 refusal and warning starts with a stable reason in brackets, says what was
 refused and why, and what to do (conventions, section 7; console contract,
-sections 5 and 6). One refusal lists every rule the request breaks.
+sections 5 and 6). One refusal lists every rule the request breaks that can
+be decided from the object alone (names, class, platform fields); the checks
+that read the API (version, routing, quota) follow once those pass.
 
 | Webhook | Objects | Scope | Does |
 | --- | --- | --- | --- |
 | `cluster-pause` (mutating) | `Cluster` | tenant namespaces; platform controllers exempt | Pauses a new cluster until granted, strips the platform's `kurnik` variable, warns what it reserves, refuses growth past the quota and raises the reservation when it fits, refuses changes to what only the platform writes. |
 | `machine-quota` | `MachineDeployment`, `MachinePool`, their `scale` | tenant namespaces; platform controllers exempt | Keeps worker pools within what their Cluster's topology reserves. |
-| `credentials-namespace` | `ProxmoxCluster`, `ProxmoxClusterTemplate`, `ProxmoxMachine`, `ProxmoxMachineTemplate` | every namespace; platform controllers exempt | Refuses a `credentialsRef` that names another namespace. CAPMOX follows such a reference (spike S3a, learned 3), so it would let one tenant provision with another's token. Every namespace is checked, so a class template in `kurnik-system` is too. |
+| `credentials-namespace` | `ProxmoxCluster`, `ProxmoxClusterTemplate`, `ProxmoxMachine`, `ProxmoxMachineTemplate` | every namespace; platform controllers exempt | Refuses a `credentialsRef` that names another namespace, and on a template any namespace: Cluster API copies a template into each cluster's namespace. CAPMOX follows such a reference (spike S3a, learned 3), so it would let one tenant provision with another's token. Every namespace is checked, so a class template in `kurnik-system` is too. |
 
 The platform's controllers (service accounts `capi-*`, `capmox-*`, `caaph-*`
 and those in `kurnik-system`) are exempt by `matchConditions`, so Cluster API
