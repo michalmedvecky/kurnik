@@ -133,7 +133,9 @@ How the design handles it:
   only every 10 minutes and without saying so (`internal/controller/vm_firewall.go`). With 0030 it
   checks every tenant VM at least once a minute, and when it had to correct one it records a
   warning event and sets `Isolated=False` with reason `FirewallChanged` until the next clean pass.
-  The window is then up to a minute.
+  The window is then up to a minute (PR 63). kurnik remembers what it wrote only while it runs,
+  so a change made while the operator restarts is put back without the warning, and while the
+  environment's datacenter firewall is off or unknown, that reason replaces `FirewallChanged`.
 - **Recommended second layer, not yet tested: the VNet firewall.** Proxmox VE 9 filters traffic
   forwarded through an SDN vnet with rules on the vnet itself (`/cluster/sdn/vnets/<vnet>/firewall`).
   Changing them needs `SDN.Allocate` on the vnet, which the platform has and the tenant tokens do
