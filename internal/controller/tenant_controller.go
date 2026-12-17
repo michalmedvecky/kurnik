@@ -210,18 +210,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	t.Status.Proxmox.BootstrapStorage = plan.BootstrapStorage()
 	setCond(&t.Status.Conditions, t.Generation, "ProxmoxReady", true, "Ready", "pool, user, tokens, ACLs and bootstrap storage exist")
 	setCond(&t.Status.Conditions, t.Generation, "NetworkReady", true, "Ready", "network "+st.Bridge+" and address pools exist")
-	dns := t.Spec.Network.DNSServers
-	if len(dns) == 0 {
-		dns = env.Spec.Network.DNSServers
-	}
-	if blocked := dnsOnHosts(dns, plan.ProxmoxAddresses, env.Spec.HostAccess); len(blocked) > 0 {
-		setCond(&t.Status.Conditions, t.Generation, ConditionDNSReachable, false, "DNSServerOnProxmoxHost",
-			fmt.Sprintf("DNS servers %s are Proxmox hosts, which the tenant's VMs may not reach, so its nodes "+
-				"cannot resolve names; allow udp and tcp port 53 in the environment's hostAccess, or name "+
-				"other DNS servers", strings.Join(blocked, ", ")))
-	} else {
-		meta.RemoveStatusCondition(&t.Status.Conditions, ConditionDNSReachable)
-	}
+	setDNSReachable(&t, &env, plan.ProxmoxAddresses)
 	if c := meta.FindStatusCondition(env.Status.Conditions, ConditionFirewallOn); c != nil && c.Status == metav1.ConditionFalse {
 		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, false, c.Reason,
 			"The tenant's firewall rules are written but not enforced: "+c.Message)
@@ -630,6 +619,23 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // ConditionDNSReachable is False when the tenant's DNS servers are Proxmox
 // hosts that its VMs may not reach.
 const ConditionDNSReachable = "DNSReachable"
+
+// setDNSReachable says when the tenant's DNS servers are Proxmox hosts that
+// its VMs may not reach.
+func setDNSReachable(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment, hosts []string) {
+	dns := t.Spec.Network.DNSServers
+	if len(dns) == 0 {
+		dns = env.Spec.Network.DNSServers
+	}
+	if blocked := dnsOnHosts(dns, hosts, env.Spec.HostAccess); len(blocked) > 0 {
+		setCond(&t.Status.Conditions, t.Generation, ConditionDNSReachable, false, "DNSServerOnProxmoxHost",
+			fmt.Sprintf("DNS servers %s are Proxmox hosts, which the tenant's VMs may not reach, so its nodes "+
+				"cannot resolve names; allow udp and tcp port 53 in the environment's hostAccess, or name "+
+				"other DNS servers", strings.Join(blocked, ", ")))
+	} else {
+		meta.RemoveStatusCondition(&t.Status.Conditions, ConditionDNSReachable)
+	}
+}
 
 // dnsOnHosts are the DNS servers among the Proxmox host addresses that no
 // hostAccess entry lets UDP port 53 reach.
