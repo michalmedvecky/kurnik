@@ -288,8 +288,21 @@ To count volumes on a storage that is local to each node, kurnik reads it on
 every node; while one of the environment's nodes cannot be read, new and
 growing volumes of the tenant wait (`Unavailable`).
 
-A deleted claim's volume stays on Proxmox, as the PersistentVolume shows
-`Released`, until its cluster is deleted.
+A deleted claim's volume is deleted by kurnik within about a minute, if the
+StorageClass's reclaim policy is `Delete` (the default). The CSI controller
+cannot delete volumes itself; it asks kurnik, which checks that the volume
+is the tenant's and that no VM uses it. If kurnik refuses, the
+PersistentVolume stays `Released` and its events say why; an admin finds the
+request, with the reason in its annotation `kurnik.run/refused`, with
+
+```shell
+kubectl -n tenant-<tenant> get configmap -l kurnik.run/volume-delete -o yaml
+```
+
+kurnik checks a refused request again every 10 minutes. Once the cause is
+removed the volume is deleted. To keep the volume instead, set the
+PersistentVolume's `persistentVolumeReclaimPolicy` to `Retain` in the
+workload cluster, then delete the request.
 
 Deleting the cluster deletes its VMs and volumes. Deleting the tenant deletes
 its Proxmox pool, user, tokens and network; it waits until the tenant has no

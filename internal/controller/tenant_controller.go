@@ -455,7 +455,7 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 	rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "kurnik:tenant-owner"}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, rb, func() error {
 		rb.Labels = tenantLabels(t)
-		rb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name}
+		rb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindRole, Name: role.Name}
 		rb.Subjects = subjects
 		return nil
 	}); err != nil {
@@ -489,10 +489,31 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 	}); err != nil {
 		return err
 	}
+	// They ask the operator to delete a released volume with a ConfigMap
+	// (decision 0027): they may create and read ConfigMaps, not change or
+	// delete them.
+	gr := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: VolumeGuardServiceAccount}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, gr, func() error {
+		gr.Labels = tenantLabels(t)
+		gr.Rules = []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"},
+			Verbs: []string{"get", "create"}}}
+		return nil
+	}); err != nil {
+		return err
+	}
+	grb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: VolumeGuardServiceAccount}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, grb, func() error {
+		grb.Labels = tenantLabels(t)
+		grb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindRole, Name: gr.Name}
+		grb.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: ns, Name: sa.Name}}
+		return nil
+	}); err != nil {
+		return err
+	}
 	classesRB := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: tenantReaderName(t.Name)}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, classesRB, func() error {
 		classesRB.Labels = tenantLabels(t)
-		classesRB.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: classReaderName}
+		classesRB.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindRole, Name: classReaderName}
 		classesRB.Subjects = subjects
 		return controllerutil.SetOwnerReference(t, classesRB, r.Scheme())
 	})
@@ -512,7 +533,10 @@ func tenantReaderName(tenant string) string { return "kurnik:tenant-reader:" + t
 // namespace: it may read the tenant and nothing else.
 const VolumeGuardServiceAccount = "kurnik-volume-guard"
 
-const kindClusterRole = "ClusterRole"
+const (
+	kindClusterRole = "ClusterRole"
+	kindRole        = "Role"
+)
 
 // ownerSubjects turns Tenant owners (`group:<name>`, `user:<name>`) into
 // RBAC subjects; other forms are skipped.

@@ -36,6 +36,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -62,16 +63,23 @@ func run() error {
 	nodes := flag.String("nodes", "", "comma-separated Proxmox nodes to read volumes from")
 	pxConfig := flag.String("proxmox-config", "/etc/proxmox/config.yaml",
 		"the CSI plugin's config, for read access to Proxmox")
+	namespace := flag.String("namespace", "", "the tenant namespace, where the guard asks kurnik to delete volumes")
+	cluster := flag.String("cluster", "", "the cluster whose guard this is")
 	flag.Parse()
 	p := volumeguard.Policy{VMID: *vmid}
 	p.Storages = list(*storages)
 	if err := p.Validate(); err != nil {
 		return err
 	}
-	q, err := newQuota(*tenant, *controllers, list(*nodes), p.Storages, *pxConfig)
+	q, k8s, err := newQuota(*tenant, *controllers, list(*nodes), p.Storages, *pxConfig)
 	if err != nil {
 		return err
 	}
+	if *namespace == "" || *cluster == "" {
+		return errors.New("--namespace and --cluster must be set")
+	}
+	del := &volumeguard.Deletions{K8s: k8s, Namespace: *namespace, Cluster: *cluster, Nodes: list(*nodes),
+		Exists: q.Exists}
 	conn, err := grpc.NewClient(*upstream, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return fmt.Errorf("CSI controller at %s: %w", *upstream, err)
@@ -86,7 +94,8 @@ func run() error {
 	}
 	srv := grpc.NewServer(grpc.UnaryInterceptor(logRefusals))
 	csi.RegisterIdentityServer(srv, &volumeguard.Identity{Next: csi.NewIdentityClient(conn)})
-	csi.RegisterControllerServer(srv, &volumeguard.Controller{Policy: p, Quota: q, Next: csi.NewControllerClient(conn)})
+	csi.RegisterControllerServer(srv, &volumeguard.Controller{Policy: p, Quota: q, Deleter: del,
+		Next: csi.NewControllerClient(conn)})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	go func() {
@@ -117,19 +126,21 @@ func list(s string) []string {
 }
 
 // newQuota reads the tenant through the API server, with the guard's own
-// service account, and Proxmox with the CSI plugin's token, read only.
-func newQuota(tenant, controllers string, nodes, storages []string, pxConfig string) (*volumeguard.Quota, error) {
+// service account, and Proxmox with the CSI plugin's token, read only. It
+// returns the API client too.
+func newQuota(tenant, controllers string, nodes, storages []string,
+	pxConfig string) (*volumeguard.Quota, client.Client, error) {
 	var rng kurnikv1.Range
 	_, err := fmt.Sscanf(controllers, "%d-%d", &rng.Start, &rng.End)
 	if err != nil || rng.Start <= 0 || rng.End < rng.Start {
-		return nil, fmt.Errorf("--controller-vmids %q is not a range start-end", controllers)
+		return nil, nil, fmt.Errorf("--controller-vmids %q is not a range start-end", controllers)
 	}
 	if tenant == "" || len(nodes) == 0 {
-		return nil, errors.New("--tenant and --nodes must be set")
+		return nil, nil, errors.New("--tenant and --nodes must be set")
 	}
 	b, err := os.ReadFile(pxConfig)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var conf struct {
 		Clusters []struct {
@@ -140,27 +151,30 @@ func newQuota(tenant, controllers string, nodes, storages []string, pxConfig str
 		} `json:"clusters"`
 	}
 	if err := yaml.Unmarshal(b, &conf); err != nil || len(conf.Clusters) != 1 {
-		return nil, fmt.Errorf("%s: want one Proxmox cluster: %v", pxConfig, err)
+		return nil, nil, fmt.Errorf("%s: want one Proxmox cluster: %v", pxConfig, err)
 	}
 	c := conf.Clusters[0]
 	// No guard: this client refuses every change.
 	px, err := proxmox.NewClient(strings.TrimSuffix(strings.TrimRight(c.URL, "/"), "/api2/json"),
 		c.TokenID, c.TokenSecret, nil, c.Insecure, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cfg, err := ctrl.GetConfig()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		return nil, nil, err
+	}
 	if err := kurnikv1.AddToScheme(scheme); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	k8s, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return &volumeguard.Quota{Tenant: tenant, Controllers: rng, Nodes: nodes, Storages: storages,
-		K8s: k8s, Proxmox: px}, nil
+		K8s: k8s, Proxmox: px}, k8s, nil
 }
