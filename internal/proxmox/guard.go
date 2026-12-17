@@ -33,8 +33,11 @@ import (
 // installation's (conventions, section 4): names that carry the installation
 // prefix, VMIDs inside the installation's range, vnets in its zone.
 //
-// The guard is a second line of defence. The first is the platform token's
-// own privileges on Proxmox.
+// The guard is the only fence around the platform token, which holds
+// Administrator on / in 0.2 (contract "Proxmox privileges per component",
+// section 3.4): Proxmox itself refuses that token nothing. The guard is a
+// safety net against kurnik's own bugs, not a privilege boundary: whoever
+// holds the token's secret goes around it.
 type Guard struct {
 	// Prefix that every pool, user, role and storage entry of the installation
 	// starts with: "kurnik-<installation ID>-".
@@ -52,8 +55,6 @@ type Guard struct {
 	TemplatePool string
 	// Bridges the operator may grant use of (ACLs only), e.g. "localnetwork/vmbr0".
 	Bridges []string
-	// AuditRole is the only role that may be granted on "/" and "/nodes".
-	AuditRole string
 	// TemplateVMID, when set, switches the guard to what `kurnik image`
 	// needs and nothing else (whyImage): create TemplatePool, upload a file
 	// named with Prefix to a SharedStorage and delete it again, create this
@@ -343,40 +344,74 @@ func (g *Guard) whyACL(params url.Values) string {
 		return ""
 	}
 	roles := splitList(params.Get(paramRoles))
+	if len(roles) == 0 {
+		return "ACL change without a role"
+	}
 	for _, path := range splitList(params.Get(paramPath)) {
-		switch {
-		case path == "/" || path == pathNodes:
-			if len(roles) != 1 || roles[0] != g.AuditRole || g.AuditRole == "" {
-				return fmt.Sprintf("only role %q may be granted on %s", g.AuditRole, path)
+		allowed, why := g.grantable(path)
+		if why != "" {
+			return why
+		}
+		for _, r := range roles {
+			if !slices.Contains(allowed, r) {
+				return fmt.Sprintf("role %q may not be granted on %s; allowed there: %s", r, path, strings.Join(allowed, ", "))
 			}
-		case strings.HasPrefix(path, "/pool/"):
-			pool := strings.TrimPrefix(path, "/pool/")
-			if !g.ownName(pool) && pool != g.TemplatePool {
-				return fmt.Sprintf("ACL on pool %q, which is not this installation's", pool)
-			}
-		case strings.HasPrefix(path, "/storage/"):
-			s := strings.TrimPrefix(path, "/storage/")
-			if !g.ownName(s) && !slices.Contains(g.SharedStorage, s) {
-				return fmt.Sprintf("ACL on storage %q, which the environment does not list", s)
-			}
-		case strings.HasPrefix(path, "/vms/"):
-			if !g.ownVMID(strings.TrimPrefix(path, "/vms/")) {
-				return fmt.Sprintf("ACL on %s, which is outside VMIDs %d-%d", path, g.VMIDMin, g.VMIDMax)
-			}
-		case strings.HasPrefix(path, "/sdn/zones/"):
-			rest := strings.TrimPrefix(path, "/sdn/zones/")
-			if slices.Contains(g.Bridges, rest) {
-				break
-			}
-			zone, vnet, _ := strings.Cut(rest, "/")
-			if zone != g.Zone || !g.ownVnet(vnet) {
-				return fmt.Sprintf("ACL on %s, which is not a vnet of this installation", path)
-			}
-		default:
-			return fmt.Sprintf("ACL on path %q is not allowed", path)
 		}
 	}
 	return ""
+}
+
+// grantable returns the roles the operator may grant on path, which are the
+// roles of the tenant plan (contract "Proxmox privileges per component",
+// section 3): a bug that asked for a wider role, such as Administrator on a
+// shared storage, is refused. why is set when the path itself is not one the
+// operator may grant on.
+func (g *Guard) grantable(path string) (roles []string, why string) {
+	pre := g.Prefix
+	switch {
+	case g.Prefix == "":
+		return nil, "the guard has no installation prefix"
+	case path == "/" || path == pathNodes:
+		return []string{AuditRole(pre)}, ""
+	case strings.HasPrefix(path, "/pool/"):
+		pool := strings.TrimPrefix(path, "/pool/")
+		if pool != "" && pool == g.TemplatePool {
+			roles = append(roles, "PVETemplateUser")
+		}
+		if g.ownName(pool) {
+			roles = append(roles, "PVEVMAdmin", pre+"csi-vm", pre+"ccm-vm")
+		}
+		if roles == nil {
+			return nil, fmt.Sprintf("ACL on pool %q, which is not this installation's", pool)
+		}
+		return roles, ""
+	case strings.HasPrefix(path, "/storage/"):
+		s := strings.TrimPrefix(path, "/storage/")
+		if slices.Contains(g.SharedStorage, s) {
+			roles = append(roles, pre+"space")
+		}
+		if g.ownName(s) {
+			// The tenant's own bootstrap storage.
+			roles = append(roles, "PVEDatastoreAdmin")
+		}
+		if roles == nil {
+			return nil, fmt.Sprintf("ACL on storage %q, which the environment does not list", s)
+		}
+		return roles, ""
+	case strings.HasPrefix(path, "/vms/"):
+		if !g.ownVMID(strings.TrimPrefix(path, "/vms/")) {
+			return nil, fmt.Sprintf("ACL on %s, which is outside VMIDs %d-%d", path, g.VMIDMin, g.VMIDMax)
+		}
+		return []string{pre + "csi-vm"}, ""
+	case strings.HasPrefix(path, "/sdn/zones/"):
+		rest := strings.TrimPrefix(path, "/sdn/zones/")
+		zone, vnet, _ := strings.Cut(rest, "/")
+		if !slices.Contains(g.Bridges, rest) && (zone != g.Zone || !g.ownVnet(vnet)) {
+			return nil, fmt.Sprintf("ACL on %s, which is not a vnet of this installation", path)
+		}
+		return []string{"PVESDNUser"}, ""
+	}
+	return nil, fmt.Sprintf("ACL on path %q is not allowed", path)
 }
 
 func splitList(s string) []string {
