@@ -193,7 +193,10 @@ type TenantState struct {
 
 // EnsureTenant creates or corrects everything a tenant has on Proxmox. It is
 // idempotent. haveSecret tells, per component, whether the caller still holds
-// that token's secret; a token whose secret is lost is replaced.
+// that token's secret; a token whose secret is lost is replaced. Once tokens
+// are being created, an error comes with the state so far: its NewTokens
+// hold the secrets of the tokens already created, which Proxmox shows only
+// once, for the caller to save.
 func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, haveSecret map[string]bool) (*TenantState, error) {
 	st := &TenantState{NewTokens: map[string]Token{}}
 	if err := c.ensureRoles(ctx, p.Prefix); err != nil {
@@ -234,7 +237,7 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, haveSecret map[
 		path := "/access/users/" + p.User() + "/token/" + comp
 		if exists {
 			if err := c.Delete(ctx, path, nil, nil); err != nil {
-				return nil, err
+				return st, err
 			}
 		}
 		var tok struct {
@@ -242,7 +245,7 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, haveSecret map[
 			Value       string `json:"value"`
 		}
 		if err := c.Post(ctx, path, url.Values{"privsep": {"1"}, paramComment: {comment + ": " + comp}}, &tok); err != nil {
-			return nil, err
+			return st, err
 		}
 		st.NewTokens[comp] = Token{ID: tok.FullTokenID, Secret: tok.Value}
 	}
@@ -253,14 +256,14 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, haveSecret map[
 				paramUsers: {p.User()}, paramTokens: {p.User() + "!" + comp},
 			}
 			if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
-				return nil, fmt.Errorf("granting %s on %s to %s: %w", a.role, a.path, comp, err)
+				return st, fmt.Errorf("granting %s on %s to %s: %w", a.role, a.path, comp, err)
 			}
 		}
 	}
 	// After the grants, which it never touches: a removal that fails does
 	// not hold back a grant.
 	if err := c.removeStaleGrants(ctx, p); err != nil {
-		return nil, err
+		return st, err
 	}
 	return st, nil
 }
