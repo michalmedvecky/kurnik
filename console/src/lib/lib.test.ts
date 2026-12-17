@@ -32,7 +32,7 @@ import {
   parseRefusedAnnotation,
   parseWarningHeader,
 } from './reasons';
-import { landsOnConsole, ownedTenants } from './whoami';
+import { clusterLanding, ownedTenants } from './whoami';
 
 describe('reasons', () => {
   it('splits a bracketed reason from the text', () => {
@@ -277,10 +277,14 @@ describe('classes', () => {
 
 describe('viewer', () => {
   it('sends only tenant owners from the cluster overview to the console', () => {
-    expect(landsOnConsole(null)).toBe(false);
-    expect(landsOnConsole({ admin: false, tenants: ['team-a'], incomplete: false })).toBe(true);
-    expect(landsOnConsole({ admin: true, tenants: ['team-a'], incomplete: false })).toBe(false);
-    expect(landsOnConsole({ admin: false, tenants: [], incomplete: false })).toBe(false);
+    const owner = { admin: false, tenants: ['team-a'], incomplete: false };
+    expect(clusterLanding(null, false, false)).toBe('wait');
+    expect(clusterLanding(owner, false, false)).toBe('console');
+    expect(clusterLanding({ ...owner, incomplete: true }, false, false)).toBe('console');
+    expect(clusterLanding({ ...owner, admin: true }, false, false)).toBe('overview');
+    expect(clusterLanding({ ...owner, tenants: [] }, false, false)).toBe('overview');
+    expect(clusterLanding(null, true, false)).toBe('overview');
+    expect(clusterLanding(owner, false, true)).toBe('overview');
   });
 
   it('finds owned tenants from named rules', () => {

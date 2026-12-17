@@ -14,31 +14,39 @@
  * limitations under the License.
  */
 
-import { Router, useTranslation } from '@kinvolk/headlamp-plugin/lib';
+import { Router, useTranslation, Utils } from '@kinvolk/headlamp-plugin/lib';
 import { Loader } from '@kinvolk/headlamp-plugin/lib/CommonComponents';
 import { Redirect } from 'react-router-dom';
 import { useViewer } from '../api';
-import { landsOnConsole } from '../lib/whoami';
+import { clusterLanding } from '../lib/whoami';
 
 /** The route name of the console's home page. */
 export const routeHome = 'kurnik';
 
 /**
- * Replaces the component of Headlamp's cluster overview route ("/"). Tenant
- * owners are sent to the console; everyone else sees Headlamp's own overview.
+ * Headlamp's own cluster overview. Looked up when rendered, since the host
+ * Headlamp sets its default routes after plugins load; guarded, since an
+ * older host may not offer the lookup (tested with Headlamp 0.46).
+ */
+function headlampOverview() {
+  return Router.getDefaultRoutes?.()?.cluster?.component ?? null;
+}
+
+/**
+ * Takes Headlamp's cluster overview route ("/"): tenant owners are sent to
+ * the console, everyone else sees Headlamp's overview (see clusterLanding).
  */
 export function ClusterLanding() {
   const { t } = useTranslation();
   const { viewer, error } = useViewer();
-  if (!viewer && !error) {
+  const several = (Utils.getClusterGroup?.() ?? []).length > 1;
+  const landing = clusterLanding(viewer, error !== null, several);
+  if (landing === 'wait') {
     return <Loader title={t('Reading your permissions')} />;
   }
-  if (landsOnConsole(viewer)) {
+  if (landing === 'console') {
     return <Redirect to={Router.createRouteURL(routeHome)} />;
   }
-  const Overview = Router.getDefaultRoutes().cluster?.component;
-  if (!Overview) {
-    return <Redirect to={Router.createRouteURL(routeHome)} />;
-  }
-  return <Overview />;
+  const Overview = headlampOverview();
+  return Overview ? <Overview /> : null;
 }

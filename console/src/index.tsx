@@ -69,7 +69,9 @@ registerRoute({
 // Headlamp's cluster overview ("/") shows nodes and events of every
 // namespace, which a tenant owner cannot read. Plugin routes are matched
 // before Headlamp's own, so this route takes "/" and sends owners to the
-// console; everyone else gets Headlamp's overview unchanged.
+// console; everyone else gets Headlamp's overview unchanged. Routes are
+// kept by path, so another plugin that registers "/" replaces this one (or
+// is replaced by it), whichever loads last.
 registerRoute({
   path: '/',
   sidebar: 'cluster',
