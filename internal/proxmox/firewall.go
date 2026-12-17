@@ -74,11 +74,6 @@ func TenantsIPSet(prefix string) string { return prefix + "_tenants" }
 // SDN subnet, which the hosts hold.
 func ProxmoxIPSet(prefix string) string { return prefix + "_proxmox" }
 
-// ManagementPorts are the Proxmox hosts' ports a tenant VM may not reach:
-// SSH, the API and web UI, and the SPICE proxy (decision 0029). The ports
-// of the API endpoints are added to them.
-var ManagementPorts = []int{22, 3128, 8006}
-
 // linkLocal6 is every IPv6 link-local address: hosts hold one on every
 // interface, which Proxmox does not list.
 const linkLocal6 = "fe80::/10"
@@ -160,8 +155,12 @@ func (c *Client) EnsureTenantFirewall(ctx context.Context, p TenantPlan) error {
 	want := []fwRule{
 		{Type: "in", Action: policyAccept, Source: "+" + p.IPSet(), Enable: 1},
 		{Type: "in", Action: policyDrop, Source: "+" + all, Enable: 1},
-		{Type: "out", Action: policyDrop, Dest: "+" + ProxmoxIPSet(p.Prefix), Proto: "tcp", Dport: p.managementPorts(), Enable: 1},
 	}
+	hosts := "+" + ProxmoxIPSet(p.Prefix)
+	for _, h := range p.HostAccess {
+		want = append(want, fwRule{Type: "out", Action: policyAccept, Dest: hosts, Proto: h.Proto, Dport: h.Dport, Enable: 1})
+	}
+	want = append(want, fwRule{Type: "out", Action: policyDrop, Dest: hosts, Enable: 1})
 	return c.ensureRules(ctx, pathFwGroups+group, want)
 }
 
@@ -193,21 +192,11 @@ func (c *Client) ensureIPSet(ctx context.Context, name, setComment, cidr, commen
 	return c.Post(ctx, pathFwIPSet+name, url.Values{paramCIDR: {cidr}, paramComment: {comment}}, nil)
 }
 
-// managementPorts are ManagementPorts and the plan's endpoint ports, as a
-// Proxmox port list.
-func (p TenantPlan) managementPorts() string {
-	ports := slices.Clone(ManagementPorts)
-	for _, n := range p.EndpointPorts {
-		if !slices.Contains(ports, n) {
-			ports = append(ports, n)
-		}
-	}
-	slices.Sort(ports)
-	out := make([]string, len(ports))
-	for i, n := range ports {
-		out[i] = strconv.Itoa(n)
-	}
-	return strings.Join(out, ",")
+// HostRule is traffic that tenant VMs may send to the Proxmox hosts, an
+// exception to closing them (decision 0029).
+type HostRule struct {
+	Proto string // tcp, udp or icmp
+	Dport string // a Proxmox port list, or "" for every port
 }
 
 // ensureIPSetExact makes the entries of the ipset marked with comment

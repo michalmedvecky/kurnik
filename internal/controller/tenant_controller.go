@@ -165,7 +165,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		return r.fail(ctx, &t, "ProxmoxReady", reason, err)
 	}
-	plan.ProxmoxAddresses, plan.EndpointPorts, err = proxmoxAddresses(ctx, px, &env)
+	plan.ProxmoxAddresses, err = proxmoxAddresses(ctx, px, &env)
 	if err != nil {
 		return r.fail(ctx, &t, "NetworkReady", "FirewallError",
 			fmt.Errorf("reading the Proxmox hosts' addresses, which the tenant's VMs may not reach: %w", err))
@@ -238,6 +238,7 @@ func (r *TenantReconciler) plan(inst Installation, env *kurnikv1.ProxmoxEnvironm
 		SubnetCIDR:     sub.CIDR,
 		Gateway:        sub.Gateway,
 		SNAT:           t.Spec.Network.SNAT,
+		HostAccess:     hostRules(env.Spec.HostAccess),
 	}
 	if cr := t.Status.Proxmox.ControllerVMIDs; cr != nil {
 		for id := cr.Start; id <= cr.End; id++ {
@@ -597,6 +598,9 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&kurnikv1.Tenant{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.Secret{}, secretToTenant).
+		// hostAccess reaches every tenant's firewall at once.
+		Watches(&kurnikv1.ProxmoxEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.tenantsOfEnvironment),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("tenant")
 	// A new release's add-on set reaches the tenants' copies at once, not
 	// at the next periodic reconcile. Only where the add-on provider is
@@ -608,6 +612,35 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		b = b.Watches(hcp, handler.EnqueueRequestsFromMapFunc(r.allTenants), builder.WithPredicates(inSystem, predicate.GenerationChangedPredicate{}))
 	}
 	return b.Complete(r)
+}
+
+// hostRules turns the environment's hostAccess into firewall rules.
+func hostRules(in []kurnikv1.HostAccess) []proxmox.HostRule {
+	out := make([]proxmox.HostRule, 0, len(in))
+	for _, h := range in {
+		ports := make([]string, len(h.Ports))
+		for i, n := range h.Ports {
+			ports[i] = strconv.Itoa(int(n))
+		}
+		out = append(out, proxmox.HostRule{Proto: h.Protocol, Dport: strings.Join(ports, ",")})
+	}
+	return out
+}
+
+// tenantsOfEnvironment lists the Tenants of an environment.
+func (r *TenantReconciler) tenantsOfEnvironment(ctx context.Context, o client.Object) []ctrl.Request {
+	var l kurnikv1.TenantList
+	if err := r.List(ctx, &l); err != nil {
+		logf.FromContext(ctx).Error(err, "listing tenants")
+		return nil
+	}
+	var reqs []ctrl.Request
+	for _, t := range l.Items {
+		if t.Spec.EnvironmentName == o.GetName() {
+			reqs = append(reqs, ctrl.Request{NamespacedName: client.ObjectKey{Name: t.Name}})
+		}
+	}
+	return reqs
 }
 
 // allTenants lists every Tenant.
@@ -625,16 +658,15 @@ func (r *TenantReconciler) allTenants(ctx context.Context, _ client.Object) []ct
 }
 
 // proxmoxAddresses are the addresses of the Proxmox hosts and of the API
-// endpoints, and the endpoints' ports: the tenant's VMs may not reach them
-// (decision 0029).
-func proxmoxAddresses(ctx context.Context, px *proxmox.Client, env *kurnikv1.ProxmoxEnvironment) ([]string, []int, error) {
+// endpoints: the tenant's VMs may not reach them (decision 0029).
+func proxmoxAddresses(ctx context.Context, px *proxmox.Client, env *kurnikv1.ProxmoxEnvironment) ([]string, error) {
 	out, err := px.HostAddresses(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	ends, ports, err := endpointAddresses(ctx, net.DefaultResolver, env.Spec.Endpoint.URLs)
+	ends, err := endpointAddresses(ctx, net.DefaultResolver, env.Spec.Endpoint.URLs)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	for _, a := range ends {
 		if !slices.Contains(out, a) {
@@ -642,7 +674,7 @@ func proxmoxAddresses(ctx context.Context, px *proxmox.Client, env *kurnikv1.Pro
 		}
 	}
 	slices.Sort(out)
-	return out, ports, nil
+	return out, nil
 }
 
 // ipResolver is the part of net.Resolver endpointAddresses uses.
@@ -650,31 +682,17 @@ type ipResolver interface {
 	LookupIP(ctx context.Context, network, host string) ([]net.IP, error)
 }
 
-// endpointAddresses resolves the endpoint URLs to host addresses and returns
-// their ports: 443 when a URL names none, 80 for http.
-func endpointAddresses(ctx context.Context, r ipResolver, urls []string) ([]string, []int, error) {
+// endpointAddresses resolves the endpoint URLs to host addresses.
+func endpointAddresses(ctx context.Context, r ipResolver, urls []string) ([]string, error) {
 	var out []string
-	var ports []int
 	for _, u := range urls {
 		pu, err := url.Parse(u)
 		if err != nil || pu.Hostname() == "" {
-			return nil, nil, fmt.Errorf("endpoint %q is not a URL: %v", u, err)
-		}
-		port := 443
-		if pu.Scheme == "http" {
-			port = 80
-		}
-		if s := pu.Port(); s != "" {
-			if port, err = strconv.Atoi(s); err != nil {
-				return nil, nil, fmt.Errorf("endpoint %q: %w", u, err)
-			}
-		}
-		if !slices.Contains(ports, port) {
-			ports = append(ports, port)
+			return nil, fmt.Errorf("endpoint %q is not a URL: %v", u, err)
 		}
 		ips, err := r.LookupIP(ctx, "ip", pu.Hostname())
 		if err != nil {
-			return nil, nil, fmt.Errorf("resolving endpoint %s: %w", pu.Hostname(), err)
+			return nil, fmt.Errorf("resolving endpoint %s: %w", pu.Hostname(), err)
 		}
 		for _, ip := range ips {
 			cidr := ip.String() + "/128"
@@ -686,5 +704,5 @@ func endpointAddresses(ctx context.Context, r ipResolver, urls []string) ([]stri
 			}
 		}
 	}
-	return out, ports, nil
+	return out, nil
 }

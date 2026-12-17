@@ -1,6 +1,7 @@
-# 0029 The tenants' VM firewalls close the Proxmox hosts' management ports
+# 0029 The tenants' VM firewalls close the Proxmox hosts
 
-Status: accepted. Replaces item 2 of [0023](0023-tenant-isolation-after-poc.md) (a host firewall
+Status: accepted; amended 2026-12-17 by the product owner from the management ports to all
+traffic, with exceptions the administrator lists. Replaces item 2 of [0023](0023-tenant-isolation-after-poc.md) (a host firewall
 rule as an installation requirement, and a check in `kurnik init`).
 
 ## Context
@@ -23,19 +24,25 @@ and the site's node firewall is often off or not kurnik's to change.
   - the addresses that the environment's endpoint URLs resolve to, from the management cluster.
 
   The tenant operator rewrites it on every tenant reconcile, at least every 10 minutes.
-- Each tenant's security group adds a rule after its inbound rules: `OUT DROP` TCP to
-  `+<prefix>_proxmox` on ports 22, 3128, 8006 and the port of each endpoint URL (443 when the URL
-  names none). Every tenant VM carries the group, so pods are
-  covered too: their traffic leaves through the VM.
+- Each tenant's security group ends with `OUT DROP` to `+<prefix>_proxmox`, every protocol and
+  port, as the specification says (a tenant cannot reach the Proxmox hosts). Every tenant VM
+  carries the group, so pods are covered too: their traffic leaves through the VM.
+- Exceptions are configuration: `ProxmoxEnvironment.spec.hostAccess` lists protocols (`tcp`,
+  `udp`, `icmp`) and ports. The operator writes an `OUT ACCEPT` to `+<prefix>_proxmox` for each,
+  ahead of the drop, in every tenant's group, and rewrites the groups when the list changes. It
+  is empty by default. Tenant owners cannot change it.
 - No host firewall rule is required of the site, and `kurnik init` checks nothing about it.
 - The end-to-end test probes the API endpoint and the tenant's gateway from a pod and fails if
   either answers.
 
 ## Consequences
 
-- Other services on the hosts stay reachable from tenant VMs, for example DNS or DHCP on a
-  gateway, and NFS or Ceph on a storage network that a VM can route to. Closing them is the site's
-  network design.
+- A service that tenant VMs use on a host stops working until `hostAccess` allows it: DNS when a
+  host is the DNS server, DHCP or NTP on a gateway, NFS or Ceph on a host address. kurnik's own
+  defaults use none of them (addresses are static, DNS servers are named in the environment).
+- An exception opens that port on every host address, for every tenant: it cannot name one host.
+- The end-to-end test probes HTTP on the endpoint and the gateway; other ports are covered by the
+  rule's unit test.
 - An address in front of the API that is not on a node, such as a load balancer, is covered only
   when an endpoint URL names it. Addresses a host gets at runtime (DHCP, SLAAC, `post-up`, a
   routing daemon's loopback) are not listed by Proxmox and are not covered. Endpoint names are
@@ -46,12 +53,14 @@ and the site's node firewall is often off or not kurnik's to change.
   to 10 minutes later. Its cluster address is covered from the start.
 - The rule relies on the datacenter firewall being on, as tenant isolation already does.
 - Gateways of other vnets are in the set even where the gateway is a router outside Proxmox (a
-  VLAN zone). Tenant VMs then also lose these ports on that router.
+  VLAN zone). Tenant VMs then cannot reach that router's own address either (traffic routed
+  through it is not affected). If that router is also a DNS server or similar for tenant VMs,
+  `hostAccess` must allow it.
 - Reading the addresses needs every online node's interfaces and every endpoint name to resolve.
   While one of them fails, every tenant reports `NetworkReady=False` with reason `FirewallError`;
   the set and rules already written stay in place, so nothing opens.
 - The set must hold a host address other than `fe80::/10`, or the tenant fails the same way.
 - When the management cluster becomes a system tenant (decision 0012), its VMs must not carry this
   rule: CAPMOX, the CSI plugin and the cloud controller run there and need the API.
-- The spec says a tenant cannot reach the Proxmox hosts. This decision closes the management ports
-  only; the rest is left to the site's network, as listed above.
+- Addresses a host gets at runtime are still not covered (see above); the rest of what the
+  specification asks is met.

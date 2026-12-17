@@ -89,6 +89,40 @@ spec:
                 required:
                 - urls
                 type: object
+              hostAccess:
+                description: |-
+                  hostAccess is the traffic that tenant VMs may still send to the Proxmox
+                  hosts. Every other packet from a tenant VM to a host address is dropped
+                  (decision 0029). Empty by default.
+                items:
+                  description: HostAccess lets tenant VMs reach the Proxmox hosts
+                    with one protocol.
+                  properties:
+                    ports:
+                      description: ports on the hosts; empty means every port.
+                      items:
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      maxItems: 16
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    protocol:
+                      enum:
+                      - tcp
+                      - udp
+                      - icmp
+                      type: string
+                  required:
+                  - protocol
+                  type: object
+                  x-kubernetes-validations:
+                  - message: icmp has no ports
+                    rule: self.protocol != 'icmp' || !has(self.ports)
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
               network:
                 description: EnvironmentNetwork is where tenant networks are made.
                 properties:
