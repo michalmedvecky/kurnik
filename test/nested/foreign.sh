@@ -42,6 +42,10 @@ group="$(pve "pvesh get /cluster/firewall/groups --output-format json" | python3
 import json, sys
 print(next(g["group"] for g in json.load(sys.stdin) if g.get("comment", "").endswith(" tenant ci-foreign")))')"
 
+# The operator applies the SDN asynchronously; the vnet's bridge follows.
+for _ in $(seq 36); do pve "ip link show $vnet" >/dev/null 2>&1 && break; sleep 5; done
+pve "ip link show $vnet" >/dev/null || { echo "vnet $vnet has no bridge on the node" >&2; exit 1; }
+
 pve "set -eu
   cat > /var/lib/vz/snippets/ci-foreign.yaml <<'EOT'
 #cloud-config
@@ -49,7 +53,7 @@ runcmd:
   - [sh, -c, 'mkdir -p /srv/www && echo ci-foreign > /srv/www/index.html']
   - [systemd-run, --unit, ci-foreign, python3, -m, http.server, '80', --directory, /srv/www]
 EOT
-  qm clone $TEMPLATE_VMID $VMID --full --name kurnik-ci-foreign --pool $pool --storage ci-thin
+  qm clone $TEMPLATE_VMID $VMID --name kurnik-ci-foreign --pool $pool
   qm set $VMID --memory 512 --cores 1 --net0 virtio,bridge=$vnet,firewall=1 --ide2 ci-thin:cloudinit \
     --ipconfig0 ip=$ADDRESS/24,gw=203.0.113.1 --nameserver 1.1.1.1 --cicustom user=local:snippets/ci-foreign.yaml
   pvesh set /nodes/pve/qemu/$VMID/firewall/options --enable 1 --policy_in ACCEPT
