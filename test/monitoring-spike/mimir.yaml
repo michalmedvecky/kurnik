@@ -1,0 +1,68 @@
+# Grafana Mimir in monolithic mode for the managed-monitoring spike.
+# One process, local disk, no object store: enough to show isolation, not a
+# production layout (see dev-docs/spikes/reports/monitoring-2026-12-17.md).
+target: all,alertmanager
+multitenancy_enabled: true
+
+server:
+  http_listen_port: 9009
+  log_level: warn
+
+common:
+  storage:
+    backend: filesystem
+    filesystem:
+      dir: /data/mimir/blocks
+
+blocks_storage:
+  storage_prefix: blocks
+  tsdb:
+    dir: /data/mimir/tsdb
+
+ruler_storage:
+  storage_prefix: rules
+  local: {}
+
+alertmanager_storage:
+  storage_prefix: alertmanager
+
+ruler:
+  rule_path: /data/mimir/ruler
+  alertmanager_url: http://localhost:9009/alertmanager
+
+alertmanager:
+  data_dir: /data/mimir/alertmanager
+  fallback_config_file: /etc/mimir/alertmanager-fallback.yaml
+  sharding_ring:
+    replication_factor: 1
+
+ingester:
+  ring:
+    replication_factor: 1
+
+store_gateway:
+  sharding_ring:
+    replication_factor: 1
+
+memberlist:
+  join_members: []
+
+# Tenants may not read across tenants; this is Mimir's default, stated here
+# because the spike depends on it.
+tenant_federation:
+  enabled: false
+
+limits:
+  # Defaults for every tenant. kurnik would write per-tenant values into the
+  # runtime overrides from the Tenant's quota.
+  max_global_series_per_user: 150000
+  ingestion_rate: 10000
+  compactor_blocks_retention_period: 15d
+  # The platform's default alerts live in this rule namespace of every
+  # tenant; tenants can read but not change it. The gateway drops the header
+  # that would override this, so only kurnik's own writer can.
+  ruler_protected_namespaces: kurnik-platform
+
+runtime_config:
+  file: /etc/mimir/overrides.yaml
+  period: 10s
