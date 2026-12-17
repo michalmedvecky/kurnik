@@ -250,6 +250,7 @@ spec:
 	if !strings.HasPrefix(lb, l.subnet+".2") {
 		t.Errorf("LoadBalancer address %s is not from the tenant's range", lb)
 	}
+	l.volumeGuardCheck(wl)
 
 	// 4a. Tenant isolation: every node behind the tenant's firewall group,
 	// the tenant reaches itself and not another tenant.
@@ -575,4 +576,87 @@ func writeFile(path, content string) string {
 		return err.Error()
 	}
 	return ""
+}
+
+// volumeGuardCheck names, in a hand-written PersistentVolume, a volume the
+// cluster did not create. The volume guard must refuse to attach it, with its
+// own message, so the CSI plugin never sees the call.
+func (l *lab) volumeGuardCheck(wl func(string, ...string) (string, error)) {
+	manifest := fmt.Sprintf(`apiVersion: v1
+kind: PersistentVolume
+metadata: {name: e2e-foreign}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: default, name: e2e-foreign}
+  csi: {driver: csi.proxmox.sinextra.dev, volumeHandle: "e2e//%s/vm-99999-pvc-kurnik-e2e", fsType: ext4}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: e2e-foreign}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}, storageClassName: "", volumeName: e2e-foreign}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: e2e-foreign}
+spec:
+  containers: [{name: c, image: nginx:1.29, volumeMounts: [{name: v, mountPath: /data}]}]
+  volumes: [{name: v, persistentVolumeClaim: {claimName: e2e-foreign}}]
+`, l.storage)
+	if out, err := wl(manifest, "apply", "-f", "-"); err != nil {
+		l.t.Fatalf("foreign volume: %v\n%s", err, out)
+	}
+	l.eventually("the volume guard refuses another cluster's volume", 3*time.Minute, func() string {
+		out, _ := wl("", "get", "volumeattachment", "-o",
+			`jsonpath={range .items[?(@.spec.source.persistentVolumeName=="e2e-foreign")]}{.status.attachError.message}{end}`)
+		if !strings.Contains(out, "PermissionDenied") || !strings.Contains(out, "does not belong to this cluster") {
+			return fmt.Sprintf("attach error %q", out)
+		}
+		return ""
+	})
+	// A StorageClass that names a storage outside the tenant's provisions
+	// nothing.
+	sc := `apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: e2e-foreign-storage}
+provisioner: csi.proxmox.sinextra.dev
+parameters: {storage: kurnik-e2e-not-the-tenants}
+volumeBindingMode: Immediate
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: e2e-foreign-storage}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}, storageClassName: e2e-foreign-storage}
+`
+	if out, err := wl(sc, "apply", "-f", "-"); err != nil {
+		l.t.Fatalf("foreign storage class: %v\n%s", err, out)
+	}
+	l.eventually("the volume guard refuses another storage", 3*time.Minute, func() string {
+		out, _ := wl("", "get", "events", "--field-selector", "involvedObject.name=e2e-foreign-storage",
+			"-o", "jsonpath={.items[*].message}")
+		if !strings.Contains(out, "is not one of this tenant's storages") {
+			return fmt.Sprintf("events %q", out)
+		}
+		return ""
+	})
+	if out, err := wl("", "delete", "pvc,sc", "e2e-foreign-storage", "--wait=true", "--timeout=3m"); err != nil {
+		l.t.Errorf("deleting the foreign storage class: %v\n%s", err, out)
+	}
+	if out, err := wl("", "delete", "pod,pvc", "e2e-foreign", "--wait=true", "--timeout=3m"); err != nil {
+		l.t.Errorf("deleting the foreign volume's pod and claim: %v\n%s", err, out)
+	}
+	// The guard answers the detach of a volume it refused, so the attachment goes.
+	l.eventually("the refused attachment is gone", 10*time.Minute, func() string {
+		out, _ := wl("", "get", "volumeattachment", "-o",
+			`jsonpath={range .items[?(@.spec.source.persistentVolumeName=="e2e-foreign")]}{.metadata.name}{end}`)
+		if out != "" {
+			return "VolumeAttachment " + out
+		}
+		return ""
+	})
+	if out, err := wl("", "delete", "pv", "e2e-foreign", "--wait=true", "--timeout=3m"); err != nil {
+		l.t.Errorf("deleting the foreign PersistentVolume: %v\n%s", err, out)
+	}
 }

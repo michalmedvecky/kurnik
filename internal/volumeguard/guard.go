@@ -1,0 +1,267 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package volumeguard is the volume guard of decision 0011: a CSI proxy in
+// front of a workload cluster's CSI controller, in the management cluster.
+// The CSI token reaches every volume on a shared storage, and the tenant
+// writes the PersistentVolumes and StorageClasses of its cluster, so the
+// guard lets a cluster name only the storages of its tenant and only the
+// volumes and snapshots it created: those named after its controller VMID.
+//
+// The guard is in the provisioning path only. A call it does not know is
+// refused, so a new CSI method cannot slip past it.
+package volumeguard
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/container-storage-interface/spec/lib/go/csi"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// ParamStorage is the StorageClass parameter that names the Proxmox storage.
+const ParamStorage = "storage"
+
+// reDisk is a disk the CSI plugin created: vm-<vmid>-<name>, on file
+// storages <vmid>/vm-<vmid>-<name>.<format>.
+var reDisk = regexp.MustCompile(`^(?:([1-9][0-9]*)/)?vm-([1-9][0-9]*)-[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// Policy is what one cluster may use.
+type Policy struct {
+	// VMID is the cluster's controller VMID; its volumes are named after it.
+	VMID int
+	// Storages are the Proxmox storages of the cluster's tenant.
+	Storages []string
+}
+
+// Owns returns nil when the volume or snapshot ID, region/zone/storage/disk,
+// names a disk of the cluster on one of its storages.
+func (p Policy) Owns(id string) error {
+	parts := strings.SplitN(id, "/", 4)
+	if len(parts) != 4 {
+		return status.Errorf(codes.InvalidArgument, "%q is not a volume ID of the form region/zone/storage/disk", id)
+	}
+	if err := p.storage(parts[2]); err != nil {
+		return err
+	}
+	disk := parts[3]
+	m := reDisk.FindStringSubmatch(disk)
+	own := strconv.Itoa(p.VMID)
+	if m == nil || strings.Contains(disk, "..") || m[2] != own || (m[1] != "" && m[1] != own) {
+		return status.Errorf(codes.PermissionDenied, "volume %s does not belong to this cluster: a cluster may use "+
+			"only the volumes it created, named vm-%d-..., and those of other clusters are refused by kurnik's volume guard. "+
+			"To move data between clusters, copy it through a workload", id, p.VMID)
+	}
+	return nil
+}
+
+func (p Policy) storage(name string) error {
+	if !slices.Contains(p.Storages, name) {
+		return status.Errorf(codes.PermissionDenied, "storage %q is not one of this tenant's storages %v; "+
+			"set the StorageClass parameter %s to one of them, or ask an admin to add the storage to the Tenant",
+			name, p.Storages, ParamStorage)
+	}
+	return nil
+}
+
+// refusedParams are StorageClass parameters a tenant may not set:
+// replication makes the plugin create disks named after other VMIDs, and the
+// resize keys are the plugin's own, set on a restore, which grow a volume
+// when it is attached.
+var refusedParams = []string{"replicate", "replicateSchedule", "replicateZones", "resizeRequired", "resizeSizeBytes"}
+
+// params checks the storage a StorageClass names, if it names one, and
+// refuses what would reach past it. Values go into Proxmox option strings,
+// so they may not carry a separator.
+func (p Policy) params(params map[string]string) error {
+	for k, v := range params {
+		if slices.Contains(refusedParams, k) {
+			return status.Errorf(codes.InvalidArgument, "the StorageClass parameter %s is not allowed by kurnik's volume guard; "+
+				"remove it from the StorageClass", k)
+		}
+		if strings.ContainsAny(v, ",=;\n") {
+			return status.Errorf(codes.InvalidArgument, "the StorageClass parameter %s=%q holds a separator (, = ;) and is "+
+				"refused by kurnik's volume guard", k, v)
+		}
+	}
+	if s, ok := params[ParamStorage]; ok {
+		return p.storage(s)
+	}
+	return nil
+}
+
+// Controller checks each call and passes it to the CSI controller.
+type Controller struct {
+	csi.UnimplementedControllerServer
+	Policy Policy
+	Next   csi.ControllerClient
+}
+
+// CreateVolume checks the storage and the source of the new volume.
+func (c *Controller) CreateVolume(ctx context.Context, r *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
+	if err := c.Policy.params(r.GetParameters()); err != nil {
+		return nil, err
+	}
+	if src := r.GetVolumeContentSource(); src != nil {
+		var id string
+		switch {
+		case src.GetSnapshot() != nil:
+			id = src.GetSnapshot().GetSnapshotId()
+		case src.GetVolume() != nil:
+			id = src.GetVolume().GetVolumeId()
+		default:
+			return nil, status.Error(codes.InvalidArgument, "unknown volume content source")
+		}
+		if err := c.Policy.Owns(id); err != nil {
+			return nil, err
+		}
+	}
+	return c.Next.CreateVolume(ctx, r)
+}
+
+// DeleteVolume checks the volume.
+func (c *Controller) DeleteVolume(ctx context.Context, r *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
+	if err := c.Policy.Owns(r.GetVolumeId()); err != nil {
+		return nil, err
+	}
+	return c.Next.DeleteVolume(ctx, r)
+}
+
+// ControllerPublishVolume checks the volume. Which VM it is attached to is
+// left to the CSI token, which reaches only the tenant's VMs.
+func (c *Controller) ControllerPublishVolume(ctx context.Context, r *csi.ControllerPublishVolumeRequest) (*csi.ControllerPublishVolumeResponse, error) {
+	if err := c.Policy.Owns(r.GetVolumeId()); err != nil {
+		return nil, err
+	}
+	return c.Next.ControllerPublishVolume(ctx, r)
+}
+
+// ControllerUnpublishVolume detaches only the cluster's volumes. Another
+// volume was never attached by this cluster, as the guard refused that, so
+// it answers the detach itself: the refused attachment and its
+// PersistentVolume can then go, and the plugin never sees the foreign ID.
+func (c *Controller) ControllerUnpublishVolume(ctx context.Context, r *csi.ControllerUnpublishVolumeRequest) (*csi.ControllerUnpublishVolumeResponse, error) {
+	if err := c.Policy.Owns(r.GetVolumeId()); err != nil {
+		slog.Info("detach of a volume that is not this cluster's answered without the plugin",
+			"volume", r.GetVolumeId(), "node", r.GetNodeId(), "reason", err)
+		return &csi.ControllerUnpublishVolumeResponse{}, nil
+	}
+	return c.Next.ControllerUnpublishVolume(ctx, r)
+}
+
+// ValidateVolumeCapabilities checks the volume.
+func (c *Controller) ValidateVolumeCapabilities(ctx context.Context, r *csi.ValidateVolumeCapabilitiesRequest) (*csi.ValidateVolumeCapabilitiesResponse, error) {
+	if err := c.Policy.Owns(r.GetVolumeId()); err != nil {
+		return nil, err
+	}
+	return c.Next.ValidateVolumeCapabilities(ctx, r)
+}
+
+// GetCapacity checks the storage it asks about.
+func (c *Controller) GetCapacity(ctx context.Context, r *csi.GetCapacityRequest) (*csi.GetCapacityResponse, error) {
+	if err := c.Policy.params(r.GetParameters()); err != nil {
+		return nil, err
+	}
+	return c.Next.GetCapacity(ctx, r)
+}
+
+// ControllerGetCapabilities passes through.
+func (c *Controller) ControllerGetCapabilities(ctx context.Context, r *csi.ControllerGetCapabilitiesRequest) (*csi.ControllerGetCapabilitiesResponse, error) {
+	return c.Next.ControllerGetCapabilities(ctx, r)
+}
+
+// CreateSnapshot checks the volume it copies.
+func (c *Controller) CreateSnapshot(ctx context.Context, r *csi.CreateSnapshotRequest) (*csi.CreateSnapshotResponse, error) {
+	if err := c.Policy.Owns(r.GetSourceVolumeId()); err != nil {
+		return nil, err
+	}
+	if err := c.Policy.params(r.GetParameters()); err != nil {
+		return nil, err
+	}
+	return c.Next.CreateSnapshot(ctx, r)
+}
+
+// DeleteSnapshot checks the snapshot.
+func (c *Controller) DeleteSnapshot(ctx context.Context, r *csi.DeleteSnapshotRequest) (*csi.DeleteSnapshotResponse, error) {
+	if err := c.Policy.Owns(r.GetSnapshotId()); err != nil {
+		return nil, err
+	}
+	return c.Next.DeleteSnapshot(ctx, r)
+}
+
+// ControllerExpandVolume checks the volume.
+func (c *Controller) ControllerExpandVolume(ctx context.Context, r *csi.ControllerExpandVolumeRequest) (*csi.ControllerExpandVolumeResponse, error) {
+	if err := c.Policy.Owns(r.GetVolumeId()); err != nil {
+		return nil, err
+	}
+	return c.Next.ControllerExpandVolume(ctx, r)
+}
+
+// ControllerGetVolume checks the volume.
+func (c *Controller) ControllerGetVolume(ctx context.Context, r *csi.ControllerGetVolumeRequest) (*csi.ControllerGetVolumeResponse, error) {
+	if err := c.Policy.Owns(r.GetVolumeId()); err != nil {
+		return nil, err
+	}
+	return c.Next.ControllerGetVolume(ctx, r)
+}
+
+// ControllerModifyVolume checks the volume.
+func (c *Controller) ControllerModifyVolume(ctx context.Context, r *csi.ControllerModifyVolumeRequest) (*csi.ControllerModifyVolumeResponse, error) {
+	if err := c.Policy.Owns(r.GetVolumeId()); err != nil {
+		return nil, err
+	}
+	return c.Next.ControllerModifyVolume(ctx, r)
+}
+
+// Identity passes every call through: it names the plugin and says whether
+// it is ready.
+type Identity struct {
+	csi.UnimplementedIdentityServer
+	Next csi.IdentityClient
+}
+
+// GetPluginInfo passes through.
+func (i *Identity) GetPluginInfo(ctx context.Context, r *csi.GetPluginInfoRequest) (*csi.GetPluginInfoResponse, error) {
+	return i.Next.GetPluginInfo(ctx, r)
+}
+
+// GetPluginCapabilities passes through.
+func (i *Identity) GetPluginCapabilities(ctx context.Context, r *csi.GetPluginCapabilitiesRequest) (*csi.GetPluginCapabilitiesResponse, error) {
+	return i.Next.GetPluginCapabilities(ctx, r)
+}
+
+// Probe passes through.
+func (i *Identity) Probe(ctx context.Context, r *csi.ProbeRequest) (*csi.ProbeResponse, error) {
+	return i.Next.Probe(ctx, r)
+}
+
+// Validate checks a policy before the guard starts.
+func (p Policy) Validate() error {
+	if p.VMID <= 0 {
+		return fmt.Errorf("the controller VMID must be set")
+	}
+	if len(p.Storages) == 0 {
+		return fmt.Errorf("at least one storage must be set")
+	}
+	return nil
+}
