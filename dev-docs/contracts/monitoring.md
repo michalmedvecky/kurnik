@@ -106,6 +106,23 @@ tenant's metrics, which their cluster does anyway.
 - Mimir and the object store are reachable only from the gateway and the
   platform (network policy).
 
+## 4a. Deployment (`kurnik init`, `kurnik monitoring`)
+
+- `config/monitoring/`: namespace (Pod Security `restricted`), Mimir
+  3.2.7 monolithic on a volume, the gateway (two replicas, NodePort 30443),
+  its certificate from a CA of its own (cert-manager), network policies:
+  nothing in the namespace is reachable except the gateway; Mimir only from
+  the gateway and `kurnik-system`; the object store only from Mimir.
+- `config/monitoring/object-store/`: SeaweedFS 4.58, one pod on a volume,
+  one access key allowed only on bucket `mimir`, which `kurnik init`
+  creates. Left out when the installation names its own S3 store, which
+  `kurnik init` checks by listing, writing and deleting a test object.
+- `kurnik init` writes Secret `mimir-s3` (the store's endpoint, bucket and
+  key, as Mimir's environment) and, for the bundled store, `seaweedfs-s3`;
+  it keeps the bundled store's key on a second run. It creates
+  `kurnik-mimir-limits` empty when missing and writes
+  `kurnik-monitoring-gateway` from `--monitoring-address`.
+
 ## 5. Collector in the class (proposed; collector PR)
 
 - The class variable `managedMonitoring` (boolean, default true) lets a

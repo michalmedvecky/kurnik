@@ -1,0 +1,40 @@
+# Nothing in this namespace is reachable unless a policy here allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# The gateway is open to everyone: it authenticates every request.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kurnik-monitoring-gateway
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: kurnik-monitoring-gateway }
+  policyTypes: [Ingress]
+  ingress:
+  - ports:
+    - { port: 8443, protocol: TCP }
+    - { port: 8081, protocol: TCP }
+---
+# Mimir: from the gateway and from the platform (the operator, kurnik-system).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mimir
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: mimir }
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels: { app.kubernetes.io/name: kurnik-monitoring-gateway }
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: kurnik-system }
+    ports:
+    - { port: 9009, protocol: TCP }

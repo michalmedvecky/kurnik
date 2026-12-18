@@ -176,6 +176,47 @@ claims must be set by the provider's administrator, never by its users:
 whoever is in the group `team-a-admins` there is `cluster-admin` in every
 cluster of a tenant owned by `group:team-a-admins`.
 
+### Managed monitoring
+
+`kurnik init` also installs managed monitoring: Grafana Mimir, which stores
+each tenant's metrics apart from every other's, an S3 object store for it
+(SeaweedFS, in the management cluster, on a 20 GiB volume), and the
+monitoring gateway, the only part tenants reach. Tenant clusters send their
+metrics to the gateway with a token of their own, which kurnik issues to each
+cluster and revokes when the cluster goes.
+
+Tell kurnik the address at which tenant networks reach the management
+cluster, so it can give that address to the clusters:
+
+```shell
+kurnik init ... --monitoring-address 192.0.2.10
+```
+
+The gateway listens on port 30443 of the management cluster's nodes; with
+kind, `kurnik init` publishes that port on this machine when it creates the
+kind cluster, so the address is this machine's. Allow tenant networks to
+reach that address and port; they need nothing else of the management
+cluster. A kind cluster created by an earlier kurnik does not publish the
+port: delete it with `kurnik uninstall` and run `kurnik init` again, or give
+an address and port where you forward it yourself (`192.0.2.10:443`).
+Without `--monitoring-address` everything is installed, but clusters get no
+managed monitoring until you run `kurnik init` (or `kurnik monitoring`) again
+with it.
+
+- **Your own object store.** If you run S3 already (Ceph RGW, a storage
+  appliance), give it instead of the bundled one: `--monitoring-s3-endpoint
+  s3.example.com --monitoring-s3-bucket kurnik-metrics
+  --monitoring-s3-credentials-file s3-key` (one line `access-key:secret-key`,
+  a key for that bucket only), `--monitoring-s3-region` if the store needs
+  one and `--monitoring-s3-insecure` for plain HTTP. `kurnik init` lists,
+  writes and deletes a test object in the bucket first and stops if it
+  cannot.
+- **Size.** `--monitoring-storage-size 50Gi` for the bundled store. What a
+  tenant may keep is its metrics quota (see the tenant below).
+- **Without it.** `--monitoring=false` installs no monitoring;
+  `kurnik monitoring` installs it later, with the same `--monitoring-*`
+  options.
+
 ## A tenant and a cluster
 
 A tenant is a team with its own Proxmox pool, tokens, VMIDs, network and

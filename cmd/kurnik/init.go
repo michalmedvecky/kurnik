@@ -60,6 +60,7 @@ type initOptions struct {
 	capmoxImage   string
 	loadImages    bool
 	oidc          oidcOptions
+	monitoring    monitoringOptions
 }
 
 // oidcOptions is the identity provider workload clusters trust (console
@@ -122,6 +123,7 @@ func runInit(args []string) error {
 	flags.StringVar(&o.oidc.groupsClaim, "oidc-groups-claim", "", "token claim with the groups (default groups)")
 	flags.StringVar(&o.oidc.caFile, "oidc-ca-file", "",
 		"PEM file with the CA of the issuer's TLS certificate, if it is not a public one")
+	o.monitoring.flags(flags)
 	flags.Usage = func() {
 		_, _ = fmt.Fprint(flags.Output(), "Usage: kurnik init --environment FILE --token-file FILE [options]\n\n")
 		flags.PrintDefaults()
@@ -142,6 +144,9 @@ func runInit(args []string) error {
 		}
 	}
 	if _, err := o.oidc.data(); err != nil {
+		return err
+	}
+	if err := o.monitoring.validate(); err != nil {
 		return err
 	}
 	return o.run()
@@ -165,7 +170,7 @@ func (o initOptions) run() error {
 	step("Local management cluster (kind %q)", o.kindName)
 	out, _ := output("kind", "get", "clusters")
 	if !containsLine(out, o.kindName) {
-		if err := run("kind", "create", "cluster", "--name", o.kindName, "--wait", "2m"); err != nil {
+		if err := createKind(o.kindName, o.monitoring.enabled); err != nil {
 			return err
 		}
 	}
@@ -271,6 +276,10 @@ func (o initOptions) run() error {
 		return err
 	}
 
+	if err := o.monitoring.install(ctx, dir, o.operatorImage); err != nil {
+		return fmt.Errorf("managed monitoring: %w; run kurnik init again once it is fixed, or with --monitoring=false", err)
+	}
+
 	step("Waiting for ProxmoxEnvironment %q to reach Proxmox", envName)
 	if err := kubectl("wait", "proxmoxenvironment/"+envName, "--for=condition=Ready", "--timeout=2m"); err != nil {
 		_ = kubectl("get", "proxmoxenvironment", envName, "-o",
@@ -308,6 +317,25 @@ func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret 
 	}
 	fmt.Printf("  roles %s*, groups %scapmox, -csi, -ccm and pool %s\n", prefix, prefix, proxmox.ParentPool(prefix))
 	return nil
+}
+
+// createKind creates the kind cluster; with managed monitoring it
+// publishes the monitoring gateway's port on this host.
+func createKind(name string, monitoring bool) error {
+	args := []string{"create", "cluster", "--name", name, "--wait", "2m"}
+	if monitoring {
+		cfg, err := os.CreateTemp("", "kind-*.yaml")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = os.Remove(cfg.Name()) }()
+		if _, err := cfg.Write(monitoringKind()); err != nil {
+			return err
+		}
+		_ = cfg.Close()
+		args = append(args, "--config", cfg.Name())
+	}
+	return run("kind", args...)
 }
 
 // applyClasses applies the cluster classes and add-on sets, unpacked in dir.

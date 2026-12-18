@@ -1,0 +1,11 @@
+# The bundled object store, SeaweedFS (Apache-2.0; object store spike
+# 2026-12-18): one pod with master, volume server, filer and S3 gateway, data
+# on a volume of the management cluster's default StorageClass. kurnik init
+# applies it unless the installation names its own S3 store, then creates
+# the bucket.
+namespace: kurnik-monitoring
+resources:
+- seaweedfs.yaml
+labels:
+- pairs:
+    app.kubernetes.io/part-of: kurnik-monitoring
