@@ -79,7 +79,6 @@ const (
 	paramComment  = "comment"
 	paramPoolID   = "poolid"
 	paramStorage  = "storage"
-	paramDelete   = "delete"
 	contentImport = "import"
 	paramType     = "type"
 	paramGroups   = "groups"
