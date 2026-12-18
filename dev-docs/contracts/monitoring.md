@@ -272,8 +272,10 @@ answer is the Prometheus API's JSON; a refusal is a Kubernetes `Status`.
   a 403 that names the permission missing. This is defence in depth
   against a gap in the API server's own authorization of the aggregated
   path, not against a holder of the front-proxy key (who can name any
-  user or group): that key stays on the control-plane nodes. One review
-  per read; a short cache is a possible later optimisation.
+  user or group): that key stays on the control-plane nodes. Answers are
+  kept for 10 seconds per caller (user, groups, extra) and tenant, as the
+  Kubernetes delegating authorizer does, so a grant taken away stops
+  working within 10 seconds; failed reviews are not kept.
 - Only `GET`, only the paths above. It looks the Tenant up in a cache for
   its UID and sends Mimir nothing of the caller's but the query, with the
   tenant id of section 1. A Tenant that does not exist or has monitoring
