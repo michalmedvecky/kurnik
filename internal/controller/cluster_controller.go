@@ -118,7 +118,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		return ctrl.Result{}, r.releaseRefused(ctx, c)
 	}
 	if c.GetAnnotations()[AnnotationGranted] == valueTrue {
-		return ctrl.Result{}, r.lowerReservation(ctx, c)
+		return ctrl.Result{}, r.keepGranted(ctx, c, tenantName)
 	}
 	var t kurnikv1.Tenant
 	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
@@ -156,15 +156,9 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	if err != nil || !ready {
 		return ctrl.Result{RequeueAfter: 3 * time.Second}, err
 	}
-	var lbs []string
-	if len(t.Spec.Network.Subnets[0].LoadBalancerAddresses) > 0 {
-		for i := range defaultLoadBalancerCount {
-			a, ok, err := r.claim(ctx, c, fmt.Sprintf("%s-lb-%d", c.GetName(), i), PoolLoadBalancers)
-			if err != nil || !ok {
-				return ctrl.Result{RequeueAfter: 3 * time.Second}, err
-			}
-			lbs = append(lbs, a)
-		}
+	lbs, ready, err := r.claimLoadBalancers(ctx, c, &t)
+	if err != nil || !ready {
+		return ctrl.Result{RequeueAfter: 3 * time.Second}, err
 	}
 
 	// Decide again: other clusters may have been granted while this one
@@ -188,12 +182,20 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		nodes = env.Status.Nodes
 	}
 	machines := t.Status.Proxmox.MachineVMIDs
+	network := map[string]any{"bridge": t.Status.Proxmox.Vnet, "gateway": sub.Gateway, "prefix": int64(prefix),
+		"nodeAddressPool": PoolNodes}
+	if invalid, err := r.addNodePrefixes(ctx, c, network, sub.Addresses, append([]string{endpoint}, lbs...)); err != nil {
+		return ctrl.Result{}, err
+	} else if invalid != nil {
+		return r.refuse(ctx, c, "InvalidNetwork", invalid.Error()+
+			fmt.Sprintf("; a platform administrator corrects spec.network.subnets[0].addresses of Tenant %s", t.Name), time.Minute)
+	}
 	value := map[string]any{
 		"environmentName":       env.Name,
 		"proxmoxPool":           t.Status.Proxmox.Pool,
 		"vmidRange":             map[string]any{"start": int64(machines.Start), "end": int64(machines.End)},
 		"controllerVMID":        int64(controllerVMID),
-		"network":               map[string]any{"bridge": t.Status.Proxmox.Vnet, "gateway": sub.Gateway, "prefix": int64(prefix), "nodeAddressPool": PoolNodes},
+		"network":               network,
 		"credentialsSecret":     SecretName("capmox"),
 		"controlPlaneEndpoint":  endpoint,
 		"loadBalancerAddresses": toAny(lbs),
@@ -202,7 +204,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		"storage":               toAny(t.Spec.Storage),
 		"tags":                  toAny([]string{installationTag(inst.ID)}),
 	}
-	if err := setVariable(c, "kurnik", value); err != nil {
+	if err := setVariable(c, variableKurnik, value); err != nil {
 		return ctrl.Result{}, err
 	}
 	platformOIDC, err := setPlatformOIDC(c, inst)
@@ -476,6 +478,148 @@ func variable(vars []any, name string, into any) {
 			return
 		}
 	}
+}
+
+// claimLoadBalancers claims the cluster's LoadBalancer addresses, when the
+// tenant has a pool for them.
+func (r *ClusterReconciler) claimLoadBalancers(ctx context.Context, c *unstructured.Unstructured,
+	t *kurnikv1.Tenant) ([]string, bool, error) {
+	if len(t.Spec.Network.Subnets[0].LoadBalancerAddresses) == 0 {
+		return nil, true, nil
+	}
+	var lbs []string
+	for i := range defaultLoadBalancerCount {
+		a, ok, err := r.claim(ctx, c, fmt.Sprintf("%s-lb-%d", c.GetName(), i), PoolLoadBalancers)
+		if err != nil || !ok {
+			return nil, false, err
+		}
+		lbs = append(lbs, a)
+	}
+	return lbs, true, nil
+}
+
+// keepGranted maintains a granted cluster: its node prefixes and its
+// reservation.
+func (r *ClusterReconciler) keepGranted(ctx context.Context, c *unstructured.Unstructured, tenantName string) error {
+	if err := r.refreshNodePrefixes(ctx, c, tenantName); err != nil {
+		return err
+	}
+	return r.lowerReservation(ctx, c)
+}
+
+// refreshNodePrefixes keeps kurnik.network.nodePrefixes of a granted
+// cluster equal to the tenant's node pool without the cluster's own API
+// endpoint and LoadBalancer addresses: the pool can grow after the grant,
+// and clusters granted before the field existed lack it.
+func (r *ClusterReconciler) refreshNodePrefixes(ctx context.Context, c *unstructured.Unstructured, tenantName string) error {
+	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+	var value map[string]any
+	variable(vars, variableKurnik, &value)
+	network, _ := value["network"].(map[string]any)
+	endpoint, _ := value["controlPlaneEndpoint"].(string)
+	if network == nil || endpoint == "" {
+		return nil
+	}
+	if ok, err := r.classTakesNodePrefixes(ctx, c); err != nil || !ok {
+		return err
+	}
+	var t kurnikv1.Tenant
+	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if len(t.Spec.Network.Subnets) == 0 {
+		return nil
+	}
+	exclude := []string{endpoint}
+	lbs, _ := value["loadBalancerAddresses"].([]any)
+	for _, a := range lbs {
+		if s, ok := a.(string); ok {
+			exclude = append(exclude, s)
+		}
+	}
+	want, err := nodePrefixes(t.Spec.Network.Subnets[0].Addresses, exclude...)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "node addresses of the tenant", "tenant", t.Name)
+		if r.Recorder != nil {
+			r.Recorder.Eventf(c, corev1.EventTypeWarning, "InvalidNetwork",
+				"node addresses not updated: %v; a platform administrator corrects spec.network.subnets[0].addresses of Tenant %s",
+				err, t.Name)
+		}
+		return nil
+	}
+	if have, _ := network["nodePrefixes"].([]any); equalStrings(have, want) {
+		return nil
+	}
+	network["nodePrefixes"] = toAny(want)
+	if err := setVariable(c, variableKurnik, value); err != nil {
+		return err
+	}
+	return r.Update(ctx, c)
+}
+
+// addNodePrefixes sets network.nodePrefixes, when the cluster's class
+// declares it, to the node pool without the excluded addresses. It returns
+// invalid when the pool does not parse.
+func (r *ClusterReconciler) addNodePrefixes(ctx context.Context, c *unstructured.Unstructured, network map[string]any,
+	pool, exclude []string) (invalid, err error) {
+	ok, err := r.classTakesNodePrefixes(ctx, c)
+	if err != nil || !ok {
+		return nil, err
+	}
+	nodeNet, invalid := nodePrefixes(pool, exclude...)
+	if invalid != nil {
+		return invalid, nil
+	}
+	network["nodePrefixes"] = toAny(nodeNet)
+	return nil, nil
+}
+
+// classTakesNodePrefixes tells whether the cluster's class declares
+// kurnik.network.nodePrefixes. Cluster API refuses a variable value with a
+// field its class does not declare, so clusters of a class release from
+// before the field (standard-v0.1.0) never get it; for them a node pool
+// that does not parse is not a reason to refuse, as before the field. The
+// read is a live GET unless the manager caches unstructured objects; cheap
+// at today's reconcile rate.
+func (r *ClusterReconciler) classTakesNodePrefixes(ctx context.Context, c *unstructured.Unstructured) (bool, error) {
+	name, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "name")
+	ns, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "namespace")
+	if name == "" {
+		return false, nil
+	}
+	if ns == "" {
+		ns = c.GetNamespace()
+	}
+	cc := &unstructured.Unstructured{}
+	cc.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: "ClusterClass"})
+	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, cc); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	vars, _, _ := unstructured.NestedSlice(cc.Object, "spec", "variables")
+	for _, v := range vars {
+		m, _ := v.(map[string]any)
+		if m["name"] != variableKurnik {
+			continue
+		}
+		_, found, _ := unstructured.NestedMap(m, "schema", "openAPIV3Schema", "properties", "network", "properties", "nodePrefixes")
+		return found, nil
+	}
+	return false, nil
+}
+
+// variableKurnik is the class variable only the platform writes.
+const variableKurnik = "kurnik"
+
+func equalStrings(have []any, want []string) bool {
+	if len(have) != len(want) {
+		return false
+	}
+	for i, v := range have {
+		if s, _ := v.(string); s != want[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // worstCase is the cluster's reservation (API contract, section 6): control

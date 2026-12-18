@@ -146,8 +146,11 @@ When `kurnik init` ends, check:
 kubectl get proxmoxenvironment,clusterclass -A
 ```
 
-The environment shows `READY True` and the Proxmox version; the class
-`standard-v0.1.0` is ready.
+The environment shows `READY True` and the Proxmox version; the classes
+`standard-v0.1.0` and `standard-v0.2.0` are ready. Use the newest for new
+clusters. A cluster keeps the class release it was created with: running
+`kurnik init` of a newer kurnik adds new releases and never changes a
+cluster's, and a running cluster cannot move to another release yet.
 
 `kurnik init` creates the kind cluster `kurnik`, installs Cluster API, the
 Proxmox provider (without credentials of its own: every cluster uses its
@@ -293,7 +296,7 @@ metadata:
   namespace: tenant-team-a
 spec:
   topology:
-    classRef: { name: standard-v0.1.0, namespace: kurnik-system }
+    classRef: { name: standard-v0.2.0, namespace: kurnik-system }
     version: v1.36.7
     controlPlane: { replicas: 1 }
     workers:
@@ -311,7 +314,11 @@ kubectl -n tenant-team-a get cluster web -o jsonpath='{.metadata.annotations.kur
 ```
 
 Each cluster runs metrics-server, so `kubectl top` and the horizontal pod
-autoscaler work. Each cluster sends its metrics (nodes, kubelets, containers, the API server
+autoscaler work. From class release `standard-v0.2.0` on, kubelets serve certificates signed
+by the cluster's CA, which a controller in the cluster approves for its own
+nodes; if
+`kubectl logs` or `kubectl top` fail on a new node, look for a pending
+request with `kubectl get csr`. Each cluster sends its metrics (nodes, kubelets, containers, the API server
 and its objects) to the tenant's managed monitoring, through a Prometheus
 agent in the namespace `kurnik-monitoring` of the cluster. kurnik issues the
 cluster a token of its own for that, in the Secret
@@ -634,9 +641,11 @@ kubectl get clusterclasses -n kurnik-system -o \
 ```
 
 A cluster on a version its class does not offer is refused with
-`[UnsupportedVersion]` when it is created, upgraded or moved to another
-class. A cluster on a version its class no longer offers can still be
-scaled; moving it to another version or class needs an offered version.
+`[UnsupportedVersion]` when it is created or upgraded. A cluster on a
+version its class no longer offers can still be scaled; moving it to
+another version needs an offered version. A running cluster keeps its
+class: moving it to another class is refused with `[ClassChange]`; create a
+cluster of the new class and move the workloads to it.
 Each version needs its node image on Proxmox: this guide builds v1.36.7.
 
 ## Uninstall

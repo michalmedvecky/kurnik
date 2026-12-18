@@ -337,18 +337,32 @@ func createKind(name string) error {
 	return run("kind", "create", "cluster", "--name", name, "--wait", "2m", "--config", cfg.Name())
 }
 
-// applyClasses applies the cluster classes and add-on sets, unpacked in dir.
+// applyClasses applies the add-on sets, then the cluster classes, unpacked
+// in dir. Add-on sets go first: a class release whose add-ons are missing
+// would give new clusters nodes that wait for them. A file that fails does
+// not stop the others; every failure is reported at the end. A class
+// release is never changed once released (decision 0033): Cluster API
+// refuses changes to its templates, so a failure here usually means a
+// released file was edited.
 func applyClasses(kubectl func(...string) error, dir string) error {
-	for _, root := range []string{"classes", "addons"} {
+	var failed []error
+	for _, root := range []string{"addons", "classes"} {
 		err := fs.WalkDir(kurnik.Manifests, root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".yaml") {
 				return err
 			}
-			return kubectl("apply", "-n", "kurnik-system", "-f", filepath.Join(dir, p))
+			if err := kubectl("apply", "-n", "kurnik-system", "-f", filepath.Join(dir, p)); err != nil {
+				failed = append(failed, fmt.Errorf("%s: %w", p, err))
+			}
+			return nil
 		})
 		if err != nil {
 			return err
 		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("%d of the cluster class and add-on files were not applied, the others were: %w; "+
+			"run kurnik init again once the cause is fixed", len(failed), errors.Join(failed...))
 	}
 	return nil
 }

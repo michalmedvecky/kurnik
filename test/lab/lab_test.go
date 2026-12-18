@@ -284,7 +284,11 @@ spec:
 	// or another tenant's credentials.
 	l.credentialChecks("app")
 
-	// 3d. Resource metrics from metrics-server (spec section 9).
+	// 3d. Resource metrics from metrics-server (spec section 9) for every
+	// node: metrics-server verifies each kubelet's serving certificate
+	// against the cluster CA, so this also shows every kubelet got one
+	// signed (approved CSRs are deleted after an hour, so they are not
+	// counted instead).
 	l.eventually("kubectl top nodes", 10*time.Minute, func() string {
 		out, err := wl("", "top", "nodes", "--no-headers")
 		measured := 0
@@ -293,7 +297,8 @@ spec:
 				measured++
 			}
 		}
-		if err != nil || measured < 2 || strings.Contains(out, "<unknown>") {
+		nodes, _ := wl("", "get", "nodes", "--no-headers", "-o", "custom-columns=N:.metadata.name")
+		if err != nil || measured < 2 || measured != len(strings.Fields(nodes)) || strings.Contains(out, "<unknown>") {
 			return fmt.Sprintf("%d nodes measured: %v %.200s", measured, err, out)
 		}
 		return ""
@@ -719,7 +724,7 @@ kind: Cluster
 metadata: {name: %s, namespace: %s}
 spec:
   topology:
-    classRef: {name: standard-v0.1.0, namespace: kurnik-system}
+    classRef: {name: standard-v0.2.0, namespace: kurnik-system}
     version: v1.36.7
     controlPlane: {replicas: 1}
     workers:
