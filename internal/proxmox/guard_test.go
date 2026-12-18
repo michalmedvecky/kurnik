@@ -102,6 +102,8 @@ func TestGuard(t *testing.T) {
 		{"shared bootstrap storage nobody holds", "PUT", "/access/acl", v("path", "/storage/kurnik-x7k2p-bs-2", "roles", "PVEDatastoreAdmin", "users", "kurnik-x7k2p-team-a_capmox@pve"), false},
 		{"wider role on a shared bootstrap storage", "PUT", "/access/acl", v("path", "/storage/kurnik-x7k2p-bs-1", "roles", "Administrator", "users", "kurnik-x7k2p-team-a_capmox@pve"), false},
 		{"any file on a shared bootstrap storage", "DELETE", "/nodes/pve1/storage/kurnik-x7k2p-bs-2/content/kurnik-x7k2p-bs-2:iso/evil.iso", nil, true},
+		{"copying any file of a shared bootstrap storage", "POST", "/nodes/pve1/storage/kurnik-x7k2p-bs-2/content/kurnik-x7k2p-bs-2:iso/evil.iso", v("target", "local"), false},
+		{"taking another tenant's grant off a shared bootstrap storage", "PUT", "/access/acl", v("path", "/storage/kurnik-x7k2p-bs-1", "roles", "PVEDatastoreAdmin", "delete", "1", "users", "someone@pve"), true},
 		{"a file of another storage through a bootstrap storage", "DELETE", "/nodes/pve1/storage/kurnik-x7k2p-bs-2/content/local:iso/evil.iso", nil, false},
 		{"bootstrap storage of another tenant", "PUT", "/access/acl", v("path", "/storage/kurnik-x7k2p-team-b-bs", "roles", "PVEDatastoreAdmin", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), false},
 		{"own bootstrap storage", "PUT", "/access/acl", v("path", "/storage/kurnik-x7k2p-team-a-bs", "roles", "PVEDatastoreAdmin", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), true},

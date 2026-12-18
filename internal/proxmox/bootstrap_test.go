@@ -113,7 +113,8 @@ func TestEnsureBootstrapStorages(t *testing.T) {
 	if s.Get("path") != "/var/lib/vz/kurnik/kurnik-x7k2p-bs-3" || s.Get("content") != "iso" || s.Get("nodes") != "pve1" {
 		t.Errorf("bs-3 = %v", s)
 	}
-	got, err := c.SharedBootstrapStorages(ctx, "kurnik-x7k2p-")
+	ids, err := c.StorageIDs(ctx)
+	got := SharedBootstrapStorages("kurnik-x7k2p-", ids)
 	if err != nil || len(got) != 11 || got[1] != "kurnik-x7k2p-bs-2" || got[10] != "kurnik-x7k2p-bs-11" {
 		t.Errorf("listed %v, %v", got, err)
 	}

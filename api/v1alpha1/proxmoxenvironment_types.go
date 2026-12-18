@@ -66,9 +66,10 @@ type ProxmoxEnvironmentSpec struct {
 	// storage IDs that tenants may be granted.
 	// +kubebuilder:validation:MinItems=1
 	Storage []string `json:"storage"`
-	// bootstrapStorageRoot is the directory on every node under which the
-	// operator creates one bootstrap storage per tenant (finding of S3a: CAPMOX
-	// uploads to the first ISO storage its token can see).
+	// bootstrapStorageRoot is the directory on every node under which kurnik
+	// init creates the installation's bootstrap storages, one of which each
+	// tenant is given (finding of S3a: CAPMOX uploads to the first ISO storage
+	// its token can see; decision 0030, point 7).
 	// +kubebuilder:default="/var/lib/vz/kurnik"
 	BootstrapStorageRoot string             `json:"bootstrapStorageRoot,omitempty"`
 	Network              EnvironmentNetwork `json:"network"`

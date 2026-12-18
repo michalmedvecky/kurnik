@@ -75,31 +75,42 @@ func (c *Client) EnsureBootstrapStorages(ctx context.Context, prefix, dir string
 	return nil
 }
 
-// SharedBootstrapStorages lists the installation's bootstrap storages that
-// the token sees, in order of their number.
-func (c *Client) SharedBootstrapStorages(ctx context.Context, prefix string) ([]string, error) {
+// StorageIDs lists the storages the token sees (Datastore.Audit is
+// enough; reading one storage's entry needs Datastore.Allocate on it).
+func (c *Client) StorageIDs(ctx context.Context) ([]string, error) {
 	var all []struct {
 		Storage string `json:"storage"`
 	}
 	if err := c.Get(ctx, "/storage", nil, &all); err != nil {
 		return nil, err
 	}
-	var out []string
+	out := make([]string, 0, len(all))
 	for _, s := range all {
-		if sharedBootstrapNumber(prefix, s.Storage) > 0 {
-			out = append(out, s.Storage)
+		out = append(out, s.Storage)
+	}
+	return out, nil
+}
+
+// SharedBootstrapStorages returns the installation's bootstrap storages
+// among ids, in order of their number.
+func SharedBootstrapStorages(prefix string, ids []string) []string {
+	var out []string
+	for _, s := range ids {
+		if sharedBootstrapNumber(prefix, s) > 0 {
+			out = append(out, s)
 		}
 	}
 	slices.SortFunc(out, func(a, b string) int {
 		return sharedBootstrapNumber(prefix, a) - sharedBootstrapNumber(prefix, b)
 	})
-	return out, nil
+	return out
 }
 
 // EmptyBootstrapStorage deletes everything on the tenant's bootstrap
 // storage on every node, before it is given to a tenant: a bootstrap ISO
-// holds a node's join secret. It fails when a node that holds the storage is
-// not online, since what is on that node cannot be read.
+// holds a node's join secret. It fails when any node is not online or its
+// part of the storage cannot be read, since what is there cannot be
+// checked; a node that does not hold the storage counts as empty.
 func (c *Client) EmptyBootstrapStorage(ctx context.Context, p TenantPlan) error {
 	var nodes []struct {
 		Node   string `json:"node"`
@@ -108,14 +119,27 @@ func (c *Client) EmptyBootstrapStorage(ctx context.Context, p TenantPlan) error 
 	if err := c.Get(ctx, pathNodes, nil, &nodes); err != nil {
 		return err
 	}
+	bs := p.BootstrapStorage()
 	for _, n := range nodes {
-		if len(p.Nodes) > 0 && !slices.Contains(p.Nodes, n.Node) {
-			continue
-		}
 		if n.Status != nodeOnline {
 			return fmt.Errorf("node %s is %s, so what bootstrap storage %s holds there cannot be checked",
-				n.Node, n.Status, p.BootstrapStorage())
+				n.Node, n.Status, bs)
+		}
+		path := "/nodes/" + n.Node + "/storage/" + bs + "/content"
+		var content []struct {
+			VolID string `json:"volid"`
+		}
+		if err := c.Get(ctx, path, nil, &content); err != nil {
+			if IsNotFound(err) {
+				continue
+			}
+			return fmt.Errorf("reading bootstrap storage %s on node %s: %w", bs, n.Node, err)
+		}
+		for _, v := range content {
+			if err := c.deleteIfExists(ctx, path+"/"+url.PathEscape(v.VolID)); err != nil {
+				return err
+			}
 		}
 	}
-	return c.deleteStorageContent(ctx, p)
+	return nil
 }

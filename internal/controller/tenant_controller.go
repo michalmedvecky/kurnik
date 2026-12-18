@@ -991,9 +991,16 @@ func (r *TenantReconciler) bootstrapOwners(ctx context.Context, env *kurnikv1.Pr
 	}
 	owners := map[string]string{}
 	for _, o := range tenants.Items {
-		if bs := o.Status.Proxmox.BootstrapStorage; o.Spec.EnvironmentName == env.Name && bs != "" {
-			owners[bs] = o.Name
+		bs := o.Status.Proxmox.BootstrapStorage
+		if o.Spec.EnvironmentName != env.Name || bs == "" {
+			continue
 		}
+		if prev, ok := owners[bs]; ok {
+			// Never give one storage to both: neither gets grants on it.
+			return nil, fmt.Errorf("tenants %s and %s both name bootstrap storage %s in their status; "+
+				"correct the status of the one that did not get it", prev, o.Name, bs)
+		}
+		owners[bs] = o.Name
 	}
 	return owners, nil
 }
@@ -1006,16 +1013,12 @@ func (r *TenantReconciler) bootstrapOwners(ctx context.Context, env *kurnikv1.Pr
 func (r *TenantReconciler) assignBootstrap(ctx context.Context, px *proxmox.Client, inst Installation,
 	env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant, owners map[string]string) error {
 	p := tenantPlan(inst, env, t)
-	if err := px.Get(ctx, "/storage/"+p.LegacyBootstrapStorage(), nil, nil); err == nil {
-		return nil
-	} else if !proxmox.IsNotFound(err) {
-		return err
-	}
-	shared, err := px.SharedBootstrapStorages(ctx, inst.Prefix())
+	ids, err := px.StorageIDs(ctx)
 	if err != nil {
 		return err
 	}
-	if len(shared) == 0 {
+	shared := proxmox.SharedBootstrapStorages(inst.Prefix(), ids)
+	if len(shared) == 0 || slices.Contains(ids, p.LegacyBootstrapStorage()) {
 		return nil
 	}
 	var why []string

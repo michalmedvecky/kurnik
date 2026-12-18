@@ -52,7 +52,8 @@ func bsServer(t *testing.T, storages []string, offline bool) *proxmox.Client {
 					return
 				}
 			}
-			http.Error(w, `{"message":"storage does not exist"}`, http.StatusInternalServerError)
+			// As Proxmox answers a token without Datastore.Allocate there.
+			http.Error(w, `{"message":"Permission check failed"}`, http.StatusForbidden)
 		case p == "/nodes":
 			st := "online"
 			if offline {
@@ -122,5 +123,16 @@ func TestAssignBootstrap(t *testing.T) {
 	if err := r.assignBootstrap(ctx, bsServer(t, []string{"kurnik-x7k2p-team-d-bs", "kurnik-x7k2p-bs-1"}, false),
 		inst, env, late, map[string]string{}); err != nil || late.Status.Proxmox.BootstrapStorage != "" {
 		t.Errorf("own storage: %v, %q", err, late.Status.Proxmox.BootstrapStorage)
+	}
+}
+
+// Two statuses naming one storage: neither tenant is given grants on it.
+func TestBootstrapOwnersRefuseTwoClaimants(t *testing.T) {
+	env := &kurnikv1.ProxmoxEnvironment{ObjectMeta: metav1.ObjectMeta{Name: "lab"}}
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(
+		bsTenant("team-a", "lab", "kurnik-x7k2p-bs-1"), bsTenant("team-b", "lab", "kurnik-x7k2p-bs-1")).Build()
+	r := &TenantReconciler{Client: cl, APIReader: cl}
+	if _, err := r.bootstrapOwners(context.Background(), env); err == nil || !strings.Contains(err.Error(), "both name") {
+		t.Errorf("err = %v", err)
 	}
 }

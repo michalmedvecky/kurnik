@@ -55,9 +55,10 @@ spec:
               bootstrapStorageRoot:
                 default: /var/lib/vz/kurnik
                 description: |-
-                  bootstrapStorageRoot is the directory on every node under which the
-                  operator creates one bootstrap storage per tenant (finding of S3a: CAPMOX
-                  uploads to the first ISO storage its token can see).
+                  bootstrapStorageRoot is the directory on every node under which kurnik
+                  init creates the installation's bootstrap storages, one of which each
+                  tenant is given (finding of S3a: CAPMOX uploads to the first ISO storage
+                  its token can see; decision 0030, point 7).
                 type: string
               credentialsRef:
                 description: |-

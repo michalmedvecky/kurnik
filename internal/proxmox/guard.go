@@ -347,7 +347,7 @@ func (g *Guard) why(method, p string, params url.Values) string {
 		// change of anyone else is pending (ApplySDN).
 		return ""
 	}
-	if why, ok := g.whyStorageFile(p, params); ok {
+	if why, ok := g.whyStorageFile(method, p, params); ok {
 		return why
 	}
 	return "this kind of change is not on the guard's allow list"
@@ -355,7 +355,7 @@ func (g *Guard) why(method, p string, params url.Values) string {
 
 // whyStorageFile decides uploads and volume changes; ok is false for any
 // other path.
-func (g *Guard) whyStorageFile(p string, params url.Values) (why string, ok bool) {
+func (g *Guard) whyStorageFile(method, p string, params url.Values) (why string, ok bool) {
 	if m := reUpload.FindStringSubmatch(p); m != nil {
 		if !slices.Contains(g.SharedStorage, m[1]) {
 			return fmt.Sprintf("storage %q is not one to upload to", m[1]), true
@@ -382,7 +382,8 @@ func (g *Guard) whyStorageFile(p string, params url.Values) (why string, ok bool
 		}
 		// A bootstrap storage is the installation's as a whole: whatever a
 		// tenant's token put there goes before it is given to another.
-		if sharedBootstrapNumber(g.Prefix, m[1]) > 0 && strings.HasPrefix(vol, m[1]+":") && !strings.Contains(vol, "..") {
+		if method == http.MethodDelete && sharedBootstrapNumber(g.Prefix, m[1]) > 0 && strings.HasPrefix(vol, m[1]+":") &&
+			!strings.Contains(vol, "..") {
 			return "", true
 		}
 		if v := reVolVMID.FindStringSubmatch(vol); v != nil && (g.ownVMID(v[1]) || g.ownVMID(v[2])) {
@@ -429,7 +430,7 @@ func (g *Guard) whyImage(method, p string, params url.Values) string {
 		return fmt.Sprintf("only tags, a closed firewall and the template flag may change on VMID %s", vmid)
 	case method == http.MethodPost && reUpload.MatchString(p),
 		method == http.MethodDelete && reContent.MatchString(p):
-		why, _ := g.whyStorageFile(p, params)
+		why, _ := g.whyStorageFile(method, p, params)
 		if m := reContent.FindStringSubmatch(p); why == "" && m != nil {
 			vol, _ := url.PathUnescape(m[2])
 			if !strings.HasPrefix(vol, m[1]+":import/"+g.Prefix) {

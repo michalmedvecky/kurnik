@@ -142,7 +142,12 @@ kurnik's groups.
    a join secret). The guard lets a storage be granted only to the tenant whose status holds it, and
    lets kurnik delete any file on it. Tenants made before keep `kurnik-<ID>-<tenant>-bs`; an
    installation whose init made none keeps the old behaviour. The grant of `PVEDatastoreAdmin` on
-   each to the platform user comes with the platform user (step 6).
+   each to the platform user comes with the platform user (step 6); the foreign-grant sweep must
+   then leave that grant alone. Known limits: the tenant's status is the only record of who holds
+   a storage (as for VMID ranges; two statuses naming one storage stop both tenants); owners are
+   counted per environment, so two environments on one Proxmox cluster would share names; and
+   the tenant's `PVEDatastoreAdmin` on its storage lets its token disable or delete the storage
+   entry, which only `kurnik init` can make again.
 8. **SDN.** `SDN.Allocate` on the installation's zone (propagated) and on `/sdn` (not propagated,
    for applying). Grants on a vnet use `SDN.Allocate` there (fact 1). A bridge given with
    `existingVnet` needs the person to grant the platform `PVESDNAdmin` on that bridge's path.
