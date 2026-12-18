@@ -62,8 +62,12 @@ func (c *Client) SignIn(ctx context.Context, user, password string) (*Client, er
 	if c.Guard == nil || !c.Guard.ownName(user) || !strings.HasSuffix(user, "@pve") {
 		return nil, fmt.Errorf("refused by the kurnik guard: signing in as %s, which is not a user of this installation in the pve realm", user)
 	}
+	// Proxmox refuses /access/ticket to any API token ("need proper
+	// ticket"), so the sign-in request carries no token.
+	anon := *c
+	anon.TokenID, anon.Secret, anon.ticket, anon.csrf = "", "", "", ""
 	form := url.Values{"username": {user}, "password": {password}}
-	if err := c.do(ctx, http.MethodPost, "/access/ticket", form, &t); err != nil {
+	if err := anon.do(ctx, http.MethodPost, "/access/ticket", form, &t); err != nil {
 		return nil, fmt.Errorf("signing in as %s: %w", user, err)
 	}
 	if t.Ticket == "" || t.NeedTFA != 0 {
@@ -207,7 +211,7 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, o
 	if c.ticket != "" {
 		req.AddCookie(&http.Cookie{Name: "PVEAuthCookie", Value: c.ticket})
 		req.Header.Set("CSRFPreventionToken", c.csrf)
-	} else {
+	} else if c.TokenID != "" {
 		req.Header.Set("Authorization", "PVEAPIToken="+c.TokenID+"="+c.Secret)
 	}
 	if form != nil {
