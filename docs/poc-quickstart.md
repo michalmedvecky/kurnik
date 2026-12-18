@@ -299,7 +299,8 @@ not fit, the cluster stays paused and says why:
 kubectl -n tenant-team-a get cluster web -o jsonpath='{.metadata.annotations.kurnik\.run/refused}'
 ```
 
-Each cluster sends its metrics (nodes, kubelets, containers, the API server
+Each cluster runs metrics-server, so `kubectl top` and the horizontal pod
+autoscaler work. Each cluster sends its metrics (nodes, kubelets, containers, the API server
 and its objects) to the tenant's managed monitoring, through a Prometheus
 agent in the namespace `kurnik-monitoring` of the cluster. kurnik issues the
 cluster a token of its own for that, in the Secret

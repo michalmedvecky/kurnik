@@ -248,6 +248,21 @@ spec:
 	// or another tenant's credentials.
 	l.credentialChecks("app")
 
+	// 3d. Resource metrics from metrics-server (spec section 9).
+	l.eventually("kubectl top nodes", 10*time.Minute, func() string {
+		out, err := wl("", "top", "nodes", "--no-headers")
+		measured := 0
+		for _, line := range strings.Split(out, "\n") {
+			if f := strings.Fields(line); len(f) >= 3 && strings.HasSuffix(f[2], "%") {
+				measured++
+			}
+		}
+		if err != nil || measured < 2 || strings.Contains(out, "<unknown>") {
+			return fmt.Sprintf("%d nodes measured: %v %.200s", measured, err, out)
+		}
+		return ""
+	})
+
 	// 4. A workload with a volume behind a LoadBalancer.
 	if out, err := wl(smokeYAML, "apply", "-f", "-"); err != nil {
 		t.Fatalf("smoke workload: %v\n%s", err, out)
