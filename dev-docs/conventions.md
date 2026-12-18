@@ -128,7 +128,12 @@ platform's: users may set only the keys a contract names.
   ACLs) is named `kurnik-<installation ID>-...` and repeats the ID in its
   comment: pool `kurnik-<id>-<tenant>`, user `kurnik-<id>-<tenant>@pve`.
   Tokens are named after the component that uses them (`capmox`, `csi`,
-  `ccm`); they belong to a user that carries the ID.
+  `ccm`); they belong to a user that carries the ID. Proxmox token names
+  are unique per user, so a replacement token (rotation by age, or a lost
+  Secret) takes the next number: `capmox-2`, `capmox-3`, and so on, never a
+  number used before by a token that still exists. `capmox` is token 1;
+  there is no `capmox-1`. A token of the tenant's user whose name is none
+  of these is not kurnik's and is left alone.
 - Where Proxmox limits a name too tightly for this (a vnet name has at most
   8 characters), the tenant operator generates the name, records it in the
   object's status and writes the installation ID into the comment.

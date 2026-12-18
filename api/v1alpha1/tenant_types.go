@@ -77,6 +77,14 @@ type TenantSpec struct {
 	// owners: group:<name> or user:<name>.
 	// +optional
 	Owners []string `json:"owners,omitempty"`
+	// tokenMaxAgeDays: the operator replaces each of the tenant's Proxmox
+	// tokens before it reaches this age, and removes the old token once
+	// every consumer uses the new one.
+	// +kubebuilder:default=90
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=3650
+	// +optional
+	TokenMaxAgeDays int `json:"tokenMaxAgeDays,omitempty"`
 }
 
 // TenantProxmoxStatus names what the tenant has on Proxmox.
@@ -88,6 +96,23 @@ type TenantProxmoxStatus struct {
 	VMIDRange        *Range `json:"vmidRange,omitempty"`
 	MachineVMIDs     *Range `json:"machineVMIDs,omitempty"`
 	ControllerVMIDs  *Range `json:"controllerVMIDs,omitempty"`
+	// Tokens are the tenant's Proxmox tokens, one per component.
+	// +optional
+	Tokens []TenantToken `json:"tokens,omitempty"`
+}
+
+// TenantToken is one component's Proxmox token. The secret is never here.
+type TenantToken struct {
+	// Component: capmox, csi or ccm.
+	Component string `json:"component"`
+	// ID of the token on Proxmox, user@pve!name.
+	ID string `json:"id"`
+	// CreationTime of the token; it is replaced before tokenMaxAgeDays.
+	CreationTime metav1.Time `json:"creationTime"`
+	// Previous names the token this one replaces while consumers still
+	// move to it; empty when no rotation is under way.
+	// +optional
+	Previous string `json:"previous,omitempty"`
 }
 
 // TenantClusterStatus is one cluster of the tenant (console contract, C2).

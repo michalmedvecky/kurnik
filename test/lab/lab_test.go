@@ -41,6 +41,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -262,6 +263,9 @@ spec:
 	// 4a. Tenant isolation: every node behind the tenant's firewall group,
 	// the tenant reaches itself and not another tenant.
 	l.isolationChecks(ctx, px, status.Proxmox.Pool, lb, wl)
+	// 4a'. A firewall the tenant's own token turned off is put back and
+	// reported (decision 0030).
+	l.firewallTamperCheck(ctx, px, status.Proxmox.Pool)
 	// 4b. The CSI and cloud controller tokens see only the tenant's own tasks.
 	l.taskLogCheck(ctx, px, status.Proxmox.User)
 	// 4c. Each tenant token is refused outside its scope (privileges
@@ -891,6 +895,70 @@ func (l *lab) taskLogCheck(ctx context.Context, px *proxmox.Client, user string)
 			}
 		}
 	}
+}
+
+// firewallTamperCheck turns off the firewall of one of the tenant's VMs
+// with the lab's platform token, as a person or a leaked platform token
+// could; the tenant's own tokens cannot (decision 0032, privilegeChecks).
+// kurnik must put it back within three minutes, record the event
+// FirewallChanged and set the tenant's Isolated to False with that reason
+// (decision 0030).
+func (l *lab) firewallTamperCheck(ctx context.Context, px *proxmox.Client, pool string) {
+	var members struct {
+		Members []struct {
+			VMID int    `json:"vmid"`
+			Node string `json:"node"`
+			Name string `json:"name"`
+		} `json:"members"`
+	}
+	if err := px.Get(ctx, "/pools/"+pool, nil, &members); err != nil || len(members.Members) == 0 {
+		l.t.Fatalf("pool %s: %v, %d members", pool, err, len(members.Members))
+	}
+	// A node of the cluster, not its placeholder VM (decision 0030).
+	i := slices.IndexFunc(members.Members, func(m struct {
+		VMID int    `json:"vmid"`
+		Node string `json:"node"`
+		Name string `json:"name"`
+	}) bool {
+		return !strings.HasSuffix(m.Name, "-volumes")
+	})
+	if i < 0 {
+		l.t.Fatalf("pool %s holds no node VM", pool)
+	}
+	m := members.Members[i]
+	opts := fmt.Sprintf("/nodes/%s/qemu/%d/firewall/options", m.Node, m.VMID)
+	// A client whose guard lets it change this one VM of the installation
+	// and nothing else.
+	one := *px
+	one.Guard = &proxmox.Guard{Prefix: strings.TrimSuffix(pool, l.tenant), VMIDMin: m.VMID, VMIDMax: m.VMID}
+	if err := one.Put(ctx, opts, map[string][]string{"enable": {"0"}}, nil); err != nil {
+		l.t.Errorf("turning off VM %d's firewall: %v", m.VMID, err)
+		return
+	}
+	l.eventually("kurnik puts back the firewall of VM "+fmt.Sprint(m.VMID), 3*time.Minute, func() string {
+		var o struct {
+			Enable int `json:"enable"`
+		}
+		if err := px.Get(ctx, opts, nil, &o); err != nil || o.Enable != 1 {
+			return fmt.Sprintf("enable=%d %v", o.Enable, err)
+		}
+		return ""
+	})
+	l.eventually("event FirewallChanged in "+l.ns, time.Minute, func() string {
+		out, _ := l.kubectl("", "-n", l.ns, "get", "events", "--field-selector", "reason=FirewallChanged", "-o", "name")
+		if strings.TrimSpace(out) == "" {
+			return "no event"
+		}
+		return ""
+	})
+	l.eventually("tenant Isolated=False/FirewallChanged", time.Minute, func() string {
+		r := l.jsonpath("get", "tenant", l.tenant, "-o",
+			`jsonpath={.status.conditions[?(@.type=="Isolated")].status}/{.status.conditions[?(@.type=="Isolated")].reason}`)
+		if r != "False/FirewallChanged" {
+			return r
+		}
+		return ""
+	})
 }
 
 // foreignGrantCheck has the tenant's CAPMOX token grant the role

@@ -178,13 +178,20 @@ type aclEntry struct {
 // staleGrants returns the entries of the tenant's user and tokens that the
 // plan does not grant: a storage taken from the tenant, a changed template
 // pool or bridge, or a grant an earlier version made. The user holds what
-// any of its tokens holds.
-func (p TenantPlan) staleGrants(entries []aclEntry) []aclEntry {
+// any of its tokens holds. tokens names each component's live tokens; a
+// component it does not list has one token named after it.
+func (p TenantPlan) staleGrants(entries []aclEntry, tokens map[string][]string) []aclEntry {
 	want := map[string]bool{}
 	for comp, list := range p.acls() {
+		names := tokens[comp]
+		if len(names) == 0 {
+			names = []string{comp}
+		}
 		for _, a := range list {
 			want[p.User()+"\x00"+a.path+"\x00"+a.role] = true
-			want[p.User()+"!"+comp+"\x00"+a.path+"\x00"+a.role] = true
+			for _, n := range names {
+				want[p.User()+"!"+n+"\x00"+a.path+"\x00"+a.role] = true
+			}
 		}
 	}
 	var out []aclEntry
@@ -198,27 +205,23 @@ func (p TenantPlan) staleGrants(entries []aclEntry) []aclEntry {
 	return out
 }
 
-// Token is a new token secret; Proxmox shows it only once.
-type Token struct {
-	ID     string // user@pve!name
-	Secret string
-}
-
 // TenantState is what EnsureTenant found or created.
 type TenantState struct {
 	NewTokens map[string]Token // tokens created in this call
-	Vnet      string
-	Bridge    string
+	// Tokens are the names of each component's tokens that exist after
+	// the call: the current one and, during a rotation, the previous one.
+	Tokens map[string][]string
+	Vnet   string
+	Bridge string
 }
 
 // EnsureTenant creates or corrects everything a tenant has on Proxmox. It is
-// idempotent. haveSecret tells, per component, whether the caller still holds
-// that token's secret; a token whose secret is lost is replaced. Once tokens
-// are being created, an error comes with the state so far: its NewTokens
-// hold the secrets of the tokens already created, which Proxmox shows only
-// once, for the caller to save.
-func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, haveSecret map[string]bool) (*TenantState, error) {
-	st := &TenantState{NewTokens: map[string]Token{}}
+// idempotent. want tells, per component, which tokens the caller holds and
+// whether to rotate; see TokenWant and ensureTokens. Once tokens are being
+// created, an error comes with the state so far: its NewTokens hold the
+// secrets of the tokens already created, which Proxmox shows only once.
+func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, want map[string]TokenWant) (*TenantState, error) {
+	st := &TenantState{}
 	if err := c.ensureRoles(ctx, p.Prefix); err != nil {
 		return nil, err
 	}
@@ -239,41 +242,19 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, haveSecret map[
 	if err := c.ensure(ctx, "/access/users/"+p.User(), "/access/users", url.Values{"userid": {p.User()}, paramComment: {comment}}); err != nil {
 		return nil, err
 	}
-	var tokens []struct {
-		TokenID string `json:"tokenid"`
-	}
-	if err := c.Get(ctx, "/access/users/"+p.User()+"/token", nil, &tokens); err != nil {
-		return nil, err
-	}
-	for _, comp := range Components {
-		exists := slices.ContainsFunc(tokens, func(t struct {
-			TokenID string `json:"tokenid"`
-		}) bool {
-			return t.TokenID == comp
-		})
-		if exists && haveSecret[comp] {
-			continue
-		}
-		path := "/access/users/" + p.User() + "/token/" + comp
-		if exists {
-			if err := c.Delete(ctx, path, nil, nil); err != nil {
-				return st, err
-			}
-		}
-		var tok struct {
-			FullTokenID string `json:"full-tokenid"`
-			Value       string `json:"value"`
-		}
-		if err := c.Post(ctx, path, url.Values{"privsep": {"1"}, paramComment: {comment + ": " + comp}}, &tok); err != nil {
-			return st, err
-		}
-		st.NewTokens[comp] = Token{ID: tok.FullTokenID, Secret: tok.Value}
+	var err error
+	if st.Tokens, st.NewTokens, err = c.ensureTokens(ctx, p, comment, want); err != nil {
+		return st, err
 	}
 	for comp, list := range p.acls() {
+		ids := make([]string, 0, len(st.Tokens[comp]))
+		for _, name := range st.Tokens[comp] {
+			ids = append(ids, p.User()+"!"+name)
+		}
 		for _, a := range list {
 			params := url.Values{
 				paramPath: {a.path}, paramRoles: {a.role}, "propagate": {b2s(a.propagate)},
-				paramUsers: {p.User()}, paramTokens: {p.User() + "!" + comp},
+				paramUsers: {p.User()}, paramTokens: {strings.Join(ids, ",")},
 			}
 			if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
 				return st, fmt.Errorf("granting %s on %s to %s: %w", a.role, a.path, comp, err)
@@ -282,7 +263,7 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, haveSecret map[
 	}
 	// After the grants, which it never touches: a removal that fails does
 	// not hold back a grant.
-	if err := c.removeStaleGrants(ctx, p); err != nil {
+	if err := c.removeStaleGrants(ctx, p, st.Tokens); err != nil {
 		return st, err
 	}
 	return st, nil
@@ -290,12 +271,12 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, haveSecret map[
 
 // removeStaleGrants removes the grants of the tenant's user and tokens that
 // the plan does not hold (staleGrants).
-func (c *Client) removeStaleGrants(ctx context.Context, p TenantPlan) error {
+func (c *Client) removeStaleGrants(ctx context.Context, p TenantPlan, tokens map[string][]string) error {
 	var entries []aclEntry
 	if err := c.Get(ctx, "/access/acl", nil, &entries); err != nil {
 		return err
 	}
-	for _, e := range p.staleGrants(entries) {
+	for _, e := range p.staleGrants(entries, tokens) {
 		subject := paramUsers
 		if e.Type == aclToken {
 			subject = paramTokens

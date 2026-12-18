@@ -83,7 +83,7 @@ func TestStaleGrants(t *testing.T) {
 		{"/pool/kurnik-x7k2p-team-a", "PVEVMAdmin", "token", u + "!capmox"},
 		{"/pool/kurnik-x7k2p-team-a", "kurnik-x7k2p-capmox-vm", "token", u + "!capmox"},
 	}
-	got := p.staleGrants(entries)
+	got := p.staleGrants(entries, nil)
 	want := []aclEntry{entries[2], entries[3], entries[6], entries[7], entries[11]}
 	if !slices.Equal(got, want) {
 		t.Errorf("stale grants = %+v, want %+v", got, want)
@@ -113,7 +113,7 @@ func TestRemoveStaleGrants(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Guard: testGuard()}
-	if err := c.removeStaleGrants(context.Background(), p); err != nil {
+	if err := c.removeStaleGrants(context.Background(), p, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"1 /storage/old users=kurnik-x7k2p-team-a@pve tokens=",
@@ -149,7 +149,7 @@ func TestEnsureTenantKeepsNewTokensOnError(t *testing.T) {
 	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", TemplatePool: "kurnik-templates",
 		Storage: []string{"san"}, ControllerVMIDs: []int{104990}, Zone: "tenants", VnetPrefix: "kx7k",
 		ExistingBridge: "localnetwork/vmbr0"}
-	st, err := c.EnsureTenant(context.Background(), p, map[string]bool{ComponentCCM: false})
+	st, err := c.EnsureTenant(context.Background(), p, nil)
 	if err == nil {
 		t.Fatal("the failed grant was not reported")
 	}

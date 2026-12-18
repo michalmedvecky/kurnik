@@ -13,7 +13,10 @@ On Proxmox VE 9.2 or later:
   firewall's ipsets and security groups). kurnik's guard refuses calls on objects outside
   what the `ProxmoxEnvironment` below allows (VMIDs, pools, zone, kurnik's
   own users, roles and storages); it checks object names, not every
-  parameter, so it is a safety net, not a privilege boundary.
+  parameter, so it is a safety net, not a privilege boundary. A narrower
+  platform role is planned; it needs `libpve-access-control` 9.2.3 or later
+  on every node. The environment's condition
+  `PackagesSupported` says whether your nodes have them.
 - A block of free VMIDs, for example `7000-7999`.
 - An SDN zone of type Simple for the tenant networks, for example `kurnik`.
 - A shared storage for disks, for example `shared`.
@@ -199,8 +202,18 @@ show `Ready`. The tenant's namespace is `tenant-team-a`; its Proxmox pool is
 storage counts only while the environment lists it too. Taking a storage
 out of `storage` (or out of the environment) takes the tenant's right to
 allocate on it away, and its volumes there can no longer be attached: move
-or delete them first. A
-cluster:
+or delete them first.
+
+The tenant's three Proxmox tokens (for CAPMOX, the CSI controller and the
+cloud controller) are replaced before they are `tokenMaxAgeDays` old (90
+when not set; the operator starts at nine tenths of it). The new token gets
+the next name (`csi-2`, `csi-3`, ...); the old one is removed once every
+cluster's controller runs with the new one, at least 15 minutes after the
+switch. `status.proxmox.tokens` shows each token and its age, and the
+condition `TokensRotated` says what a rotation waits for, or that a token
+went past its age because a controller did not move to the new one.
+
+A cluster:
 
 ```yaml
 apiVersion: cluster.x-k8s.io/v1beta2
@@ -378,6 +391,20 @@ its nodes for a minute or two, while Cilium restarts.
 The tenant's condition `Isolated` says whether this is in force; it is False
 while the datacenter firewall is off, and before the environment has checked
 it (reason `FirewallUnknown`; see the environment's condition `FirewallOn`).
+It is also False, with reason `FirewallChanged`, for 30 minutes after kurnik
+had to put back a node's firewall that was changed on Proxmox outside kurnik.
+kurnik checks every node's firewall once a minute. The tenant's own Proxmox
+tokens cannot make such a change; a person with Proxmox rights or the
+platform token can, so if nobody on the platform did, treat the platform
+token as leaked and replace it. The event
+`FirewallChanged` on the node's ProxmoxMachine names what was put back:
+
+```shell
+kubectl -n tenant-team-a get events --field-selector reason=FirewallChanged
+```
+
+kurnik remembers what it wrote only while it runs: a change made while the
+operator was restarting is put back without this warning.
 
 A node starts closed (its template's firewall drops inbound traffic) and opens
 when kurnik has written its rules, a few seconds after the clone. kurnik also
@@ -394,8 +421,8 @@ not the tenant's:
 kubectl -n tenant-team-a get events --field-selector reason=FirewallFailed
 ```
 
-kurnik checks the firewall rules every ten minutes and puts back what was
-changed. A template imported before kurnik closed templates is open: its
+kurnik checks the tenant's security group and ipsets every ten minutes, and
+each node's own firewall every minute, and puts back what was changed. A template imported before kurnik closed templates is open: its
 clones accept traffic until kurnik writes their rules. Re-import it, or turn
 its firewall on with inbound policy DROP (VM, Firewall, Options).
 
