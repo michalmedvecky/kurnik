@@ -446,7 +446,8 @@ func (g *Guard) tenantPaths(list string) bool {
 		case g.Prefix == "":
 			return false
 		case isPool && g.ownName(pool) && pool != g.TemplatePool && !strings.Contains(pool, "/"):
-		case isStorage && g.ownName(storage) && strings.HasSuffix(storage, "-bs") && !slices.Contains(g.SharedStorage, storage):
+		case isStorage && g.ownName(storage) && strings.HasSuffix(storage, "-bs") && !strings.Contains(storage, "/") &&
+			!slices.Contains(g.SharedStorage, storage):
 		case isVM && g.ownVMID(vm):
 		default:
 			return false

@@ -91,7 +91,8 @@ func TestTenantGrantsQuietWhenClean(t *testing.T) {
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "team-a"}}); err == nil {
 		t.Error("no error")
 	}
-	if len(rec.Events) != 1 {
-		t.Error("the removal before the failure was not reported")
+	if len(rec.Events) != 2 || !strings.Contains(<-rec.Events, ReasonForeignGrantRemoved) ||
+		!strings.Contains(<-rec.Events, ReasonForeignGrantNotRemoved) {
+		t.Error("the removal and the failure were not both reported")
 	}
 }

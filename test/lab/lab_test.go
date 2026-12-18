@@ -908,7 +908,10 @@ func (l *lab) foreignGrantCheck(ctx context.Context, px *proxmox.Client, pool, u
 	role := strings.TrimSuffix(pool, l.tenant) + "csi-vm"
 	form := url.Values{"path": {path}, "roles": {role}, "tokens": {user + "!csi"}, "propagate": {"0"}}
 	if err := send(ctx, l.tenantClient("capmox"), http.MethodPut, "/access/acl", form); err != nil {
-		l.t.Logf("privileges N10b: capmox could not grant %s on %s (%v): Proxmox refuses it now, nothing to take back", role, path, err)
+		if classify(err, false) != refused {
+			l.t.Fatalf("capmox granting %s on %s: %v; the check proves nothing", role, path, err)
+		}
+		l.t.Logf("privileges N10b: Proxmox refuses capmox granting %s on %s now; nothing to take back", role, path)
 		return
 	}
 	l.eventually("kurnik takes back the grant on "+path, 2*time.Minute, func() string {

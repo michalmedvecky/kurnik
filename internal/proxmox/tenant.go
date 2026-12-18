@@ -689,7 +689,10 @@ func (p TenantPlan) foreignGrants(entries []aclEntry, vms []int) []aclEntry {
 
 // RemoveForeignGrants removes every grant on the tenant's pool, bootstrap
 // storage and VMs that kurnik did not make (foreignGrants), and returns
-// what it removed.
+// what it removed. It tries every grant: one it cannot remove, such as one
+// on a VM the token put into the pool with a VMID outside the
+// installation's range, does not shield the others. The error names each
+// grant left.
 func (c *Client) RemoveForeignGrants(ctx context.Context, p TenantPlan) ([]Grant, error) {
 	vms, err := c.PoolVMs(ctx, p.Pool())
 	if err != nil {
@@ -703,6 +706,7 @@ func (c *Client) RemoveForeignGrants(ctx context.Context, p TenantPlan) ([]Grant
 		return nil, err
 	}
 	var removed []Grant
+	var errs []error
 	for _, e := range p.foreignGrants(entries, vms) {
 		subject := map[string]string{aclToken: paramTokens, "group": paramGroups}[e.Type]
 		if subject == "" {
@@ -710,9 +714,10 @@ func (c *Client) RemoveForeignGrants(ctx context.Context, p TenantPlan) ([]Grant
 		}
 		params := url.Values{paramPath: {e.Path}, paramRoles: {e.RoleID}, "delete": {"1"}, subject: {e.UGID}}
 		if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
-			return removed, fmt.Errorf("removing %s on %s from %s: %w", e.RoleID, e.Path, e.UGID, err)
+			errs = append(errs, fmt.Errorf("%s on %s for %s: %w", e.RoleID, e.Path, e.UGID, err))
+			continue
 		}
 		removed = append(removed, Grant{Path: e.Path, Role: e.RoleID, Subject: e.UGID})
 	}
-	return removed, nil
+	return removed, errors.Join(errs...)
 }

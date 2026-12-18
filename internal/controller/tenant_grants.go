@@ -40,6 +40,10 @@ const GrantsResync = time.Minute
 // Tenant when it removed such a grant.
 const ReasonForeignGrantRemoved = "ForeignGrantRemoved"
 
+// ReasonForeignGrantNotRemoved is the reason of the event when kurnik could
+// not remove one.
+const ReasonForeignGrantNotRemoved = "ForeignGrantNotRemoved"
+
 // GrantAPI is what removing foreign grants needs from Proxmox.
 type GrantAPI interface {
 	RemoveForeignGrants(ctx context.Context, p proxmox.TenantPlan) ([]proxmox.Grant, error)
@@ -65,7 +69,9 @@ func (r *TenantGrantsReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err := r.Get(ctx, req.NamespacedName, &t); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !t.DeletionTimestamp.IsZero() || len(t.Spec.Network.Subnets) == 0 {
+	// Also while a deletion waits for the tenant's clusters: its VMs still
+	// run. Once the pool is gone there is nothing to check.
+	if len(t.Spec.Network.Subnets) == 0 {
 		return ctrl.Result{}, nil
 	}
 	inst, err := readInstallation(ctx, r.Client)
@@ -74,7 +80,7 @@ func (r *TenantGrantsReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 	var env kurnikv1.ProxmoxEnvironment
 	if err := r.Get(ctx, client.ObjectKey{Name: t.Spec.EnvironmentName}, &env); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		return ctrl.Result{RequeueAfter: GrantsResync}, client.IgnoreNotFound(err)
 	}
 	newClient := r.Proxmox
 	if newClient == nil {
@@ -100,6 +106,10 @@ func (r *TenantGrantsReconciler) Reconcile(ctx context.Context, req ctrl.Request
 				"new one.", strings.Join(names, "; "), SecretName("capmox"), TenantNamespace(t.Name))
 	}
 	if err != nil {
+		r.Recorder.Eventf(&t, corev1.EventTypeWarning, ReasonForeignGrantNotRemoved,
+			"kurnik could not remove grants on the tenant's Proxmox objects that it did not make: %v. Remove them "+
+				"by hand in Datacenter, Permissions. A VM in the tenant's pool outside the installation's VMIDs is "+
+				"not kurnik's to change; delete it or move it out of the pool.", err)
 		return ctrl.Result{}, fmt.Errorf("removing foreign grants of tenant %s: %w", t.Name, err)
 	}
 	return ctrl.Result{RequeueAfter: GrantsResync}, nil

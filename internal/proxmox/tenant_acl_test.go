@@ -18,6 +18,7 @@ package proxmox
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -202,5 +203,48 @@ func TestGuardRemovesAnyGrantOnTenantPaths(t *testing.T) {
 	// Granting there is still only for the installation's own subjects.
 	if err := g.Check(http.MethodPut, "/access/acl", v("path", "/vms/104101", "roles", "kurnik-x7k2p-csi-vm", "users", "someone@pve")); err == nil {
 		t.Error("granting someone allowed")
+	}
+}
+
+// Every foreign grant is tried, through the guarded client, with the
+// parameter of its subject's type; one that cannot be removed (a VM in the
+// pool outside the installation's VMIDs, which the guard refuses) does not
+// shield the others, and is named in the error.
+func TestRemoveForeignGrantsTriesEach(t *testing.T) {
+	var puts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		reply := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
+		switch p := strings.TrimPrefix(r.URL.Path, "/api2/json"); {
+		case p == "/pools/kurnik-x7k2p-team-a":
+			reply(map[string]any{"members": []map[string]any{{"type": "qemu", "vmid": 100}, {"type": "qemu", "vmid": 104101}}})
+		case p == "/access/acl" && r.Method == http.MethodGet:
+			reply([]map[string]any{
+				{"path": "/vms/100", "roleid": "PVEVMAdmin", "type": "user", "ugid": "someone@pve"},
+				{"path": "/vms/104101", "roleid": "PVEVMAdmin", "type": "token", "ugid": "kurnik-x7k2p-team-b@pve!capmox"},
+				{"path": "/pool/kurnik-x7k2p-team-a", "roleid": "PVEVMUser", "type": "group", "ugid": "outsiders"},
+				{"path": "/storage/kurnik-x7k2p-team-a-bs", "roleid": "PVEDatastoreUser", "type": "user", "ugid": "someone@pve"},
+			})
+		case p == "/access/acl" && r.Method == http.MethodPut:
+			puts = append(puts, r.Form.Encode())
+			reply(nil)
+		default:
+			http.Error(w, "unexpected", http.StatusNotImplemented)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Guard: testGuard()}
+	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", TemplatePool: "kurnik-templates", Zone: "kurnik", VnetPrefix: "k"}
+	removed, err := c.RemoveForeignGrants(context.Background(), p)
+	if err == nil || !strings.Contains(err.Error(), "/vms/100") {
+		t.Errorf("error = %v", err)
+	}
+	if len(removed) != 3 || len(puts) != 3 {
+		t.Fatalf("removed %v, requests %v", removed, puts)
+	}
+	for i, want := range []string{"tokens=kurnik-x7k2p-team-b%40pve%21capmox", "groups=outsiders", "users=someone%40pve"} {
+		if !strings.Contains(puts[i], want) || !strings.Contains(puts[i], "delete=1") {
+			t.Errorf("request %d = %s, want %s", i, puts[i], want)
+		}
 	}
 }
