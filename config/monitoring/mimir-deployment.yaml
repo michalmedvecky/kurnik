@@ -54,6 +54,9 @@ spec:
         - { name: config, mountPath: /etc/mimir, readOnly: true }
         - { name: limits, mountPath: /etc/mimir-limits, readOnly: true }
         - { name: data, mountPath: /data }
+        # Alertmanager validates a tenant's configuration in a temporary
+        # directory; the root filesystem is read-only.
+        - { name: tmp, mountPath: /tmp }
       volumes:
       - name: config
         configMap: { name: mimir }
@@ -62,6 +65,8 @@ spec:
         configMap: { name: kurnik-mimir-limits }
       - name: data
         persistentVolumeClaim: { claimName: mimir-data }
+      - name: tmp
+        emptyDir: { sizeLimit: 64Mi }
 ---
 apiVersion: v1
 kind: Service
