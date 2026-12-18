@@ -56,6 +56,10 @@ type Guard struct {
 	// (decision 0030, point 7): only that tenant's subjects may be granted
 	// it.
 	BootstrapOwners map[string]string
+	// Install is set only by kurnik init, which runs with an administrator
+	// credential: it may grant the platform user its ACLs (PlatformScope)
+	// and take others from it. The operator's guard never sets it.
+	Install bool
 	// TemplatePool is the pool of node image templates (ACLs only).
 	TemplatePool string
 	// Bridges the operator may grant use of (ACLs only), e.g. "localnetwork/vmbr0".
@@ -88,6 +92,8 @@ const (
 	paramStorage       = "storage"
 	contentImport      = "import"
 	contentISO         = "iso"
+	paramPrivsep       = "privsep"
+	paramPropagate     = "propagate"
 	paramContent       = "content"
 	nodeOnline         = "online"
 	roleDatastoreAdmin = "PVEDatastoreAdmin"
@@ -443,22 +449,17 @@ func (g *Guard) whyImage(method, p string, params url.Values) string {
 }
 
 func (g *Guard) whyACL(params url.Values) string {
-	for _, k := range []string{paramUsers, paramTokens, paramGroups, paramRoles, paramPath} {
-		if len(params[k]) > 1 {
-			// Proxmox may read another of the values than the guard does.
-			return fmt.Sprintf("ACL change with %d values of %q", len(params[k]), k)
-		}
+	if why := repeatedACLParam(params); why != "" {
+		return why
 	}
 	if len(params[paramDelete]) == 1 && params.Get(paramDelete) == "1" && g.tenantPaths(params.Get(paramPath)) {
 		// Taking any subject's grant away from a tenant's own pool,
 		// bootstrap storage or VM: what kurnik did not grant there
 		// (RemoveForeignGrants).
-		for _, k := range []string{paramUsers, paramTokens, paramGroups} {
-			if len(splitList(params.Get(k))) > 0 {
-				return ""
-			}
-		}
-		return "ACL change without a subject"
+		return whyNoSubject(params)
+	}
+	if g.platformSubject(params) {
+		return g.whyPlatformACL(params)
 	}
 	var owners []string // subject names without realm or token, e.g. kurnik-<ID>-team-a
 	for _, k := range []string{paramUsers, paramTokens, paramGroups} {
@@ -618,4 +619,51 @@ func splitList(s string) []string {
 		}
 	}
 	return out
+}
+
+// whyPlatformACL allows kurnik init to grant the platform user exactly its
+// ACLs (platformGrants), and to take any grant away from it.
+func (g *Guard) whyPlatformACL(params url.Values) string {
+	if params.Get(paramDelete) == "1" {
+		return ""
+	}
+	path, role := params.Get(paramPath), params.Get(paramRoles)
+	if sharedBootstrapNumber(g.Prefix, strings.TrimPrefix(path, "/storage/")) > 0 && role == roleDatastoreAdmin {
+		return ""
+	}
+	scope := PlatformScope{Zone: g.Zone, TemplatePool: g.TemplatePool, Storages: g.SharedStorage}
+	for _, pg := range platformGrants(g.Prefix, scope) {
+		if pg.path == path && pg.role == role {
+			return ""
+		}
+	}
+	return fmt.Sprintf("%s on %s is not one of the platform user's grants (decision 0030)", role, path)
+}
+
+// repeatedACLParam refuses an ACL change that gives a parameter twice:
+// Proxmox may read another of the values than the guard does.
+func repeatedACLParam(params url.Values) string {
+	for _, k := range []string{paramUsers, paramTokens, paramGroups, paramRoles, paramPath} {
+		if len(params[k]) > 1 {
+			return fmt.Sprintf("ACL change with %d values of %q", len(params[k]), k)
+		}
+	}
+	return ""
+}
+
+// whyNoSubject refuses an ACL change that names no subject.
+func whyNoSubject(params url.Values) string {
+	for _, k := range []string{paramUsers, paramTokens, paramGroups} {
+		if len(splitList(params.Get(k))) > 0 {
+			return ""
+		}
+	}
+	return "ACL change without a subject"
+}
+
+// platformSubject tells whether the change, in kurnik init, is to the
+// platform user alone.
+func (g *Guard) platformSubject(params url.Values) bool {
+	return g.Install && g.Prefix != "" && params.Get(paramUsers) == PlatformUser(g.Prefix) &&
+		params.Get(paramTokens) == "" && params.Get(paramGroups) == ""
 }

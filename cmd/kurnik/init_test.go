@@ -125,3 +125,16 @@ func TestKubectlUntilWebhooksAnswer(t *testing.T) {
 		t.Errorf("kubectl ran %d times for a webhook that never answers, want retries", n)
 	}
 }
+
+// Tenants made before decision 0030 keep the installation on the given token.
+func TestLegacyTenants(t *testing.T) {
+	list := `{"items":[
+	 {"metadata":{"name":"old-pool"},"status":{"proxmox":{"pool":"kurnik-x-old-pool"}}},
+	 {"metadata":{"name":"old-user"},"status":{"proxmox":{"pool":"kurnik-x/old-user","user":"kurnik-x-old-user@pve"}}},
+	 {"metadata":{"name":"new"},"status":{"proxmox":{"pool":"kurnik-x/new"}}},
+	 {"metadata":{"name":"fresh"},"status":{}}]}`
+	got := legacyTenants([]byte(list))
+	if len(got) != 2 || got[0] != "old-pool" || got[1] != "old-user" {
+		t.Errorf("legacy tenants %v", got)
+	}
+}

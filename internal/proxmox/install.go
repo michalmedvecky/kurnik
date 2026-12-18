@@ -34,13 +34,34 @@ func ComponentGroup(prefix, component string) string { return prefix + component
 
 // ensureGroup makes a component's group unless it exists.
 func (c *Client) ensureGroup(ctx context.Context, prefix, comp string) error {
-	g := ComponentGroup(prefix, comp)
-	if err := c.ensure(ctx, "/access/groups/"+g, "/access/groups", url.Values{
-		paramGroupID: {g}, paramComment: {"kurnik: every tenant's " + comp + " user"},
-	}); err != nil {
-		return fmt.Errorf("group %s: %w", g, err)
+	return c.ensureNamedGroup(ctx, ComponentGroup(prefix, comp), "kurnik: every tenant's "+comp+" user")
+}
+
+// ensureNamedGroup makes group g unless it exists. It looks in the list of
+// groups, which shows those the caller holds User.Modify on: reading one
+// group needs Sys.Audit on /access/groups, which the narrow platform token
+// lacks (decision 0030). Creating one needs Group.Allocate, which only
+// kurnik init's credential has.
+func (c *Client) ensureNamedGroup(ctx context.Context, g, comment string) error {
+	var groups []struct {
+		GroupID string `json:"groupid"`
 	}
-	return nil
+	if err := c.Get(ctx, "/access/groups", nil, &groups); err != nil {
+		return fmt.Errorf("listing groups: %w", err)
+	}
+	for _, have := range groups {
+		if have.GroupID == g {
+			return nil
+		}
+	}
+	err := c.Post(ctx, "/access/groups", url.Values{paramGroupID: {g}, paramComment: {comment}}, nil)
+	switch {
+	case err == nil || isAlreadyExists(err):
+		return nil
+	case IsForbidden(err):
+		return fmt.Errorf("group %s is missing and the platform token may not create groups: run kurnik init again: %w", g, err)
+	}
+	return fmt.Errorf("group %s: %w", g, err)
 }
 
 // StorageGroup is the group whose users may allocate space on one storage
@@ -123,16 +144,14 @@ func (c *Client) EnsureInstallation(ctx context.Context, prefix string, storages
 		return err
 	}
 	for _, st := range storages {
-		g := StorageGroup(prefix, st)
-		if err := c.ensure(ctx, "/access/groups/"+g, "/access/groups", url.Values{
-			paramGroupID: {g}, paramComment: {"kurnik: users that may allocate space on storage " + st},
-		}); err != nil {
-			return fmt.Errorf("group %s: %w", g, err)
+		if err := c.ensureNamedGroup(ctx, StorageGroup(prefix, st),
+			"kurnik: users that may allocate space on storage "+st); err != nil {
+			return err
 		}
 	}
 	for _, g := range missing {
 		if err := c.Put(ctx, "/access/acl", url.Values{paramPath: {g.path}, paramRoles: {g.role},
-			"propagate": {b2s(g.propagate)}, paramGroups: {g.group}}, nil); err != nil {
+			paramPropagate: {b2s(g.propagate)}, paramGroups: {g.group}}, nil); err != nil {
 			return fmt.Errorf("granting %s: %w", g, err)
 		}
 	}

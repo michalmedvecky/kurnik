@@ -68,6 +68,10 @@ func (c *Client) DetectLegacy(ctx context.Context, p *TenantPlan, statusPool, st
 		case err == nil:
 			return fmt.Errorf("user %s exists but kurnik did not make it for tenant %s (its comment is not %q); "+
 				"kurnik does not touch it: find out whose it is from its comment", p.User(), p.Tenant, p.legacyComment())
+		case IsForbidden(err):
+			// The narrow platform token reads only users in kurnik's groups,
+			// and an old tenant's user is in none; such an installation keeps
+			// the administrator token (decision 0030), so this user is absent.
 		case !IsNotFound(err):
 			return fmt.Errorf("looking for user %s: %w", p.User(), err)
 		}

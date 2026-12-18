@@ -194,10 +194,16 @@ grant is missing. **assumed** (lab run pending)
 
 ### 3.4 Platform token
 
-In 0.2 the person who installs kurnik creates the platform token with the
-role `Administrator` on `/`. The calls kurnik makes need, among others (the
-privilege names are our reading of the Proxmox API documentation, not
-tested one by one):
+The person who installs kurnik gives `kurnik init` a token with
+`Administrator` on `/`. With it, `kurnik init` makes the platform user
+`kurnik-<ID>-platform@pve`, in no group, grants it exactly the ACLs of
+[decision 0030](../decisions/0030-delegated-platform-role.md) ("The platform
+user's ACLs", plus `SDN.Audit` propagated on `/sdn` for every zone's subnet
+gateways, and the platform role on the template pool when it is not under
+the parent pool), and makes its token without privilege separation, which
+the operator uses. An installation with tenants made before 0030 keeps the
+administrator token (`--platform-token given`). *Assumed (lab run pending).*
+The calls kurnik makes need, among others:
 
 | What | Privileges | Where |
 | --- | --- | --- |
@@ -310,8 +316,10 @@ Proxmox wrongly allows it.
 
 - **The platform role.** The specification, section 8, publishes the
   required privileges as role definitions, and section 12 asks for a token
-  with the platform role. In 0.2 the platform token is `Administrator`,
-  bounded only by kurnik's guard (section 3.4, section 7, point 1).
+  with the platform role. kurnik's operator uses the platform user that
+  `kurnik init` makes (section 3.4); an installation with tenants made
+  before decision 0030 keeps an `Administrator` token, bounded only by
+  kurnik's guard.
 - **Who uses the platform token.** Section 8 says only the tenant operator
   uses it. `kurnik init` and `kurnik image` use it too.
 - **One role per tenant token.** Section 8 gives each tenant token its own

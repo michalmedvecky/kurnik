@@ -60,6 +60,12 @@ func (f *installPVE) serve(w http.ResponseWriter, r *http.Request) {
 		f.roleChanges++
 		f.roles[strings.TrimPrefix(p, "/access/roles/")] = r.Form.Get("privs")
 		reply(nil)
+	case r.Method == http.MethodGet && p == "/access/groups":
+		out := []map[string]string{}
+		for g := range f.groups {
+			out = append(out, map[string]string{"groupid": g})
+		}
+		reply(out)
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/access/groups/"):
 		if !f.groups[strings.TrimPrefix(p, "/access/groups/")] {
 			missing()

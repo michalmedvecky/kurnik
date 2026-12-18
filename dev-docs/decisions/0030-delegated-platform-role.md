@@ -213,6 +213,16 @@ its role on the parent pool.
 | `/storage/<storage>`, each of the environment | `kurnik-<ID>-space` (`Datastore.AllocateSpace`, `Datastore.Audit`) | no | placeholder VM volumes (point 3) |
 | the import storage | `PVEDatastoreUser` plus `Datastore.AllocateTemplate` | no | `kurnik image` |
 
+*Status:* `kurnik init` makes the user, the roles `kurnik-<ID>-platform`, `-users`, `-group`,
+`-sdn` and `-sdn-audit`, exactly these ACLs (others it holds are taken away) and a token without
+privilege separation for the operator (`--platform-token narrow`, the default). Added to the
+table: `kurnik-<ID>-sdn-audit` (`SDN.Audit`) propagated on `/sdn`, because the host-address ipset
+needs every zone's subnet gateways; the platform role on the template pool when it is not under
+the parent pool, to grant `PVETemplateUser` there. The import storage row is left out: `kurnik
+image` runs with the person's own token. The operator finds groups in the group list and reports a
+missing role or group as "run kurnik init again". An installation with tenants made before 0030
+keeps the given token.
+
 ### What the platform token can still do that a tenant token cannot
 
 - Read the whole cluster: every task, ACL, node, storage entry and configuration (`Sys.Audit`).

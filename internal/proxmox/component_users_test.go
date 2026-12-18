@@ -124,12 +124,15 @@ func (f *usersPVE) user(r *http.Request, id string, reply func(any), fail func(i
 // groupsAPI reads and creates groups.
 func (f *usersPVE) groupsAPI(r *http.Request, parts []string, reply func(any), fail func(int, string)) {
 	switch {
-	case len(parts) == 3 && r.Method == http.MethodGet:
-		if !f.groups[parts[2]] {
-			fail(http.StatusInternalServerError, "group does not exist")
-			return
+	case len(parts) == 2 && r.Method == http.MethodGet:
+		out := make([]map[string]string, 0, len(f.groups))
+		for g := range f.groups {
+			out = append(out, map[string]string{"groupid": g})
 		}
-		reply(map[string]any{})
+		reply(out)
+	case len(parts) == 3 && r.Method == http.MethodGet:
+		// The narrow platform token lacks Sys.Audit on /access/groups.
+		fail(http.StatusForbidden, "Permission check failed (/access/groups, Sys.Audit|Group.Allocate)")
 	case len(parts) == 2 && r.Method == http.MethodPost:
 		f.groups[r.Form.Get("groupid")] = true
 		reply(nil)

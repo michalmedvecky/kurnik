@@ -20,6 +20,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -60,6 +62,7 @@ type initOptions struct {
 	capmoxImage   string
 	loadImages    bool
 	bootstrap     int
+	platformToken string
 	oidc          oidcOptions
 	monitoring    monitoringOptions
 }
@@ -117,6 +120,9 @@ func runInit(args []string) error {
 		"image of the Proxmox provider, if kurnik carries patches (see PATCHES.md)")
 	flags.IntVar(&o.bootstrap, "bootstrap-storages", proxmox.DefaultBootstrapStorages,
 		"bootstrap storages to make on Proxmox, one per tenant; a later run with a larger number adds more")
+	flags.StringVar(&o.platformToken, "platform-token", platformNarrow,
+		"which token the operator gets: narrow (a kurnik-<ID>-platform user that kurnik init makes, decision 0030) "+
+			"or given (the --token-file token itself)")
 	flags.BoolVar(&o.loadImages, "load-images", false,
 		"load the operator and provider images from the local Docker into kind (development)")
 	flags.StringVar(&o.oidc.issuerURL, "oidc-issuer-url", "",
@@ -139,6 +145,9 @@ func runInit(args []string) error {
 	}
 	if o.bootstrap < 1 {
 		return fmt.Errorf("--bootstrap-storages must be at least 1")
+	}
+	if o.platformToken != platformNarrow && o.platformToken != platformGiven {
+		return fmt.Errorf("--platform-token must be %s or %s", platformNarrow, platformGiven)
 	}
 	if o.environment == "" || o.tokenFile == "" {
 		flags.Usage()
@@ -255,7 +264,7 @@ func (o initOptions) run() error {
 	}
 	step("Installation, platform token and ProxmoxEnvironment %q", envName)
 	tokenSecret := envName + "-platform-token"
-	objs, err := o.installationObjects(id, tokenSecret, tokenID, secret)
+	objs, err := o.installationObjects(id)
 	if err != nil {
 		return err
 	}
@@ -263,7 +272,7 @@ func (o initOptions) run() error {
 		return err
 	}
 	// After the ID is saved: a run that fails here keeps the ID next time.
-	if err := ensureProxmoxInstallation(env, o.environment, id, tokenID, secret, o.bootstrap); err != nil {
+	if err := o.proxmoxAndToken(ctx, env, id, tokenSecret, tokenID, secret); err != nil {
 		return err
 	}
 	spec, _ := env["spec"].(map[string]any)
@@ -302,25 +311,36 @@ kurnik is installed (installation %s). Next:
 
 // ensureProxmoxInstallation makes the installation's roles, component
 // groups and parent pool on Proxmox (decision 0030, points 1, 5 and 6).
-func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret string, bootstrap int) error {
+// With mode narrow it also makes the platform user, its ACLs and its token
+// (decision 0030) and returns that token for the operator; stored is the
+// token the operator has now, kept when it is the platform token and works.
+func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret string, bootstrap int,
+	mode string, stored func() (string, string)) (string, string, error) {
 	ep, err := endpointOf(env, envFile)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	px, err := proxmox.NewClient(ep.url, tokenID, secret, []byte(ep.ca), ep.insecure, nil)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	prefix := "kurnik-" + id + "-"
 	fmt.Println("  roles, groups, their grants and parent pool on Proxmox")
 	spec, _ := env["spec"].(map[string]any)
 	storages := strings_(spec["storage"])
-	px.Guard = &proxmox.Guard{Prefix: prefix, SharedStorage: storages}
+	zone, templatePool := "", ""
+	if n, ok := spec["network"].(map[string]any); ok {
+		zone, _ = n["zone"].(string)
+	}
+	templatePool, _ = spec["templatePool"].(string)
+	px.Guard = &proxmox.Guard{Prefix: prefix, SharedStorage: storages, Zone: zone, TemplatePool: templatePool,
+		Install: true}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if err := px.EnsureInstallation(ctx, prefix, storages); err != nil {
-		return fmt.Errorf("could not create the installation's roles, groups, group grants and pool on %s with the token in "+
-			"--token-file: %w\nCheck spec.endpoint (URL, caBundle) in %s and that the token has Administrator on / "+
+		return "", "", fmt.Errorf("could not create the installation's roles, groups, group grants and pool on %s "+
+			"with the token in --token-file: %w\nCheck spec.endpoint (URL, caBundle) in %s and that the token has "+
+			"Administrator on / "+
 			"(docs/poc-quickstart.md), then run kurnik init again; installation %s is kept", ep.url, err, envFile, id)
 	}
 	fmt.Printf("  roles %s*, groups %scapmox, -csi, -ccm with their grants on /, /nodes and storages %s, and pool %s\n",
@@ -330,12 +350,39 @@ func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret 
 		root = "/var/lib/vz/kurnik"
 	}
 	if err := px.EnsureBootstrapStorages(ctx, prefix, root, strings_(spec["nodes"]), bootstrap); err != nil {
-		return fmt.Errorf("could not create the installation's bootstrap storages on %s: %w; run kurnik init again "+
+		return "", "", fmt.Errorf("could not create the installation's bootstrap storages on %s: %w; run kurnik init again "+
 			"once it is fixed; installation %s is kept", ep.url, err, id)
 	}
 	fmt.Printf("  bootstrap storages %s to %s under %s\n", proxmox.SharedBootstrapStorage(prefix, 1),
 		proxmox.SharedBootstrapStorage(prefix, bootstrap), root)
-	return nil
+	if mode != platformNarrow {
+		fmt.Println("  the operator uses the token from --token-file")
+		return tokenID, secret, nil
+	}
+	ids, err := px.StorageIDs(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	scope := proxmox.PlatformScope{Zone: zone, TemplatePool: templatePool, Storages: storages,
+		Bootstrap: proxmox.SharedBootstrapStorages(prefix, ids)}
+	if err := px.EnsurePlatformUser(ctx, prefix, scope); err != nil {
+		return "", "", fmt.Errorf("could not make the platform user %s and its grants on %s: %w; run kurnik init "+
+			"again once it is fixed; installation %s is kept", proxmox.PlatformUser(prefix), ep.url, err, id)
+	}
+	if sid, ssec := stored(); sid == proxmox.PlatformTokenID(prefix) && ssec != "" {
+		if check, err := proxmox.NewClient(ep.url, sid, ssec, []byte(ep.ca), ep.insecure, nil); err == nil &&
+			check.Get(ctx, "/version", nil, nil) == nil {
+			fmt.Printf("  platform user %s with its grants; the operator keeps its token\n", proxmox.PlatformUser(prefix))
+			return sid, ssec, nil
+		}
+	}
+	pid, psec, err := px.PlatformToken(ctx, prefix)
+	if err != nil {
+		return "", "", fmt.Errorf("could not make the platform token %s: %w", proxmox.PlatformTokenID(prefix), err)
+	}
+	fmt.Printf("  platform user %s with its grants and a new token %s for the operator; the token from "+
+		"--token-file is not kept\n", proxmox.PlatformUser(prefix), pid)
+	return pid, psec, nil
 }
 
 // createKind creates the kind cluster. It publishes the monitoring
@@ -370,8 +417,8 @@ func applyClasses(kubectl func(...string) error, dir string) error {
 }
 
 // installationObjects is the installation ConfigMap, with the identity
-// provider, and the Secret with the platform token.
-func (o initOptions) installationObjects(id, tokenSecret, tokenID, secret string) ([]byte, error) {
+// provider.
+func (o initOptions) installationObjects(id string) ([]byte, error) {
 	data, err := o.oidc.data()
 	if err != nil {
 		return nil, err
@@ -382,12 +429,98 @@ func (o initOptions) installationObjects(id, tokenSecret, tokenID, secret string
 	if err != nil {
 		return nil, err
 	}
-	return fmt.Appendf(installation, `---
-apiVersion: v1
+	return installation, nil
+}
+
+// proxmoxAndToken makes the installation's objects on Proxmox and stores
+// the token the operator gets.
+func (o initOptions) proxmoxAndToken(ctx string, env map[string]any, id, tokenSecret, tokenID, secret string) error {
+	mode, err := platformMode(ctx, o.platformToken)
+	if err != nil {
+		return err
+	}
+	storeID, storeSecret, err := ensureProxmoxInstallation(env, o.environment, id, tokenID, secret, o.bootstrap,
+		mode, func() (string, string) { return storedToken(ctx, tokenSecret) })
+	if err != nil {
+		return err
+	}
+	return apply(ctx, tokenSecretManifest(tokenSecret, storeID, storeSecret))
+}
+
+// tokenSecretManifest is the Secret with the operator's Proxmox token.
+func tokenSecretManifest(name, tokenID, secret string) []byte {
+	return fmt.Appendf(nil, `apiVersion: v1
 kind: Secret
 metadata: {name: %s, namespace: kurnik-system}
 stringData: {token: %q, secret: %q}
-`, tokenSecret, tokenID, secret), nil
+`, name, tokenID, secret)
+}
+
+// storedToken reads the token the operator has now, or "" when there is
+// none.
+func storedToken(ctx, name string) (id, secret string) {
+	read := func(key string) string {
+		out, err := output("kubectl", flagContext, ctx, "-n", "kurnik-system", "get", "secret", name,
+			"--ignore-not-found", "-o", "jsonpath={.data."+key+"}")
+		if err != nil {
+			return ""
+		}
+		b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(out))
+		if err != nil {
+			return ""
+		}
+		return string(b)
+	}
+	return read("token"), read("secret")
+}
+
+const (
+	platformNarrow = "narrow"
+	platformGiven  = "given"
+)
+
+// platformMode is the token the operator gets. A tenant made before
+// decision 0030 (a flat pool, or one user for all its tokens) is out of
+// the narrow token's reach, so such an installation keeps the given token
+// until those tenants are made again (product owner, 2026-12-18).
+func platformMode(ctx, asked string) (string, error) {
+	if asked != platformNarrow {
+		return asked, nil
+	}
+	out, err := output("kubectl", flagContext, ctx, "get", "tenants.kurnik.run", "-o", "json")
+	if err != nil {
+		return "", fmt.Errorf("listing tenants: %w", err)
+	}
+	if old := legacyTenants([]byte(out)); len(old) > 0 {
+		fmt.Printf("  tenants %s were made before the narrow platform token, which cannot reach them; the operator "+
+			"keeps the token from --token-file until they are made again (decision 0030)\n", strings.Join(old, ", "))
+		return platformGiven, nil
+	}
+	return platformNarrow, nil
+}
+
+// legacyTenants names the tenants of a tenant list (JSON) made before
+// decision 0030: a flat pool or one user.
+func legacyTenants(list []byte) []string {
+	var l struct {
+		Items []struct {
+			Metadata struct{ Name string } `json:"metadata"`
+			Status   struct {
+				Proxmox struct{ Pool, User string } `json:"proxmox"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if json.Unmarshal(list, &l) != nil {
+		return nil
+	}
+	var out []string
+	for _, t := range l.Items {
+		px := t.Status.Proxmox
+		if px.User != "" || px.Pool != "" && !strings.Contains(px.Pool, "/") {
+			out = append(out, t.Metadata.Name)
+		}
+	}
+	return out
 }
 
 func readEnvironment(path string) (map[string]any, string, error) {

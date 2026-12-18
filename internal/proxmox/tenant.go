@@ -187,7 +187,10 @@ func (p TenantPlan) acls() map[string][]acl {
 }
 
 // aclToken is the type of an /access/acl entry for an API token.
-const aclToken = "token"
+const (
+	aclToken = "token"
+	aclUser  = "user"
+)
 
 // aclEntry is one entry of /access/acl.
 type aclEntry struct {
@@ -212,7 +215,7 @@ func (p TenantPlan) subjectComponent(typ, ugid string) string {
 func (p TenantPlan) componentUserOf(typ, ugid string) string {
 	rest, ok := strings.CutPrefix(ugid, p.componentUserPrefix())
 	name, isUser := strings.CutSuffix(rest, "@pve")
-	if !ok || !isUser || typ != "user" {
+	if !ok || !isUser || typ != aclUser {
 		return ""
 	}
 	return componentOf(name)
@@ -222,7 +225,7 @@ func (p TenantPlan) componentUserOf(typ, ugid string) string {
 // tokens.
 func (p TenantPlan) legacySubjectOf(typ, ugid string) string {
 	switch typ {
-	case "user":
+	case aclUser:
 		if ugid == p.User() {
 			return "*"
 		}
@@ -351,7 +354,7 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, want map[string
 			continue
 		}
 		for _, a := range list {
-			params := url.Values{paramPath: {a.path}, paramRoles: {a.role}, "propagate": {b2s(a.propagate)}}
+			params := url.Values{paramPath: {a.path}, paramRoles: {a.role}, paramPropagate: {b2s(a.propagate)}}
 			maps.Copy(params, subjects)
 			if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
 				return st, fmt.Errorf("granting %s on %s to %s: %w", a.role, a.path, comp, err)
@@ -431,6 +434,14 @@ func (c *Client) ensure(ctx context.Context, getPath, createPath string, params 
 }
 
 func (c *Client) ensureRoles(ctx context.Context, prefix string) error {
+	return c.ensureRoleSet(ctx, installationRoles(prefix))
+}
+
+// ensureRoleSet makes each role of want exist with exactly its privileges.
+// The narrow platform token may not change roles (decision 0030, point 5):
+// then a missing or different role is an error that says to run kurnik
+// init again.
+func (c *Client) ensureRoleSet(ctx context.Context, want map[string]string) error {
 	var roles []struct {
 		RoleID string `json:"roleid"`
 		Privs  string `json:"privs"`
@@ -442,26 +453,26 @@ func (c *Client) ensureRoles(ctx context.Context, prefix string) error {
 	for _, r := range roles {
 		have[r.RoleID] = r.Privs
 	}
-	names := make([]string, 0)
-	want := installationRoles(prefix)
-	for n := range want {
-		names = append(names, n)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(want))
 	for _, n := range names {
 		privs, ok := have[n]
+		var err error
 		switch {
 		case !ok:
 			// Made meanwhile by kurnik init or the operator: corrected next time.
-			if err := c.Post(ctx, "/access/roles", url.Values{"roleid": {n}, "privs": {want[n]}}, nil); err != nil &&
-				!isAlreadyExists(err) {
-				return err
+			if err = c.Post(ctx, "/access/roles", url.Values{"roleid": {n}, "privs": {want[n]}}, nil); isAlreadyExists(err) {
+				err = nil
 			}
 		case samePrivs(privs, want[n]):
 		default:
-			if err := c.Put(ctx, "/access/roles/"+n, url.Values{"privs": {want[n]}}, nil); err != nil {
-				return err
-			}
+			err = c.Put(ctx, "/access/roles/"+n, url.Values{"privs": {want[n]}}, nil)
+		}
+		if IsForbidden(err) {
+			return fmt.Errorf("role %s is missing or differs from what kurnik needs (%s), and the platform token "+
+				"may not change roles: run kurnik init again: %w", n, want[n], err)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -779,6 +790,12 @@ func (p TenantPlan) foreignGrants(entries []aclEntry, vms []int) []aclEntry {
 		// Both schemes' subjects count, whichever the plan has: the names
 		// cannot be another tenant's, and a plan built from a status that
 		// lost the tenant's user must not take its grants away.
+		// The platform user's own grant on a bootstrap storage, which
+		// kurnik init made (decision 0030), is kurnik's too.
+		if e.Type == aclUser && e.UGID == PlatformUser(p.Prefix) && e.Path == "/storage/"+p.SharedBootstrap &&
+			e.RoleID == roleDatastoreAdmin {
+			continue
+		}
 		comp := p.componentUserOf(e.Type, e.UGID)
 		if comp == "" {
 			comp = p.legacySubjectOf(e.Type, e.UGID)

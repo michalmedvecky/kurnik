@@ -189,6 +189,21 @@ func TestForeignGrants(t *testing.T) {
 	}
 }
 
+// The platform user's grant on the tenant's shared bootstrap storage is
+// kurnik's (decision 0030); the same grant to anyone else is not.
+func TestForeignGrantsSharedBootstrap(t *testing.T) {
+	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", SharedBootstrap: "kurnik-x7k2p-bs-1"}
+	entries := []aclEntry{
+		{"/storage/kurnik-x7k2p-bs-1", roleDatastoreAdmin, aclUser, PlatformUser("kurnik-x7k2p-")},
+		{"/storage/kurnik-x7k2p-bs-1", roleDatastoreAdmin, aclUser, "someone@pve"},
+		{"/storage/kurnik-x7k2p-bs-1", "PVEVMAdmin", aclUser, PlatformUser("kurnik-x7k2p-")},
+	}
+	got := p.foreignGrants(entries, nil)
+	if len(got) != 2 || got[0].UGID != "someone@pve" || got[1].RoleID != "PVEVMAdmin" {
+		t.Errorf("foreign grants = %+v", got)
+	}
+}
+
 func TestGuardRemovesAnyGrantOnTenantPaths(t *testing.T) {
 	g := testGuard()
 	for _, path := range []string{"/vms/104101", "/pool/kurnik-x7k2p-team-a", "/pool/kurnik-x7k2p/team-a", "/storage/kurnik-x7k2p-team-a-bs"} {

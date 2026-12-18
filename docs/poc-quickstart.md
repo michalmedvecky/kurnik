@@ -8,15 +8,19 @@ will move it onto Proxmox. Everything here may still change.
 
 On Proxmox VE 9.2 or later:
 
-- An API token for kurnik, `user@realm!name` and its secret. In the PoC it
-  needs `Administrator` (among others, Sys.Modify on `/` for the datacenter
-  firewall's ipsets and security groups). kurnik's guard refuses calls on objects outside
-  what the `ProxmoxEnvironment` below allows (VMIDs, pools, zone, kurnik's
-  own users, roles and storages); it checks object names, not every
-  parameter, so it is a safety net, not a privilege boundary. A narrower
-  platform role is planned; it needs `libpve-access-control` 9.2.3 or later
-  on every node. The environment's condition
-  `PackagesSupported` says whether your nodes have them.
+- An API token with `Administrator` on `/`, `user@realm!name` and its
+  secret, for `kurnik init` and `kurnik image`. `kurnik init` uses it once
+  to make what kurnik needs, including a user `kurnik-<installation
+  ID>-platform@pve` with only the rights kurnik's operator needs (decision
+  0030) and that user's token, which is what the operator gets; the
+  administrator token is not stored. `--platform-token given` gives the
+  operator the administrator token instead, and an installation that still
+  has tenants made before this change keeps it until they are made again.
+  The narrow token needs `libpve-access-control` 9.2.3 or later on every
+  node; the environment's condition `PackagesSupported` says whether your
+  nodes have it. kurnik's guard also refuses calls on objects outside what
+  the `ProxmoxEnvironment` below allows; it checks names, not every
+  parameter, so it is a second line, not the boundary.
 - A block of free VMIDs, for example `7000-7999`.
 - An SDN zone of type Simple for the tenant networks, for example `kurnik`.
 - A shared storage for disks, for example `shared`.
