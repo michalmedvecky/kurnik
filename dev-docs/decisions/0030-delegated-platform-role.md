@@ -101,8 +101,9 @@ kurnik's groups.
    *Status:* `kurnik init` creates the installation roles, the component groups of point 6
    (still without their ACLs) and the parent pool. Until the platform token is the narrow one, the operator still creates and
    corrects the roles too.
-6. **One Proxmox user per tenant component.** `kurnik-<ID>-<tenant>-capmox@pve`, `-csi@pve`,
-   `-ccm@pve`, each in the group `kurnik-<ID>-capmox`, `-csi` or `-ccm`. The operator creates each
+6. **One Proxmox user per tenant component.** `kurnik-<ID>-<tenant>_capmox@pve`, `_csi@pve`,
+   `_ccm@pve` (an underscore, which no Kubernetes name has, so no name can clash with another
+   tenant's), each in the group `kurnik-<ID>-capmox`, `-csi` or `-ccm`. The operator creates each
    user with a random password, signs in as that user and has it create its own token *without*
    privilege separation (allowed for oneself, fact 6), and forgets the password: it is never
    stored. (Proxmox refuses a password change made with an API token, S9 finding 1.) Each token then has its user's rights, and the user gets rights from two places:
@@ -116,6 +117,9 @@ kurnik's groups.
    replacing the user: delete it, create it again with a new random password, sign in, create the
    token, grant again. The user's name carries a generation suffix when two must exist at once
    (contract, open point 4).
+   *Status:* tenants made from now on get a user per token as described; the ACLs are still set
+   on each user, not on the groups, until the group ACLs are made at install. Older tenants keep
+   their one user.
 7. **Bootstrap storages are made at install.** `kurnik init` creates a set of bootstrap storages
    `kurnik-<ID>-bs-<n>` (default 16) and gives the platform `PVEDatastoreAdmin` on each. The
    operator assigns a free one to each tenant, empties it when the tenant goes, and reports a

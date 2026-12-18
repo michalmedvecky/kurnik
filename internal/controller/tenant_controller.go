@@ -224,7 +224,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	measureTenant(ctx, px, &env, &t, plan.Pool(), time.Now())
 	t.Status.Proxmox.Pool = plan.Pool()
-	t.Status.Proxmox.User = plan.User()
+	t.Status.Proxmox.User = statusUser(plan)
 	t.Status.Proxmox.Vnet = st.Bridge
 	t.Status.Proxmox.BootstrapStorage = plan.BootstrapStorage()
 	t.Status.Proxmox.Tokens = tokenStatus
@@ -261,12 +261,21 @@ func (r *TenantReconciler) deleteWithPlan(ctx context.Context, t *kurnikv1.Tenan
 	return r.delete(ctx, t, px, plan, ns)
 }
 
+// statusUser is the tenant's one user for its status, or "" for a tenant
+// with a user per token.
+func statusUser(p proxmox.TenantPlan) string {
+	if p.ComponentUsers {
+		return ""
+	}
+	return p.User()
+}
+
 // proxmoxPlan is the tenant's plan, keeping a flat pool that its status
 // lost but Proxmox still has.
 func (r *TenantReconciler) proxmoxPlan(ctx context.Context, px *proxmox.Client, inst Installation,
 	env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) (proxmox.TenantPlan, error) {
 	p := r.plan(inst, env, t)
-	return p, px.DetectFlatPool(ctx, &p, t.Status.Proxmox.Pool)
+	return p, px.DetectLegacy(ctx, &p, t.Status.Proxmox.Pool, t.Status.Proxmox.User)
 }
 
 func (r *TenantReconciler) plan(inst Installation, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) proxmox.TenantPlan {
@@ -294,6 +303,9 @@ func tenantPlan(inst Installation, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1
 	// A tenant made before parent pools keeps its flat pool (decision 0030,
 	// point 1; product owner 2026-12-18).
 	p.FlatPool = t.Status.Proxmox.Pool != "" && t.Status.Proxmox.Pool == p.LegacyPool()
+	// A tenant whose status names its one user keeps it; a new one gets a
+	// user per token (decision 0030, point 6).
+	p.ComponentUsers = t.Status.Proxmox.User == ""
 	if cr := t.Status.Proxmox.ControllerVMIDs; cr != nil {
 		for id := cr.Start; id <= cr.End; id++ {
 			p.ControllerVMIDs = append(p.ControllerVMIDs, id)

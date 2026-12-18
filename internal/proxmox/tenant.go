@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"net/url"
 	"slices"
@@ -65,6 +66,10 @@ type TenantPlan struct {
 	// FlatPool keeps a tenant made before decision 0030 in its flat pool
 	// (Pool).
 	FlatPool bool
+	// ComponentUsers gives each token a user of its own (ComponentUser)
+	// instead of privilege-separated tokens of one user (User); tenants
+	// made after decision 0030 have it.
+	ComponentUsers bool
 }
 
 // User of the tenant, in the pve realm.
@@ -175,30 +180,97 @@ type aclEntry struct {
 	UGID   string `json:"ugid"`
 }
 
-// staleGrants returns the entries of the tenant's user and tokens that the
-// plan does not grant: a storage taken from the tenant, a changed template
-// pool or bridge, or a grant an earlier version made. The user holds what
-// any of its tokens holds. tokens names each component's live tokens; a
-// component it does not list has one token named after it.
-func (p TenantPlan) staleGrants(entries []aclEntry, tokens map[string][]string) []aclEntry {
-	want := map[string]bool{}
-	for comp, list := range p.acls() {
-		names := tokens[comp]
-		if len(names) == 0 {
-			names = []string{comp}
+// subjectComponent tells whose subject ugid (of ACL entry type typ) is:
+// the component it acts for, "*" for a tenant's one user, which holds what
+// all its tokens hold, or "" for no subject of this tenant. With component
+// users, only the users carry grants; their tokens have none of their own.
+func (p TenantPlan) subjectComponent(typ, ugid string) string {
+	if p.ComponentUsers {
+		return p.componentUserOf(typ, ugid)
+	}
+	return p.legacySubjectOf(typ, ugid)
+}
+
+// componentUserOf is subjectComponent for component users.
+func (p TenantPlan) componentUserOf(typ, ugid string) string {
+	rest, ok := strings.CutPrefix(ugid, p.componentUserPrefix())
+	name, isUser := strings.CutSuffix(rest, "@pve")
+	if !ok || !isUser || typ != "user" {
+		return ""
+	}
+	return componentOf(name)
+}
+
+// legacySubjectOf is subjectComponent for a tenant's one user and its
+// tokens.
+func (p TenantPlan) legacySubjectOf(typ, ugid string) string {
+	switch typ {
+	case "user":
+		if ugid == p.User() {
+			return "*"
+		}
+	case aclToken:
+		if name, ok := strings.CutPrefix(ugid, p.User()+"!"); ok {
+			return componentOf(name)
+		}
+	}
+	return ""
+}
+
+// planned tells whether the plan grants role on path to a subject acting
+// for comp (subjectComponent).
+func (p TenantPlan) planned(comp, path, role string) bool {
+	for c, list := range p.acls() {
+		if comp != "*" && comp != c {
+			continue
 		}
 		for _, a := range list {
-			want[p.User()+"\x00"+a.path+"\x00"+a.role] = true
-			for _, n := range names {
-				want[p.User()+"!"+n+"\x00"+a.path+"\x00"+a.role] = true
+			if a.path == path && a.role == role {
+				return true
 			}
 		}
 	}
+	return false
+}
+
+// tenantSubject tells whether ugid is one of the tenant's live subjects:
+// its user, or a token or component user among tokens (each component's
+// live token names; a component it does not list has one token named
+// after it).
+func (p TenantPlan) tenantSubject(typ, ugid string, tokens map[string][]string) bool {
+	comp := p.subjectComponent(typ, ugid)
+	switch comp {
+	case "*":
+		return true
+	case "":
+		return false
+	}
+	names := tokens[comp]
+	if len(names) == 0 && !p.ComponentUsers {
+		names = []string{comp}
+	}
+	for _, n := range names {
+		if ugid == p.ComponentUser(n) || ugid == p.User()+"!"+n {
+			return true
+		}
+	}
+	return false
+}
+
+// staleGrants returns the entries of the tenant's live subjects
+// (tenantSubject) that the plan does not grant: a storage taken from the
+// tenant, a changed template pool or bridge, or a grant an earlier version
+// made. Component users are judged only when live: one named like them
+// but not made by kurnik for this tenant (componentUsers checks the
+// comment) is left alone.
+func (p TenantPlan) staleGrants(entries []aclEntry, tokens map[string][]string) []aclEntry {
 	var out []aclEntry
 	for _, e := range entries {
-		mine := (e.Type == "user" && e.UGID == p.User()) ||
-			(e.Type == aclToken && strings.HasPrefix(e.UGID, p.User()+"!"))
-		if mine && !want[e.UGID+"\x00"+e.Path+"\x00"+e.RoleID] {
+		live := p.tenantSubject(e.Type, e.UGID, tokens)
+		// Every token of the tenant's one user is kurnik's; one not live
+		// keeps nothing.
+		oldToken := !p.ComponentUsers && e.Type == aclToken && strings.HasPrefix(e.UGID, p.User()+"!")
+		if (oldToken && !live) || (live && !p.planned(p.subjectComponent(e.Type, e.UGID), e.Path, e.RoleID)) {
 			out = append(out, e)
 		}
 	}
@@ -225,7 +297,7 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, want map[string
 	if err := c.ensureRoles(ctx, p.Prefix); err != nil {
 		return nil, err
 	}
-	comment := "kurnik " + strings.TrimSuffix(p.Prefix, "-") + " tenant " + p.Tenant
+	comment := p.legacyComment()
 	if err := c.ensurePool(ctx, p.Pool(), comment); err != nil {
 		return nil, err
 	}
@@ -239,23 +311,26 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, want map[string
 	}
 	st.Vnet = p.Vnet()
 	_, st.Bridge = p.BridgePath()
-	if err := c.ensure(ctx, "/access/users/"+p.User(), "/access/users", url.Values{"userid": {p.User()}, paramComment: {comment}}); err != nil {
-		return nil, err
-	}
 	var err error
-	if st.Tokens, st.NewTokens, err = c.ensureTokens(ctx, p, comment, want); err != nil {
+	if p.ComponentUsers {
+		st.Tokens, st.NewTokens, err = c.ensureComponentTokens(ctx, p, want)
+	} else {
+		if err := c.ensure(ctx, "/access/users/"+p.User(), "/access/users", url.Values{paramUserID: {p.User()}, paramComment: {comment}}); err != nil {
+			return nil, err
+		}
+		st.Tokens, st.NewTokens, err = c.ensureTokens(ctx, p, comment, want)
+	}
+	if err != nil {
 		return st, err
 	}
 	for comp, list := range p.acls() {
-		ids := make([]string, 0, len(st.Tokens[comp]))
-		for _, name := range st.Tokens[comp] {
-			ids = append(ids, p.User()+"!"+name)
+		subjects := p.grantSubjects(st.Tokens[comp])
+		if len(subjects) == 0 {
+			continue
 		}
 		for _, a := range list {
-			params := url.Values{
-				paramPath: {a.path}, paramRoles: {a.role}, "propagate": {b2s(a.propagate)},
-				paramUsers: {p.User()}, paramTokens: {strings.Join(ids, ",")},
-			}
+			params := url.Values{paramPath: {a.path}, paramRoles: {a.role}, "propagate": {b2s(a.propagate)}}
+			maps.Copy(params, subjects)
 			if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
 				return st, fmt.Errorf("granting %s on %s to %s: %w", a.role, a.path, comp, err)
 			}
@@ -267,6 +342,26 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, want map[string
 		return st, err
 	}
 	return st, nil
+}
+
+// grantSubjects are the ACL subject parameters for a component's live
+// token names: its component users, or the tenant's user and its tokens.
+func (p TenantPlan) grantSubjects(names []string) url.Values {
+	if p.ComponentUsers {
+		users := make([]string, 0, len(names))
+		for _, n := range names {
+			users = append(users, p.ComponentUser(n))
+		}
+		if len(users) == 0 {
+			return nil
+		}
+		return url.Values{paramUsers: {strings.Join(users, ",")}}
+	}
+	ids := make([]string, 0, len(names))
+	for _, n := range names {
+		ids = append(ids, p.User()+"!"+n)
+	}
+	return url.Values{paramUsers: {p.User()}, paramTokens: {strings.Join(ids, ",")}}
 }
 
 // removeStaleGrants removes the grants of the tenant's user and tokens that
@@ -494,6 +589,24 @@ func (c *Client) ForeignPendingSDN(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
+// deleteTenantUsers deletes the tenant's one user, or its component users
+// and no other user. Deleting a user removes its tokens and ACLs.
+func (c *Client) deleteTenantUsers(ctx context.Context, p TenantPlan) error {
+	if !p.ComponentUsers {
+		return c.deleteIfExists(ctx, "/access/users/"+p.User())
+	}
+	names, err := c.componentUsers(ctx, p)
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		if err := c.deleteIfExists(ctx, "/access/users/"+p.ComponentUser(n)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ErrPoolNotEmpty is returned when a tenant still has VMs on Proxmox.
 var ErrPoolNotEmpty = errors.New("the tenant's pool still holds VMs")
 
@@ -518,8 +631,7 @@ func (c *Client) DeleteTenant(ctx context.Context, p TenantPlan) error {
 	if err := c.deleteIfExists(ctx, "/storage/"+p.BootstrapStorage()); err != nil {
 		return err
 	}
-	// Deleting the user removes its tokens and ACLs.
-	if err := c.deleteIfExists(ctx, "/access/users/"+p.User()); err != nil {
+	if err := c.deleteTenantUsers(ctx, p); err != nil {
 		return err
 	}
 	if err := c.deletePool(ctx, p.Pool()); err != nil {
@@ -636,16 +748,18 @@ func (p TenantPlan) foreignGrants(entries []aclEntry, vms []int) []aclEntry {
 	for _, id := range vms {
 		own[fmt.Sprintf("/vms/%d", id)] = true
 	}
-	want := map[string]bool{}
-	for comp, list := range p.acls() {
-		for _, a := range list {
-			want[p.User()+"\x00"+a.path+"\x00"+a.role] = true
-			want[p.User()+"!"+comp+"\x00"+a.path+"\x00"+a.role] = true
-		}
-	}
 	var out []aclEntry
 	for _, e := range entries {
-		if own[e.Path] && !want[e.UGID+"\x00"+e.Path+"\x00"+e.RoleID] {
+		// Any of the tenant's tokens (a rotation's too) with a grant the
+		// plan makes for its component is kurnik's.
+		// Both schemes' subjects count, whichever the plan has: the names
+		// cannot be another tenant's, and a plan built from a status that
+		// lost the tenant's user must not take its grants away.
+		comp := p.componentUserOf(e.Type, e.UGID)
+		if comp == "" {
+			comp = p.legacySubjectOf(e.Type, e.UGID)
+		}
+		if own[e.Path] && (comp == "" || !p.planned(comp, e.Path, e.RoleID)) {
 			out = append(out, e)
 		}
 	}

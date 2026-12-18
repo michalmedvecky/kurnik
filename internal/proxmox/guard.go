@@ -76,6 +76,8 @@ const (
 	paramTokens   = "tokens"
 	paramPath     = "path"
 	paramDelete   = "delete"
+	paramGroupID  = "groupid"
+	paramUserID   = "userid"
 	paramComment  = "comment"
 	paramPoolID   = "poolid"
 	paramStorage  = "storage"
@@ -94,7 +96,7 @@ var (
 	reContent = regexp.MustCompile(`^/nodes/[a-z0-9-]+/storage/([a-z0-9-]+)/content(?:/(.+))?$`)
 	reVolVMID = regexp.MustCompile(`(?:^|[:/])(?:vm|base)-(\d+)-|user-data-(\d+)\.iso$`)
 	reFwGroup = regexp.MustCompile(`^/cluster/firewall/(groups|ipset)(?:/([^/]+)(?:/.+)?)?$`)
-	reSubject = regexp.MustCompile(`^([a-z0-9-]+)(@[a-z0-9]+)?(![a-z0-9-]+)?$`)
+	reSubject = regexp.MustCompile(`^([a-z0-9-]+(?:_[a-z0-9-]+)?)(@[a-z0-9]+)?(![a-z0-9-]+)?$`)
 )
 
 // Check returns nil when the change may go ahead.
@@ -130,12 +132,12 @@ const reservedTemplates = "templates"
 // volume owners pool, or a pool nested deeper.
 func (g *Guard) tenantOfPool(pool string) (tenant string, ok bool) {
 	if rest, nested := strings.CutPrefix(pool, ParentPool(g.Prefix)+"/"); nested {
-		if rest == "" || strings.Contains(rest, "/") || rest == volumeOwners || rest == reservedTemplates || !reSubject.MatchString(g.Prefix+rest) {
+		if rest == "" || strings.Contains(rest, "/") || rest == volumeOwners || rest == reservedTemplates || strings.Contains(rest, "_") || !reSubject.MatchString(g.Prefix+rest) {
 			return "", false
 		}
 		return g.Prefix + rest, true
 	}
-	if g.ownName(pool) && reSubject.MatchString(pool) {
+	if g.ownName(pool) && !strings.Contains(pool, "_") && reSubject.MatchString(pool) {
 		return pool, true
 	}
 	return "", false
@@ -264,7 +266,7 @@ func (g *Guard) why(method, p string, params url.Values) string {
 	if m := reAccess.FindStringSubmatch(p); m != nil {
 		name := m[2]
 		if name == "" {
-			name = params.Get(map[string]string{paramUsers: "userid", paramGroups: "groupid", "roles": "roleid"}[m[1]])
+			name = params.Get(map[string]string{paramUsers: "userid", paramGroups: paramGroupID, "roles": "roleid"}[m[1]])
 		}
 		if !g.ownName(name) {
 			return fmt.Sprintf("%s %q is not this installation's", strings.TrimSuffix(m[1], "s"), name)
@@ -419,6 +421,11 @@ func (g *Guard) whyACL(params url.Values) string {
 			if m == nil || !g.ownName(m[1]) {
 				return fmt.Sprintf("ACL subject %q is not this installation's", s)
 			}
+			// A component user's token has its user's rights and no grant of
+			// its own (decision 0030, point 6).
+			if k != paramUsers && strings.Contains(m[1], "_") {
+				return fmt.Sprintf("ACL subject %q: grants go to a component user, not to its token or a group", s)
+			}
 			owners = append(owners, m[1])
 		}
 	}
@@ -441,7 +448,7 @@ func (g *Guard) whyACL(params url.Values) string {
 			return why
 		}
 		for _, o := range owners {
-			if tenant != "" && o != tenant {
+			if tenant != "" && !ofTenant(o, tenant) {
 				return fmt.Sprintf("%s belongs to %q, not to subject %q", path, tenant, o)
 			}
 		}
@@ -484,7 +491,7 @@ func (g *Guard) grantable(path string) (roles []string, tenant, why string) {
 		switch {
 		case slices.Contains(g.SharedStorage, s):
 			return []string{pre + "space"}, "", ""
-		case g.ownName(s) && strings.HasSuffix(s, "-bs"):
+		case g.ownName(s) && strings.HasSuffix(s, "-bs") && !strings.Contains(s, "_"):
 			// A tenant's own bootstrap storage.
 			return []string{"PVEDatastoreAdmin"}, strings.TrimSuffix(s, "-bs"), ""
 		}
@@ -526,6 +533,17 @@ func (g *Guard) tenantPaths(list string) bool {
 		}
 	}
 	return len(paths) > 0
+}
+
+// ofTenant tells whether subject name o (no realm, no token) is tenant's:
+// its user, or one of its component users <tenant>_<token name> (decision
+// 0030, point 6).
+func ofTenant(o, tenant string) bool {
+	if o == tenant {
+		return true
+	}
+	name, ok := strings.CutPrefix(o, tenant+"_")
+	return ok && componentOf(name) != ""
 }
 
 func splitList(s string) []string {

@@ -126,11 +126,13 @@ platform's: users may set only the keys a contract names.
 
 - What the tenant operator creates on Proxmox itself (pools, users, roles,
   ACLs) is named `kurnik-<installation ID>-...` and repeats the ID in its
-  comment: pool `kurnik-<id>-<tenant>`, user `kurnik-<id>-<tenant>@pve`.
-  Tokens are named after the component that uses them (`capmox`, `csi`,
-  `ccm`); they belong to a user that carries the ID. Proxmox token names
-  are unique per user, so a replacement token (rotation by age, or a lost
-  Secret) takes the next number: `capmox-2`, `capmox-3`, and so on, never a
+  comment: pool `kurnik-<id>/<tenant>`, and per token a user
+  `kurnik-<id>-<tenant>_<token>@pve` holding that one token
+  ([0030](decisions/0030-delegated-platform-role.md), point 6; a tenant
+  made before keeps pool `kurnik-<id>-<tenant>` and one user
+  `kurnik-<id>-<tenant>@pve` with all its tokens). Tokens are named after
+  the component that uses them (`capmox`, `csi`, `ccm`). A replacement
+  token (rotation by age, or a lost Secret) takes the next number: `capmox-2`, `capmox-3`, and so on, never a
   number used before by a token that still exists. `capmox` is token 1;
   there is no `capmox-1`. A token of the tenant's user whose name is none
   of these is not kurnik's and is left alone.
