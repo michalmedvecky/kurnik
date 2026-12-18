@@ -204,8 +204,8 @@ tested one by one):
 | tenant pools, users, tokens and ACLs | `Pool.Allocate`, `Realm.AllocateUser`, `User.Modify`, `Permissions.Modify` | `/pool`, `/access/realm/pve`, `/access` |
 | installation roles | `Sys.Modify` | `/access` |
 | tenant vnets and subnets; applying SDN | `SDN.Allocate`, `SDN.Audit` | `/sdn/zones/<zone>`; `/sdn` for the apply |
-| tenant firewall groups and ipsets | `Sys.Modify` | `/` (the datacenter firewall) |
-| each tenant VM's network devices, firewall options, rules and ipset | `VM.Config.Network`, `VM.Audit` | `/vms/<id>` |
+| removing the datacenter firewall group and ipsets of a tenant made before 0030, point 4 | `Sys.Modify` | `/` (the datacenter firewall); only until such tenants are gone |
+| each tenant VM's network devices, firewall options, rules and ipsets (the tenant's isolation rules, 0030 point 4) | `VM.Config.Network`, `VM.Audit` | `/vms/<id>` |
 | bootstrap storages | `Datastore.Allocate` | `/storage` |
 | placeholder VMs; deleting volumes through them | `Pool.Allocate`; `VM.Allocate`, `VM.Config.Disk`, `VM.Migrate`, `VM.Audit`; `Datastore.Audit` | `/pool/kurnik-<ID>` (the parent pool, to create the sub-pool), `/pool/kurnik-<ID>/volume_owners`, and `/pool/kurnik-<ID>-volume_owners` while placeholders made before 0030 move out of it; `/vms/<controller VMID>`; `/storage/<storage>` |
 | reading usage, nodes and host addresses | `Sys.Audit`, `VM.Audit`, `Datastore.Audit` | `/`, `/nodes`, `/vms`, `/storage` |
