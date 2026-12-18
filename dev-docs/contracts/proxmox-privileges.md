@@ -73,9 +73,14 @@ the tenant may use, `<bs>` the tenant's own bootstrap storage
 `kurnik-<ID>-<tenant>-bs`, `<vnet path>` the tenant's vnet
 `/sdn/zones/<zone>/<vnet>` (or the bridge the tenant was given with
 `existingVnet`), and `<controller VMID>` each of the tenant's reserved
-controller VMIDs: the top of its range, one per cluster, never a VM. The CSI
+controller VMIDs: the top of its range, one per cluster. The CSI
 controller names a cluster's volumes after its controller VMID, so the
-volumes have an owner inside the tenant's range.
+volumes have an owner inside the tenant's range. On each cluster's
+controller VMID the operator keeps a placeholder VM, stopped and without
+disks, in the pool `kurnik-<ID>-volume_owners`, on which no tenant token has
+a grant: it is the volumes' owner on Proxmox, and the operator deletes a
+released volume through it ([0027](../decisions/0027-operator-deletes-released-volumes.md),
+amendment).
 
 Installation roles:
 
@@ -129,10 +134,13 @@ Installation roles:
 | `/vms/<controller VMID>` | `kurnik-<ID>-csi-vm` | no | reading volumes named after the controller VMID, which is their owner | verified (S3) |
 | `/storage/<storage>` | `kurnik-<ID>-space` | yes | creating and growing volumes | verified (S3) |
 
-- The token cannot delete a volume: that needs `Datastore.Allocate` on the
-  storage, which would reach every tenant's volumes on a shared storage.
-  The volume guard asks the operator, which deletes with the platform token
-  after its own checks ([0027](../decisions/0027-operator-deletes-released-volumes.md)).
+- The token cannot delete a volume through the storage: that needs
+  `Datastore.Allocate` on it, which would reach every tenant's volumes on a
+  shared storage. With `VM.Config.Disk` on the controller VMID it could
+  delete its own clusters' volumes through their placeholder VM; the product
+  owner accepted that on 2026-12-17. The CSI plugin never deletes: the
+  volume guard asks the operator, which deletes through the placeholder after
+  its own checks ([0027](../decisions/0027-operator-deletes-released-volumes.md)).
 - The volume guard reads Proxmox with this token, read only.
 
 ### 3.3 Tenant token `ccm`
@@ -160,7 +168,7 @@ tested one by one):
 | tenant firewall groups and ipsets | `Sys.Modify` | `/` (the datacenter firewall) |
 | each tenant VM's network devices, firewall options, rules and ipset | `VM.Config.Network`, `VM.Audit` | `/vms/<id>` |
 | bootstrap storages | `Datastore.Allocate` | `/storage` |
-| deleting released volumes | `Datastore.Allocate` | `/storage/<storage>` |
+| placeholder VMs; deleting volumes through them | `Pool.Allocate`; `VM.Allocate`, `VM.Config.Disk`, `VM.Migrate`, `VM.Audit`; `Datastore.Audit` | `/pool/kurnik-<ID>-volume_owners`; `/vms/<controller VMID>`; `/storage/<storage>` |
 | reading usage, nodes and host addresses | `Sys.Audit`, `VM.Audit`, `Datastore.Audit` | `/`, `/nodes`, `/vms`, `/storage` |
 | node images (`kurnik image`) | `Datastore.AllocateTemplate`, `VM.Allocate`, `VM.Config.*` | the import storage, `/pool/<templates>` |
 
@@ -190,7 +198,7 @@ tested one by one):
 | N4 | `capmox` | attach a VM to another tenant's vnet, or to a bridge it was not given | S3 (`SDN.Use`), S8; without `VM.Config.Network` it attaches no VM to any bridge; lab test `privilegeChecks`. A tenant given a bridge with `existingVnet` shares it with whoever else uses that bridge (section 5) |
 | N5 | `capmox` | read another tenant's bootstrap ISO | S3a (one ISO storage per tenant); lab test `privilegeChecks` |
 | N6 | `csi` | read, attach or delete another tenant's volume | S3 (owner VMID privilege); the volume guard refuses volumes of other owners; lab test `volumeGuardCheck` |
-| N7 | `csi` | delete any volume | S2, S3 ("What was learned", item 2): deleting needs `Datastore.Allocate`, which is not granted. Lab test `releasedVolumeCheck` shows deletion through the operator works instead |
+| N7 | `csi` | delete a volume through the storage, or one of another tenant | S2, S3 ("What was learned", item 2): deleting through the storage needs `Datastore.Allocate`, which is not granted; another tenant's placeholder is out of its reach (N1). It can delete its own clusters' volumes through their placeholder VM: accepted by the product owner (2026-12-17). Lab test `releasedVolumeCheck` shows deletion through the operator |
 | N8 | `csi`, `ccm` | read the task log | lab test `taskLogCheck` (0028) |
 | N9 | `ccm` | change anything | lab test `privilegeChecks` (its effective privileges, and a refused change) |
 | N10a | any tenant token | read VMs, users, ACLs or pools of others | S3; lab test `privilegeChecks` |
@@ -198,6 +206,7 @@ tested one by one):
 | N11 | a VM or pod of a tenant | reach another tenant's network, or anything on a Proxmox host address beyond what the environment's `hostAccess` allows | lab test `isolationChecks` probes another tenant, the API on the endpoint and the gateway, and pings the gateway: closed, opened by `hostAccess`, closed again ([0026](../decisions/0026-tunnel-routing-and-ip-filter.md), [0029](../decisions/0029-proxmox-api-closed-to-tenant-vms.md)) |
 | N12 | the platform token, through kurnik | act on a VMID, pool, zone, user, role, storage or firewall object outside the installation; grant a role that section 3 does not give on that kind of path; grant a tenant's own pool or bootstrap storage to another tenant | guard unit tests (`internal/proxmox/guard_test.go`); not a Proxmox refusal |
 | N13 | a tenant's cluster | use another tenant's `capmox` Secret through a `credentialsRef` to another namespace | [S3a](../spikes/reports/s3a-2026-12-15.md) ("What was learned", item 3): CAPMOX allows it. Control: the tenant role allows only `Cluster` objects, the class writes the reference without a namespace, and only the operator may set the variable that names the Secret (webhook, S3a item 6); lab test `credentialChecks` |
+| N14 | `capmox`, `csi` | delete a placeholder VM; `capmox` also: change one | lab test `privilegeChecks` (`n14`); the placeholders' pool is granted to no tenant subject (guard unit test) |
 
 The lab tests `privilegeChecks` and `credentialChecks` (`test/lab/privileges_test.go`)
 probe these lines with each tenant token; every probe is harmless if
@@ -210,7 +219,7 @@ Proxmox wrongly allows it.
 | `/pool/<templates>` | every tenant, clone only | the node images | none needed |
 | `/storage/<storage>` | tenants that name the same storage | volumes are listed per owner VMID only | VMID privileges (N6), the volume guard |
 | `/` and `/nodes` with `Sys.Audit` | every tenant's `capmox` token | node names, cluster status, every node's task log | accepted (0028) |
-| The VMID space | every installation and the site | a foreign VM inside a tenant's range | CAPMOX takes only free VMIDs; nothing reports a foreign VM yet (section 7, point 7) |
+| The VMID space | every installation and the site | a foreign VM inside a tenant's range | CAPMOX takes only free VMIDs. A foreign VM, or volumes left by an earlier cluster, on a cluster's controller VMID stop its CSI controller with the event `PlaceholderBlocked`; on other VMIDs nothing reports one yet (section 7, point 7) |
 | The SDN zone's pending changes | every tenant and the site | applying one tenant's vnet applies everything pending | the operator applies only when nothing foreign is pending |
 | The datacenter firewall | everyone | tenant isolation needs it on | a prerequisite in the docs |
 | A bridge given with `existingVnet` | the tenant, and anyone else on that bridge | other VMs on the bridge | the site's choice; the tenant's VM firewall still applies |

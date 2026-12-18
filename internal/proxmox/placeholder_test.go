@@ -1,0 +1,456 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package proxmox
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// fakePVE is a small Proxmox with nodes, VMs (one config each) and volumes,
+// which frees a volume when an unused disk holding it is deleted. Storage
+// "san" is shared; "local" is on each node, its volumes keyed by node.
+type fakePVE struct {
+	mu      sync.Mutex
+	nodes   map[string]bool // name: online
+	pools   map[string]bool
+	vms     map[int]*fakeVM
+	volumes map[string]bool // "san:..." or "<node>/local:..."
+	calls   []string        // "METHOD path"
+	// putErr, when set, answers the next config PUT that adds a disk.
+	putErr string
+}
+
+type fakeVM struct {
+	name, node, pool, tags string
+	cfgName                string // the name in its configuration; listed as name unless lagging
+	cfg                    map[string]string
+}
+
+// vol is the key of volid as seen from node.
+func vol(node, volid string) string {
+	if strings.HasPrefix(volid, "local:") {
+		return node + "/" + volid
+	}
+	return volid
+}
+
+func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := strings.TrimPrefix(r.URL.Path, "/api2/json")
+	f.calls = append(f.calls, r.Method+" "+p)
+	_ = r.ParseForm()
+	reply := func(v any) {
+		b, _ := json.Marshal(map[string]any{"data": v})
+		_, _ = w.Write(b)
+	}
+	fail := func(msg string) {
+		http.Error(w, `{"message":"`+msg+`"}`, http.StatusInternalServerError)
+	}
+	parts := strings.Split(strings.Trim(p, "/"), "/")
+	switch {
+	case p == "/cluster/resources":
+		out := make([]map[string]any, 0, len(f.vms))
+		for n, up := range f.nodes {
+			out = append(out, map[string]any{"type": "node", "node": n, "status": map[bool]string{true: "online", false: "offline"}[up]},
+				map[string]any{"type": "storage", "storage": "san", "node": n, "shared": 1},
+				map[string]any{"type": "storage", "storage": "local", "node": n, "shared": 0})
+		}
+		for id, vm := range f.vms {
+			out = append(out, map[string]any{"type": "qemu", "vmid": id, "name": vm.name, "node": vm.node,
+				"pool": vm.pool, "tags": vm.tags})
+		}
+		reply(out)
+	case len(parts) == 2 && parts[0] == "pools" && r.Method == http.MethodGet:
+		if !f.pools[parts[1]] {
+			http.Error(w, `{"message":"pool does not exist"}`, http.StatusInternalServerError)
+			return
+		}
+		var members []map[string]any
+		for id, vm := range f.vms {
+			if vm.pool == parts[1] {
+				members = append(members, map[string]any{"type": "qemu", "vmid": id})
+			}
+		}
+		reply(map[string]any{"members": members})
+	case len(parts) == 2 && parts[0] == "pools" && r.Method == http.MethodDelete:
+		delete(f.pools, parts[1])
+		reply(nil)
+	case p == "/pools" && r.Method == http.MethodPost:
+		f.pools[r.Form.Get("poolid")] = true
+		reply(nil)
+	case r.Method == http.MethodPost && len(parts) == 3 && parts[2] == "qemu":
+		id := atoi(r.Form.Get("vmid"))
+		if !f.pools[r.Form.Get("pool")] {
+			http.Error(w, `{"message":"pool does not exist"}`, http.StatusInternalServerError)
+			return
+		}
+		f.vms[id] = &fakeVM{name: r.Form.Get("name"), cfgName: r.Form.Get("name"), node: parts[1], pool: r.Form.Get("pool"),
+			tags: r.Form.Get("tags"), cfg: map[string]string{}}
+		reply(nil)
+	case len(parts) >= 4 && parts[2] == "qemu":
+		f.qemu(r, parts, reply, fail)
+	case len(parts) == 5 && parts[4] == "content":
+		reply(f.content(r, parts))
+	default:
+		http.Error(w, "unexpected "+r.Method+" "+p, http.StatusNotImplemented)
+	}
+}
+
+func (f *fakePVE) qemu(r *http.Request, parts []string, reply func(any), fail func(string)) {
+	vm := f.vms[atoi(parts[3])]
+	if vm == nil || vm.node != parts[1] {
+		fail("VM does not exist")
+		return
+	}
+	switch {
+	case len(parts) == 5 && parts[4] == "migrate":
+		vm.node = r.Form.Get("target")
+		reply(nil)
+	case len(parts) == 5 && parts[4] == "config" && r.Method == http.MethodGet:
+		cfg := map[string]string{"name": vm.cfgName, "tags": vm.tags}
+		maps.Copy(cfg, vm.cfg)
+		reply(cfg)
+	case len(parts) == 5 && parts[4] == "config":
+		if d := r.Form.Get("delete"); d != "" {
+			delete(f.volumes, vol(vm.node, vm.cfg[d]))
+			delete(vm.cfg, d)
+		}
+		for k := range r.Form {
+			if strings.HasPrefix(k, "unused") {
+				if f.putErr != "" {
+					fail(f.putErr)
+					f.putErr = ""
+					return
+				}
+				if !f.volumes[vol(vm.node, r.Form.Get(k))] {
+					fail("volume does not exist")
+					return
+				}
+				vm.cfg[k] = r.Form.Get(k)
+			}
+		}
+		reply(nil)
+	case len(parts) == 4 && r.Method == http.MethodDelete:
+		for _, v := range vm.cfg {
+			delete(f.volumes, vol(vm.node, v))
+		}
+		delete(f.vms, atoi(parts[3]))
+		reply(nil)
+	}
+}
+
+func (f *fakePVE) content(r *http.Request, parts []string) []map[string]any {
+	var out []map[string]any
+	for k := range f.volumes {
+		node, volid, local := strings.Cut(k, "/local:")
+		switch {
+		case local && node == parts[1] && parts[3] == "local":
+			volid = "local:" + volid
+		case !local && parts[3] == "san" && strings.HasPrefix(k, "san:"):
+			volid = k
+		default:
+			continue
+		}
+		owner, _ := VolumeOwner(volid)
+		if owner == atoi(r.Form.Get("vmid")) {
+			out = append(out, map[string]any{"volid": volid, "vmid": owner})
+		}
+	}
+	return out
+}
+
+func atoi(s string) int {
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			break
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n
+}
+
+func newFakePVE(t *testing.T) (*fakePVE, *Client) {
+	f := &fakePVE{nodes: map[string]bool{"pve1": true, "pve2": true}, pools: map[string]bool{},
+		vms: map[int]*fakeVM{}, volumes: map[string]bool{}}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(srv.Close)
+	return f, &Client{BaseURL: srv.URL, HTTP: srv.Client(), Guard: testGuard()}
+}
+
+var (
+	testNodes    = []string{"pve1", "pve2"}
+	testStorages = []string{"san", "local"}
+	testPH       = Placeholder{VMID: 104900, Name: PlaceholderName("kurnik-x7k2p-", "team-a", "web"),
+		Pool: VolumeOwnerPool("kurnik-x7k2p-"), Tag: "kurnik-x7k2p"}
+)
+
+func TestPlaceholderLifecycle(t *testing.T) {
+	ctx := context.Background()
+	f, c := newFakePVE(t)
+	p := testPH
+	f.nodes["pve1"] = false // made on the first node that is online
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, p, false); err != nil {
+		t.Fatal(err)
+	}
+	f.nodes["pve1"] = true
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, p, false); err != nil {
+		t.Fatalf("second ensure: %v", err)
+	}
+	vm := f.vms[104900]
+	if vm == nil || vm.name != "kurnik-x7k2p-team-a-web-volumes" || vm.pool != "kurnik-x7k2p-volume_owners" ||
+		vm.tags != "kurnik-x7k2p;kurnik-volumes" || vm.node != "pve2" || !f.pools[vm.pool] {
+		t.Fatalf("placeholder = %+v, pools %v", vm, f.pools)
+	}
+
+	f.volumes["san:vm-104900-pvc-1"] = true
+	f.volumes["san:vm-104900-pvc-2"] = true
+	if err := c.DeleteThroughPlaceholder(ctx, 104900, p.Tag, "", "san:vm-104900-pvc-1"); err != nil {
+		t.Fatal(err)
+	}
+	if f.volumes["san:vm-104900-pvc-1"] || !f.volumes["san:vm-104900-pvc-2"] || len(vm.cfg) != 0 {
+		t.Fatalf("after delete: volumes %v, config %v", f.volumes, vm.cfg)
+	}
+	// Gone already: no error.
+	if err := c.DeleteThroughPlaceholder(ctx, 104900, p.Tag, "", "san:vm-104900-pvc-1"); err != nil {
+		t.Errorf("deleting a gone volume: %v", err)
+	}
+	// Refused by Proxmox for another reason while the volume exists: an error.
+	f.putErr = "permission check failed"
+	if err := c.DeleteThroughPlaceholder(ctx, 104900, p.Tag, "", "san:vm-104900-pvc-2"); err == nil {
+		t.Error("a refused change was taken for a gone volume")
+	}
+	// Another owner's volume, or a linked clone's, is refused before any call.
+	for _, v := range []string{"san:vm-2001-disk-0", "san:base-104900-disk-0/vm-104901-disk-0", "san:104901/vm-104900-disk-0.raw"} {
+		if err := c.DeleteThroughPlaceholder(ctx, 104900, p.Tag, "", v); err == nil {
+			t.Errorf("deleted %s", v)
+		}
+	}
+	// A node-local volume moves the placeholder to its node first; a file
+	// storage names it <vmid>/vm-<vmid>-...
+	f.volumes["pve1/local:104900/vm-104900-pvc-4.raw"] = true
+	if err := c.DeleteThroughPlaceholder(ctx, 104900, p.Tag, "pve1", "local:104900/vm-104900-pvc-4.raw"); err != nil {
+		t.Fatal(err)
+	}
+	if vm.node != "pve1" || f.volumes["pve1/local:104900/vm-104900-pvc-4.raw"] {
+		t.Fatalf("node %s, volumes %v", vm.node, f.volumes)
+	}
+
+	f.volumes["san:vm-104900-pvc-3"] = true
+	f.volumes["pve2/local:vm-104900-pvc-5"] = true
+	f.volumes["pve2/local:vm-104999-pvc-1"] = true // another cluster's
+	deleted, err := c.DeletePlaceholder(ctx, p, testNodes, []string{"san", "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(deleted)
+	if !slices.Equal(deleted, []string{"local:vm-104900-pvc-5", "san:vm-104900-pvc-2", "san:vm-104900-pvc-3"}) || f.vms[104900] != nil {
+		t.Fatalf("deleted %v, VM left: %v", deleted, f.vms[104900] != nil)
+	}
+	if !f.volumes["pve2/local:vm-104999-pvc-1"] {
+		t.Error("another cluster's volume was deleted")
+	}
+	if f.pools[p.Pool] {
+		t.Error("the placeholders' pool is left without placeholders")
+	}
+	for _, call := range f.calls {
+		if strings.Contains(call, "destroy-unreferenced") {
+			t.Errorf("call %s", call)
+		}
+	}
+}
+
+// A placeholder deleted by hand is made again to delete what it owned.
+func TestDeletePlaceholderRemakesMissing(t *testing.T) {
+	ctx := context.Background()
+	f, c := newFakePVE(t)
+	if deleted, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}); err != nil || len(deleted) != 0 || len(f.vms) != 0 {
+		t.Fatalf("nothing to delete: %v, %v, VMs %v", deleted, err, f.vms)
+	}
+	f.volumes["san:vm-104900-pvc-1"] = true
+	deleted, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"})
+	if err != nil || !slices.Equal(deleted, []string{"san:vm-104900-pvc-1"}) || len(f.volumes) != 0 || len(f.vms) != 0 {
+		t.Fatalf("deleted %v, %v; volumes %v, VMs %v", deleted, err, f.volumes, f.vms)
+	}
+}
+
+// An offline node that holds a node-local storage stops the deletion, so no
+// volume is left behind unseen.
+func TestDeletePlaceholderWaitsForOfflineNode(t *testing.T) {
+	ctx := context.Background()
+	f, c := newFakePVE(t)
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); err != nil {
+		t.Fatal(err)
+	}
+	f.nodes["pve2"] = false
+	if _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"local"}); err == nil || f.vms[104900] == nil {
+		t.Fatalf("deleted with a node offline: %v", err)
+	}
+}
+
+// The placeholder does not move while it holds an unused disk, nor to an
+// offline node.
+func TestPlaceholderMoveRefused(t *testing.T) {
+	ctx := context.Background()
+	f, c := newFakePVE(t)
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); err != nil {
+		t.Fatal(err)
+	}
+	f.vms[104900].cfg["unused0"] = "san:vm-104900-pvc-9"
+	f.volumes["pve2/local:vm-104900-pvc-1"] = true
+	if err := c.DeleteThroughPlaceholder(ctx, 104900, testPH.Tag, "pve2", "local:vm-104900-pvc-1"); err == nil {
+		t.Error("moved with an unused disk")
+	}
+	delete(f.vms[104900].cfg, "unused0")
+	f.nodes["pve2"] = false
+	if err := c.DeleteThroughPlaceholder(ctx, 104900, testPH.Tag, "pve2", "local:vm-104900-pvc-1"); err == nil {
+		t.Error("moved to an offline node")
+	}
+	if f.vms[104900].node != "pve1" {
+		t.Errorf("placeholder on %s", f.vms[104900].node)
+	}
+}
+
+func TestPlaceholderRefusesForeignVM(t *testing.T) {
+	ctx := context.Background()
+	f, c := newFakePVE(t)
+	for name, vm := range map[string]*fakeVM{
+		"other name": {name: "someones-vm", node: "pve1", pool: testPH.Pool, tags: "kurnik-x7k2p;kurnik-volumes"},
+		// A tenant's CAPMOX token may create any VMID in its own pool, with any name and tags.
+		"tenant pool": {name: testPH.Name, node: "pve1", pool: "kurnik-x7k2p-team-a", tags: "kurnik-x7k2p;kurnik-volumes"},
+	} {
+		vm.cfg = map[string]string{}
+		f.vms[104900] = vm
+		if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); !errors.Is(err, ErrForeignVM) {
+			t.Errorf("%s: ensure over a foreign VM: %v", name, err)
+		}
+		if _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}); !errors.Is(err, ErrForeignVM) {
+			t.Errorf("%s: delete of a foreign VM: %v", name, err)
+		}
+		if f.vms[104900] == nil {
+			t.Errorf("%s: the foreign VM was deleted", name)
+		}
+	}
+	// Just made: listed in its pool with its tags, but without its name yet.
+	f.vms[104900] = &fakeVM{node: "pve1", pool: testPH.Pool, tags: "kurnik-x7k2p;kurnik-volumes",
+		cfgName: testPH.Name, cfg: map[string]string{}}
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); err != nil {
+		t.Errorf("listing without the name yet: %v", err)
+	}
+}
+
+// A new cluster does not inherit volumes an earlier one left on its VMID.
+func TestPlaceholderRefusesOrphanVolumes(t *testing.T) {
+	ctx := context.Background()
+	f, c := newFakePVE(t)
+	f.volumes["pve2/local:vm-104900-pvc-old"] = true
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); !errors.Is(err, ErrOrphanVolumes) {
+		t.Fatalf("ensure over orphan volumes: %v", err)
+	}
+	if len(f.vms) != 0 {
+		t.Error("placeholder made over orphan volumes")
+	} // A cluster that ran a CSI controller before placeholders existed
+	// keeps its volumes.
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, true); err != nil || f.vms[104900] == nil {
+		t.Fatalf("adopting: %v", err)
+	}
+	if !f.volumes["pve2/local:vm-104900-pvc-old"] {
+		t.Error("an adopted volume was deleted")
+	}
+}
+
+// Volumes the placeholder reaches where it is go first: a leftover unused
+// disk there would keep it from moving.
+func TestDeletePlaceholderStartsWhereItIs(t *testing.T) {
+	ctx := context.Background()
+	f, c := newFakePVE(t)
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); err != nil {
+		t.Fatal(err)
+	}
+	f.vms[104900].node = "pve2"
+	f.volumes["pve1/local:vm-104900-pvc-a"] = true
+	f.volumes["pve2/local:vm-104900-pvc-b"] = true
+	f.vms[104900].cfg["unused0"] = "local:vm-104900-pvc-b" // left by a pass that stopped
+	deleted, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"local"})
+	if err != nil || len(deleted) != 2 || len(f.volumes) != 0 || len(f.vms) != 0 {
+		t.Fatalf("deleted %v, %v; volumes %v", deleted, err, f.volumes)
+	}
+}
+
+func TestPlaceholderName(t *testing.T) {
+	long := PlaceholderName("kurnik-x7k2p-", strings.Repeat("t", 30), strings.Repeat("c", 30))
+	other := PlaceholderName("kurnik-x7k2p-", strings.Repeat("t", 30), strings.Repeat("c", 29)+"d")
+	if len(long) > 63 || long == other {
+		t.Errorf("long names %q and %q", long, other)
+	}
+}
+
+func TestVolumeOwner(t *testing.T) {
+	for volid, want := range map[string]int{
+		"san:vm-104900-pvc-1":              104900,
+		"local:104900/vm-104900-pvc-1.raw": 104900,
+		"local:104901/vm-104900-pvc-1.raw": 0,
+		"san:base-104900-disk-0/vm-1-x":    0,
+		"san:vm-104900-x/../vm-1-y":        0,
+		"local:iso/user-data-104900.iso":   0,
+		"vm-104900-pvc-1":                  0,
+		"san:vm-0104900-pvc-1":             0,
+	} {
+		got, ok := VolumeOwner(volid)
+		if got != want || ok != (want != 0) {
+			t.Errorf("VolumeOwner(%q) = %d, %v", volid, got, ok)
+		}
+	}
+}
+
+func TestGuardUnusedVolumeOfOwnVMOnly(t *testing.T) {
+	g := testGuard()
+	path := "/nodes/pve1/qemu/104900/config"
+	for _, vol := range []string{"san:vm-104900-pvc-1", "local:104900/vm-104900-pvc-1.raw"} {
+		if err := g.Check(http.MethodPut, path, v("unused0", vol)); err != nil {
+			t.Errorf("own volume %s refused: %v", vol, err)
+		}
+	}
+	for _, vol := range []string{"san:vm-104901-pvc-1", "san:vm-2001-disk-0", "san:iso/x.iso",
+		"san:base-104900-disk-0/vm-104901-disk-0", "san:vm-104901-a/vm-104900-b"} {
+		if err := g.Check(http.MethodPut, path, v("unused0", vol)); err == nil {
+			t.Errorf("unused0=%s allowed", vol)
+		}
+	}
+}
+
+// No subject of a tenant may be granted anything on the placeholders' pool.
+func TestGuardNoGrantOnVolumeOwnerPool(t *testing.T) {
+	g := testGuard()
+	for _, role := range []string{"PVEVMAdmin", "kurnik-x7k2p-csi-vm"} {
+		err := g.Check(http.MethodPut, "/access/acl", v("path", "/pool/"+VolumeOwnerPool("kurnik-x7k2p-"),
+			"roles", role, "tokens", "kurnik-x7k2p-team-a@pve!capmox"))
+		if err == nil {
+			t.Errorf("%s granted on the placeholders' pool", role)
+		}
+	}
+}

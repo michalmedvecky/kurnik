@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"testing"
 
@@ -38,8 +39,7 @@ import (
 type fakeVolumes struct {
 	vms     []map[string]any
 	configs map[string]map[string]any
-	deleted []string
-	waited  []string
+	deleted []string // "vmid tag node volid"
 }
 
 func (f *fakeVolumes) Get(_ context.Context, path string, _ url.Values, out any) error {
@@ -51,14 +51,8 @@ func (f *fakeVolumes) Get(_ context.Context, path string, _ url.Values, out any)
 	return json.Unmarshal(b, out)
 }
 
-func (f *fakeVolumes) Delete(_ context.Context, path string, _ url.Values, out any) error {
-	f.deleted = append(f.deleted, path)
-	*out.(*string) = "UPID:pve1:delete"
-	return nil
-}
-
-func (f *fakeVolumes) WaitTask(_ context.Context, upid string) error {
-	f.waited = append(f.waited, upid)
+func (f *fakeVolumes) DeleteThroughPlaceholder(_ context.Context, vmid int, tag, node, volid string) error {
+	f.deleted = append(f.deleted, fmt.Sprintf("%d %s %s %s", vmid, tag, node, volid))
 	return nil
 }
 
@@ -71,10 +65,11 @@ func TestVolumeDeletion(t *testing.T) {
 		deleted string // the path deleted, or ""
 		refused bool
 	}{
-		{"own released volume", "lab//san/vm-7390-pvc-free", "/nodes/pve1/storage/san/content/san:vm-7390-pvc-free", false},
-		{"own volume on a node-local storage", "lab/pve2/san/vm-7390-pvc-free", "/nodes/pve2/storage/san/content/san:vm-7390-pvc-free", false},
+		{"own released volume", "lab//san/vm-7390-pvc-free", "7390 kurnik-x7k2p  san:vm-7390-pvc-free", false},
+		{"own volume on a node-local storage", "lab/pve2/san/vm-7390-pvc-free", "7390 kurnik-x7k2p pve2 san:vm-7390-pvc-free", false},
 		{"own volume on a file storage", "lab//san/7390/vm-7390-pvc-free.raw",
-			"/nodes/pve1/storage/san/content/san:7390%2Fvm-7390-pvc-free.raw", false},
+			"7390 kurnik-x7k2p  san:7390/vm-7390-pvc-free.raw", false},
+		{"held by its own placeholder only", "lab//san/vm-7391-pvc-left", "7391 kurnik-x7k2p  san:vm-7391-pvc-left", false},
 		{"volume still attached", "lab//san/vm-7390-pvc-used", "", false},
 		{"another tenant's volume", "lab//san/vm-7200-pvc-x", "", true},
 		{"a node's disk", "lab//san/vm-7301-disk-0", "", true},
@@ -103,15 +98,19 @@ func TestVolumeDeletion(t *testing.T) {
 					Labels: map[string]string{volumeguard.LabelVolumeDelete: "web"}},
 				Data: map[string]string{volumeguard.KeyVolumeID: tc.id},
 			}
-			cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(tenant, env, namespace, req).Build()
+			inst := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: InstallationConfigMap},
+				Data: map[string]string{"id": "x7k2p"}}
+			cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(tenant, env, namespace, req, inst).Build()
 			px := &fakeVolumes{
 				vms: []map[string]any{
 					{"vmid": 7301, "node": "pve1", "type": "qemu"},
 					{"vmid": 7200, "node": "pve1", "type": "qemu"}, // another tenant's VM
+					{"vmid": 7391, "node": "pve1", "type": "qemu"}, // a placeholder
 				},
 				configs: map[string]map[string]any{
 					"/nodes/pve1/qemu/7301/config": attached,
 					"/nodes/pve1/qemu/7200/config": {"scsi1": "san:vm-7390-pvc-free"},
+					"/nodes/pve1/qemu/7391/config": {"unused0": "san:vm-7391-pvc-left"},
 				},
 			}
 			r := &VolumeDeletionReconciler{Client: cl, Recorder: record.NewFakeRecorder(10),
@@ -124,9 +123,6 @@ func TestVolumeDeletion(t *testing.T) {
 			case tc.deleted != "":
 				if err != nil || len(px.deleted) != 1 || px.deleted[0] != tc.deleted {
 					t.Fatalf("err = %v, deleted %v, want %s", err, px.deleted, tc.deleted)
-				}
-				if len(px.waited) != 1 {
-					t.Errorf("the deletion task was not waited for: %v", px.waited)
 				}
 				if !apierrors.IsNotFound(getErr) {
 					t.Errorf("the request stays after the deletion: %v", getErr)

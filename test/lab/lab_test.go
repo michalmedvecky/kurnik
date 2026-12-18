@@ -274,7 +274,29 @@ spec:
 	// 5. Deleting the cluster leaves nothing in the tenant's pool or on the storage.
 	vmid := l.jsonpath("-n", l.ns, "get", "cluster", "app",
 		"-o", `jsonpath={.metadata.annotations.kurnik\.run/controller-vmid}`)
+	// The cluster's placeholder VM owns its volumes, in the pool no tenant
+	// token has a grant on (decision 0030, point 2).
+	prefix := strings.TrimSuffix(status.Proxmox.Pool, l.tenant)
+	placeholder := func() *proxmox.VMResource {
+		res, err := px.Resources(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range res.VMs {
+			if strconv.Itoa(res.VMs[i].VMID) == vmid {
+				return &res.VMs[i]
+			}
+		}
+		return nil
+	}
+	if ph := placeholder(); ph == nil || ph.Pool != proxmox.VolumeOwnerPool(prefix) ||
+		!proxmox.IsPlaceholder(*ph, strings.TrimSuffix(prefix, "-")) {
+		t.Errorf("placeholder VM on controller VMID %s: %+v", vmid, ph)
+	}
 	l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
+	if ph := placeholder(); ph != nil {
+		t.Errorf("placeholder VM %s is left after the cluster: %+v", vmid, ph)
+	}
 	var pool struct {
 		Members []struct{ VMID int } `json:"members"`
 	}

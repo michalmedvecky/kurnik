@@ -129,6 +129,18 @@ func (g *Guard) whyQemu(id string, params url.Values) string {
 	if pool := params.Get("pool"); pool != "" && !g.ownName(pool) {
 		return fmt.Sprintf("pool %q is not this installation's", pool)
 	}
+	// An unused disk is how a placeholder frees a volume: only one owned by
+	// the VM itself, so kurnik never frees another VM's disk this way.
+	for k, vs := range params {
+		if !strings.HasPrefix(k, "unused") {
+			continue
+		}
+		for _, v := range vs {
+			if owner, ok := VolumeOwner(v); !ok || strconv.Itoa(owner) != id {
+				return fmt.Sprintf("%s %q is not a volume of VM %s", k, v, id)
+			}
+		}
+	}
 	return g.whyFwRule(params)
 }
 

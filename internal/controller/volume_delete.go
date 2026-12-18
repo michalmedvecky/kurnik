@@ -35,15 +35,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
-	"github.com/michalmedvecky/kurnik/internal/proxmox"
 	"github.com/michalmedvecky/kurnik/internal/volumeguard"
 )
 
 // VolumeAPI is what deleting a volume needs from Proxmox.
 type VolumeAPI interface {
 	Get(ctx context.Context, path string, query url.Values, out any) error
-	Delete(ctx context.Context, path string, params url.Values, out any) error
-	WaitTask(ctx context.Context, upid string) error
+	DeleteThroughPlaceholder(ctx context.Context, vmid int, tag, node, volid string) error
 }
 
 // VolumeDeletionReconciler deletes the volumes that volume guards ask for
@@ -129,14 +127,16 @@ func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, id stri
 	parts := strings.SplitN(id, "/", 4)
 	// The zone is the node of a node-local storage, and empty for a shared
 	// one, which every node reaches.
-	node, storage, volid := parts[1], parts[2], parts[2]+":"+parts[3]
+	node, volid := parts[1], parts[2]+":"+parts[3]
 	switch {
 	case len(env.Status.Nodes) == 0:
 		return fmt.Errorf("environment %s lists no Proxmox node", env.Name)
-	case node == "":
-		node = env.Status.Nodes[0]
-	case !slices.Contains(env.Status.Nodes, node):
+	case node != "" && !slices.Contains(env.Status.Nodes, node):
 		return errRefused{fmt.Sprintf("node %q is not one of environment %s's nodes", node, env.Name)}
+	}
+	inst, err := readInstallation(ctx, r.Client)
+	if err != nil {
+		return err
 	}
 	newClient := r.Proxmox
 	if newClient == nil {
@@ -146,7 +146,7 @@ func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, id stri
 	if err != nil {
 		return err
 	}
-	vm, err := usedBy(ctx, px, t, volid)
+	vm, err := usedBy(ctx, px, t, volid, owner)
 	if err != nil {
 		return err
 	}
@@ -155,19 +155,10 @@ func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, id stri
 		// still holds this one is a request to retry, not to refuse.
 		return fmt.Errorf("volume %s is still attached to VM %d", volid, vm)
 	}
-	path := "/nodes/" + url.PathEscape(node) + "/storage/" + url.PathEscape(storage) + "/content/" + url.PathEscape(volid)
-	var upid string
-	if err := px.Delete(ctx, path, nil, &upid); err != nil {
-		if proxmox.IsNotFound(err) {
-			return nil
-		}
+	// Through the cluster's placeholder VM, the volume's owner: that needs
+	// no right on the whole storage (decision 0030, point 3).
+	if err := px.DeleteThroughPlaceholder(ctx, owner, installationTag(inst.ID), node, volid); err != nil {
 		return fmt.Errorf("deleting volume %s: %w", volid, err)
-	}
-	// Proxmox deletes in a task; a task that fails leaves the volume.
-	if upid != "" {
-		if err := px.WaitTask(ctx, upid); err != nil {
-			return fmt.Errorf("deleting volume %s: %w", volid, err)
-		}
 	}
 	return nil
 }
@@ -181,8 +172,9 @@ func (r *VolumeDeletionReconciler) platformClient(ctx context.Context, env *kurn
 }
 
 // usedBy returns a VM of the tenant whose configuration holds volid, or 0.
-// The CSI plugin attaches volumes only to the tenant's VMs.
-func usedBy(ctx context.Context, px VolumeAPI, t *kurnikv1.Tenant, volid string) (int, error) {
+// The CSI plugin attaches volumes only to the tenant's VMs. The placeholder,
+// the volume's owner, is skipped: it holds a volume only while deleting it.
+func usedBy(ctx context.Context, px VolumeAPI, t *kurnikv1.Tenant, volid string, placeholder int) (int, error) {
 	rng := t.Status.Proxmox.VMIDRange
 	if rng == nil {
 		return 0, fmt.Errorf("tenant %s has no VMID range yet", t.Name)
@@ -196,7 +188,7 @@ func usedBy(ctx context.Context, px VolumeAPI, t *kurnikv1.Tenant, volid string)
 		return 0, err
 	}
 	for _, v := range vms {
-		if v.Type != "qemu" || v.VMID < rng.Start || v.VMID > rng.End {
+		if v.Type != "qemu" || v.VMID < rng.Start || v.VMID > rng.End || v.VMID == placeholder {
 			continue
 		}
 		// The configuration with pending changes, and as it runs now: a
