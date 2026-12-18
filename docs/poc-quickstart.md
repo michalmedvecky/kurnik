@@ -202,8 +202,11 @@ gives the tenant no managed monitoring.
 
 `kubectl apply -f tenant.yaml`, then wait for `kubectl get tenant team-a` to
 show `Ready`. The tenant's namespace is `tenant-team-a`; its Proxmox pool is
-`kurnik-<installation>-team-a`, where `<installation>` is a short ID that
+`kurnik-<installation>/team-a`, under the installation's parent pool
+`kurnik-<installation>`, where `<installation>` is a short ID that
 `kurnik init` chose, so two installations on one Proxmox do not collide. A
+tenant made by an earlier kurnik keeps its pool `kurnik-<installation>-team-a`:
+moving it would replace every node of its clusters. A
 storage counts only while the environment lists it too. Taking a storage
 out of `storage` (or out of the environment) takes the tenant's right to
 allocate on it away, and its volumes there can no longer be attached: move
@@ -288,7 +291,7 @@ A cluster's volumes are named after its controller VMID,
 `vm-<controller VMID>-pvc-<id>` (the annotation `kurnik.run/controller-vmid` on
 the Cluster). On that VMID kurnik keeps a stopped VM without disks or network,
 `kurnik-<installation ID>-<tenant>-<cluster>-volumes`, tagged
-`kurnik-volumes`, in the pool `kurnik-<installation ID>-volume_owners`, on
+`kurnik-volumes`, in the pool `kurnik-<installation ID>/volume_owners`, on
 which no tenant token has a grant. It owns the cluster's volumes on Proxmox,
 counts against no quota, and goes with the cluster, together with its volumes
 on the tenant's storages. Do not start or delete it; if it is deleted by hand,
@@ -534,6 +537,7 @@ it again once that is fixed.
 On Proxmox, the node templates and the template pool stay, and so do the
 installation's four roles, `kurnik-<installation ID>-*` (the ID is in the
 `kurnik init` output, and `kurnik uninstall` prints it at the end). Delete the
-roles in Datacenter, Permissions, Roles if you will not install kurnik again. The pool of placeholder VMs, `kurnik-<installation ID>-volume_owners`,
-goes with the last cluster's placeholder; if it is still there and empty,
-delete it in Datacenter, Permissions, Pools.
+roles in Datacenter, Permissions, Roles if you will not install kurnik again. The pool of placeholder VMs, `kurnik-<installation ID>/volume_owners`,
+goes with the last cluster's placeholder; the parent pool
+`kurnik-<installation ID>` stays. If they are still there and empty, delete
+them in Datacenter, Permissions, Pools, the sub-pool first.

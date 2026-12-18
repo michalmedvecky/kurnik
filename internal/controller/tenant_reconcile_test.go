@@ -210,3 +210,24 @@ func TestFirewallOnChanged(t *testing.T) {
 		t.Error("a create passes; the generation predicate already handles it")
 	}
 }
+
+// A tenant whose status names its flat pool was made before parent pools
+// and keeps that pool: moving would replace its clusters' nodes (product
+// owner, 2026-12-18). A new tenant, or one already nested, gets the nested
+// pool.
+func TestTenantPlanKeepsFlatPool(t *testing.T) {
+	inst := Installation{ID: "x7k2p"}
+	env := &kurnikv1.ProxmoxEnvironment{}
+	for status, want := range map[string]string{
+		"":                    "kurnik-x7k2p/team-a",
+		"kurnik-x7k2p/team-a": "kurnik-x7k2p/team-a",
+		"kurnik-x7k2p-team-a": "kurnik-x7k2p-team-a",
+	} {
+		tenant := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}
+		tenant.Spec.Network.Subnets = []kurnikv1.Subnet{{CIDR: "198.51.100.0/24"}}
+		tenant.Status.Proxmox.Pool = status
+		if got := (&TenantReconciler{}).plan(inst, env, tenant).Pool(); got != want {
+			t.Errorf("status pool %q: pool %q, want %q", status, got, want)
+		}
+	}
+}

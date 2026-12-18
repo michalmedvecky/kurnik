@@ -66,7 +66,7 @@ func TestTenantGrantsRemovedAndReported(t *testing.T) {
 	if err != nil || res.RequeueAfter != GrantsResync {
 		t.Fatalf("res %+v, err %v", res, err)
 	}
-	if len(px.plans) != 1 || px.plans[0].Pool() != "kurnik-x7k2p-team-a" {
+	if len(px.plans) != 1 || px.plans[0].Pool() != "kurnik-x7k2p/team-a" {
 		t.Fatalf("plans %+v", px.plans)
 	}
 	ev := <-rec.Events

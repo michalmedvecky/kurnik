@@ -77,6 +77,8 @@ const (
 	paramPath     = "path"
 	paramDelete   = "delete"
 	paramComment  = "comment"
+	paramPoolID   = "poolid"
+	paramStorage  = "storage"
 	contentImport = "import"
 	paramType     = "type"
 	paramGroups   = "groups"
@@ -108,6 +110,62 @@ func (g *Guard) Check(method, path string, params url.Values) error {
 
 func (g *Guard) ownName(n string) bool { return g.Prefix != "" && strings.HasPrefix(n, g.Prefix) }
 
+// ownPool tells whether pool is the installation's: its parent pool
+// kurnik-<ID>, a pool nested under it, or a flat pool named with Prefix
+// (tenants made before decision 0030).
+func (g *Guard) ownPool(pool string) bool {
+	if g.ownName(pool) {
+		return true
+	}
+	parent := ParentPool(g.Prefix)
+	return g.Prefix != "" && (pool == parent || strings.HasPrefix(pool, parent+"/"))
+}
+
+// reservedTemplates is the sub-pool decision 0030 plans for node images.
+const reservedTemplates = "templates"
+
+// tenantOfPool returns the subject name (kurnik-<ID>-<tenant>) of a
+// tenant's pool, flat or nested one level under the parent pool; ok is
+// false for any other pool, such as the parent pool itself, the template or
+// volume owners pool, or a pool nested deeper.
+func (g *Guard) tenantOfPool(pool string) (tenant string, ok bool) {
+	if rest, nested := strings.CutPrefix(pool, ParentPool(g.Prefix)+"/"); nested {
+		if rest == "" || strings.Contains(rest, "/") || rest == volumeOwners || rest == reservedTemplates || !reSubject.MatchString(g.Prefix+rest) {
+			return "", false
+		}
+		return g.Prefix + rest, true
+	}
+	if g.ownName(pool) && reSubject.MatchString(pool) {
+		return pool, true
+	}
+	return "", false
+}
+
+// whyPoolMembers refuses adding or moving into a pool any VM outside the
+// installation's VMIDs, and any storage: with allow-move, Proxmox takes a
+// VM out of whatever pool it was in, and the pool's grants then reach it.
+func (g *Guard) whyPoolMembers(params url.Values) string {
+	for _, k := range []string{paramPoolID, "vms", paramStorage} {
+		if len(params[k]) > 1 {
+			return fmt.Sprintf("pool change with %d values of %q", len(params[k]), k)
+		}
+	}
+	if params.Get(paramStorage) != "" {
+		return "kurnik puts no storage into a pool"
+	}
+	for _, id := range splitList(params.Get("vms")) {
+		if !g.ownVMID(id) {
+			return fmt.Sprintf("VM %s is outside VMIDs %d-%d", id, g.VMIDMin, g.VMIDMax)
+		}
+	}
+	return ""
+}
+
+func (g *Guard) isTenantPool(pool string) bool {
+	_, ok := g.tenantOfPool(pool)
+	return ok
+}
+
 func (g *Guard) ownVMID(s string) bool {
 	id, err := strconv.Atoi(s)
 	return err == nil && id >= g.VMIDMin && id <= g.VMIDMax && g.VMIDMax > 0
@@ -127,7 +185,7 @@ func (g *Guard) whyQemu(id string, params url.Values) string {
 	if n := params.Get("newid"); n != "" && !g.ownVMID(n) {
 		return fmt.Sprintf("new VMID %q is outside %d-%d", n, g.VMIDMin, g.VMIDMax)
 	}
-	if pool := params.Get("pool"); pool != "" && !g.ownName(pool) {
+	if pool := params.Get("pool"); pool != "" && !g.ownPool(pool) {
 		return fmt.Sprintf("pool %q is not this installation's", pool)
 	}
 	// An unused disk is how a placeholder frees a volume: only one owned by
@@ -196,12 +254,12 @@ func (g *Guard) why(method, p string, params url.Values) string {
 	if m := rePool.FindStringSubmatch(p); m != nil {
 		id := m[1]
 		if id == "" {
-			id = params.Get("poolid")
+			id = params.Get(paramPoolID)
 		}
-		if !g.ownName(id) {
+		if !g.ownPool(id) {
 			return fmt.Sprintf("pool %q is not this installation's", id)
 		}
-		return ""
+		return g.whyPoolMembers(params)
 	}
 	if m := reAccess.FindStringSubmatch(p); m != nil {
 		name := m[2]
@@ -222,7 +280,7 @@ func (g *Guard) why(method, p string, params url.Values) string {
 	if m := reStorage.FindStringSubmatch(p); m != nil {
 		id := m[1]
 		if id == "" {
-			id = params.Get("storage")
+			id = params.Get(paramStorage)
 		}
 		if !g.ownName(id) {
 			return fmt.Sprintf("storage %q is not this installation's", id)
@@ -295,7 +353,7 @@ func (g *Guard) whyImage(method, p string, params url.Values) string {
 	vm := regexp.MustCompile(`^/nodes/[a-z0-9-]+/qemu/` + vmid + `(/config|/template|/firewall/options)$`)
 	switch {
 	case method == http.MethodPost && p == "/pools":
-		if params.Get("poolid") != g.TemplatePool {
+		if params.Get(paramPoolID) != g.TemplatePool {
 			return fmt.Sprintf("only pool %q may be created", g.TemplatePool)
 		}
 		return ""
@@ -416,8 +474,9 @@ func (g *Guard) grantable(path string) (roles []string, tenant, why string) {
 		switch {
 		case pool != "" && pool == g.TemplatePool:
 			return []string{"PVETemplateUser"}, "", ""
-		case g.ownName(pool):
-			return []string{CAPMOXVMRole(pre), pre + "csi-vm", pre + "ccm-vm"}, pool, ""
+		}
+		if tenant, ok := g.tenantOfPool(pool); ok {
+			return []string{CAPMOXVMRole(pre), pre + "csi-vm", pre + "ccm-vm"}, tenant, ""
 		}
 		return nil, "", fmt.Sprintf("ACL on pool %q, which is not this installation's", pool)
 	case strings.HasPrefix(path, "/storage/"):
@@ -458,7 +517,7 @@ func (g *Guard) tenantPaths(list string) bool {
 		switch {
 		case g.Prefix == "":
 			return false
-		case isPool && g.ownName(pool) && pool != g.TemplatePool && !strings.Contains(pool, "/"):
+		case isPool && pool != g.TemplatePool && g.isTenantPool(pool):
 		case isStorage && g.ownName(storage) && strings.HasSuffix(storage, "-bs") && !strings.Contains(storage, "/") &&
 			!slices.Contains(g.SharedStorage, storage):
 		case isVM && g.ownVMID(vm):

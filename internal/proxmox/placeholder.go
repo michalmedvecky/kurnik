@@ -48,10 +48,22 @@ import (
 // TagPlaceholder marks a placeholder VM, besides the installation's tag.
 const TagPlaceholder = "kurnik-volumes"
 
-// VolumeOwnerPool is the pool of the installation's placeholder VMs. A
-// tenant pool is the prefix and a Kubernetes name, which has no underscore,
-// so no tenant's pool can have this name.
-func VolumeOwnerPool(prefix string) string { return prefix + "volume_owners" }
+// VolumeOwnerPool is the pool of the installation's placeholder VMs, under
+// its parent pool (decision 0030, point 1). A tenant's pool there is named
+// after a Kubernetes name, which has no underscore, so no tenant's pool can
+// have this name.
+func VolumeOwnerPool(prefix string) string { return ParentPool(prefix) + "/" + volumeOwners }
+
+const volumeOwners = "volume_owners"
+
+// legacyVolumeOwnerPool is where placeholders were before parent pools;
+// kurnik moves them to VolumeOwnerPool.
+func legacyVolumeOwnerPool(tag string) string { return tag + "-" + volumeOwners }
+
+// inPool tells whether pool is the placeholders' pool, now or before.
+func (p Placeholder) inPool(pool string) bool {
+	return pool == p.Pool || pool == legacyVolumeOwnerPool(p.Tag)
+}
 
 // Placeholder names one placeholder VM.
 type Placeholder struct {
@@ -87,7 +99,7 @@ func IsPlaceholder(v VMResource, tag string) bool {
 
 // is tells whether v is this placeholder: name, pool and both tags.
 func (p Placeholder) is(v VMResource) bool {
-	return v.Name == p.Name && v.Pool == p.Pool && IsPlaceholder(v, p.Tag)
+	return v.Name == p.Name && p.inPool(v.Pool) && IsPlaceholder(v, p.Tag)
 }
 
 // reOwnedVolume is a volume ID whose owner VMID Proxmox reads from its
@@ -140,7 +152,7 @@ func (c *Client) mine(ctx context.Context, vm *VMResource, p Placeholder) error 
 		return nil
 	}
 	foreign := fmt.Errorf("%w: VM %d on %s is %q in pool %q", ErrForeignVM, p.VMID, vm.Node, vm.Name, vm.Pool)
-	if vm.Pool != p.Pool {
+	if !p.inPool(vm.Pool) {
 		return foreign
 	}
 	var cfg struct {
@@ -172,7 +184,23 @@ func (c *Client) EnsurePlaceholder(ctx context.Context, nodes, storages []string
 		return err
 	}
 	if vm := vmOf(res, p.VMID); vm != nil {
-		return c.mine(ctx, vm, p)
+		if err := c.mine(ctx, vm, p); err != nil {
+			return err
+		}
+		if vm.Pool == p.Pool {
+			return nil
+		}
+		// The emptied flat pool goes with the last placeholder's move, and
+		// with the next cluster deletion if that failed.
+		// Made before parent pools: into the placeholders' pool now.
+		if err := c.ensurePool(ctx, p.Pool, volumeOwnerComment); err != nil {
+			return err
+		}
+		if err := c.moveToPool(ctx, p.Pool, []int{p.VMID}); err != nil {
+			return err
+		}
+		c.deletePoolIfEmpty(ctx, legacyVolumeOwnerPool(p.Tag))
+		return nil
 	}
 	if adopt {
 		return c.createPlaceholder(ctx, res, nodes, p)
@@ -191,13 +219,14 @@ func (c *Client) EnsurePlaceholder(ctx context.Context, nodes, storages []string
 	return c.createPlaceholder(ctx, res, nodes, p)
 }
 
+const volumeOwnerComment = "kurnik: placeholder VMs, the owners of clusters' volumes. No tenant has a grant here."
+
 func (c *Client) createPlaceholder(ctx context.Context, res *ClusterResources, nodes []string, p Placeholder) error {
 	i := slices.IndexFunc(nodes, func(n string) bool { return online(res, n) })
 	if i < 0 {
 		return fmt.Errorf("no node of %v is online to create placeholder VM %d on", nodes, p.VMID)
 	}
-	if err := c.ensure(ctx, "/pools/"+p.Pool, "/pools", url.Values{"poolid": {p.Pool},
-		paramComment: {"kurnik: placeholder VMs, the owners of clusters' volumes. No tenant has a grant here."}}); err != nil {
+	if err := c.ensurePool(ctx, p.Pool, volumeOwnerComment); err != nil {
 		return fmt.Errorf("creating pool %s: %w", p.Pool, err)
 	}
 	params := url.Values{
@@ -243,7 +272,7 @@ func (c *Client) placeholderOn(ctx context.Context, vmid int, tag, node string) 
 		return "", err
 	}
 	vm := vmOf(res, vmid)
-	if vm == nil || !IsPlaceholder(*vm, tag) || vm.Pool != VolumeOwnerPool(tag+"-") {
+	if vm == nil || !IsPlaceholder(*vm, tag) || (vm.Pool != VolumeOwnerPool(tag+"-") && vm.Pool != legacyVolumeOwnerPool(tag)) {
 		return "", fmt.Errorf("no placeholder VM on VMID %d in pool %s", vmid, VolumeOwnerPool(tag+"-"))
 	}
 	if node == "" || vm.Node == node {
@@ -489,6 +518,7 @@ func (c *Client) DeletePlaceholder(ctx context.Context, p Placeholder, nodes, st
 		}
 	}
 	c.deletePoolIfEmpty(ctx, p.Pool)
+	c.deletePoolIfEmpty(ctx, legacyVolumeOwnerPool(p.Tag))
 	return deleted, nil
 }
 
@@ -497,7 +527,7 @@ func (c *Client) DeletePlaceholder(ctx context.Context, p Placeholder, nodes, st
 // here is left for the next deletion.
 func (c *Client) deletePoolIfEmpty(ctx context.Context, pool string) {
 	if vms, err := c.PoolVMs(ctx, pool); err == nil && len(vms) == 0 {
-		_ = c.deleteIfExists(ctx, "/pools/"+pool)
+		_ = c.deletePool(ctx, pool)
 	}
 }
 

@@ -133,7 +133,7 @@ func TestClusterGetsPlaceholder(t *testing.T) {
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(c)}); err != nil {
 		t.Fatal(err)
 	}
-	want := "[pve1 pve2] [san] 7390 kurnik-x7k2p-team-a-web-volumes kurnik-x7k2p-volume_owners kurnik-x7k2p"
+	want := "[pve1 pve2] [san] 7390 kurnik-x7k2p-team-a-web-volumes kurnik-x7k2p/volume_owners kurnik-x7k2p"
 	if !slices.Equal(ph.ensured, []string{want}) {
 		t.Errorf("ensured %v, want %s", ph.ensured, want)
 	}
@@ -169,7 +169,7 @@ func TestClusterDeletionDeletesPlaceholder(t *testing.T) {
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(c)}); err != nil {
 		t.Fatal(err)
 	}
-	want := "7390 kurnik-x7k2p-team-a-web-volumes kurnik-x7k2p-volume_owners kurnik-x7k2p [pve1 pve2] [san]"
+	want := "7390 kurnik-x7k2p-team-a-web-volumes kurnik-x7k2p/volume_owners kurnik-x7k2p [pve1 pve2] [san]"
 	if !slices.Equal(ph.deleted, []string{want}) {
 		t.Errorf("deleted %v", ph.deleted)
 	}

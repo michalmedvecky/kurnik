@@ -632,8 +632,25 @@ func (p *privChecker) n10aPools() {
 		p.problem("N10a", "sees %d pools of others", others)
 	}
 	if p.fs.Pool != "" {
-		if err := p.c.Get(p.ctx, "/pools/"+url.PathEscape(p.fs.Pool), nil, nil); classify(err, false) != refused {
-			p.problem("N10a", "reading a foreign pool: want 403, got %v", err)
+		// Proxmox refuses the read, or lists no pool to a caller that may
+		// not audit it.
+		var out []struct {
+			PoolID string `json:"poolid"`
+		}
+		err := p.c.Get(p.ctx, "/pools", url.Values{"poolid": {p.fs.Pool}}, &out)
+		hidden := err == nil && !slices.ContainsFunc(out, func(o struct {
+			PoolID string `json:"poolid"`
+		}) bool {
+			return o.PoolID == p.fs.Pool
+		})
+		if classify(err, false) != refused && !hidden {
+			p.problem("N10a", "reading a foreign pool: want 403 or no pool, got %v", err)
+		}
+		// The older path form still reads a pool whose ID has no "/".
+		if !strings.Contains(p.fs.Pool, "/") {
+			if err := p.c.Get(p.ctx, "/pools/"+url.PathEscape(p.fs.Pool), nil, nil); classify(err, false) != refused {
+				p.problem("N10a", "reading a foreign pool by its path: want 403, got %v", err)
+			}
 		}
 	}
 
@@ -801,7 +818,7 @@ func (l *lab) privilegeScopes(ctx context.Context, px *proxmox.Client) (tenantSc
 	if st.MachineVMIDs == nil || st.ControllerVMIDs == nil {
 		l.t.Fatalf("tenant %s has no VMID ranges in its status", l.tenant)
 	}
-	prefix := strings.TrimSuffix(st.Pool, l.tenant)
+	prefix := installPrefix(st.Pool, l.tenant)
 	ts := tenantScope{
 		Pool: st.Pool, User: st.User, TemplatePool: env.Spec.TemplatePool, BootstrapStorage: st.BootstrapStorage,
 		Storages: tenant.Spec.Storage, Vnet: st.Vnet,
@@ -887,15 +904,23 @@ func (l *lab) privilegeScopes(ctx context.Context, px *proxmox.Client) (tenantSc
 // not given, the storages for ISOs it was not given, and another tenant's
 // bootstrap ISO if one exists.
 func (l *lab) foreignObjects(ctx context.Context, px *proxmox.Client, ts tenantScope, fs *foreignScope) {
-	prefix := strings.TrimSuffix(ts.Pool, l.tenant)
+	prefix := installPrefix(ts.Pool, l.tenant)
 
 	var pools []struct {
 		PoolID string `json:"poolid"`
 	}
 	_ = px.Get(ctx, "/pools", nil, &pools)
+	// Another tenant's pool if there is one, else any other pool, such as
+	// the parent pool or the placeholders' pool.
 	for _, p := range pools {
-		if p.PoolID != ts.Pool && p.PoolID != ts.TemplatePool {
+		if p.PoolID == ts.Pool || p.PoolID == ts.TemplatePool {
+			continue
+		}
+		infra := p.PoolID == proxmox.ParentPool(prefix) || p.PoolID == proxmox.VolumeOwnerPool(prefix)
+		if fs.Pool == "" || !infra {
 			fs.Pool = p.PoolID
+		}
+		if !infra {
 			break
 		}
 	}

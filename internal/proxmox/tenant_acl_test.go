@@ -64,8 +64,9 @@ func TestTaskLogOnlyForCAPMOX(t *testing.T) {
 // tenant, the audit role that csi and ccm held before 0028. Grants of
 // other subjects and current grants stay.
 func TestStaleGrants(t *testing.T) {
+	// A tenant made before decision 0030, which keeps its flat pool.
 	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", TemplatePool: "kurnik-templates",
-		Storage: []string{"san"}, ControllerVMIDs: []int{7390}, Zone: "kurnik", VnetPrefix: "k"}
+		Storage: []string{"san"}, ControllerVMIDs: []int{7390}, Zone: "kurnik", VnetPrefix: "k", FlatPool: true}
 	u := p.User()
 	entries := []aclEntry{
 		{"/storage/san", "kurnik-x7k2p-space", "user", u},
@@ -133,6 +134,8 @@ func TestEnsureTenantKeepsNewTokensOnError(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":[]}`))
 		case r.Method == http.MethodGet && (p == "/access/roles" || p == "/storage"):
 			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == http.MethodGet && p == "/pools":
+			_, _ = w.Write([]byte(`{"data":[{"poolid":"` + r.URL.Query().Get("poolid") + `"}]}`))
 		case r.Method == http.MethodGet:
 			_, _ = w.Write([]byte(`{"data":{}}`))
 		case r.Method == http.MethodPost && strings.Contains(p, "/token/"):
@@ -169,12 +172,12 @@ func TestForeignGrants(t *testing.T) {
 	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", TemplatePool: "kurnik-templates",
 		Zone: "kurnik", VnetPrefix: "k", Storage: []string{"san"}, ControllerVMIDs: []int{104999}}
 	entries := []aclEntry{
-		{"/pool/kurnik-x7k2p-team-a", CAPMOXVMRole("kurnik-x7k2p-"), "token", "kurnik-x7k2p-team-a@pve!capmox"}, // kurnik's
-		{"/pool/kurnik-x7k2p-team-a", "kurnik-x7k2p-csi-vm", "token", "kurnik-x7k2p-team-a@pve!csi"},            // kurnik's
+		{"/pool/kurnik-x7k2p/team-a", CAPMOXVMRole("kurnik-x7k2p-"), "token", "kurnik-x7k2p-team-a@pve!capmox"}, // kurnik's
+		{"/pool/kurnik-x7k2p/team-a", "kurnik-x7k2p-csi-vm", "token", "kurnik-x7k2p-team-a@pve!csi"},            // kurnik's
 		{"/vms/104999", "kurnik-x7k2p-csi-vm", "token", "kurnik-x7k2p-team-a@pve!csi"},                          // kurnik's, controller VMID
 		{"/vms/104101", "PVEVMAdmin", "token", "kurnik-x7k2p-team-b@pve!capmox"},                                // another tenant let in
 		{"/vms/104101", "kurnik-x7k2p-csi-vm", "token", "kurnik-x7k2p-team-a@pve!csi"},                          // own token, not kurnik's grant
-		{"/pool/kurnik-x7k2p-team-a", "PVEVMUser", "user", "someone@pve"},                                       // anyone
+		{"/pool/kurnik-x7k2p/team-a", "PVEVMUser", "user", "someone@pve"},                                       // anyone
 		{"/storage/kurnik-x7k2p-team-a-bs", "PVEDatastoreAdmin", "group", "outsiders"},                          // a group
 		{"/vms/2001", "PVEVMAdmin", "user", "someone@pve"},                                                      // not the tenant's VM
 		{"/storage/san", "PVEDatastoreUser", "user", "someone@pve"},                                             // shared storage: not the tenant's
@@ -188,14 +191,14 @@ func TestForeignGrants(t *testing.T) {
 
 func TestGuardRemovesAnyGrantOnTenantPaths(t *testing.T) {
 	g := testGuard()
-	for _, path := range []string{"/vms/104101", "/pool/kurnik-x7k2p-team-a", "/storage/kurnik-x7k2p-team-a-bs"} {
+	for _, path := range []string{"/vms/104101", "/pool/kurnik-x7k2p-team-a", "/pool/kurnik-x7k2p/team-a", "/storage/kurnik-x7k2p-team-a-bs"} {
 		for _, subj := range [][2]string{{"users", "someone@pve"}, {"groups", "outsiders"}, {"tokens", "root@pam!x"}} {
 			if err := g.Check(http.MethodPut, "/access/acl", v("path", path, "roles", "PVEVMAdmin", "delete", "1", subj[0], subj[1])); err != nil {
 				t.Errorf("removing %s from %s refused: %v", path, subj[1], err)
 			}
 		}
 	}
-	for _, path := range []string{"/vms/2001", "/pool/kurnik-templates", "/storage/san", "/pool/dev", "/", "/pool/kurnik-x7k2p-a/b"} {
+	for _, path := range []string{"/vms/2001", "/pool/kurnik-templates", "/storage/san", "/pool/dev", "/", "/pool/kurnik-x7k2p-a/b", "/pool/kurnik-x7k2p", "/pool/kurnik-x7k2p/volume_owners", "/pool/kurnik-x7k2p/team-a/x"} {
 		if err := g.Check(http.MethodPut, "/access/acl", v("path", path, "roles", "PVEVMAdmin", "delete", "1", "users", "someone@pve")); err == nil {
 			t.Errorf("removing someone's grant on %s allowed", path)
 		}
@@ -216,13 +219,14 @@ func TestRemoveForeignGrantsTriesEach(t *testing.T) {
 		_ = r.ParseForm()
 		reply := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 		switch p := strings.TrimPrefix(r.URL.Path, "/api2/json"); {
-		case p == "/pools/kurnik-x7k2p-team-a":
-			reply(map[string]any{"members": []map[string]any{{"type": "qemu", "vmid": 100}, {"type": "qemu", "vmid": 104101}}})
+		case p == "/pools" && r.Form.Get("poolid") == "kurnik-x7k2p/team-a":
+			reply([]map[string]any{{"poolid": "kurnik-x7k2p/team-a",
+				"members": []map[string]any{{"type": "qemu", "vmid": 100}, {"type": "qemu", "vmid": 104101}}}})
 		case p == "/access/acl" && r.Method == http.MethodGet:
 			reply([]map[string]any{
 				{"path": "/vms/100", "roleid": "PVEVMAdmin", "type": "user", "ugid": "someone@pve"},
 				{"path": "/vms/104101", "roleid": "PVEVMAdmin", "type": "token", "ugid": "kurnik-x7k2p-team-b@pve!capmox"},
-				{"path": "/pool/kurnik-x7k2p-team-a", "roleid": "PVEVMUser", "type": "group", "ugid": "outsiders"},
+				{"path": "/pool/kurnik-x7k2p/team-a", "roleid": "PVEVMUser", "type": "group", "ugid": "outsiders"},
 				{"path": "/storage/kurnik-x7k2p-team-a-bs", "roleid": "PVEDatastoreUser", "type": "user", "ugid": "someone@pve"},
 			})
 		case p == "/access/acl" && r.Method == http.MethodPut:

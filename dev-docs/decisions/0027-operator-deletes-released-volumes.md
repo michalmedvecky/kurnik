@@ -58,7 +58,7 @@ statement in the status line: the CSI token can delete no other tenant's volume 
 through `Datastore.Allocate`, but it can delete volumes of its own tenant's clusters. The CSI
 plugin itself still never deletes; the guard answers DeleteVolume as above.
 
-Placeholders sit in a pool of their own, `kurnik-<ID>-volume_owners`, on which no tenant token
+Placeholders sit in a pool of their own, `kurnik-<ID>/volume_owners` (until decision 0030, point 1: `kurnik-<ID>-volume_owners`), on which no tenant token
 has a grant, so a tenant's CAPMOX token, which may delete any VM in the tenant's pool, cannot
 delete a placeholder or change its configuration. Deleting a cluster deletes its volumes on the
 tenant's storages one by one through the placeholder, then the placeholder; a placeholder

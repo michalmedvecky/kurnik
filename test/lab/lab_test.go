@@ -186,7 +186,7 @@ spec:
 	if status.Proxmox.Pool == "" || status.Proxmox.Vnet == "" {
 		t.Fatalf("tenant status lacks its Proxmox objects: %+v", status)
 	}
-	if err := px.Get(ctx, "/pools/"+status.Proxmox.Pool, nil, nil); err != nil {
+	if _, err := poolMembers(ctx, px, status.Proxmox.Pool); err != nil {
 		t.Fatalf("pool %s is not on Proxmox: %v", status.Proxmox.Pool, err)
 	}
 
@@ -280,7 +280,7 @@ spec:
 		"-o", `jsonpath={.metadata.annotations.kurnik\.run/controller-vmid}`)
 	// The cluster's placeholder VM owns its volumes, in the pool no tenant
 	// token has a grant on (decision 0030, point 2).
-	prefix := strings.TrimSuffix(status.Proxmox.Pool, l.tenant)
+	prefix := installPrefix(status.Proxmox.Pool, l.tenant)
 	placeholder := func() *proxmox.VMResource {
 		res, err := px.Resources(ctx)
 		if err != nil {
@@ -301,11 +301,8 @@ spec:
 	if ph := placeholder(); ph != nil {
 		t.Errorf("placeholder VM %s is left after the cluster: %+v", vmid, ph)
 	}
-	var pool struct {
-		Members []struct{ VMID int } `json:"members"`
-	}
-	if err := px.Get(ctx, "/pools/"+status.Proxmox.Pool, nil, &pool); err != nil || len(pool.Members) > 0 {
-		t.Errorf("pool %s after the cluster is gone: %+v %v", status.Proxmox.Pool, pool.Members, err)
+	if left, err := poolMembers(ctx, px, status.Proxmox.Pool); err != nil || len(left) > 0 {
+		t.Errorf("pool %s after the cluster is gone: %+v %v", status.Proxmox.Pool, left, err)
 	}
 	if vmid == "" {
 		t.Error("the cluster had no controller VMID annotation; cannot check its volumes")
@@ -327,15 +324,19 @@ spec:
 	// 6. Deleting the tenant removes its Proxmox objects.
 	l.must("", "delete", "tenant", l.tenant, "--wait=true", "--timeout=10m")
 	tenantDeleted = true
-	for _, p := range []string{"/pools/" + status.Proxmox.Pool, "/access/users/" + status.Proxmox.User,
+	if _, err := poolMembers(ctx, px, status.Proxmox.Pool); !proxmox.IsNotFound(err) {
+		t.Errorf("pool %s is still on Proxmox after the tenant was deleted (%v)", status.Proxmox.Pool, err)
+	}
+	ipset := proxmox.TenantPlan{Prefix: prefix, Tenant: l.tenant}.IPSet()
+	for _, p := range []string{"/access/users/" + status.Proxmox.User,
 		"/storage/" + status.Proxmox.BootstrapStorage, "/cluster/sdn/vnets/" + status.Proxmox.Vnet,
-		"/cluster/firewall/ipset/" + status.Proxmox.Pool} {
+		"/cluster/firewall/ipset/" + ipset} {
 		if err := px.Get(ctx, p, nil, nil); !proxmox.IsNotFound(err) {
 			t.Errorf("%s is still on Proxmox after the tenant was deleted (%v)", p, err)
 		}
 	}
 	var shared []struct{ CIDR, Comment string }
-	all := proxmox.TenantsIPSet(strings.TrimSuffix(status.Proxmox.Pool, l.tenant))
+	all := proxmox.TenantsIPSet(prefix)
 	if err := px.Get(ctx, "/cluster/firewall/ipset/"+all, nil, &shared); err != nil && !proxmox.IsNotFound(err) {
 		t.Errorf("reading ipset %s: %v", all, err)
 	}
@@ -352,16 +353,11 @@ spec:
 // answers HTTP, does not.
 func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, ownLB string,
 	wl func(string, ...string) (string, error)) {
-	var members struct {
-		Members []struct {
-			VMID int    `json:"vmid"`
-			Node string `json:"node"`
-		} `json:"members"`
+	members, err := poolMembers(ctx, px, pool)
+	if err != nil || len(members) == 0 {
+		l.t.Fatalf("pool %s: %v, %d members", pool, err, len(members))
 	}
-	if err := px.Get(ctx, "/pools/"+pool, nil, &members); err != nil || len(members.Members) == 0 {
-		l.t.Fatalf("pool %s: %v, %d members", pool, err, len(members.Members))
-	}
-	for _, m := range members.Members {
+	for _, m := range members {
 		vm := fmt.Sprintf("/nodes/%s/qemu/%d", m.Node, m.VMID)
 		var opts struct {
 			Enable   int    `json:"enable"`
@@ -926,33 +922,23 @@ func (l *lab) taskLogCheck(ctx context.Context, px *proxmox.Client, user string)
 // FirewallChanged and set the tenant's Isolated to False with that reason
 // (decision 0030).
 func (l *lab) firewallTamperCheck(ctx context.Context, px *proxmox.Client, pool string) {
-	var members struct {
-		Members []struct {
-			VMID int    `json:"vmid"`
-			Node string `json:"node"`
-			Name string `json:"name"`
-		} `json:"members"`
-	}
-	if err := px.Get(ctx, "/pools/"+pool, nil, &members); err != nil || len(members.Members) == 0 {
-		l.t.Fatalf("pool %s: %v, %d members", pool, err, len(members.Members))
+	members, err := poolMembers(ctx, px, pool)
+	if err != nil || len(members) == 0 {
+		l.t.Fatalf("pool %s: %v, %d members", pool, err, len(members))
 	}
 	// A node of the cluster, not its placeholder VM (decision 0030).
-	i := slices.IndexFunc(members.Members, func(m struct {
-		VMID int    `json:"vmid"`
-		Node string `json:"node"`
-		Name string `json:"name"`
-	}) bool {
+	i := slices.IndexFunc(members, func(m labPoolMember) bool {
 		return !strings.HasSuffix(m.Name, "-volumes")
 	})
 	if i < 0 {
 		l.t.Fatalf("pool %s holds no node VM", pool)
 	}
-	m := members.Members[i]
+	m := members[i]
 	opts := fmt.Sprintf("/nodes/%s/qemu/%d/firewall/options", m.Node, m.VMID)
 	// A client whose guard lets it change this one VM of the installation
 	// and nothing else.
 	one := *px
-	one.Guard = &proxmox.Guard{Prefix: strings.TrimSuffix(pool, l.tenant), VMIDMin: m.VMID, VMIDMax: m.VMID}
+	one.Guard = &proxmox.Guard{Prefix: installPrefix(pool, l.tenant), VMIDMin: m.VMID, VMIDMax: m.VMID}
 	if err := one.Put(ctx, opts, map[string][]string{"enable": {"0"}}, nil); err != nil {
 		l.t.Errorf("turning off VM %d's firewall: %v", m.VMID, err)
 		return
@@ -983,6 +969,42 @@ func (l *lab) firewallTamperCheck(ctx context.Context, px *proxmox.Client, pool 
 	})
 }
 
+// installPrefix is the installation prefix kurnik-<ID>- of a tenant's pool,
+// nested (kurnik-<ID>/<tenant>) or flat (kurnik-<ID>-<tenant>, made before
+// decision 0030).
+func installPrefix(pool, tenant string) string {
+	if parent, nested := strings.CutSuffix(pool, "/"+tenant); nested {
+		return parent + "-"
+	}
+	return strings.TrimSuffix(pool, tenant)
+}
+
+// labPoolMember is one member of a pool.
+type labPoolMember struct {
+	VMID int    `json:"vmid"`
+	Node string `json:"node"`
+	Name string `json:"name"`
+}
+
+// poolMembers reads a pool by its poolid parameter, which a nested pool
+// needs; a pool Proxmox does not list is IsNotFound.
+func poolMembers(ctx context.Context, px *proxmox.Client, pool string) ([]labPoolMember, error) {
+	var out []struct {
+		PoolID  string          `json:"poolid"`
+		Members []labPoolMember `json:"members"`
+	}
+	if err := px.Get(ctx, "/pools", url.Values{"poolid": {pool}}, &out); err != nil {
+		return nil, err
+	}
+	for _, p := range out {
+		if p.PoolID == pool {
+			return p.Members, nil
+		}
+	}
+	return nil, &proxmox.APIError{Method: http.MethodGet, Path: "/pools", Status: http.StatusNotFound,
+		Message: "pool " + pool + " does not exist"}
+}
+
 // foreignGrantCheck has the tenant's CAPMOX token grant the role
 // kurnik-<ID>-csi-vm on one of its own VMs to the tenant's CSI token, which
 // Proxmox allows (VM.Allocate stands in for Permissions.Modify there) and
@@ -995,7 +1017,7 @@ func (l *lab) foreignGrantCheck(ctx context.Context, px *proxmox.Client, pool, u
 		l.t.Fatalf("pool %s: %v, %d VMs", pool, err, len(vms))
 	}
 	path := fmt.Sprintf("/vms/%d", vms[0])
-	role := strings.TrimSuffix(pool, l.tenant) + "csi-vm"
+	role := installPrefix(pool, l.tenant) + "csi-vm"
 	form := url.Values{"path": {path}, "roles": {role}, "tokens": {user + "!csi"}, "propagate": {"0"}}
 	if err := send(ctx, l.tenantClient("capmox"), http.MethodPut, "/access/acl", form); err != nil {
 		if classify(err, false) != refused {
