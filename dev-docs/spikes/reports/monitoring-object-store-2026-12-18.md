@@ -10,7 +10,8 @@ Versions: Grafana Mimir 3.2.7, SeaweedFS 4.58.
 ## The question
 
 The product owner asked on 2026-12-18 (decision 0031, item 2) for both: Mimir's object store is
-either one the site already runs, or one kurnik deploys. Which is the default is still open. Which
+either one the site already runs, or one kurnik deploys; on the same day the owner made the
+bundled one the default. Which
 store kurnik deploys is a team choice, as long as its licence needs no new decision: kurnik is
 Apache-2.0, and AGPL-3.0 was accepted for Mimir only.
 
@@ -74,9 +75,11 @@ Findings:
 
 ## What this means for the work
 
-- Team 4: `kurnik init` asks for the site's S3 endpoint, bucket and key, checks them, or deploys
-  the bundled SeaweedFS (with replication on at least three volume servers when the management
-  cluster has three nodes); `docs/` describes both.
+- Team 4: `kurnik init` deploys the bundled SeaweedFS by default (with replication on at least
+  three volume servers when the management cluster has three nodes), or takes the site's S3
+  endpoint, bucket and key and checks them; `docs/` describes both.
+- Because the bundled store is the default, its data protection (replication, what happens when a
+  volume server is lost) and upgrades are tested on the lab before 0.2, not left for later.
 - Team 5: the bundled store's upgrade is in the release tests; its image goes into the offline
   bundle.
 - Sizing (from the first spike) includes the bundled store.

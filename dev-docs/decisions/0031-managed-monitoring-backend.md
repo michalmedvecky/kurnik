@@ -2,9 +2,8 @@
 
 Status: accepted. Proposed from the
 [managed-monitoring spike](../spikes/reports/monitoring-2026-12-17.md) on 2026-12-17. The product
-owner chose Grafana Mimir on 2026-12-17 (item 1, licence included) and decided items 3-5 on
-2026-12-18; for item 2 the owner asked for both kinds of object store, and which is the default is
-still open. The bundled object store of item 2 is chosen in the
+owner chose Grafana Mimir on 2026-12-17 (item 1, licence included) and decided items 2-5 on
+2026-12-18. The bundled object store of item 2 is chosen in the
 [object store spike](../spikes/reports/monitoring-object-store-2026-12-18.md).
 
 ## Context
@@ -32,12 +31,10 @@ the platform's default rules. Read-side limits (query cost) were configured but 
    tenant. The product owner was offered Mimir, VictoriaMetrics and, in place of Thanos, Cortex
    (Apache-2.0, the project Mimir grew from, same design; not tried) as the alternative without
    AGPL, and chose Mimir.
-2. **Object store. Asked for 2026-12-18: both.** Mimir needs S3-compatible storage. The
-   installation either names one it already runs (Ceph RGW, an existing S3 service), which
-   `kurnik init` checks, or lets kurnik deploy its own. Proposed, waiting for the product owner:
-   the site's store is the default and the bundled one an option for labs and small
-   installations. The bundled
-   store is [SeaweedFS](../spikes/reports/monitoring-object-store-2026-12-18.md) (Apache-2.0);
+2. **Object store. Accepted 2026-12-18: both, the bundled one by default.** Mimir needs
+   S3-compatible storage. By default kurnik deploys its own; an installation that already runs
+   one (Ceph RGW, an existing S3 service) names it instead, and `kurnik init` checks it. The bundled store
+   is [SeaweedFS](../spikes/reports/monitoring-object-store-2026-12-18.md) (Apache-2.0);
    when it is used, kurnik also owns its upgrades and its data's protection.
 3. **What a tenant can reach. Accepted 2026-12-18:** the monitoring gateway's address and port
    become an allowed destination of the default firewall policy (spec section 7) for every tenant
@@ -68,8 +65,8 @@ the platform's default rules. Read-side limits (query cost) were configured but 
   destination for the gateway; one remote-write per tenant for what the management cluster
   collects (hosted control planes, autoscaler, CSI and cloud controllers, quota); the metrics part
   of the `kurnik.run` contract.
-- Team 4: the read proxy and the console's dashboards; the object store in `docs/` and in `kurnik init`
-  (check the site's store, or deploy the bundled one).
+- Team 4: the read proxy and the console's dashboards; the object store in `docs/` and in
+  `kurnik init` (deploy the bundled one by default, or check the site's).
 - Team 5: the end-to-end suite runs the spike's isolation checks against the real gateway and
   checks that Mimir is unreachable from tenant networks.
 - Effort for managed monitoring alone: about 2.5-3.5 person-months (a guess, spike report).
