@@ -234,6 +234,10 @@ spec:
 	}
 	if status.Proxmox.User == "" {
 		l.storageGroupCheck(ctx, px, inst, status.Proxmox.Tokens)
+		// A new tenant gets one of the bootstrap storages kurnik init made.
+		if !proxmox.IsSharedBootstrap(inst, status.Proxmox.BootstrapStorage) {
+			t.Errorf("tenant's bootstrap storage %q is none of kurnik init's %sbs-<n>", status.Proxmox.BootstrapStorage, inst)
+		}
 	}
 
 	// 2. Over quota is refused with a reason (1 control plane + 3 workers of 4 vCPUs > 12).
@@ -404,8 +408,14 @@ spec:
 	for _, u := range tenantUsers {
 		gone = append(gone, "/access/users/"+u)
 	}
-	for _, p := range append(gone,
-		"/storage/"+status.Proxmox.BootstrapStorage, "/cluster/sdn/vnets/"+status.Proxmox.Vnet,
+	if proxmox.IsSharedBootstrap(prefix, status.Proxmox.BootstrapStorage) {
+		// The installation's bootstrap storage stays, emptied, for the next
+		// tenant (decision 0030, point 7).
+		l.emptyStorageCheck(ctx, px, status.Proxmox.BootstrapStorage)
+	} else {
+		gone = append(gone, "/storage/"+status.Proxmox.BootstrapStorage)
+	}
+	for _, p := range append(gone, "/cluster/sdn/vnets/"+status.Proxmox.Vnet,
 		"/cluster/firewall/ipset/"+ipset) {
 		if err := px.Get(ctx, p, nil, nil); !proxmox.IsNotFound(err) {
 			t.Errorf("%s is still on Proxmox after the tenant was deleted (%v)", p, err)
@@ -1184,4 +1194,29 @@ func listOf(v any) []string {
 		return out
 	}
 	return nil
+}
+
+// emptyStorageCheck tells whether storage holds nothing on any online node.
+func (l *lab) emptyStorageCheck(ctx context.Context, px *proxmox.Client, storage string) {
+	l.t.Helper()
+	var nodes []struct{ Node, Status string }
+	if err := px.Get(ctx, "/nodes", nil, &nodes); err != nil {
+		l.t.Errorf("listing nodes: %v", err)
+		return
+	}
+	for _, n := range nodes {
+		if n.Status != "online" {
+			continue
+		}
+		var content []struct{ VolID string }
+		if err := px.Get(ctx, "/nodes/"+n.Node+"/storage/"+storage+"/content", nil, &content); err != nil {
+			if !proxmox.IsNotFound(err) {
+				l.t.Errorf("listing %s on %s: %v", storage, n.Node, err)
+			}
+			continue
+		}
+		if len(content) > 0 {
+			l.t.Errorf("bootstrap storage %s still holds %+v on %s after the tenant was deleted", storage, content, n.Node)
+		}
+	}
 }

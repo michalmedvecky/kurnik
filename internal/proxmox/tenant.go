@@ -70,6 +70,10 @@ type TenantPlan struct {
 	// instead of privilege-separated tokens of one user (User); tenants
 	// made after decision 0030 have it.
 	ComponentUsers bool
+	// SharedBootstrap is the installation's bootstrap storage
+	// kurnik-<ID>-bs-<n> the tenant was given (decision 0030, point 7);
+	// empty for a tenant made before it, which has a storage of its own.
+	SharedBootstrap string
 }
 
 // User of the tenant, in the pve realm.
@@ -78,7 +82,16 @@ func (p TenantPlan) User() string { return p.Prefix + p.Tenant + "@pve" }
 // BootstrapStorage is the tenant's own ISO storage. CAPMOX uploads the
 // bootstrap ISO to the first ISO storage its token can see, so a storage per
 // tenant keeps tenants' join secrets apart (finding of spike S3a).
-func (p TenantPlan) BootstrapStorage() string { return p.Prefix + p.Tenant + "-bs" }
+func (p TenantPlan) BootstrapStorage() string {
+	if p.SharedBootstrap != "" {
+		return p.SharedBootstrap
+	}
+	return p.LegacyBootstrapStorage()
+}
+
+// LegacyBootstrapStorage is the storage of its own that a tenant made
+// before decision 0030, point 7 has.
+func (p TenantPlan) LegacyBootstrapStorage() string { return p.Prefix + p.Tenant + "-bs" }
 
 // Vnet returns the generated vnet ID (at most 8 characters) or "".
 func (p TenantPlan) Vnet() string {
@@ -149,7 +162,7 @@ func (p TenantPlan) acls() map[string][]acl {
 		{"/pool/" + p.Pool(), CAPMOXVMRole(pre), true},
 		{"/pool/" + p.TemplatePool, "PVETemplateUser", true},
 		{sdnPath, "PVESDNUser", true},
-		{"/storage/" + p.BootstrapStorage(), "PVEDatastoreAdmin", true},
+		{"/storage/" + p.BootstrapStorage(), roleDatastoreAdmin, true},
 	}...)
 	// Sys.Audit on / or on a node shows that node's task log, which holds
 	// every tenant's and the platform's tasks (decision 0023, item 3). The
@@ -305,7 +318,12 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, want map[string
 	if err := c.ensurePool(ctx, p.Pool(), comment); err != nil {
 		return nil, err
 	}
-	if err := c.ensureBootstrapStorage(ctx, p, comment); err != nil {
+	if p.SharedBootstrap != "" {
+		// Made by kurnik init; the platform may not create storages.
+		if err := c.Get(ctx, "/storage/"+p.SharedBootstrap, nil, nil); err != nil {
+			return nil, fmt.Errorf("bootstrap storage %s: %w", p.SharedBootstrap, err)
+		}
+	} else if err := c.ensureBootstrapStorage(ctx, p, comment); err != nil {
 		return nil, err
 	}
 	if p.ExistingBridge == "" {
@@ -458,11 +476,11 @@ func samePrivs(a, b string) bool {
 
 func (c *Client) ensureBootstrapStorage(ctx context.Context, p TenantPlan, comment string) error {
 	params := url.Values{
-		"storage": {p.BootstrapStorage()}, paramType: {"dir"},
+		paramStorage: {p.BootstrapStorage()}, paramType: {"dir"},
 		// The tenant's pool name before decision 0030: a directory, kept
 		// so an existing storage entry does not change.
-		"path":    {strings.TrimRight(p.BootstrapDir, "/") + "/" + p.LegacyPool()},
-		"content": {"iso"}, "mkdir": {"1"}, "create-base-path": {"1"},
+		"path":       {strings.TrimRight(p.BootstrapDir, "/") + "/" + p.LegacyPool()},
+		paramContent: {contentISO}, "mkdir": {"1"}, "create-base-path": {"1"},
 	}
 	if len(p.Nodes) > 0 {
 		params.Set("nodes", strings.Join(p.Nodes, ","))
@@ -632,7 +650,9 @@ func (c *Client) DeleteTenant(ctx context.Context, p TenantPlan) error {
 	if err := c.deleteStorageContent(ctx, p); err != nil {
 		return err
 	}
-	if err := c.deleteIfExists(ctx, "/storage/"+p.BootstrapStorage()); err != nil {
+	if p.SharedBootstrap != "" {
+		// Emptied above; it goes back to the installation's free ones.
+	} else if err := c.deleteIfExists(ctx, "/storage/"+p.BootstrapStorage()); err != nil {
 		return err
 	}
 	if err := c.deleteTenantUsers(ctx, p); err != nil {
@@ -683,7 +703,7 @@ func (c *Client) deleteStorageContent(ctx context.Context, p TenantPlan) error {
 		return err
 	}
 	for _, n := range nodes {
-		if len(p.Nodes) > 0 && !slices.Contains(p.Nodes, n.Node) || n.Status != "online" {
+		if len(p.Nodes) > 0 && !slices.Contains(p.Nodes, n.Node) || n.Status != nodeOnline {
 			continue
 		}
 		var content []struct {

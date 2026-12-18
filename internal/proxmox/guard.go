@@ -51,6 +51,11 @@ type Guard struct {
 	VMIDMin, VMIDMax int
 	// SharedStorage are storage IDs the operator may grant (ACLs only).
 	SharedStorage []string
+	// BootstrapOwners maps each of the installation's bootstrap storages
+	// kurnik-<ID>-bs-<n> that a tenant holds to that tenant's name
+	// (decision 0030, point 7): only that tenant's subjects may be granted
+	// it.
+	BootstrapOwners map[string]string
 	// TemplatePool is the pool of node image templates (ACLs only).
 	TemplatePool string
 	// Bridges the operator may grant use of (ACLs only), e.g. "localnetwork/vmbr0".
@@ -70,20 +75,24 @@ func (e *RefusedError) Error() string {
 }
 
 const (
-	pathNodes     = "/nodes"
-	paramUsers    = "users"
-	paramRoles    = "roles"
-	paramTokens   = "tokens"
-	paramPath     = "path"
-	paramDelete   = "delete"
-	paramGroupID  = "groupid"
-	paramUserID   = "userid"
-	paramComment  = "comment"
-	paramPoolID   = "poolid"
-	paramStorage  = "storage"
-	contentImport = "import"
-	paramType     = "type"
-	paramGroups   = "groups"
+	pathNodes          = "/nodes"
+	paramUsers         = "users"
+	paramRoles         = "roles"
+	paramTokens        = "tokens"
+	paramPath          = "path"
+	paramDelete        = "delete"
+	paramGroupID       = "groupid"
+	paramUserID        = "userid"
+	paramComment       = "comment"
+	paramPoolID        = "poolid"
+	paramStorage       = "storage"
+	contentImport      = "import"
+	contentISO         = "iso"
+	paramContent       = "content"
+	nodeOnline         = "online"
+	roleDatastoreAdmin = "PVEDatastoreAdmin"
+	paramType          = "type"
+	paramGroups        = "groups"
 )
 
 var (
@@ -354,7 +363,7 @@ func (g *Guard) whyStorageFile(p string, params url.Values) (why string, ok bool
 		if f := params.Get("filename"); !g.ownName(f) {
 			return fmt.Sprintf("file %q is not this installation's", f), true
 		}
-		if c := params.Get("content"); c != contentImport && c != "iso" {
+		if c := params.Get(paramContent); c != contentImport && c != contentISO {
 			return fmt.Sprintf("content %q is not an image", c), true
 		}
 		return "", true
@@ -369,6 +378,11 @@ func (g *Guard) whyStorageFile(p string, params url.Values) (why string, ok bool
 		}
 		base := vol[strings.LastIndex(vol, "/")+1:]
 		if g.ownName(strings.TrimPrefix(base, m[1]+":")) {
+			return "", true
+		}
+		// A bootstrap storage is the installation's as a whole: whatever a
+		// tenant's token put there goes before it is given to another.
+		if sharedBootstrapNumber(g.Prefix, m[1]) > 0 && strings.HasPrefix(vol, m[1]+":") && !strings.Contains(vol, "..") {
 			return "", true
 		}
 		if v := reVolVMID.FindStringSubmatch(vol); v != nil && (g.ownVMID(v[1]) || g.ownVMID(v[2])) {
@@ -533,9 +547,15 @@ func (g *Guard) grantable(path string) (roles []string, tenant, why string) {
 		switch {
 		case slices.Contains(g.SharedStorage, s):
 			return []string{pre + "space"}, "", ""
+		case sharedBootstrapNumber(pre, s) > 0:
+			owner, ok := g.BootstrapOwners[s]
+			if !ok {
+				return nil, "", fmt.Sprintf("ACL on bootstrap storage %q, which no tenant holds", s)
+			}
+			return []string{roleDatastoreAdmin}, pre + owner, ""
 		case g.ownName(s) && strings.HasSuffix(s, "-bs") && !strings.Contains(s, "_"):
 			// A tenant's own bootstrap storage.
-			return []string{"PVEDatastoreAdmin"}, strings.TrimSuffix(s, "-bs"), ""
+			return []string{roleDatastoreAdmin}, strings.TrimSuffix(s, "-bs"), ""
 		}
 		return nil, "", fmt.Sprintf("ACL on storage %q, which the environment does not list", s)
 	case strings.HasPrefix(path, "/vms/"):
@@ -569,6 +589,7 @@ func (g *Guard) tenantPaths(list string) bool {
 		case isPool && pool != g.TemplatePool && g.isTenantPool(pool):
 		case isStorage && g.ownName(storage) && strings.HasSuffix(storage, "-bs") && !strings.Contains(storage, "/") &&
 			!slices.Contains(g.SharedStorage, storage):
+		case isStorage && sharedBootstrapNumber(g.Prefix, storage) > 0 && !slices.Contains(g.SharedStorage, storage):
 		case isVM && g.ownVMID(vm):
 		default:
 			return false

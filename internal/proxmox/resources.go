@@ -82,7 +82,7 @@ func (c *Client) Resources(ctx context.Context) (*ClusterResources, error) {
 	for _, r := range all {
 		switch r.Type {
 		case resourceNode:
-			nodes = append(nodes, NodeResource{Name: r.Node, Online: r.Status == "online", CPUs: r.MaxCPU, MemoryBytes: r.MaxMem})
+			nodes = append(nodes, NodeResource{Name: r.Node, Online: r.Status == nodeOnline, CPUs: r.MaxCPU, MemoryBytes: r.MaxMem})
 		case "qemu":
 			var tags []string
 			if r.Tags != "" {
@@ -90,7 +90,7 @@ func (c *Client) Resources(ctx context.Context) (*ClusterResources, error) {
 			}
 			vms = append(vms, VMResource{VMID: r.VMID, Name: r.Name, Node: r.Node, Pool: r.Pool, Template: r.Template == 1,
 				CPUs: r.MaxCPU, MemoryBytes: r.MaxMem, Tags: tags})
-		case "storage":
+		case paramStorage:
 			shared[r.Storage] = r.Shared == 1
 			storageNodes[r.Storage] = append(storageNodes[r.Storage], r.Node)
 		}

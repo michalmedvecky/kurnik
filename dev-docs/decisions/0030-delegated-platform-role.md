@@ -135,6 +135,14 @@ kurnik's groups.
    operator assigns a free one to each tenant, empties it when the tenant goes, and reports a
    condition when none is free; `kurnik storage add` makes more with an administrator credential.
    The platform gets no `Datastore.Allocate` on `/storage` (fact 5).
+   *Status:* done for new tenants. `kurnik init --bootstrap-storages <n>` (default 16) makes
+   them and a later run adds more (no separate `kurnik storage add`). The operator picks the
+   lowest-numbered one that no tenant of the environment holds (its status names it, read past the
+   cache), empties it on every node first and skips one whose node is offline (a bootstrap ISO holds
+   a join secret). The guard lets a storage be granted only to the tenant whose status holds it, and
+   lets kurnik delete any file on it. Tenants made before keep `kurnik-<ID>-<tenant>-bs`; an
+   installation whose init made none keeps the old behaviour. The grant of `PVEDatastoreAdmin` on
+   each to the platform user comes with the platform user (step 6).
 8. **SDN.** `SDN.Allocate` on the installation's zone (propagated) and on `/sdn` (not propagated,
    for applying). Grants on a vnet use `SDN.Allocate` there (fact 1). A bridge given with
    `existingVnet` needs the person to grant the platform `PVESDNAdmin` on that bridge's path.

@@ -59,6 +59,7 @@ type initOptions struct {
 	operatorImage string
 	capmoxImage   string
 	loadImages    bool
+	bootstrap     int
 	oidc          oidcOptions
 	monitoring    monitoringOptions
 }
@@ -114,6 +115,8 @@ func runInit(args []string) error {
 		"image of the tenant operator")
 	flags.StringVar(&o.capmoxImage, "capmox-image", "",
 		"image of the Proxmox provider, if kurnik carries patches (see PATCHES.md)")
+	flags.IntVar(&o.bootstrap, "bootstrap-storages", proxmox.DefaultBootstrapStorages,
+		"bootstrap storages to make on Proxmox, one per tenant; a later run with a larger number adds more")
 	flags.BoolVar(&o.loadImages, "load-images", false,
 		"load the operator and provider images from the local Docker into kind (development)")
 	flags.StringVar(&o.oidc.issuerURL, "oidc-issuer-url", "",
@@ -133,6 +136,9 @@ func runInit(args []string) error {
 			return nil
 		}
 		return err
+	}
+	if o.bootstrap < 1 {
+		return fmt.Errorf("--bootstrap-storages must be at least 1")
 	}
 	if o.environment == "" || o.tokenFile == "" {
 		flags.Usage()
@@ -257,7 +263,7 @@ func (o initOptions) run() error {
 		return err
 	}
 	// After the ID is saved: a run that fails here keeps the ID next time.
-	if err := ensureProxmoxInstallation(env, o.environment, id, tokenID, secret); err != nil {
+	if err := ensureProxmoxInstallation(env, o.environment, id, tokenID, secret, o.bootstrap); err != nil {
 		return err
 	}
 	spec, _ := env["spec"].(map[string]any)
@@ -296,7 +302,7 @@ kurnik is installed (installation %s). Next:
 
 // ensureProxmoxInstallation makes the installation's roles, component
 // groups and parent pool on Proxmox (decision 0030, points 1, 5 and 6).
-func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret string) error {
+func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret string, bootstrap int) error {
 	ep, err := endpointOf(env, envFile)
 	if err != nil {
 		return err
@@ -319,6 +325,16 @@ func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret 
 	}
 	fmt.Printf("  roles %s*, groups %scapmox, -csi, -ccm with their grants on /, /nodes and storages %s, and pool %s\n",
 		prefix, prefix, strings.Join(storages, ", "), proxmox.ParentPool(prefix))
+	root, _ := spec["bootstrapStorageRoot"].(string)
+	if root == "" {
+		root = "/var/lib/vz/kurnik"
+	}
+	if err := px.EnsureBootstrapStorages(ctx, prefix, root, strings_(spec["nodes"]), bootstrap); err != nil {
+		return fmt.Errorf("could not create the installation's bootstrap storages on %s: %w; run kurnik init again "+
+			"once it is fixed; installation %s is kept", ep.url, err, id)
+	}
+	fmt.Printf("  bootstrap storages %s to %s under %s\n", proxmox.SharedBootstrapStorage(prefix, 1),
+		proxmox.SharedBootstrapStorage(prefix, bootstrap), root)
 	return nil
 }
 
