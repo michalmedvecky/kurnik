@@ -17,7 +17,7 @@ limitations under the License.
 // Command monitoring-gateway is kurnik's monitoring gateway (decision 0031):
 // it authenticates every request to Grafana Mimir with a token the tenant
 // operator issued, sets the tenant from it and passes only the per-tenant
-// paths. It reads the credentials from labelled Secrets in its own namespace
+// paths. It reads the credentials from labelled Secrets of one namespace
 // and follows their changes, so a new or revoked token counts at once.
 package main
 
@@ -59,7 +59,7 @@ func run() error {
 	listen := flag.String("listen", ":8443", "address of the HTTPS listener for tenants")
 	health := flag.String("health", ":8081", "address of the plain HTTP listener for /healthz and /readyz")
 	upstream := flag.String("upstream", "http://mimir:9009", "Mimir's HTTP address")
-	namespace := flag.String("namespace", os.Getenv("POD_NAMESPACE"), "namespace of the credential Secrets")
+	namespace := flag.String("namespace", "kurnik-monitoring-credentials", "namespace of the credential Secrets")
 	certFile := flag.String("tls-cert-file", "/etc/gateway/tls/tls.crt", "serving certificate, PEM; reread on change")
 	keyFile := flag.String("tls-key-file", "/etc/gateway/tls/tls.key", "its key, PEM")
 	flag.Parse()
@@ -68,7 +68,7 @@ func run() error {
 		return fmt.Errorf("--upstream %q is not a URL", *upstream)
 	}
 	if *namespace == "" {
-		return errors.New("--namespace (or POD_NAMESPACE) must be set")
+		return errors.New("--namespace must be set")
 	}
 	certs := &certLoader{cert: *certFile, key: *keyFile}
 	if _, err := certs.get(nil); err != nil {

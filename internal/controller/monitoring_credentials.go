@@ -45,6 +45,10 @@ import (
 // Credentials of workload clusters for the monitoring gateway (contract
 // monitoring.md, section 3).
 const (
+	// CredentialsNamespace holds the gateway's copies of the credentials
+	// and nothing else: the gateway may read every Secret there, and none
+	// of the monitoring namespace's (its CA key, the object store's key).
+	CredentialsNamespace = "kurnik-monitoring-credentials"
 	// GatewayEndpointConfigMap, in the monitoring namespace, holds the
 	// gateway's URL as tenant networks reach it (key url). kurnik init
 	// writes it.
@@ -118,9 +122,11 @@ func (r *MonitoringCredentialsReconciler) Reconcile(ctx context.Context, req ctr
 		// Not, or no longer, a granted cluster of its tenant.
 		return ctrl.Result{}, r.revoke(ctx, c)
 	}
-	var ns corev1.Namespace
-	if err := r.Get(ctx, client.ObjectKey{Name: MonitoringNamespace}, &ns); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err) // not installed
+	for _, name := range []string{MonitoringNamespace, CredentialsNamespace} {
+		var ns corev1.Namespace
+		if err := r.Get(ctx, client.ObjectKey{Name: name}, &ns); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err) // not installed
+		}
 	}
 	var t kurnikv1.Tenant
 	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); apierrors.IsNotFound(err) {
@@ -267,7 +273,7 @@ func (r *MonitoringCredentialsReconciler) currentToken(ctx context.Context, res 
 	}
 	token := s.StringData[KeyWorkloadToken]
 	var gw corev1.Secret
-	err := r.Get(ctx, client.ObjectKey{Namespace: MonitoringNamespace, Name: GatewayCredentialName(namespace, cluster)}, &gw)
+	err := r.Get(ctx, client.ObjectKey{Namespace: CredentialsNamespace, Name: GatewayCredentialName(namespace, cluster)}, &gw)
 	if apierrors.IsNotFound(err) {
 		return "", nil
 	}
@@ -282,7 +288,7 @@ func (r *MonitoringCredentialsReconciler) currentToken(ctx context.Context, res 
 }
 
 func (r *MonitoringCredentialsReconciler) writeGateway(ctx context.Context, tenant, namespace, cluster, tenantID, sum string) error {
-	gw := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: MonitoringNamespace,
+	gw := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: CredentialsNamespace,
 		Name: GatewayCredentialName(namespace, cluster)}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, gw, func() error {
 		gw.Labels = map[string]string{monitoring.LabelCredential: valueTrue, LabelTenant: tenant,
@@ -346,7 +352,7 @@ func (r *MonitoringCredentialsReconciler) revoke(ctx context.Context, c *unstruc
 // revokeGateway removes the gateway's copy, which the gateway stops
 // accepting at once.
 func (r *MonitoringCredentialsReconciler) revokeGateway(ctx context.Context, namespace, cluster string) error {
-	gw := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: MonitoringNamespace,
+	gw := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: CredentialsNamespace,
 		Name: GatewayCredentialName(namespace, cluster)}}
 	err := r.Delete(ctx, gw)
 	if err == nil {
@@ -371,7 +377,7 @@ func (r *MonitoringCredentialsReconciler) SetupWithManager(mgr ctrl.Manager) err
 	// down (the first list brings every credential).
 	credToCluster := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []ctrl.Request {
 		l := o.GetLabels()
-		if o.GetNamespace() != MonitoringNamespace || l[monitoring.LabelCredential] != valueTrue {
+		if o.GetNamespace() != CredentialsNamespace || l[monitoring.LabelCredential] != valueTrue {
 			return nil
 		}
 		return []ctrl.Request{{NamespacedName: client.ObjectKey{Namespace: l[LabelClusterNamespace], Name: l[LabelClusterName]}}}
@@ -399,7 +405,7 @@ func (r *MonitoringCredentialsReconciler) SetupWithManager(mgr ctrl.Manager) err
 		Watches(&corev1.Secret{}, endpointToAll).
 		Watches(&corev1.ConfigMap{}, endpointToAll).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) []ctrl.Request {
-			if o.GetName() != MonitoringNamespace {
+			if o.GetName() != MonitoringNamespace && o.GetName() != CredentialsNamespace {
 				return nil
 			}
 			return r.allClusters(ctx)

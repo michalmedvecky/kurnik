@@ -49,6 +49,7 @@ func newCredFixture(t *testing.T, series int64) *credFixture {
 	c.SetLabels(map[string]string{LabelTenant: "team-a"})
 	objs := []client.Object{tenant, &c,
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: MonitoringNamespace}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: CredentialsNamespace}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: MonitoringNamespace, Name: GatewayEndpointConfigMap},
 			Data: map[string]string{KeyGatewayURL: "https://192.0.2.10:30443/"}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: MonitoringNamespace, Name: GatewayTLSSecret},
@@ -88,7 +89,7 @@ func (f *credFixture) workload() *corev1.Secret {
 
 func (f *credFixture) gateway() *corev1.Secret {
 	var gw corev1.Secret
-	if err := f.cl.Get(f.ctx, client.ObjectKey{Namespace: MonitoringNamespace,
+	if err := f.cl.Get(f.ctx, client.ObjectKey{Namespace: CredentialsNamespace,
 		Name: GatewayCredentialName(f.req.Namespace, "web")}, &gw); err != nil {
 		return nil
 	}

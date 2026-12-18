@@ -40,7 +40,10 @@ file, are the platform's to keep small; the gateway never sets such an id.
 For each granted Cluster of a tenant with managed monitoring, the operator
 issues one write-only token: 32 random bytes, base64url.
 
-- The gateway's copy: Secret `kurnik-monitoring/cred-<hash>`, labelled
+- The gateway's copy: Secret `cred-<hash>` in the namespace
+  `kurnik-monitoring-credentials`, which holds nothing else (the gateway may
+  read every Secret there, so it cannot read the CA key or the object
+  store's key in `kurnik-monitoring`), labelled
   `kurnik.run/monitoring-credential: "true"`, with keys `sha256` (hex of the
   token), `tenantID` and `role` (`write`). The token itself is not kept
   there. `<hash>` is the first 20 hex digits of the SHA-256 of
@@ -79,9 +82,9 @@ tenant's metrics, which their cluster does anyway.
 ## 4. Gateway
 
 - `cmd/monitoring-gateway`, shipped in the operator's image. It watches
-  the labelled Secrets of its namespace (its RBAC, in the deployment
+  the labelled Secrets of `kurnik-monitoring-credentials` (its RBAC, in the deployment
   manifests of `kurnik init`: get, list, watch Secrets there, nothing
-  else) and serves HTTPS on Service
+  else; it runs in `kurnik-monitoring`) and serves HTTPS on Service
   `kurnik-monitoring-gateway`, rereading its certificate files when they
   change. Its address as seen
   from tenant networks is the installation's `monitoringURL`; the default
