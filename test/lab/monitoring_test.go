@@ -109,6 +109,20 @@ func (l *lab) monitoringChecks(cluster string, wl func(string, ...string) (strin
 	})
 }
 
+// monitoringDataDeleted checks, after the tenant is gone, that Mimir
+// deleted its data (contract monitoring.md, section 6).
+func (l *lab) monitoringDataDeleted() {
+	l.t.Helper()
+	if _, err := l.kubectl("", "get", "namespace", "kurnik-monitoring"); err != nil {
+		return
+	}
+	out := l.jsonpath("get", "events", "-A", "--field-selector",
+		"involvedObject.kind=Tenant,involvedObject.name="+l.tenant+",reason=MonitoringDataDeleted", "-o", "name")
+	if out == "" {
+		l.t.Errorf("no MonitoringDataDeleted event for tenant %s", l.tenant)
+	}
+}
+
 // remoteCounter sums a remote-storage metric of one remote-write URL in
 // Prometheus text exposition.
 func remoteCounter(metrics, name, url string) float64 {

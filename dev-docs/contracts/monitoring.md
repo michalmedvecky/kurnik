@@ -175,8 +175,25 @@ tenant comes from the token, never from the cluster.
   `registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0`. The offline
   bundle must carry them.
 
-## 6. Data of a deleted tenant (proposed)
+## 6. Data of a deleted tenant
 
-When a Tenant is deleted the operator removes its limits and asks Mimir to
-delete the tenant's blocks (`POST /compactor/delete_tenant`, from the
-platform, not through the gateway).
+While managed monitoring is installed (namespace `kurnik-monitoring`), every
+Tenant carries the finalizer `kurnik.run/monitoring-data`. When a Tenant is
+deleted, its limits leave the runtime configuration and its credentials are
+revoked (sections 2 and 3), and the operator, from the platform (operator
+flag `--mimir-url`, never through the gateway), with the tenant's id:
+
+1. deletes each of its rule namespaces (`DELETE
+   /prometheus/config/v1/rules/<namespace>`), `kurnik-platform` included
+   through the protection override header;
+2. deletes its Alertmanager configuration (`DELETE /api/v1/alerts`);
+3. marks its blocks for deletion (`POST /compactor/delete_tenant`); the
+   compactor deletes them, and any an ingester uploads later, at its next
+   cleanup.
+
+Only then does it remove the finalizer; until Mimir answers, the Tenant
+stays and the event `MonitoringDataNotDeleted` says why. A 404 counts as
+done, so the steps can be repeated. The deletion mark stays: the tenant id
+carries the Tenant's UID, so a new Tenant of the same name gets a new id.
+Without monitoring installed the finalizer is not added, and a finalizer
+left from an earlier install is removed without a call.
