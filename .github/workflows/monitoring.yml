@@ -33,6 +33,13 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Check the platform's default alerts
+        run: |
+          mkdir -p /tmp/rules
+          { echo "groups:"; sed -n '/^name:/,$p' internal/monitoring/platform-rules.yaml |
+            sed 's/^/  /; 1s/^  /- /'; } > /tmp/rules/rules.yaml
+          docker run --rm -v /tmp/rules:/r:ro --entrypoint /bin/promtool prom/prometheus:v3.17.0 check rules /r/rules.yaml
+
       - name: Build the operator image
         run: docker build -t kurnik-operator:e2e .
 

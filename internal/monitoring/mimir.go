@@ -17,7 +17,9 @@ limitations under the License.
 package monitoring
 
 import (
+	"bytes"
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +33,21 @@ import (
 // PlatformRuleNamespace is the rule namespace of every tenant that holds
 // the platform's rules; Mimir protects it (ruler_protected_namespaces).
 const PlatformRuleNamespace = "kurnik-platform"
+
+// platformRules is the rule group the platform keeps in every tenant's
+// PlatformRuleNamespace.
+//
+//go:embed platform-rules.yaml
+var platformRules []byte
+
+// PlatformRuleGroup is the name of that group; it carries a version.
+var PlatformRuleGroup = func() string {
+	var g struct{ Name string }
+	if err := yaml.Unmarshal(platformRules, &g); err != nil || g.Name == "" {
+		panic("platform-rules.yaml has no group name")
+	}
+	return g.Name
+}()
 
 // Mimir talks to Mimir's own API for what only the platform may do. It
 // reaches Mimir directly, never through the gateway.
@@ -87,10 +104,82 @@ func (m *Mimir) DeleteTenant(ctx context.Context, tenant string) error {
 	return nil
 }
 
+// SetPlatformRules writes the platform's rule group into the tenant's
+// protected namespace, after deleting groups of earlier versions there (a
+// version change then needs no spare slot under the tenant's rule group
+// limit). It can be repeated.
+func (m *Mimir) SetPlatformRules(ctx context.Context, tenant string) error {
+	if tenant == "" {
+		return errors.New("no tenant")
+	}
+	path := "/prometheus/config/v1/rules/" + PlatformRuleNamespace
+	code, body, err := m.do(ctx, http.MethodGet, path, tenant)
+	if err != nil {
+		return err
+	}
+	var groups map[string][]struct{ Name string }
+	switch code {
+	case http.StatusOK:
+		if err := yaml.Unmarshal(body, &groups); err != nil {
+			return fmt.Errorf("reading the platform rules of %s: %w", tenant, err)
+		}
+	case http.StatusNotFound:
+	default:
+		return fmt.Errorf("reading the platform rules of %s: %d %s", tenant, code, short(body))
+	}
+	for _, g := range groups[PlatformRuleNamespace] {
+		if g.Name == PlatformRuleGroup {
+			continue
+		}
+		code, body, err := m.do(ctx, http.MethodDelete, path+"/"+url.PathEscape(g.Name), tenant)
+		if err != nil {
+			return err
+		}
+		if code != http.StatusAccepted && code != http.StatusOK && code != http.StatusNotFound {
+			return fmt.Errorf("deleting old platform rule group %s of %s: %d %s", g.Name, tenant, code, short(body))
+		}
+	}
+	code, body, err = m.send(ctx, http.MethodPost, path, tenant, platformRules)
+	if err != nil {
+		return err
+	}
+	if code != http.StatusAccepted && code != http.StatusOK {
+		return fmt.Errorf("writing the platform rules of %s: %d %s", tenant, code, short(body))
+	}
+	return nil
+}
+
+// DeletePlatformRules deletes the platform's rule namespace of a tenant
+// whose monitoring is off. It can be repeated.
+func (m *Mimir) DeletePlatformRules(ctx context.Context, tenant string) error {
+	if tenant == "" {
+		return errors.New("no tenant")
+	}
+	code, body, err := m.do(ctx, http.MethodDelete, "/prometheus/config/v1/rules/"+PlatformRuleNamespace, tenant)
+	if err != nil {
+		return err
+	}
+	if code != http.StatusAccepted && code != http.StatusOK && code != http.StatusNotFound {
+		return fmt.Errorf("deleting the platform rules of %s: %d %s", tenant, code, short(body))
+	}
+	return nil
+}
+
 func (m *Mimir) do(ctx context.Context, method, path, tenant string) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(m.URL, "/")+path, nil)
+	return m.send(ctx, method, path, tenant, nil)
+}
+
+func (m *Mimir) send(ctx context.Context, method, path, tenant string, body []byte) (int, []byte, error) {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(m.URL, "/")+path, rd)
 	if err != nil {
 		return 0, nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/yaml")
 	}
 	req.Header.Set(HeaderTenant, tenant)
 	// Only the platform may change its protected namespace; this client
@@ -105,8 +194,8 @@ func (m *Mimir) do(ctx context.Context, method, path, tenant string) (int, []byt
 		return 0, nil, fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	return resp.StatusCode, body, err
+	out, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, out, err
 }
 
 func short(b []byte) string {

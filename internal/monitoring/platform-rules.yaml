@@ -1,0 +1,51 @@
+# The platform's default alerts for every tenant's clusters, kept by the
+# operator in each tenant's protected rule namespace kurnik-platform
+# (contract dev-docs/contracts/monitoring.md, section 7). Tenants can read
+# but not change them. Every series carries the label cluster, which the
+# alerts keep. Keep this a single group; its name carries a version so a
+# change replaces it.
+name: kurnik-default-v1
+interval: 1m
+rules:
+- alert: KurnikTargetDown
+  # A node that is not Ready has its own alert.
+  expr: up == 0 unless on (cluster, node) (kube_node_status_condition{condition="Ready", status="true"} == 0)
+  for: 10m
+  labels: { severity: warning }
+  annotations:
+    summary: "{{ $labels.job }} on {{ $labels.instance }} in cluster {{ $labels.cluster }} does not answer metrics scrapes"
+- alert: KurnikNodeNotReady
+  expr: kube_node_status_condition{condition="Ready", status="true"} == 0
+  for: 10m
+  labels: { severity: critical }
+  annotations:
+    summary: "Node {{ $labels.node }} in cluster {{ $labels.cluster }} has not been Ready for 10 minutes"
+- alert: KurnikNodeFilesystemAlmostFull
+  expr: |
+    node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs", mountpoint!~"/var/lib/kubelet/.*"}
+      / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs", mountpoint!~"/var/lib/kubelet/.*"} < 0.10
+  for: 15m
+  labels: { severity: warning }
+  annotations:
+    summary: "{{ $labels.mountpoint }} on {{ $labels.instance }} in cluster {{ $labels.cluster }} has less than 10% free"
+- alert: KurnikNodeMemoryLow
+  expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.05
+  for: 15m
+  labels: { severity: warning }
+  annotations:
+    summary: "{{ $labels.instance }} in cluster {{ $labels.cluster }} has less than 5% memory available"
+- alert: KurnikPodCrashLooping
+  # The kubelet's back-off reaches 5 minutes, so a looping container
+  # restarts only about three times in 15 minutes; its waiting reason
+  # says it is looping.
+  expr: max_over_time(kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}[5m]) >= 1
+  for: 15m
+  labels: { severity: warning }
+  annotations:
+    summary: "Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.pod }} in cluster {{ $labels.cluster }} keeps restarting"
+- alert: KurnikPersistentVolumeAlmostFull
+  expr: kubelet_volume_stats_available_bytes / kubelet_volume_stats_capacity_bytes < 0.10
+  for: 15m
+  labels: { severity: warning }
+  annotations:
+    summary: "Volume claim {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} in cluster {{ $labels.cluster }} has less than 10% free"
