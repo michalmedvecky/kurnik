@@ -335,9 +335,10 @@ spec:
 	}
 
 	// 6. Deleting the tenant removes its Proxmox objects.
+	monitoringDataGone := l.monitoringData()
 	l.must("", "delete", "tenant", l.tenant, "--wait=true", "--timeout=10m")
 	tenantDeleted = true
-	l.monitoringDataDeleted()
+	monitoringDataGone()
 	if _, err := poolMembers(ctx, px, status.Proxmox.Pool); !proxmox.IsNotFound(err) {
 		t.Errorf("pool %s is still on Proxmox after the tenant was deleted (%v)", status.Proxmox.Pool, err)
 	}

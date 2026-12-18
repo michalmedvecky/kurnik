@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/monitoring"
 )
 
 // FinalizerMonitoring holds a Tenant until Mimir has deleted its metrics,
@@ -55,6 +56,7 @@ type MonitoringDataReconciler struct {
 // +kubebuilder:rbac:groups=kurnik.run,resources=tenants/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;delete
 
 // Reconcile adds the finalizer, or on deletion asks Mimir to delete the
 // tenant's data and then removes it.
@@ -79,6 +81,15 @@ func (r *MonitoringDataReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Without monitoring there is nothing left to delete: removing it
 	// deletes its store with it.
 	if installed && t.UID != "" {
+		// Nothing may write once Mimir deletes: the tenant's clusters
+		// (whose agents write) are gone only when the Proxmox finalizer
+		// is, and every credential of the tenant goes first.
+		if controllerutil.ContainsFinalizer(&t, FinalizerProxmox) {
+			return ctrl.Result{}, nil
+		}
+		if wait, err := r.revokeAll(ctx, MonitoringTenantID(&t)); err != nil || wait {
+			return ctrl.Result{RequeueAfter: credentialGrace}, err
+		}
 		if err := r.Mimir.DeleteTenant(ctx, MonitoringTenantID(&t)); err != nil {
 			r.Recorder.Eventf(&t, corev1.EventTypeWarning, "MonitoringDataNotDeleted",
 				"Mimir did not delete the tenant's metrics, rules and alerting configuration: %v. The tenant "+
@@ -94,6 +105,31 @@ func (r *MonitoringDataReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, nil
 	}
 	return ctrl.Result{}, err
+}
+
+// credentialGrace is how long a revoked credential is given to leave
+// every gateway replica (they watch the Secrets) before Mimir deletes.
+const credentialGrace = 30 * time.Second
+
+// revokeAll deletes every gateway credential of the tenant, whatever its
+// role, and says whether any was there.
+func (r *MonitoringDataReconciler) revokeAll(ctx context.Context, tenantID string) (bool, error) {
+	var creds corev1.SecretList
+	if err := r.List(ctx, &creds, client.InNamespace(CredentialsNamespace),
+		client.HasLabels{monitoring.LabelCredential}); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	found := false
+	for i := range creds.Items {
+		if string(creds.Items[i].Data[monitoring.KeyTenantID]) != tenantID {
+			continue
+		}
+		found = true
+		if err := r.Delete(ctx, &creds.Items[i]); client.IgnoreNotFound(err) != nil {
+			return true, err
+		}
+	}
+	return found, nil
 }
 
 // monitoringInstalled says whether managed monitoring is installed and

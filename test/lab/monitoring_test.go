@@ -21,6 +21,7 @@ package lab
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -109,17 +110,78 @@ func (l *lab) monitoringChecks(cluster string, wl func(string, ...string) (strin
 	})
 }
 
-// monitoringDataDeleted checks, after the tenant is gone, that Mimir
-// deleted its data (contract monitoring.md, section 6).
-func (l *lab) monitoringDataDeleted() {
+// mimirCall sends a request to Mimir as the platform does, from a pod in
+// kurnik-system (the only namespace besides the gateway that reaches it),
+// and returns the status and body.
+func (l *lab) mimirCall(method, path, tenant, body string) (int, string) {
+	l.t.Helper()
+	pod := fmt.Sprintf("mimir-probe-%d", time.Now().UnixNano()%1000000)
+	args := []string{"-s", "--max-time", "20", "-X", method, "-H", "X-Scope-OrgID: " + tenant,
+		"-H", "X-Mimir-Ruler-Override-Namespace-Protection: kurnik-platform", "-w", "\n%{http_code}",
+		"http://mimir.kurnik-monitoring.svc:9009" + path}
+	if body != "" {
+		args = append(args, "-H", "Content-Type: application/yaml", "--data-binary", body)
+	}
+	spec, _ := json.Marshal(map[string]any{"spec": map[string]any{
+		"restartPolicy":   "Never",
+		"securityContext": map[string]any{"runAsNonRoot": true, "runAsUser": 100, "seccompProfile": map[string]any{"type": "RuntimeDefault"}},
+		"containers": []any{map[string]any{"name": pod, "image": "curlimages/curl:8.11.1", "args": args,
+			"securityContext": map[string]any{"allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []string{"ALL"}}}}},
+	}})
+	l.must("", "-n", "kurnik-system", "run", pod, "--restart=Never", "--image=curlimages/curl:8.11.1",
+		"--overrides="+string(spec))
+	defer func() { _, _ = l.kubectl("", "-n", "kurnik-system", "delete", "pod", pod, "--wait=false") }()
+	l.eventually("Mimir probe "+method+" "+path, 3*time.Minute, func() string {
+		phase := l.jsonpath("-n", "kurnik-system", "get", "pod", pod, "-o", "jsonpath={.status.phase}")
+		if phase != "Succeeded" && phase != "Failed" {
+			return "pod is " + phase
+		}
+		return ""
+	})
+	out := strings.TrimSpace(l.must("", "-n", "kurnik-system", "logs", pod))
+	i := strings.LastIndex(out, "\n")
+	code, _ := strconv.Atoi(out[i+1:])
+	return code, out[:max(i, 0)]
+}
+
+// monitoringData puts rules and an Alertmanager configuration into the
+// tenant's Mimir and returns a check, for after the tenant is gone, that
+// they and the tenant's blocks were deleted (contract monitoring.md,
+// section 6).
+func (l *lab) monitoringData() func() {
 	l.t.Helper()
 	if _, err := l.kubectl("", "get", "namespace", "kurnik-monitoring"); err != nil {
-		return
+		l.t.Log("managed monitoring is not installed; tenant data deletion not checked")
+		return func() {}
 	}
-	out := l.jsonpath("get", "events", "-A", "--field-selector",
-		"involvedObject.kind=Tenant,involvedObject.name="+l.tenant+",reason=MonitoringDataDeleted", "-o", "name")
-	if out == "" {
-		l.t.Errorf("no MonitoringDataDeleted event for tenant %s", l.tenant)
+	tenant := l.tenant + "_" + l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.metadata.uid}")
+	group := "name: e2e\nrules:\n- record: e2e:up\n  expr: vector(1)\n"
+	for _, ns := range []string{"team", "kurnik-platform"} {
+		if code, out := l.mimirCall("POST", "/prometheus/config/v1/rules/"+ns, tenant, group); code != 202 {
+			l.t.Fatalf("rule group in %s: %d %s", ns, code, out)
+		}
+	}
+	am := "alertmanager_config: |\n  route: {receiver: e2e}\n  receivers: [{name: e2e}]\n"
+	if code, out := l.mimirCall("POST", "/api/v1/alerts", tenant, am); code != 201 {
+		l.t.Fatalf("Alertmanager configuration: %d %s", code, out)
+	}
+	return func() {
+		l.t.Helper()
+		if code, out := l.mimirCall("GET", "/prometheus/config/v1/rules", tenant, ""); code != 404 &&
+			(code != 200 || strings.TrimSpace(out) != "{}") {
+			l.t.Errorf("rule groups of the deleted tenant: %d %s", code, out)
+		}
+		if code, out := l.mimirCall("GET", "/api/v1/alerts", tenant, ""); code != 404 {
+			l.t.Errorf("Alertmanager configuration of the deleted tenant: %d %s", code, out)
+		}
+		if code, out := l.mimirCall("GET", "/compactor/delete_tenant_status", tenant, ""); code != 200 ||
+			!strings.Contains(out, tenant) {
+			l.t.Errorf("deletion status of the deleted tenant: %d %s", code, out)
+		}
+		if out := l.jsonpath("get", "events", "-A", "--field-selector", "involvedObject.kind=Tenant,involvedObject.name="+
+			l.tenant+",reason=MonitoringDataDeleted", "-o", "name"); out == "" {
+			l.t.Errorf("no MonitoringDataDeleted event for tenant %s", l.tenant)
+		}
 	}
 }
 

@@ -428,9 +428,15 @@ cluster. With managed monitoring it also deletes the tenant's metrics, rules
 and alerting configuration in Mimir, and waits until Mimir has done so (the
 event `MonitoringDataNotDeleted` on the tenant says why it waits; the stored
 metrics themselves go within the next compaction). If Mimir is gone for
-good, `kubectl patch tenant <tenant> --type=json -p
-'[{"op":"remove","path":"/metadata/finalizers/<index>"}]'` on the finalizer
-`kurnik.run/monitoring-data` lets the tenant go without it.
+good, remove that finalizer, `kurnik.run/monitoring-data`, by hand to let the
+tenant go without it: find its index with `kubectl get tenant <tenant> -o
+jsonpath='{.metadata.finalizers}'` (counting from 0), then
+
+```shell
+kubectl patch tenant <tenant> --type=json -p '[
+  {"op":"test","path":"/metadata/finalizers/<index>","value":"kurnik.run/monitoring-data"},
+  {"op":"remove","path":"/metadata/finalizers/<index>"}]'
+```
 
 ## Tenant isolation
 

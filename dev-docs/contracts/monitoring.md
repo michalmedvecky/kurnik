@@ -179,21 +179,31 @@ tenant comes from the token, never from the cluster.
 
 While managed monitoring is installed (namespace `kurnik-monitoring`), every
 Tenant carries the finalizer `kurnik.run/monitoring-data`. When a Tenant is
-deleted, its limits leave the runtime configuration and its credentials are
-revoked (sections 2 and 3), and the operator, from the platform (operator
-flag `--mimir-url`, never through the gateway), with the tenant's id:
+deleted, its limits leave the runtime configuration (section 2). Once its
+clusters are gone (the finalizer `kurnik.run/proxmox-cleanup` is removed),
+the operator deletes every gateway credential of the tenant, of any role,
+and waits 30 seconds for the gateways to drop them, so nothing writes any
+more. Then, from the platform (operator flag `--mimir-url`, never through
+the gateway), with the tenant's id, it:
 
 1. deletes each of its rule namespaces (`DELETE
    /prometheus/config/v1/rules/<namespace>`), `kurnik-platform` included
    through the protection override header;
 2. deletes its Alertmanager configuration (`DELETE /api/v1/alerts`);
 3. marks its blocks for deletion (`POST /compactor/delete_tenant`); the
-   compactor deletes them, and any an ingester uploads later, at its next
-   cleanup.
+   compactor deletes them at its next cleanup, and also the blocks the
+   ingesters upload later from what they still held, as long as the mark
+   exists (Mimir keeps it for its tenant cleanup delay, 6 hours by
+   default, after the last block is gone; the ingesters upload within
+   about 3 hours of the last write).
 
 Only then does it remove the finalizer; until Mimir answers, the Tenant
 stays and the event `MonitoringDataNotDeleted` says why. A 404 counts as
 done, so the steps can be repeated. The deletion mark stays: the tenant id
 carries the Tenant's UID, so a new Tenant of the same name gets a new id.
 Without monitoring installed the finalizer is not added, and a finalizer
-left from an earlier install is removed without a call.
+left from an earlier install is removed without a call. A Tenant deleted
+before the operator added the finalizer (a finalizer cannot be added to an
+object being deleted) keeps its data in Mimir; the operator adds it on the
+Tenant's first reconcile, so this needs a deletion within moments of the
+creation or of installing monitoring.

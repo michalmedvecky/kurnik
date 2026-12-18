@@ -29,8 +29,10 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/monitoring"
 )
 
 type fakeMimir struct {
@@ -83,13 +85,54 @@ func TestMonitoringDataDeletesTenant(t *testing.T) {
 	}
 	var tn kurnikv1.Tenant
 	_ = cl.Get(ctx, teamA.NamespacedName, &tn)
+	tn.Finalizers = append(tn.Finalizers, FinalizerProxmox)
+	if err := cl.Update(ctx, &tn); err != nil {
+		t.Fatal(err)
+	}
+	id := "team-a_0f8fad5b-d9cb-469f-a165-70867728950e"
+	cred := func(name, tenantID, role string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: CredentialsNamespace, Name: name,
+			Labels: map[string]string{monitoring.LabelCredential: "true"}},
+			Data: map[string][]byte{monitoring.KeyTenantID: []byte(tenantID), monitoring.KeyRole: []byte(role)}}
+	}
+	for _, c := range []*corev1.Secret{cred("read-a", id, "read"), cred("write-a", id, "write"),
+		cred("read-b", "team-b_1f8fad5b-d9cb-469f-a165-70867728950e", "read")} {
+		if err := cl.Create(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := cl.Delete(ctx, &tn); err != nil {
 		t.Fatal(err)
 	}
 
+	// While the tenant's clusters may still write, Mimir is not asked.
+	if _, err := r.Reconcile(ctx, teamA); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.deleted) != 0 {
+		t.Fatalf("Mimir asked before the Proxmox finalizer went: %v", m.deleted)
+	}
+	_ = cl.Get(ctx, teamA.NamespacedName, &tn)
+	controllerutil.RemoveFinalizer(&tn, FinalizerProxmox)
+	if err := cl.Update(ctx, &tn); err != nil {
+		t.Fatal(err)
+	}
+
+	// Every credential of the tenant goes first, and Mimir waits for the
+	// gateways to drop them.
+	res, err := r.Reconcile(ctx, teamA)
+	if err != nil || res.RequeueAfter == 0 || len(m.deleted) != 0 {
+		t.Fatalf("after revoking: %v %+v %v, want a wait without a call", err, res, m.deleted)
+	}
+	var left corev1.SecretList
+	_ = cl.List(ctx, &left, client.InNamespace(CredentialsNamespace))
+	if len(left.Items) != 1 || left.Items[0].Name != "read-b" {
+		t.Errorf("credentials left: %v, want only another tenant's", left.Items)
+	}
+
 	// Mimir fails: the tenant stays, and the reason is told.
 	m.err = errors.New("connection refused")
-	res, err := r.Reconcile(ctx, teamA)
+	res, err = r.Reconcile(ctx, teamA)
 	if err != nil || res.RequeueAfter == 0 {
 		t.Fatalf("on a Mimir error: %v %+v, want a retry", err, res)
 	}
@@ -104,7 +147,7 @@ func TestMonitoringDataDeletesTenant(t *testing.T) {
 	if _, err := r.Reconcile(ctx, teamA); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"team-a_0f8fad5b-d9cb-469f-a165-70867728950e"}; !slices.Equal(m.deleted, want) {
+	if want := []string{id}; !slices.Equal(m.deleted, want) {
 		t.Errorf("deleted %v, want %v", m.deleted, want)
 	}
 	if f, exists := tenantFinalizers(t, cl); exists {
