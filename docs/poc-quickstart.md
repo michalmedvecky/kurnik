@@ -299,6 +299,21 @@ not fit, the cluster stays paused and says why:
 kubectl -n tenant-team-a get cluster web -o jsonpath='{.metadata.annotations.kurnik\.run/refused}'
 ```
 
+Each cluster sends its metrics (nodes, kubelets, containers, the API server
+and its objects) to the tenant's managed monitoring, through a Prometheus
+agent in the namespace `kurnik-monitoring` of the cluster. kurnik issues the
+cluster a token of its own for that, in the Secret
+`kurnik-monitoring/kurnik-monitoring`, once the monitoring is installed with
+an address and the tenant's metrics quota is not 0. Two class variables
+change it:
+
+```yaml
+    variables:
+    - { name: managedMonitoring, value: false }   # send nothing; the token is withdrawn
+    - name: metricsRemoteWrite                     # also send to an endpoint of your own
+      value: { url: "https://metrics.example.com/api/v1/push" }
+```
+
 With an identity provider, the tenant's owners are `cluster-admin` in the
 cluster under their provider names with the prefix `oidc:`: the owner
 `group:team-a-admins` is the group `oidc:team-a-admins`. What a kubeconfig

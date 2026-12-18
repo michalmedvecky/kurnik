@@ -128,13 +128,30 @@ tenant's metrics, which their cluster does anyway.
   `kurnik-mimir-limits` empty when missing and writes
   `kurnik-monitoring-gateway` from `--monitoring-address`.
 
-## 5. Collector in the class (proposed; collector PR)
+## 5. Collector in the class
+
+The add-on set of each class release installs, in the namespace
+`kurnik-monitoring` of the workload cluster, kube-state-metrics,
+node-exporter and a Prometheus agent (`kurnik-metrics`). The agent scrapes
+the API server, the kubelets (with cAdvisor), node-exporter and
+kube-state-metrics, and labels every series `cluster: <Cluster name>`; the
+tenant comes from the token, never from the cluster.
 
 - The class variable `managedMonitoring` (boolean, default true) lets a
-  cluster's owner opt out; `metricsRemoteWrite` (`url`) sends metrics to
-  the user's own endpoint as well or instead (spec section 9).
-- The collector reads the Secret of section 3 from its namespace and
-  remote-writes to `url` with the token as a bearer credential.
+  cluster's owner opt out. With `false` the agent does not write to the
+  gateway and the operator revokes the cluster's credential (section 3).
+- `metricsRemoteWrite` (`{url}`, http or https) sends the metrics to the
+  owner's own endpoint as well, without credentials. It is independent of
+  `managedMonitoring`.
+- The agent reads the Secret of section 3 (optional volume, so it starts
+  before the credential exists), remote-writes to `<url>/api/v1/push` with
+  `token` as a bearer credential and `ca.crt` as the only trusted CA. The
+  token and CA are read on every request; a new or changed `url` restarts
+  the agent through its liveness probe (within about two minutes).
+- Images (pinned): `prom/prometheus:v3.17.0`,
+  `prom/node-exporter:v1.13.1`,
+  `registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0`. The offline
+  bundle must carry them.
 
 ## 6. Data of a deleted tenant (proposed)
 
