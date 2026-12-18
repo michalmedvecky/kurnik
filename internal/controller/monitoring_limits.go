@@ -46,14 +46,19 @@ const (
 	MonitoringNamespace = "kurnik-monitoring"
 	// MimirRuntimeConfigMap is Mimir's runtime configuration, which holds
 	// the per-tenant limits; KeyMimirRuntime is its file.
-	MimirRuntimeConfigMap = "mimir-runtime"
+	MimirRuntimeConfigMap = "kurnik-mimir-limits"
 	KeyMimirRuntime       = "runtime.yaml"
 	// mimirBurstFactor: Mimir's own default burst is twenty times its
 	// default rate.
 	mimirBurstFactor = 20
+	// minBurst lets one full remote-write request through even at a low
+	// rate: Mimir refuses a request with more samples than the burst, and
+	// Prometheus sends up to 2000 per request.
+	minBurst = 10000
 )
 
-// MonitoringTenantID is the tenant's id in the metrics backend. The UID
+// MonitoringTenantID is the tenant's id in the metrics backend, the
+// X-Scope-OrgID the gateway sets (contract monitoring.md). The UID
 // keeps a tenant that is deleted and made again under the same name apart
 // from the old one's metrics; the name keeps it readable.
 func MonitoringTenantID(t *kurnikv1.Tenant) string {
@@ -79,8 +84,10 @@ type mimirRuntime struct {
 	Overrides map[string]mimirLimits `json:"overrides"`
 }
 
-// limitsOf turns a tenant's metrics quota into Mimir's limits. Fields left
-// out by an older API server get the API's defaults.
+// limitsOf turns a tenant's metrics quota into Mimir's limits. The API
+// defaults every field; should rate or retention still be missing, they get
+// the API's defaults here (a missing activeSeries means no monitoring, see
+// MonitoringEnabled).
 func limitsOf(q kurnikv1.MetricsQuota) mimirLimits {
 	series := derefInt64(q.ActiveSeries)
 	rate := derefInt64(q.SamplesPerSecond)
@@ -94,7 +101,7 @@ func limitsOf(q kurnikv1.MetricsQuota) mimirLimits {
 	return mimirLimits{
 		MaxGlobalSeriesPerUser:         series,
 		IngestionRate:                  float64(rate),
-		IngestionBurstSize:             rate * mimirBurstFactor,
+		IngestionBurstSize:             max(rate*mimirBurstFactor, minBurst),
 		CompactorBlocksRetentionPeriod: fmt.Sprintf("%dh", days*24),
 	}
 }

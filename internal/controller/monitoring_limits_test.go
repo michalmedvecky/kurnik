@@ -60,7 +60,7 @@ func TestRuntimeConfig(t *testing.T) {
 	want := map[string]mimirLimits{
 		"team-a_u1": {MaxGlobalSeriesPerUser: 1000, IngestionRate: 20000, IngestionBurstSize: 400000,
 			CompactorBlocksRetentionPeriod: "720h"},
-		"team-b_u2": {MaxGlobalSeriesPerUser: 500, IngestionRate: 100, IngestionBurstSize: 2000,
+		"team-b_u2": {MaxGlobalSeriesPerUser: 500, IngestionRate: 100, IngestionBurstSize: 10000,
 			CompactorBlocksRetentionPeriod: "168h"},
 	}
 	if len(rt.Overrides) != len(want) {

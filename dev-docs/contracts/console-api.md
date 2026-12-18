@@ -67,7 +67,7 @@ C1 to C5 and C7 add fields or objects and change no behaviour. C6 changes
 admission (section 5).
 
 **C1 `Tenant.status.usage`.** What the tenant has reserved and what runs,
-with the keys of `spec.quota`:
+with the Proxmox keys of `spec.quota` (not its `metrics` part, decision 0031):
 
 ```yaml
 status:
