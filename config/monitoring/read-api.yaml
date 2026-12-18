@@ -58,16 +58,24 @@ subjects:
   namespace: kurnik-monitoring
 ---
 # The gateway asks the API server whether a caller may read a tenant's
-# metrics (SubjectAccessReview): Kubernetes' role for delegated
-# authentication and authorization.
+# metrics (SubjectAccessReview), and nothing else of that kind.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kurnik:monitoring-gateway:access-review
+rules:
+- apiGroups: [authorization.k8s.io]
+  resources: [subjectaccessreviews]
+  verbs: [create]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: kurnik:monitoring-gateway:auth-delegator
+  name: kurnik:monitoring-gateway:access-review
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: system:auth-delegator
+  name: kurnik:monitoring-gateway:access-review
 subjects:
 - kind: ServiceAccount
   name: kurnik-monitoring-gateway

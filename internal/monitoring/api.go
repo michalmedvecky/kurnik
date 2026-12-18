@@ -118,7 +118,8 @@ type Caller struct {
 }
 
 // Verify checks that the request came from the API server, by its client
-// certificate, and returns the caller it names.
+// certificate, and returns the caller it names (User is empty when it
+// names none).
 func (f *FrontProxy) Verify(r *http.Request) (Caller, bool) {
 	state := r.TLS
 	if state == nil || len(state.PeerCertificates) == 0 {
@@ -167,7 +168,7 @@ func (f *FrontProxy) Verify(r *http.Request) (Caller, bool) {
 			c.Extra[key] = append(c.Extra[key], values...)
 		}
 	}
-	return c, c.User != ""
+	return c, true
 }
 
 // Authorizer asks whether a caller may read a tenant's metrics, that is
@@ -194,6 +195,10 @@ func NewAPI(upstream *url.URL, front *FrontProxy, ids TenantIDs, authz Authorize
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		caller, ok := front.Verify(r)
+		if ok && caller.User == "" {
+			apiStatus(w, http.StatusUnauthorized, metav1.StatusReasonUnauthorized, "the request names no user")
+			return
+		}
 		if !ok {
 			apiStatus(w, http.StatusUnauthorized, metav1.StatusReasonUnauthorized, "only the Kubernetes API server may call this API")
 			return

@@ -268,9 +268,12 @@ answer is the Prometheus API's JSON; a refusal is a Kubernetes `Status`.
   certificates with it. Until the settings are read, the read API refuses
   requests; writes are not affected.
 - It then authorizes the caller the API server names (user, groups,
-  extra) again with a SubjectAccessReview for the same `get`, so a caller
-  who reaches port 8444 with some other certificate of the CA gets
-  nothing either; a refusal is a 403 that names the permission missing.
+  extra) again with a SubjectAccessReview for the same `get`; a refusal is
+  a 403 that names the permission missing. This is defence in depth
+  against a gap in the API server's own authorization of the aggregated
+  path, not against a holder of the front-proxy key (who can name any
+  user or group): that key stays on the control-plane nodes. One review
+  per read; a short cache is a possible later optimisation.
 - Only `GET`, only the paths above. It looks the Tenant up in a cache for
   its UID and sends Mimir nothing of the caller's but the query, with the
   tenant id of section 1. A Tenant that does not exist or has monitoring

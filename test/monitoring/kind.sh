@@ -141,15 +141,25 @@ if out=$(k --as=alice get --raw "$api/tenant-b/prometheus/$q" 2>&1); then
 fi
 grep -q Forbidden <<<"$out" && echo "PASS  tenant-a's owner is refused tenant-b: Forbidden" ||
   { echo "FAIL  tenant-b refusal: $out" >&2; exit 1; }
-# Each tenant's view through the read API holds exactly the series the
-# isolation checks wrote for it (a wrong or empty tenant id would not).
+# Each tenant's view through the read API holds the series the isolation
+# checks wrote for it and none of the other's (a wrong or empty tenant id
+# would not; the limit checks add a-burst and b-burst clusters).
 lv='api/v1/label/cluster/values?match%5B%5D=kurnik_spike_probe'
-for pair in tenant-a=a-writer,a1 tenant-b=b1,injected; do
-  t=${pair%%=*} want=${pair#*=}
-  got=$(k get --raw "$api/$t/prometheus/$lv" | jq -r '.data | sort | join(",")')
-  [[ $got == "$want" ]] && echo "PASS  $t's view through the read API is its own series ($got)" ||
-    { echo "FAIL  $t sees clusters '$got', want '$want'" >&2; exit 1; }
-done
+view() { k get --raw "$api/$1/prometheus/$lv" | jq -r '.data | sort | join(",")'; }
+check_view() { # TENANT OWN... -- OTHERS...
+  local t=$1 got c own=1
+  shift
+  got=",$(view "$t"),"
+  for c in "$@"; do
+    if [[ $c == -- ]]; then own=0; continue; fi
+    if [[ $own == 1 && $got != *",$c,"* ]] || [[ $own == 0 && $got == *",$c,"* ]]; then
+      echo "FAIL  $t's view through the read API: clusters ${got:1:-1}" >&2; exit 1
+    fi
+  done
+  echo "PASS  $t's view through the read API holds its own series only (${got:1:-1})"
+}
+check_view tenant-a a1 a-writer -- b1 injected b-burst
+check_view tenant-b b1 injected -- a1 a-writer a-burst
 if out=$(k get --raw "$api/tenant-a/prometheus/api/v1/push" 2>&1); then
   echo "FAIL  the read API serves a write path: $out" >&2; exit 1
 fi
@@ -168,6 +178,7 @@ fpcall() { # USER: the HTTP status of a read of tenant-a from the control-plane 
     -H "X-Remote-User: $1" -H 'X-Remote-Group: system:authenticated' "https://$apiip$api/tenant-a/prometheus/$q"
 }
 code=$(fpcall bob)
+# The 403 is the gateway's own: the API server was not asked.
 [[ $code == 403 ]] && echo "PASS  the read API refuses a caller without a grant, front-proxy certificate or not: 403" ||
   { echo "FAIL  bob through the front-proxy certificate: $code" >&2; exit 1; }
 code=$(fpcall alice)
