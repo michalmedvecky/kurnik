@@ -287,7 +287,7 @@ spec:
 
 	// 4a. Tenant isolation: every node behind the tenant's firewall group,
 	// the tenant reaches itself and not another tenant.
-	l.isolationChecks(ctx, px, status.Proxmox.Pool, lb, wl)
+	l.isolationChecks(ctx, px, inst, status.Proxmox.Pool, lb, wl)
 	// 4a'. A firewall the tenant's own token turned off is put back and
 	// reported (decision 0030).
 	l.firewallTamperCheck(ctx, px, status.Proxmox.Pool)
@@ -381,7 +381,7 @@ spec:
 // probes from a pod: the tenant's own load balancer answers, and the
 // address KURNIK_LAB_FOREIGN_ADDRESS, a service in another tenant that
 // answers HTTP, does not.
-func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, ownLB string,
+func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, prefix, pool, ownLB string,
 	wl func(string, ...string) (string, error)) {
 	members, err := poolMembers(ctx, px, pool)
 	if err != nil || len(members) == 0 {
@@ -394,17 +394,22 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 			PolicyIn string `json:"policy_in"`
 			IPFilter int    `json:"ipfilter"`
 		}
-		var rules []struct{ Type, Action string }
+		var rules []struct{ Type, Action, Source, Dest string }
 		var cfg struct{ Net0 string }
-		var filter []struct{ CIDR string }
+		var filter, own []struct{ CIDR string }
 		_ = px.Get(ctx, vm+"/firewall/options", nil, &opts)
 		_ = px.Get(ctx, vm+"/firewall/rules", nil, &rules)
 		_ = px.Get(ctx, vm+"/config", nil, &cfg)
 		_ = px.Get(ctx, vm+"/firewall/ipset/ipfilter-net0", nil, &filter)
-		if opts.Enable != 1 || opts.PolicyIn != "ACCEPT" || len(rules) != 1 || rules[0].Type != "group" ||
-			!strings.HasPrefix(rules[0].Action, "kurnik-") || !strings.Contains(cfg.Net0, "firewall=1") {
-			l.t.Errorf("VM %d is not behind its tenant's group: options %+v, rules %+v, net0 %s",
-				m.VMID, opts, rules, cfg.Net0)
+		// The VM holds its tenant's rules and ipsets itself (decision 0030,
+		// point 4): accept the own subnet, drop the other tenants'.
+		_ = px.Get(ctx, vm+"/firewall/ipset/"+prefix+proxmox.VMIPSetOwn, nil, &own)
+		if opts.Enable != 1 || opts.PolicyIn != "ACCEPT" || len(rules) < 3 ||
+			rules[0].Action != "ACCEPT" || rules[0].Source != "+guest/"+prefix+proxmox.VMIPSetOwn ||
+			rules[1].Action != "DROP" || rules[1].Source != "+guest/"+prefix+proxmox.VMIPSetTenants ||
+			len(own) != 1 || own[0].CIDR != os.Getenv("KURNIK_LAB_SUBNET") || !strings.Contains(cfg.Net0, "firewall=1") {
+			l.t.Errorf("VM %d does not hold its tenant's firewall: options %+v, rules %+v, own %+v, net0 %s",
+				m.VMID, opts, rules, own, cfg.Net0)
 		}
 		// The cluster tunnels (the default), so the VM may send from its
 		// tenant's subnet only.

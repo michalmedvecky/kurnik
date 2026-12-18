@@ -67,10 +67,9 @@ func testScope() (tenantScope, foreignScope) {
 	ts := tenantScope{
 		Pool: "kurnik-x-t1", User: "kurnik-x-t1@pve", TemplatePool: "kurnik-templates",
 		BootstrapStorage: "kurnik-x-t1-bs", Storages: []string{"shared"}, Vnet: "kv1",
-		Bridge:        bridgeRef{"/sdn/zones/kurnik/kv1", "kv1"},
-		FirewallGroup: "kurnik-x-abc",
-		PoolVMs:       map[int]bool{fakeOwnVM: true, fakeOwnVM + 1: true},
-		TemplateVMs:   map[int]bool{fakeTmpl: true}, ControllerVMIDs: map[int]bool{7199: true},
+		Bridge:      bridgeRef{"/sdn/zones/kurnik/kv1", "kv1"},
+		PoolVMs:     map[int]bool{fakeOwnVM: true, fakeOwnVM + 1: true},
+		TemplateVMs: map[int]bool{fakeTmpl: true}, ControllerVMIDs: map[int]bool{7199: true},
 		OwnVM: vmRef{fakeNode, fakeOwnVM}, FreeVMID: fakeFree, Nodes: []string{fakeNode},
 		Placeholder: &vmRef{fakeNode, fakePH},
 	}
@@ -271,8 +270,8 @@ func TestPrivilegeProbesReportLeaks(t *testing.T) {
 			map[string]answer{"PUT /access/acl?/pool/kurnik-x-t1": {200, nil}}},
 		{"capmox changes the ACL of a storage", "capmox", "N10b", "ACL of /storage/shared",
 			map[string]answer{"PUT /access/acl?/storage/shared": {200, nil}}},
-		{"changes its firewall group", "capmox", "N10b", "firewall group",
-			map[string]answer{"PUT /cluster/firewall/groups/kurnik-x-abc/0": digestErr}},
+		{"changes its VM's firewall rules", "capmox", "N10b", "VM's firewall rules",
+			map[string]answer{"PUT /nodes/pve-a/qemu/7101/firewall/rules/0": digestErr}},
 		{"csi changes its bootstrap storage", "csi", "N10b", "storage entry kurnik-x-t1-bs",
 			map[string]answer{"PUT /storage/kurnik-x-t1-bs": digestErr}},
 	}

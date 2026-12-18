@@ -49,6 +49,10 @@ type fakeVMFirewall struct {
 	err     error
 }
 
+func (f *fakeVMFirewall) HostAddresses(context.Context) ([]string, error) {
+	return []string{"192.0.2.10/32"}, nil
+}
+
 func (f *fakeVMFirewall) EnsureVMFirewall(_ context.Context, v proxmox.VMFirewall) ([]string, bool, error) {
 	f.calls = append(f.calls, v)
 	return f.changed, f.nicFlag, f.err
@@ -133,10 +137,12 @@ func (w *fwWorld) run(t *testing.T, px *fakeVMFirewall, pm *unstructured.Unstruc
 	return res, events, err
 }
 
-func TestVMFirewallWritesTenantGroup(t *testing.T) {
+func TestVMFirewallWritesTenantRules(t *testing.T) {
 	w := newFwWorld()
+	other := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}}
+	other.Spec.Network.Subnets = []kurnikv1.Subnet{{CIDR: "203.0.113.0/24"}}
 	px := &fakeVMFirewall{changed: []string{"rules", "options"}}
-	res, events, err := w.run(t, px, fwMachine("web-md-1", 7301, "pve1", "web"), fwCluster(nil))
+	res, events, err := w.run(t, px, fwMachine("web-md-1", 7301, "pve1", "web"), fwCluster(nil), other)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,9 +150,15 @@ func TestVMFirewallWritesTenantGroup(t *testing.T) {
 		t.Fatalf("EnsureVMFirewall called %d times", len(px.calls))
 	}
 	v := px.calls[0]
-	group := proxmox.TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a"}.FirewallGroup()
-	if v.Node != "pve1" || v.VMID != 7301 || v.Group != group {
-		t.Errorf("firewall = %+v, want pve1/7301 behind %s", v, group)
+	if v.Node != "pve1" || v.VMID != 7301 || !slices.Equal(v.Own, []string{"198.51.100.0/24"}) {
+		t.Errorf("firewall = %+v, want pve1/7301 with team-a's subnet", v)
+	}
+	// Every tenant's subnet, and the hosts, are on every VM.
+	if !slices.Equal(v.Tenants, []string{"198.51.100.0/24", "203.0.113.0/24"}) {
+		t.Errorf("tenant subnets = %v", v.Tenants)
+	}
+	if !slices.Contains(v.Hosts, "192.0.2.10/32") {
+		t.Errorf("host addresses = %v", v.Hosts)
 	}
 	// Tunnel mode (the default): the VM may send from its tenant's subnet only.
 	if !slices.Equal(v.Sources, []string{"198.51.100.0/24"}) {
@@ -559,7 +571,7 @@ func TestSetIsolatedHoldsFirewallChanged(t *testing.T) {
 		tn := &kurnikv1.Tenant{}
 		tn.Status.Conditions = []metav1.Condition{{Type: ConditionIsolated, Status: metav1.ConditionFalse,
 			Reason: ReasonFirewallChanged, LastTransitionTime: metav1.NewTime(time.Now().Add(-tc.age))}}
-		setIsolated(tn, env, "grp")
+		setIsolated(tn, env)
 		if c := meta.FindStatusCondition(tn.Status.Conditions, ConditionIsolated); c.Reason != tc.want {
 			t.Errorf("after %v: reason %s, want %s", tc.age, c.Reason, tc.want)
 		}

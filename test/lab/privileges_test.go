@@ -101,7 +101,6 @@ type tenantScope struct {
 	Storages                                   []string
 	Vnet                                       string // own vnet; "" with an existing bridge
 	Bridge                                     bridgeRef
-	FirewallGroup                              string
 	PoolVMs, TemplateVMs                       map[int]bool
 	ControllerVMIDs                            map[int]bool
 	OwnVM                                      vmRef
@@ -753,11 +752,12 @@ func (p *privChecker) n10b() {
 	}
 	p.expectRefused("N10b", "changing the datacenter firewall", http.MethodPut, "/cluster/firewall/options",
 		p.changeForm("/cluster/firewall/options", url.Values{"enable": {"1"}}))
-	group := "/cluster/firewall/groups/" + url.PathEscape(p.ts.FirewallGroup) + "/0"
-	p.expectRefused("N10b", "changing its firewall group", http.MethodPut, group,
-		p.changeForm(group, url.Values{"comment": {"kurnik-e2e"}}))
-	// The VM's firewall: Proxmox guards its options, rules and ipsets with
-	// VM.Config.Network, which no tenant token holds.
+	// The VM's firewall holds the tenant's rules (decision 0030, point 4):
+	// Proxmox guards its options, rules and ipsets with VM.Config.Network,
+	// which no tenant token holds.
+	rule := vmPath(p.ts.OwnVM) + "/firewall/rules/0"
+	p.expectRefused("N10b", "changing its own VM's firewall rules", http.MethodPut, rule,
+		p.changeForm(rule, url.Values{"comment": {"kurnik-e2e"}}))
 	vmfw := vmPath(p.ts.OwnVM) + "/firewall/options"
 	p.expectRefused("N10b", "changing its own VM's firewall options", http.MethodPut, vmfw,
 		p.changeForm(vmfw, url.Values{"enable": {"1"}}))
@@ -818,12 +818,10 @@ func (l *lab) privilegeScopes(ctx context.Context, px *proxmox.Client) (tenantSc
 	if st.MachineVMIDs == nil || st.ControllerVMIDs == nil {
 		l.t.Fatalf("tenant %s has no VMID ranges in its status", l.tenant)
 	}
-	prefix := installPrefix(st.Pool, l.tenant)
 	ts := tenantScope{
 		Pool: st.Pool, User: st.User, TemplatePool: env.Spec.TemplatePool, BootstrapStorage: st.BootstrapStorage,
 		Storages: tenant.Spec.Storage, Vnet: st.Vnet,
-		FirewallGroup: proxmox.TenantPlan{Prefix: prefix, Tenant: l.tenant}.FirewallGroup(),
-		PoolVMs:       map[int]bool{}, TemplateVMs: map[int]bool{}, ControllerVMIDs: map[int]bool{},
+		PoolVMs: map[int]bool{}, TemplateVMs: map[int]bool{}, ControllerVMIDs: map[int]bool{},
 	}
 	if ev := tenant.Spec.Network.ExistingVnet; ev != "" {
 		_, name, _ := strings.Cut(ev, "/")
@@ -1003,12 +1001,12 @@ func (l *lab) currentValues(ctx context.Context, px *proxmox.Client, ts tenantSc
 		l.t.Fatalf("reading VM %d's firewall: %v", ts.OwnVM.VMID, err)
 	}
 	cur[vmfw] = url.Values{"enable": {strconv.Itoa(opts.Enable)}}
-	group := "/cluster/firewall/groups/" + url.PathEscape(ts.FirewallGroup) + "/0"
+	vmRule := vmPath(ts.OwnVM) + "/firewall/rules/0"
 	var rule struct {
 		Comment string `json:"comment"`
 	}
-	if err := px.Get(ctx, group, nil, &rule); err == nil && rule.Comment != "" {
-		cur[group] = url.Values{"comment": {rule.Comment}}
+	if err := px.Get(ctx, vmRule, nil, &rule); err == nil && rule.Comment != "" {
+		cur[vmRule] = url.Values{"comment": {rule.Comment}}
 	}
 	ids := append(slices.Clone(ts.Storages), ts.BootstrapStorage)
 	if len(fs.ISOStorages) > 0 {

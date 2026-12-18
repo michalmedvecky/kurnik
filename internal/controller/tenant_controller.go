@@ -196,12 +196,6 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return r.fail(ctx, &t, "NetworkReady", "FirewallError",
 			fmt.Errorf("reading the Proxmox hosts' addresses, which the tenant's VMs may not reach: %w", err))
 	}
-	if err := px.EnsureTenantFirewall(ctx, plan); err != nil {
-		return r.fail(ctx, &t, "NetworkReady", "FirewallError",
-			fmt.Errorf("writing the tenant's security group and ipsets on Proxmox: %w; the tenant's nodes stay "+
-				"closed to inbound traffic until this works; check that the platform token may change the "+
-				"datacenter firewall (Sys.Modify on /)", err))
-	}
 	if err := r.ensurePools(ctx, &t, ns); err != nil {
 		return r.fail(ctx, &t, "NetworkReady", "AddressPools", err)
 	}
@@ -232,7 +226,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	setCond(&t.Status.Conditions, t.Generation, "ProxmoxReady", true, "Ready", "pool, user, tokens, ACLs and bootstrap storage exist")
 	setCond(&t.Status.Conditions, t.Generation, "NetworkReady", true, "Ready", "network "+st.Bridge+" and address pools exist")
 	setDNSReachable(&t, &env, plan.ProxmoxAddresses)
-	setIsolated(&t, &env, plan.FirewallGroup())
+	setIsolated(&t, &env)
 	setCond(&t.Status.Conditions, t.Generation, "Ready", true, "Ready", "")
 	if err := r.Status().Update(ctx, &t); err != nil {
 		return ctrl.Result{}, err
@@ -392,7 +386,7 @@ func (r *TenantReconciler) ensureNamespace(ctx context.Context, t *kurnikv1.Tena
 // setIsolated sets the tenant's condition Isolated: True only while the
 // environment reports the datacenter firewall on. Before the environment has
 // checked, nobody knows whether the rules are enforced.
-func setIsolated(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment, group string) {
+func setIsolated(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment) {
 	c := meta.FindStatusCondition(env.Status.Conditions, ConditionFirewallOn)
 	switch {
 	case c == nil || c.Status == metav1.ConditionUnknown:
@@ -409,7 +403,7 @@ func setIsolated(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment, group str
 			return
 		}
 		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, true, "FirewallRules",
-			"other tenants' subnets are dropped by security group "+group)
+			"each of the tenant's VMs drops other tenants' subnets in its own firewall")
 	}
 }
 
@@ -899,7 +893,9 @@ func (c *hostAddressCache) get(ctx context.Context, env, version string, now tim
 
 // proxmoxAddresses are the addresses of the Proxmox hosts and of the API
 // endpoints: the tenant's VMs may not reach them (decision 0029).
-func proxmoxAddresses(ctx context.Context, px *proxmox.Client, env *kurnikv1.ProxmoxEnvironment) ([]string, error) {
+func proxmoxAddresses(ctx context.Context, px interface {
+	HostAddresses(ctx context.Context) ([]string, error)
+}, env *kurnikv1.ProxmoxEnvironment) ([]string, error) {
 	out, err := px.HostAddresses(ctx)
 	if err != nil {
 		return nil, err

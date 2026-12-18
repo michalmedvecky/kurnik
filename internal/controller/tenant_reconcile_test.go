@@ -170,7 +170,7 @@ func TestSetIsolated(t *testing.T) {
 			if tc.cond != nil {
 				meta.SetStatusCondition(&env.Status.Conditions, *tc.cond)
 			}
-			setIsolated(tenant, env, "kurnik-x7k2p-abc")
+			setIsolated(tenant, env)
 			c := meta.FindStatusCondition(tenant.Status.Conditions, ConditionIsolated)
 			if c == nil || c.Status != tc.want || c.Reason != tc.reason {
 				t.Fatalf("Isolated = %+v, want %s/%s", c, tc.want, tc.reason)
