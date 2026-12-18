@@ -54,12 +54,16 @@ func bsServer(t *testing.T, storages []string, offline bool) *proxmox.Client {
 			}
 			// As Proxmox answers a token without Datastore.Allocate there.
 			http.Error(w, `{"message":"Permission check failed"}`, http.StatusForbidden)
-		case p == "/nodes":
+		case p == "/cluster/resources":
 			st := "online"
 			if offline {
 				st = "offline"
 			}
-			reply([]map[string]string{{"node": "pve1", "status": st}})
+			out := []map[string]string{{"type": "node", "node": "pve1", "status": st}}
+			for _, s := range storages {
+				out = append(out, map[string]string{"type": "storage", "storage": s, "node": "pve1"})
+			}
+			reply(out)
 		default:
 			reply([]map[string]string{})
 		}
