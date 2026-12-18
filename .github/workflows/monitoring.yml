@@ -1,0 +1,56 @@
+name: Managed monitoring
+
+on:
+  push:
+    branches: [main]
+    paths: [config/monitoring/**, cmd/kurnik/**, cmd/monitoring-gateway/**, internal/monitoring/**,
+            test/monitoring/**, test/monitoring-spike/check.sh, Dockerfile, .github/workflows/monitoring.yml]
+  pull_request:
+    paths: [config/monitoring/**, cmd/kurnik/**, cmd/monitoring-gateway/**, internal/monitoring/**,
+            test/monitoring/**, test/monitoring-spike/check.sh, Dockerfile, .github/workflows/monitoring.yml]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    permissions:
+      contents: read
+    name: Install with kurnik and check isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build the operator image
+        run: docker build -t kurnik-operator:e2e .
+
+      - name: Create a kind cluster with cert-manager
+        run: |
+          go install sigs.k8s.io/kind@v0.33.0
+          kind create cluster --name monitoring --wait 120s
+          kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.22.0/cert-manager.yaml
+          kubectl -n cert-manager rollout status deploy/cert-manager-webhook --timeout=180s
+
+      - name: Install managed monitoring and run the checks
+        run: KIND_CLUSTER=monitoring IMAGE=kurnik-operator:e2e test/monitoring/kind.sh
+
+      - name: Show the pods and logs on failure
+        if: failure()
+        run: |
+          kubectl -n kurnik-monitoring get pods,pvc,certificates -o wide || true
+          kubectl -n kurnik-monitoring describe pods | tail -60 || true
+          for d in mimir seaweedfs kurnik-monitoring-gateway; do
+            kubectl -n kurnik-monitoring logs deployment/$d --tail=100 || true
+          done

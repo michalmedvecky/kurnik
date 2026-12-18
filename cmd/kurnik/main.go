@@ -35,6 +35,8 @@ func main() {
 		err = runInit(os.Args[2:])
 	case "image":
 		err = runImage(os.Args[2:])
+	case "monitoring":
+		err = runMonitoring(os.Args[2:])
 	case "uninstall":
 		err = runUninstall(os.Args[2:])
 	case "version":
@@ -58,6 +60,9 @@ Commands:
   image import
             Turn a node image into the Proxmox template that clusters of
             its Kubernetes version clone.
+  monitoring
+            Install or update managed monitoring (Mimir, its object
+            store and the monitoring gateway) in an installation.
   uninstall Delete every cluster and tenant, their objects on Proxmox and
             the management cluster.
   version   Print the version.

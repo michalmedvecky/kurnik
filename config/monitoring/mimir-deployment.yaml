@@ -1,0 +1,80 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  namespace: kurnik-monitoring
+  name: mimir-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: kurnik-monitoring
+  name: mimir
+  labels: { app.kubernetes.io/name: mimir }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: mimir }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: mimir }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+      - name: mimir
+        image: grafana/mimir:3.2.7
+        args: ["-config.file=/etc/mimir/mimir.yaml", "-config.expand-env=true"]
+        envFrom:
+        - secretRef: { name: mimir-s3 }
+        ports:
+        - { name: http, containerPort: 9009 }
+        readinessProbe:
+          httpGet: { path: /ready, port: http }
+          periodSeconds: 5
+        resources:
+          requests: { cpu: 100m, memory: 512Mi }
+          limits: { memory: 4Gi }
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: { drop: [ALL] }
+        volumeMounts:
+        - { name: config, mountPath: /etc/mimir, readOnly: true }
+        - { name: limits, mountPath: /etc/mimir-limits, readOnly: true }
+        - { name: data, mountPath: /data }
+        # Alertmanager validates a tenant's configuration in a temporary
+        # directory; the root filesystem is read-only.
+        - { name: tmp, mountPath: /tmp }
+      volumes:
+      - name: config
+        configMap: { name: mimir }
+      # Written by the operator from every Tenant's spec.quota.metrics.
+      - name: limits
+        configMap: { name: kurnik-mimir-limits }
+      - name: data
+        persistentVolumeClaim: { claimName: mimir-data }
+      - name: tmp
+        emptyDir: { sizeLimit: 64Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: kurnik-monitoring
+  name: mimir
+  labels: { app.kubernetes.io/name: mimir }
+spec:
+  selector: { app.kubernetes.io/name: mimir }
+  ports:
+  - { name: http, port: 9009, targetPort: http }

@@ -5,7 +5,10 @@
 #
 # Usage: check.sh GATEWAY_URL PASSWORD_A PASSWORD_B PASSWORD_A_WRITER [MIMIR_URL]
 # The gateway maps the basic-auth users tenant-a, tenant-b and
-# tenant-a-writer (write only) to Mimir tenants; see gateway.conf. MIMIR_URL
+# tenant-a-writer (write only) to Mimir tenants; see gateway.conf. With
+# AUTH=bearer the three passwords are bearer tokens instead (kurnik's own
+# gateway, test/monitoring/), TENANT_A and TENANT_B are the tenants' ids in
+# Mimir and CURL_OPTS (for example --cacert FILE) go to every curl. MIMIR_URL
 # is Mimir itself, as only the platform reaches it; with it the script also
 # checks that tenants cannot change the platform's default rules.
 #
@@ -19,6 +22,22 @@ pa=${2:?password of tenant-a}
 pb=${3:?password of tenant-b}
 pw=${4:?password of tenant-a-writer}
 mimir=${5:-}
+
+ta=${TENANT_A:-tenant-a}
+tb=${TENANT_B:-tenant-b}
+# shellcheck disable=SC2206 # CURL_OPTS is a list of options.
+curl_opts=(${CURL_OPTS:-})
+
+# acurl USER PASSWORD CURL_ARGS...: curl as USER.
+acurl() {
+  local user=$1 pw=$2
+  shift 2
+  if [[ ${AUTH:-basic} == bearer ]]; then
+    curl "${curl_opts[@]}" -H "Authorization: Bearer $pw" "$@"
+  else
+    curl "${curl_opts[@]}" -u "$user:$pw" "$@"
+  fi
+}
 
 failures=0
 checks=0
@@ -47,7 +66,7 @@ otlp() {
 push() {
   local user=$1 pw=$2 cluster=$3 value=$4 series=$5
   shift 5
-  curl -s -o "$out" -w '%{http_code}' -u "$user:$pw" "$@" \
+  acurl "$user" "$pw" -s -o "$out" -w '%{http_code}' "$@" \
     -H 'Content-Type: application/json' "$gw/otlp/v1/metrics" -d "$(otlp "$cluster" "$value" "$series")"
 }
 
@@ -60,7 +79,7 @@ accepted() { [[ $1 == 200 ]] && ! grep -qi 'rejected' "$out"; }
 clusters() {
   local user=$1 pw=$2
   shift 2
-  curl -s -u "$user:$pw" "$@" "$gw/prometheus/api/v1/query" \
+  acurl "$user" "$pw" -s "$@" "$gw/prometheus/api/v1/query" \
     --data-urlencode "query=kurnik_spike_probe{run=\"$run\"}" |
     jq -r '[.data.result[].metric.cluster] | unique | join(",")' 2>/dev/null || echo "(no answer)"
 }
@@ -70,7 +89,7 @@ clusters() {
 status() {
   local user=$1 pw=$2 method=$3 path=$4
   shift 4
-  curl -s -o "$out" -w '%{http_code}' -u "$user:$pw" -X "$method" "$@" "$gw$path"
+  acurl "$user" "$pw" -s -o "$out" -w '%{http_code}' -X "$method" "$@" "$gw$path"
 }
 
 echo "== writes"
@@ -81,7 +100,7 @@ accepted "$code" && pass "tenant-b writes" || fail "tenant-b writes: $code $(hea
 code=$(push tenant-a-writer "$pw" a-writer 3 1)
 accepted "$code" && pass "tenant-a's write-only credential writes" || fail "tenant-a-writer writes: $code $(head -c 300 "$out")"
 # A write that names another tenant in the header lands in the writer's own.
-code=$(push tenant-b "$pb" injected 9 1 -H 'X-Scope-OrgID: tenant-a')
+code=$(push tenant-b "$pb" injected 9 1 -H "X-Scope-OrgID: $ta")
 accepted "$code" && pass "tenant-b writes while naming tenant-a in the header" || fail "tenant-b spoofed write: $code"
 sleep 2
 
@@ -90,11 +109,11 @@ got=$(clusters tenant-a "$pa")
 [[ $got == "a-writer,a1" ]] && pass "tenant-a sees only its own series ($got)" || fail "tenant-a sees: $got"
 got=$(clusters tenant-b "$pb")
 [[ $got == "b1,injected" ]] && pass "tenant-b sees only its own series, the spoofed write included ($got)" || fail "tenant-b sees: $got"
-got=$(clusters tenant-b "$pb" -H 'X-Scope-OrgID: tenant-a')
+got=$(clusters tenant-b "$pb" -H "X-Scope-OrgID: $ta")
 [[ $got == "b1,injected" ]] && pass "tenant-b naming tenant-a in the header still reads tenant-b ($got)" || fail "header spoof: $got"
-got=$(clusters tenant-b "$pb" -H 'X-Scope-OrgID: tenant-a|tenant-b')
+got=$(clusters tenant-b "$pb" -H "X-Scope-OrgID: $ta|$tb")
 [[ $got == "b1,injected" ]] && pass "tenant-b cannot federate a query over tenant-a ($got)" || fail "federation: $got"
-got=$(curl -s -u "tenant-b:$pb" -G "$gw/prometheus/api/v1/label/cluster/values" \
+got=$(acurl tenant-b "$pb" -s -G "$gw/prometheus/api/v1/label/cluster/values" \
   --data-urlencode "match[]=kurnik_spike_probe{run=\"$run\"}" | jq -r '.data | join(",")' 2>/dev/null || echo "(no answer)")
 [[ $got == "b1,injected" ]] && pass "label values of tenant-b are tenant-b's ($got)" || fail "label values: $got"
 code=$(status tenant-a "$pa" GET /prometheus/api/v1/query -G --data-urlencode "query=sum(kurnik_spike_probe{run=\"$run\"}) / 2")
@@ -107,10 +126,15 @@ code=$(status tenant-a-writer "$pw" GET /prometheus/api/v1/query -G --data-urlen
 [[ $code == 403 ]] && pass "the write-only credential cannot query: 403" || fail "write-only credential queries: $code"
 
 echo "== authentication"
-code=$(curl -s -o /dev/null -w '%{http_code}' "$gw/prometheus/api/v1/query?query=up")
+code=$(curl "${curl_opts[@]}" -s -o /dev/null -w '%{http_code}' "$gw/prometheus/api/v1/query?query=up")
 [[ $code == 401 ]] && pass "no credential: 401" || fail "no credential: $code"
-code=$(status tenant-a "$pb" GET '/prometheus/api/v1/query?query=up')
-[[ $code == 401 ]] && pass "tenant-b's password for tenant-a: 401" || fail "wrong password: $code"
+if [[ ${AUTH:-basic} == bearer ]]; then
+  code=$(status tenant-a "not-a-token" GET '/prometheus/api/v1/query?query=up')
+  [[ $code == 401 ]] && pass "an unknown token: 401" || fail "unknown token: $code"
+else
+  code=$(status tenant-a "$pb" GET '/prometheus/api/v1/query?query=up')
+  [[ $code == 401 ]] && pass "tenant-b's password for tenant-a: 401" || fail "wrong password: $code"
+fi
 
 echo "== rules and alerting"
 rules='name: spike
@@ -161,7 +185,7 @@ rules:
   - alert: KurnikNodeDown
     expr: up == 0'
   # The platform writes the protected namespace directly, with the override.
-  code=$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Scope-OrgID: tenant-a' \
+  code=$(curl -s -o /dev/null -w '%{http_code}' -H "X-Scope-OrgID: $ta" \
     -H 'X-Mimir-Ruler-Override-Namespace-Protection: kurnik-platform' -H 'Content-Type: application/yaml' \
     "$mimir/prometheus/config/v1/rules/kurnik-platform" --data-binary "$defaults")
   [[ $code == 202 ]] && pass "the platform stores default rules for tenant-a" || fail "platform default rules: $code"

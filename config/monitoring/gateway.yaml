@@ -1,0 +1,97 @@
+# The monitoring gateway, the only way in for tenants (contract section 4).
+# It runs from the operator's image and reads only the credential Secrets
+# of kurnik-monitoring-credentials.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  namespace: kurnik-monitoring
+  name: kurnik-monitoring-gateway
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: kurnik-monitoring-credentials
+  name: kurnik-monitoring-gateway
+rules:
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  namespace: kurnik-monitoring-credentials
+  name: kurnik-monitoring-gateway
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kurnik-monitoring-gateway
+subjects:
+- kind: ServiceAccount
+  name: kurnik-monitoring-gateway
+  namespace: kurnik-monitoring
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: kurnik-monitoring
+  name: kurnik-monitoring-gateway
+  labels: { app.kubernetes.io/name: kurnik-monitoring-gateway }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app.kubernetes.io/name: kurnik-monitoring-gateway }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: kurnik-monitoring-gateway }
+    spec:
+      serviceAccountName: kurnik-monitoring-gateway
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+      - name: gateway
+        image: controller:latest
+        command: [/monitoring-gateway]
+        args:
+        - --listen=:8443
+        - --health=:8081
+        - --upstream=http://mimir:9009
+        - --namespace=kurnik-monitoring-credentials
+        ports:
+        - { name: https, containerPort: 8443 }
+        - { name: health, containerPort: 8081 }
+        readinessProbe:
+          httpGet: { path: /readyz, port: health }
+          periodSeconds: 5
+        livenessProbe:
+          httpGet: { path: /healthz, port: health }
+          periodSeconds: 20
+        resources:
+          requests: { cpu: 20m, memory: 32Mi }
+          limits: { memory: 256Mi }
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: { drop: [ALL] }
+        volumeMounts:
+        - { name: tls, mountPath: /etc/gateway/tls, readOnly: true }
+      volumes:
+      - name: tls
+        secret: { secretName: kurnik-monitoring-gateway-tls }
+---
+# Tenant networks reach this port of the management cluster's nodes and
+# nothing else of it (spec section 7, decision 0031 item 3).
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: kurnik-monitoring
+  name: kurnik-monitoring-gateway
+  labels: { app.kubernetes.io/name: kurnik-monitoring-gateway }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: kurnik-monitoring-gateway }
+  ports:
+  - { name: https, port: 443, targetPort: https, nodePort: 30443 }
