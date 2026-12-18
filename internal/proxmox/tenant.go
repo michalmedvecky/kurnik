@@ -164,6 +164,9 @@ func (p TenantPlan) acls() map[string][]acl {
 	return map[string][]acl{ComponentCAPMOX: capmox, ComponentCSI: csi, ComponentCCM: ccm}
 }
 
+// aclToken is the type of an /access/acl entry for an API token.
+const aclToken = "token"
+
 // aclEntry is one entry of /access/acl.
 type aclEntry struct {
 	Path   string `json:"path"`
@@ -187,7 +190,7 @@ func (p TenantPlan) staleGrants(entries []aclEntry) []aclEntry {
 	var out []aclEntry
 	for _, e := range entries {
 		mine := (e.Type == "user" && e.UGID == p.User()) ||
-			(e.Type == "token" && strings.HasPrefix(e.UGID, p.User()+"!"))
+			(e.Type == aclToken && strings.HasPrefix(e.UGID, p.User()+"!"))
 		if mine && !want[e.UGID+"\x00"+e.Path+"\x00"+e.RoleID] {
 			out = append(out, e)
 		}
@@ -294,7 +297,7 @@ func (c *Client) removeStaleGrants(ctx context.Context, p TenantPlan) error {
 	}
 	for _, e := range p.staleGrants(entries) {
 		subject := paramUsers
-		if e.Type == "token" {
+		if e.Type == aclToken {
 			subject = paramTokens
 		}
 		params := url.Values{paramPath: {e.Path}, paramRoles: {e.RoleID}, "delete": {"1"}, subject: {e.UGID}}
@@ -648,4 +651,68 @@ func (c *Client) Version(ctx context.Context) (release, cluster string, nodes []
 	}
 	slices.Sort(nodes)
 	return v.Version, cluster, nodes, nil
+}
+
+// Grant is one ACL entry: a role on a path for a user, token or group.
+type Grant struct {
+	Path, Role, Subject string
+}
+
+func (g Grant) String() string { return g.Role + " on " + g.Path + " for " + g.Subject }
+
+// foreignGrants returns the entries on the tenant's own paths, its pool,
+// its bootstrap storage and its VMs (vms), that the plan does not make. The
+// CAPMOX token may set ACLs there: Proxmox lets VM.Allocate and
+// Datastore.Allocate stand in for Permissions.Modify on such a path, for any
+// subject, so a leaked token could let another tenant into its VMs
+// (contract "Proxmox privileges per component", section 7, point 10).
+func (p TenantPlan) foreignGrants(entries []aclEntry, vms []int) []aclEntry {
+	own := map[string]bool{"/pool/" + p.Pool(): true, "/storage/" + p.BootstrapStorage(): true}
+	for _, id := range vms {
+		own[fmt.Sprintf("/vms/%d", id)] = true
+	}
+	want := map[string]bool{}
+	for comp, list := range p.acls() {
+		for _, a := range list {
+			want[p.User()+"\x00"+a.path+"\x00"+a.role] = true
+			want[p.User()+"!"+comp+"\x00"+a.path+"\x00"+a.role] = true
+		}
+	}
+	var out []aclEntry
+	for _, e := range entries {
+		if own[e.Path] && !want[e.UGID+"\x00"+e.Path+"\x00"+e.RoleID] {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// RemoveForeignGrants removes every grant on the tenant's pool, bootstrap
+// storage and VMs that kurnik did not make (foreignGrants), and returns
+// what it removed.
+func (c *Client) RemoveForeignGrants(ctx context.Context, p TenantPlan) ([]Grant, error) {
+	vms, err := c.PoolVMs(ctx, p.Pool())
+	if err != nil {
+		if IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var entries []aclEntry
+	if err := c.Get(ctx, "/access/acl", nil, &entries); err != nil {
+		return nil, err
+	}
+	var removed []Grant
+	for _, e := range p.foreignGrants(entries, vms) {
+		subject := map[string]string{aclToken: paramTokens, "group": paramGroups}[e.Type]
+		if subject == "" {
+			subject = paramUsers
+		}
+		params := url.Values{paramPath: {e.Path}, paramRoles: {e.RoleID}, "delete": {"1"}, subject: {e.UGID}}
+		if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
+			return removed, fmt.Errorf("removing %s on %s from %s: %w", e.RoleID, e.Path, e.UGID, err)
+		}
+		removed = append(removed, Grant{Path: e.Path, Role: e.RoleID, Subject: e.UGID})
+	}
+	return removed, nil
 }

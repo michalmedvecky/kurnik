@@ -172,7 +172,8 @@ tested one by one):
   role against the roles section 3 grants on that kind of path, and lets a
   tenant's own pool and bootstrap storage be granted only to that tenant's
   subjects; it lets the installation's own subjects lose a grant on any
-  path. It refuses an ACL parameter given twice. A controller VMID or a
+  path, and any subject lose a grant on a tenant's pool, bootstrap storage
+  or VM (section 7, point 10). It refuses an ACL parameter given twice. A controller VMID or a
   vnet is checked against the installation, not against one tenant
   (section 7, point 9). Elsewhere it checks object names,
   not every parameter. It is a safety net against kurnik's own bugs, not a
@@ -194,7 +195,7 @@ tested one by one):
 | N8 | `csi`, `ccm` | read the task log | lab test `taskLogCheck` (0028) |
 | N9 | `ccm` | change anything | lab test `privilegeChecks` (its effective privileges, and a refused change) |
 | N10a | any tenant token | read VMs, users, ACLs or pools of others | S3; lab test `privilegeChecks` |
-| N10b | any tenant token | change an ACL, a storage entry, a vnet, a firewall rule or a VM's firewall | lab test `privilegeChecks`. Exception, open: `capmox` may change the ACL of its own VMs and bootstrap storage (section 7, point 10) |
+| N10b | any tenant token | change an ACL, a storage entry, a vnet, a firewall rule or a VM's firewall | lab test `privilegeChecks`. Exception: Proxmox lets `capmox` change the ACL of its own VMs and bootstrap storage; kurnik removes every grant there that it did not make within a minute and records the event `ForeignGrantRemoved` (section 7, point 10; lab test `foreignGrantCheck`) |
 | N11 | a VM or pod of a tenant | reach another tenant's network, or anything on a Proxmox host address beyond what the environment's `hostAccess` allows | lab test `isolationChecks` probes another tenant, the API on the endpoint and the gateway, and pings the gateway: closed, opened by `hostAccess`, closed again ([0026](../decisions/0026-tunnel-routing-and-ip-filter.md), [0029](../decisions/0029-proxmox-api-closed-to-tenant-vms.md)) |
 | N12 | the platform token, through kurnik | act on a VMID, pool, zone, user, role, storage or firewall object outside the installation; grant a role that section 3 does not give on that kind of path; grant a tenant's own pool or bootstrap storage to another tenant | guard unit tests (`internal/proxmox/guard_test.go`); not a Proxmox refusal |
 | N13 | a tenant's cluster | use another tenant's `capmox` Secret through a `credentialsRef` to another namespace | [S3a](../spikes/reports/s3a-2026-12-15.md) ("What was learned", item 3): CAPMOX allows it. Control: the tenant role allows only `Cluster` objects, the class writes the reference without a namespace, and only the operator may set the variable that names the Secret (webhook, S3a item 6); lab test `credentialChecks` |
@@ -240,7 +241,7 @@ Proxmox wrongly allows it.
 | 7 | A condition that reports a VM of someone else inside a tenant's VMID range | team 2 |
 | 8 | Answered by the lab run of PR 58: `capmox` cannot change its own storage entry | team 2 |
 | 9 | The guard ties a `/vms/<id>` or vnet ACL to one tenant: today a bug that granted one tenant's token another tenant's controller VMID or vnet would pass it (N4, N6) | team 2 |
-| 10 | `capmox` may change the ACL of its own VMs and bootstrap storage: Proxmox accepts `VM.Allocate` and `Datastore.Allocate` there instead of `Permissions.Modify` (lab run of PR 58), limited to roles the token itself holds, but for any subject, another tenant's token included: a leaked `capmox` token could give another tenant access to its own VMs. Accept, or take a way to avoid it to the product owner | team 2, product owner |
+| 10 | `capmox` may change the ACL of its own VMs and bootstrap storage: Proxmox accepts `VM.Allocate` and `Datastore.Allocate` there instead of `Permissions.Modify` (lab run of PR 58), limited to roles the token itself holds, but for any subject, another tenant's token included: a leaked `capmox` token could give another tenant access to its own VMs. **Decided 2026-12-18 by the product owner: fix.** The operator checks each tenant's pool, VMs and bootstrap storage every minute and removes any grant it did not make, for any subject, with the event `ForeignGrantRemoved` on the Tenant; the guard lets it remove any subject's grant on those paths only. Until then the grant works, for up to a minute | team 2 |
 
 ## 8. Departures from the specification
 

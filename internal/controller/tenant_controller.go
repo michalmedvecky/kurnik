@@ -230,6 +230,11 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 }
 
 func (r *TenantReconciler) plan(inst Installation, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) proxmox.TenantPlan {
+	return tenantPlan(inst, env, t)
+}
+
+// tenantPlan is everything the tenant has on Proxmox.
+func tenantPlan(inst Installation, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) proxmox.TenantPlan {
 	sub := t.Spec.Network.Subnets[0]
 	p := proxmox.TenantPlan{
 		Prefix:         inst.Prefix(),

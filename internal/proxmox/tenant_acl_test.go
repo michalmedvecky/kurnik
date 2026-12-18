@@ -161,3 +161,46 @@ func TestEnsureTenantKeepsNewTokensOnError(t *testing.T) {
 		}
 	}
 }
+
+// A grant the CAPMOX token made on its own pool, VM or bootstrap storage,
+// for anyone, is found; kurnik's own grants and other paths are not.
+func TestForeignGrants(t *testing.T) {
+	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", TemplatePool: "kurnik-templates",
+		Zone: "kurnik", VnetPrefix: "k", Storage: []string{"san"}, ControllerVMIDs: []int{104999}}
+	entries := []aclEntry{
+		{"/pool/kurnik-x7k2p-team-a", CAPMOXVMRole("kurnik-x7k2p-"), "token", "kurnik-x7k2p-team-a@pve!capmox"}, // kurnik's
+		{"/pool/kurnik-x7k2p-team-a", "kurnik-x7k2p-csi-vm", "token", "kurnik-x7k2p-team-a@pve!csi"},            // kurnik's
+		{"/vms/104999", "kurnik-x7k2p-csi-vm", "token", "kurnik-x7k2p-team-a@pve!csi"},                          // kurnik's, controller VMID
+		{"/vms/104101", "PVEVMAdmin", "token", "kurnik-x7k2p-team-b@pve!capmox"},                                // another tenant let in
+		{"/vms/104101", "kurnik-x7k2p-csi-vm", "token", "kurnik-x7k2p-team-a@pve!csi"},                          // own token, not kurnik's grant
+		{"/pool/kurnik-x7k2p-team-a", "PVEVMUser", "user", "someone@pve"},                                       // anyone
+		{"/storage/kurnik-x7k2p-team-a-bs", "PVEDatastoreAdmin", "group", "outsiders"},                          // a group
+		{"/vms/2001", "PVEVMAdmin", "user", "someone@pve"},                                                      // not the tenant's VM
+		{"/storage/san", "PVEDatastoreUser", "user", "someone@pve"},                                             // shared storage: not the tenant's
+	}
+	got := p.foreignGrants(entries, []int{104101, 104102})
+	if len(got) != 4 || got[0].UGID != "kurnik-x7k2p-team-b@pve!capmox" || got[1].UGID != "kurnik-x7k2p-team-a@pve!csi" ||
+		got[2].UGID != "someone@pve" || got[3].UGID != "outsiders" {
+		t.Errorf("foreign grants = %+v", got)
+	}
+}
+
+func TestGuardRemovesAnyGrantOnTenantPaths(t *testing.T) {
+	g := testGuard()
+	for _, path := range []string{"/vms/104101", "/pool/kurnik-x7k2p-team-a", "/storage/kurnik-x7k2p-team-a-bs"} {
+		for _, subj := range [][2]string{{"users", "someone@pve"}, {"groups", "outsiders"}, {"tokens", "root@pam!x"}} {
+			if err := g.Check(http.MethodPut, "/access/acl", v("path", path, "roles", "PVEVMAdmin", "delete", "1", subj[0], subj[1])); err != nil {
+				t.Errorf("removing %s from %s refused: %v", path, subj[1], err)
+			}
+		}
+	}
+	for _, path := range []string{"/vms/2001", "/pool/kurnik-templates", "/storage/san", "/pool/dev", "/", "/pool/kurnik-x7k2p-a/b"} {
+		if err := g.Check(http.MethodPut, "/access/acl", v("path", path, "roles", "PVEVMAdmin", "delete", "1", "users", "someone@pve")); err == nil {
+			t.Errorf("removing someone's grant on %s allowed", path)
+		}
+	}
+	// Granting there is still only for the installation's own subjects.
+	if err := g.Check(http.MethodPut, "/access/acl", v("path", "/vms/104101", "roles", "kurnik-x7k2p-csi-vm", "users", "someone@pve")); err == nil {
+		t.Error("granting someone allowed")
+	}
+}
