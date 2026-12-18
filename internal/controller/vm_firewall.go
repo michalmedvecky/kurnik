@@ -21,12 +21,18 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,6 +44,16 @@ import (
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
+
+// VMFirewallResync is how often the reconciler compares a VM's firewall with
+// what it should be. The tenant's tokens cannot change it (decision 0032);
+// the platform token, or a person with Proxmox rights, can, and this bounds
+// how long such a change lasts (decision 0030).
+const VMFirewallResync = time.Minute
+
+// ReasonFirewallChanged is the reason of a tenant's condition Isolated
+// after the reconciler had to put back a VM's firewall.
+const ReasonFirewallChanged = "FirewallChanged"
 
 var gvkProxmoxMachine = schema.GroupVersionKind{Group: "infrastructure.cluster.x-k8s.io", Version: "v1alpha2",
 	Kind: "ProxmoxMachine"}
@@ -52,6 +68,28 @@ type VMFirewallReconciler struct {
 	// Firewall returns the Proxmox client that writes the firewall; nil
 	// means the platform client of env (tests replace it).
 	Firewall func(ctx context.Context, inst Installation, env *kurnikv1.ProxmoxEnvironment) (VMFirewallAPI, error)
+
+	// written holds, per ProxmoxMachine, the firewall this process last
+	// wrote for it successfully: a change found later, for the same VM and
+	// the same wanted firewall, is someone else's.
+	written sync.Map // types.NamespacedName -> fwWritten
+}
+
+// fwWritten is what the reconciler last wrote for one ProxmoxMachine.
+type fwWritten struct {
+	uid  types.UID // of the ProxmoxMachine: a new machine with a reused VMID is a new VM
+	vmid int64
+	want string // the wanted firewall: group and sources
+	ok   bool   // the last pass wrote all of it
+	// pending is a change by someone else that the tenant's condition
+	// does not show yet; it is retried on every pass until it does.
+	pending *fwChange
+}
+
+type fwChange struct {
+	vmid    int64
+	changed []string
+	at      time.Time
 }
 
 // VMFirewallAPI is the part of the Proxmox client the reconciler uses.
@@ -73,10 +111,16 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	pm := &unstructured.Unstructured{}
 	pm.SetGroupVersionKind(gvkProxmoxMachine)
 	if err := r.Get(ctx, req.NamespacedName, pm); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.written.Delete(req.NamespacedName)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	vmid, _, _ := unstructured.NestedInt64(pm.Object, "spec", "virtualMachineID")
 	node, _, _ := unstructured.NestedString(pm.Object, "status", "proxmoxNode")
+	if !pm.GetDeletionTimestamp().IsZero() {
+		r.written.Delete(req.NamespacedName)
+	}
 	if vmid == 0 || node == "" || !pm.GetDeletionTimestamp().IsZero() {
 		// Not cloned yet; CAPMOX updates the object when it is.
 		return ctrl.Result{}, nil
@@ -136,6 +180,16 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		// and no filter can tell them apart.
 		v.Sources = []string{t.Spec.Network.Subnets[0].CIDR}
 	}
+	want := v.Group + " " + strings.Join(v.Sources, ",")
+	var prev fwWritten
+	if p, ok := r.written.Load(req.NamespacedName); ok {
+		prev = p.(fwWritten)
+	}
+	sameVM := prev.uid == pm.GetUID() && prev.vmid == vmid
+	next := fwWritten{uid: pm.GetUID(), vmid: vmid, want: want}
+	if sameVM {
+		next.pending = prev.pending
+	}
 	changed, nicFlag, err := px.EnsureVMFirewall(ctx, v)
 	if err != nil && strings.Contains(err.Error(), "is locked") {
 		// The clone still holds the VM's lock: come back soon, without
@@ -143,6 +197,9 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 	}
 	if err != nil {
+		// A pass that wrote part of the firewall must not make the next
+		// pass's completion look like someone else's change.
+		r.written.Store(req.NamespacedName, next)
 		r.Recorder.Eventf(pm, corev1.EventTypeWarning, "FirewallFailed",
 			"VM %d stays closed to inbound traffic until its firewall is written: %v. "+
 				"If the security group is missing, see the condition NetworkReady of tenant %s.", vmid, err, t.Name)
@@ -153,14 +210,69 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			"net0 of VM %d lacked the firewall flag, so no rule applied to it; kurnik set it. The machine "+
 				"names no network device; the class should name net0 on the tenant's bridge.", vmid)
 	}
-	if len(changed) > 0 {
-		logf.FromContext(ctx).Info("VM firewall written", "vmid", vmid, "group", v.Group, "changed", changed)
+	if err := r.record(ctx, pm, t.Name, v, prev, next, changed); err != nil {
+		return ctrl.Result{}, err
+	}
+	// Again soon, to put back what someone changed on Proxmox.
+	return ctrl.Result{RequeueAfter: VMFirewallResync}, nil
+}
+
+// record reports what a pass changed and remembers it: a change of the same
+// wanted firewall on the same VM after a complete pass is someone else's.
+func (r *VMFirewallReconciler) record(ctx context.Context, pm *unstructured.Unstructured, tenant string,
+	v proxmox.VMFirewall, prev, next fwWritten, changed []string) error {
+	key := types.NamespacedName{Namespace: pm.GetNamespace(), Name: pm.GetName()}
+	// Someone else's change: same machine and VM, the same wanted
+	// firewall, and the last pass wrote all of it. Anything else (a new
+	// VM, a changed subnet or routing mode, a failed pass) is kurnik's own.
+	foreign := len(changed) > 0 && prev.uid == next.uid && prev.vmid == next.vmid && prev.ok && prev.want == next.want
+	switch {
+	case foreign:
+		logf.FromContext(ctx).Info("VM firewall put back", "vmid", next.vmid, "group", v.Group, "changed", changed)
+		r.Recorder.Eventf(pm, corev1.EventTypeWarning, ReasonFirewallChanged,
+			"The firewall of VM %d of tenant %s was changed on Proxmox outside kurnik; kurnik put back %v. "+
+				"The tenant's own tokens cannot do this: it was a person with Proxmox rights or the platform "+
+				"token. If nobody on the platform did it, treat the platform token of the tenant's environment "+
+				"(the Secret its credentialsRef names in %s) as leaked and replace it.",
+			next.vmid, tenant, changed, SystemNamespace)
+		next.pending = &fwChange{vmid: next.vmid, changed: changed, at: time.Now()}
+	case len(changed) > 0:
+		logf.FromContext(ctx).Info("VM firewall written", "vmid", next.vmid, "group", v.Group, "changed", changed)
 		r.Recorder.Eventf(pm, corev1.EventTypeNormal, "FirewallWritten",
 			"VM %d is behind security group %s of tenant %s (changed: %v)",
-			vmid, v.Group, t.Name, changed)
+			next.vmid, v.Group, tenant, changed)
 	}
-	// Again later, to put back what someone changed on Proxmox.
-	return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
+	next.ok = true
+	if next.pending != nil {
+		if err := r.markChanged(ctx, tenant, *next.pending); err != nil {
+			r.written.Store(key, next)
+			return fmt.Errorf("marking tenant %s not isolated: %w", tenant, err)
+		}
+		next.pending = nil
+	}
+	r.written.Store(key, next)
+	return nil
+}
+
+// markChanged sets the tenant's condition Isolated to False with reason
+// FirewallChanged, from now: the tenant controller keeps it for
+// FirewallChangedHold (setIsolated), so a person sees it although the
+// firewall is back.
+func (r *VMFirewallReconciler) markChanged(ctx context.Context, tenant string, c fwChange) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var t kurnikv1.Tenant
+		if err := r.Get(ctx, client.ObjectKey{Name: tenant}, &t); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, false, ReasonFirewallChanged,
+			fmt.Sprintf("The firewall of VM %d was changed outside kurnik (%v); kurnik put it back at %s. "+
+				"Until then the VM was not isolated. A person with Proxmox rights or the platform token did it; see the event "+
+				"%s in the tenant's namespace.", c.vmid, c.changed, c.at.UTC().Format(time.RFC3339), ReasonFirewallChanged))
+		// SetStatusCondition keeps the time when the status stays False;
+		// the hold runs from this change.
+		meta.FindStatusCondition(t.Status.Conditions, ConditionIsolated).LastTransitionTime = metav1.NewTime(c.at)
+		return r.Status().Update(ctx, &t)
+	})
 }
 
 // reCAPMOXBridge is what CAPMOX reads as a bridge name (extractNetworkBridge):

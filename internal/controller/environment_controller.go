@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -71,6 +72,7 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 				"Check that the platform token may read /cluster/resources.", env.Spec.Endpoint.URLs[0], err))
 	}
 	checkFirewall(ctx, px, &env)
+	checkPackages(ctx, px, &env, nodes)
 	setCond(&env.Status.Conditions, env.Generation, "CredentialsValid", true, "Valid", "")
 	setCond(&env.Status.Conditions, env.Generation, "Ready", true, "Ready", "")
 	return ctrl.Result{RequeueAfter: 5 * time.Minute}, r.Status().Update(ctx, &env)
@@ -102,6 +104,45 @@ func checkFirewall(ctx context.Context, px *proxmox.Client, env *kurnikv1.Proxmo
 		return
 	}
 	setCond(&env.Status.Conditions, env.Generation, ConditionFirewallOn, true, "On", "")
+}
+
+// ConditionPackagesSupported says whether every node runs Proxmox packages
+// recent enough for kurnik's delegated platform role (decision 0030). It
+// does not yet stop the environment from being Ready: with an
+// Administrator platform token the older packages still work.
+const ConditionPackagesSupported = "PackagesSupported"
+
+func checkPackages(ctx context.Context, px *proxmox.Client, env *kurnikv1.ProxmoxEnvironment, nodes []string) {
+	byNode := map[string]map[string]string{}
+	var unread []string
+	for _, n := range nodes {
+		v, err := px.PackageVersions(ctx, n)
+		if err != nil {
+			// An offline node must not hide what the others report.
+			logf.FromContext(ctx).Info("reading package versions", "node", n, "error", err.Error())
+			unread = append(unread, n)
+			continue
+		}
+		byNode[n] = v
+	}
+	var msg []string
+	if old := proxmox.TooOld(byNode); len(old) > 0 {
+		msg = append(msg, "These Proxmox packages are older than kurnik's narrow platform role needs: "+
+			strings.Join(old, "; ")+". Update the nodes (apt full-upgrade) before replacing the Administrator "+
+			"platform token.")
+	}
+	if len(unread) > 0 {
+		msg = append(msg, "The package versions of node(s) "+strings.Join(unread, ", ")+" could not be read; "+
+			"check that they are online and that the platform token has Sys.Audit on /nodes.")
+	}
+	switch {
+	case len(msg) == 0:
+		setCond(&env.Status.Conditions, env.Generation, ConditionPackagesSupported, true, "Supported", "")
+	case len(byNode) > 0 && len(proxmox.TooOld(byNode)) > 0:
+		setCond(&env.Status.Conditions, env.Generation, ConditionPackagesSupported, false, "TooOld", strings.Join(msg, " "))
+	default:
+		setCond(&env.Status.Conditions, env.Generation, ConditionPackagesSupported, false, "ReadFailed", strings.Join(msg, " "))
+	}
 }
 
 // SetupWithManager sets up the controller with the Manager.

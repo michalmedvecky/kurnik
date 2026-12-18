@@ -155,18 +155,18 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.ensureNamespace(ctx, &t, ns); err != nil {
 		return ctrl.Result{}, err
 	}
-	have := map[string]bool{}
-	for _, comp := range proxmox.Components {
-		var s corev1.Secret
-		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: SecretName(comp)}, &s)
-		have[comp] = err == nil && len(s.Data["secret"]) > 0
+	now := time.Now()
+	tokens, err := r.readTokens(ctx, &t, ns, now)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-	st, err := px.EnsureTenant(ctx, plan, have)
-	if st != nil {
-		// The new tokens first: Proxmox shows a token's secret only once,
-		// so neither a failure of EnsureTenant after creating them nor of
-		// any later step may lose it.
-		if serr := r.saveTokens(ctx, &t, ns, &env, st.NewTokens); serr != nil {
+	st, err := px.EnsureTenant(ctx, plan, tokenWants(tokens))
+	if err != nil && st != nil {
+		// Proxmox shows a token's secret only once, so a token made before
+		// the failure is saved, unless it is a rotation's: the old token
+		// still works, and the new one may lack its grants. That one is
+		// deleted after a later reconcile succeeds, which makes another.
+		if serr := r.saveReplacements(ctx, &t, ns, &env, tokens, st, now); serr != nil {
 			return ctrl.Result{}, errors.Join(serr, err)
 		}
 	}
@@ -179,6 +179,10 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			reason = "RefusedByGuard"
 		}
 		return r.fail(ctx, &t, "ProxmoxReady", reason, err)
+	}
+	tokenStatus, next, err := r.writeTokens(ctx, &t, ns, &env, tokens, st, now)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 	plan.ProxmoxAddresses, err = r.hosts.get(ctx, env.Name, hostCacheVersion(&env), time.Now(), func(ctx context.Context) ([]string, error) {
 		return proxmoxAddresses(ctx, px, &env)
@@ -218,6 +222,8 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	t.Status.Proxmox.User = plan.User()
 	t.Status.Proxmox.Vnet = st.Bridge
 	t.Status.Proxmox.BootstrapStorage = plan.BootstrapStorage()
+	t.Status.Proxmox.Tokens = tokenStatus
+	tokensCondition(&t, tokens, tokenStatus, now)
 	setCond(&t.Status.Conditions, t.Generation, "ProxmoxReady", true, "Ready", "pool, user, tokens, ACLs and bootstrap storage exist")
 	setCond(&t.Status.Conditions, t.Generation, "NetworkReady", true, "Ready", "network "+st.Bridge+" and address pools exist")
 	setDNSReachable(&t, &env, plan.ProxmoxAddresses)
@@ -226,7 +232,19 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.Status().Update(ctx, &t); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
+	return ctrl.Result{RequeueAfter: min(next, tenantRequeue(&t, time.Now()))}, nil
+}
+
+// tenantRequeue is ten minutes, or less when a FirewallChanged hold ends
+// sooner, so Isolated turns True again when the hold ends.
+func tenantRequeue(t *kurnikv1.Tenant, now time.Time) time.Duration {
+	d := 10 * time.Minute
+	if c := meta.FindStatusCondition(t.Status.Conditions, ConditionIsolated); c != nil && c.Reason == ReasonFirewallChanged {
+		if left := c.LastTransitionTime.Add(FirewallChangedHold).Sub(now) + time.Second; left > 0 && left < d {
+			d = left
+		}
+	}
+	return d
 }
 
 func (r *TenantReconciler) plan(inst Installation, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) proxmox.TenantPlan {
@@ -341,18 +359,6 @@ func (r *TenantReconciler) ensureNamespace(ctx context.Context, t *kurnikv1.Tena
 	return err
 }
 
-// saveTokens writes a Secret for each token EnsureTenant just created.
-func (r *TenantReconciler) saveTokens(ctx context.Context, t *kurnikv1.Tenant, ns string,
-	env *kurnikv1.ProxmoxEnvironment, tokens map[string]proxmox.Token) error {
-	for comp, tok := range tokens {
-		if err := r.writeTokenSecret(ctx, t, ns, comp, tok, env); err != nil {
-			return fmt.Errorf("saving the new %s token of tenant %s: %w", comp, t.Name, err)
-		}
-		logf.FromContext(ctx).Info("token created", "tenant", t.Name, "component", comp)
-	}
-	return nil
-}
-
 // setIsolated sets the tenant's condition Isolated: True only while the
 // environment reports the datacenter firewall on. Before the environment has
 // checked, nobody knows whether the rules are enforced.
@@ -367,27 +373,48 @@ func setIsolated(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment, group str
 		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, false, c.Reason,
 			"The tenant's firewall rules are written but not enforced: "+c.Message)
 	default:
+		if prev := meta.FindStatusCondition(t.Status.Conditions, ConditionIsolated); prev != nil &&
+			prev.Reason == ReasonFirewallChanged && time.Since(prev.LastTransitionTime.Time) < FirewallChangedHold {
+			// A VM's firewall was put back recently: keep saying so.
+			return
+		}
 		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, true, "FirewallRules",
 			"other tenants' subnets are dropped by security group "+group)
 	}
 }
 
-func (r *TenantReconciler) writeTokenSecret(ctx context.Context, t *kurnikv1.Tenant, ns, comp string, tok proxmox.Token, env *kurnikv1.ProxmoxEnvironment) error {
+// FirewallChangedHold is how long a tenant's condition Isolated stays False
+// after kurnik put back a VM firewall that was changed outside kurnik.
+const FirewallChangedHold = 30 * time.Minute
+
+func (r *TenantReconciler) writeTokenSecret(ctx context.Context, t *kurnikv1.Tenant, ns, comp string, tok proxmox.Token,
+	env *kurnikv1.ProxmoxEnvironment, created time.Time, previous string) error {
 	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: SecretName(comp)}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, s, func() error {
 		s.Labels = tenantLabels(t)
+		if s.Annotations == nil {
+			s.Annotations = map[string]string{}
+		}
+		s.Annotations[AnnotationTokenCreationTime] = created.UTC().Format(time.RFC3339)
+		if previous != "" {
+			s.Annotations[AnnotationPreviousToken] = previous
+		} else {
+			delete(s.Annotations, AnnotationPreviousToken)
+		}
 		insecure := "false"
 		if env.Spec.Endpoint.InsecureSkipVerify {
 			insecure = valueTrue
 		}
-		s.StringData = map[string]string{
-			"url":      strings.TrimRight(env.Spec.Endpoint.URLs[0], "/"),
-			"token":    tok.ID,
-			"secret":   tok.Secret,
-			"insecure": insecure,
+		// Data, not StringData: the whole content is replaced, so nothing
+		// of the previous token's Secret is left behind.
+		s.Data = map[string][]byte{
+			"url":      []byte(strings.TrimRight(env.Spec.Endpoint.URLs[0], "/")),
+			"token":    []byte(tok.ID),
+			"secret":   []byte(tok.Secret),
+			"insecure": []byte(insecure),
 		}
 		if env.Spec.Endpoint.CABundle != "" {
-			s.StringData["root_ca"] = env.Spec.Endpoint.CABundle
+			s.Data["root_ca"] = []byte(env.Spec.Endpoint.CABundle)
 		}
 		return nil
 	})

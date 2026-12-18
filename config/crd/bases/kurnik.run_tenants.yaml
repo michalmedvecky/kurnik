@@ -156,6 +156,15 @@ spec:
                   type: string
                 minItems: 1
                 type: array
+              tokenMaxAgeDays:
+                default: 90
+                description: |-
+                  tokenMaxAgeDays: the operator replaces each of the tenant's Proxmox
+                  tokens before it reaches this age, and removes the old token once
+                  every consumer uses the new one.
+                maximum: 3650
+                minimum: 1
+                type: integer
             required:
             - environmentName
             - network
@@ -296,6 +305,34 @@ spec:
                     type: object
                   pool:
                     type: string
+                  tokens:
+                    description: Tokens are the tenant's Proxmox tokens, one per component.
+                    items:
+                      description: TenantToken is one component's Proxmox token. The
+                        secret is never here.
+                      properties:
+                        component:
+                          description: 'Component: capmox, csi or ccm.'
+                          type: string
+                        creationTime:
+                          description: CreationTime of the token; it is replaced before
+                            tokenMaxAgeDays.
+                          format: date-time
+                          type: string
+                        id:
+                          description: ID of the token on Proxmox, user@pve!name.
+                          type: string
+                        previous:
+                          description: |-
+                            Previous names the token this one replaces while consumers still
+                            move to it; empty when no rotation is under way.
+                          type: string
+                      required:
+                      - component
+                      - creationTime
+                      - id
+                      type: object
+                    type: array
                   user:
                     type: string
                   vmidRange:

@@ -35,8 +35,10 @@ import (
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
 
-// Every token EnsureTenant created gets its Secret, with the endpoint.
-func TestSaveTokens(t *testing.T) {
+// When EnsureTenant fails after creating tokens, every new token gets its
+// Secret, with the endpoint, except a rotation's new token: the previous
+// one still works.
+func TestSaveReplacements(t *testing.T) {
 	ctx := context.Background()
 	tenant := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}
 	env := &kurnikv1.ProxmoxEnvironment{ObjectMeta: metav1.ObjectMeta{Name: "lab"}}
@@ -44,24 +46,37 @@ func TestSaveTokens(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).Build()
 	r := &TenantReconciler{Client: cl}
 	ns := TenantNamespace("team-a")
-	tokens := map[string]proxmox.Token{
-		proxmox.ComponentCAPMOX: {ID: "kurnik-x7k2p-team-a@pve!capmox", Secret: "s1"},
-		proxmox.ComponentCSI:    {ID: "kurnik-x7k2p-team-a@pve!csi", Secret: "s2"},
+	st := &proxmox.TenantState{
+		NewTokens: map[string]proxmox.Token{
+			proxmox.ComponentCAPMOX: {ID: "kurnik-x7k2p-team-a@pve!capmox", Name: "capmox", Secret: "s1"},
+			proxmox.ComponentCSI:    {ID: "kurnik-x7k2p-team-a@pve!csi-2", Name: "csi-2", Secret: "s2"},
+			proxmox.ComponentCCM:    {ID: "kurnik-x7k2p-team-a@pve!ccm-3", Name: "ccm-3", Secret: "s3"},
+		},
+		Tokens: map[string][]string{"capmox": {"capmox"}, "csi": {"csi-2"}, "ccm": {"ccm-3", "ccm-2"}},
 	}
-	if err := r.saveTokens(ctx, tenant, ns, env, tokens); err != nil {
+	states := map[string]*tokenState{"capmox": {}, "csi": {want: proxmox.TokenWant{Current: "csi"}},
+		"ccm": {want: proxmox.TokenWant{Current: "ccm-2", Rotate: true}}}
+	if err := r.saveReplacements(ctx, tenant, ns, env, states, st, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	for comp, tok := range tokens {
+	for comp, tok := range st.NewTokens {
 		var s corev1.Secret
-		if err := cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: SecretName(comp)}, &s); err != nil {
+		err := cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: SecretName(comp)}, &s)
+		if comp == proxmox.ComponentCCM {
+			if err == nil {
+				t.Errorf("the rotation's new ccm token was handed out: %s", s.Data["token"])
+			}
+			continue
+		}
+		if err != nil {
 			t.Fatalf("%s: %v", comp, err)
 		}
-		if s.StringData["token"] != tok.ID || s.StringData["secret"] != tok.Secret ||
-			s.StringData["url"] != "https://pve.example.org:8006" {
-			t.Errorf("%s: %v", comp, s.StringData)
+		if string(s.Data["token"]) != tok.ID || string(s.Data["secret"]) != tok.Secret ||
+			string(s.Data["url"]) != "https://pve.example.org:8006" {
+			t.Errorf("%s: %s", comp, s.Data)
 		}
 	}
-	if err := r.saveTokens(ctx, tenant, ns, env, nil); err != nil {
+	if err := r.saveReplacements(ctx, tenant, ns, env, states, &proxmox.TenantState{}, time.Now()); err != nil {
 		t.Errorf("no new tokens: %v", err)
 	}
 }

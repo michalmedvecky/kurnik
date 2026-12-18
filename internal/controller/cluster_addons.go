@@ -183,7 +183,7 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 		APIVersion: gvkCluster.GroupVersion().String(), Kind: kindCluster,
 		Name: c.GetName(), UID: c.GetUID(), Controller: new(true),
 	}
-	for _, comp := range []string{"ccm", "csi"} {
+	for _, comp := range []string{proxmox.ComponentCCM, proxmox.ComponentCSI} {
 		var tok corev1.Secret
 		if err := r.Get(ctx, client.ObjectKey{Namespace: c.GetNamespace(), Name: SecretName(comp)}, &tok); err != nil {
 			return ctrl.Result{RequeueAfter: 30 * time.Second}, client.IgnoreNotFound(err)
@@ -590,7 +590,7 @@ func (r *ClusterControllersReconciler) SetupWithManager(mgr ctrl.Manager) error 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(u).
 		Owns(&appsv1.Deployment{}).
-		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(kubeconfigToCluster)).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.secretToClusters)).
 		Watches(&kurnikv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.clustersOf),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&kurnikv1.ProxmoxEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.clustersOf),
@@ -625,6 +625,21 @@ func (r *ClusterControllersReconciler) clustersOf(ctx context.Context, o client.
 		reqs = append(reqs, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&c)})
 	}
 	return reqs
+}
+
+// secretToClusters maps a kubeconfig Secret to its Cluster, and a tenant's
+// CSI or cloud controller token to every cluster of the tenant: a rotated
+// token reaches the controllers' copies at once (tenant_tokens.go).
+func (r *ClusterControllersReconciler) secretToClusters(ctx context.Context, o client.Object) []ctrl.Request {
+	if reqs := kubeconfigToCluster(ctx, o); reqs != nil {
+		return reqs
+	}
+	t := o.GetLabels()[LabelTenant]
+	if t == "" || o.GetNamespace() != TenantNamespace(t) ||
+		(o.GetName() != SecretName(proxmox.ComponentCSI) && o.GetName() != SecretName(proxmox.ComponentCCM)) {
+		return nil
+	}
+	return r.clustersOf(ctx, &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: t}})
 }
 
 // kubeconfigToCluster maps a CAPI kubeconfig Secret to its Cluster.
