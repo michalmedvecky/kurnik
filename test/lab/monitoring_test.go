@@ -80,9 +80,12 @@ func (l *lab) monitoringChecks(cluster string, wl func(string, ...string) (strin
 				return "no healthy target in job " + job
 			}
 		}
+		// Set only after the gateway accepted a batch: a send that fails
+		// on the network, TLS or a 5xx is retried and counts as sent.
 		push := gw + "/api/v1/push"
-		if sent := remoteCounter(agent("/metrics"), "prometheus_remote_storage_samples_total", push); sent == 0 {
-			return "no samples sent to " + push
+		if ts := remoteCounter(agent("/metrics"), "prometheus_remote_storage_queue_highest_sent_timestamp_seconds",
+			push); ts == 0 {
+			return "the gateway accepted no samples at " + push
 		}
 		return ""
 	})
@@ -106,7 +109,7 @@ func (l *lab) monitoringChecks(cluster string, wl func(string, ...string) (strin
 	})
 }
 
-// remoteCounter sums a remote-storage counter of one remote-write URL in
+// remoteCounter sums a remote-storage metric of one remote-write URL in
 // Prometheus text exposition.
 func remoteCounter(metrics, name, url string) float64 {
 	sum := 0.0
