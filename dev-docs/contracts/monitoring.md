@@ -172,8 +172,9 @@ tenant comes from the token, never from the cluster.
   separate add-on of the same set, not part of this collector.
 - Images (pinned): `prom/prometheus:v3.17.0`,
   `prom/node-exporter:v1.13.1`,
-  `registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0`. The offline
-  bundle must carry them.
+  `registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0`, and
+  for the metrics-server add-on `registry.k8s.io/metrics-server/metrics-server:v0.9.2`
+  with its chart. The offline bundle must carry them.
 
 ## 6. Data of a deleted tenant
 

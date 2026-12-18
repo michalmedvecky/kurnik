@@ -387,7 +387,10 @@ spec:
 ---
 # Resource metrics for `kubectl top` and the horizontal pod autoscaler
 # (spec section 9). The kubelets serve self-signed certificates, as for the
-# collector's kubelet jobs, so metrics-server does not verify them.
+# collector's kubelet jobs, so metrics-server does not verify them: a host
+# answering on a node's address could feed it false figures. Verifying
+# kubelet certificates is a follow-up for both. The image tag is newer than
+# the chart's appVersion (0.9.0); revisit it when the chart changes.
 apiVersion: addons.cluster.x-k8s.io/v1alpha1
 kind: HelmChartProxy
 metadata:

@@ -251,8 +251,14 @@ spec:
 	// 3d. Resource metrics from metrics-server (spec section 9).
 	l.eventually("kubectl top nodes", 10*time.Minute, func() string {
 		out, err := wl("", "top", "nodes", "--no-headers")
-		if err != nil || strings.Count(out, "\n") < 2 {
-			return fmt.Sprintf("%v %.200s", err, out)
+		measured := 0
+		for _, line := range strings.Split(out, "\n") {
+			if f := strings.Fields(line); len(f) >= 3 && strings.HasSuffix(f[2], "%") {
+				measured++
+			}
+		}
+		if err != nil || measured < 2 || strings.Contains(out, "<unknown>") {
+			return fmt.Sprintf("%d nodes measured: %v %.200s", measured, err, out)
 		}
 		return ""
 	})
