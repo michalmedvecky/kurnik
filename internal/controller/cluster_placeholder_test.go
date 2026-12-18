@@ -188,7 +188,7 @@ func TestClusterDeletionReportsCleanup(t *testing.T) {
 	events := drain(rec)
 	if len(events) != 2 ||
 		!strings.HasPrefix(events[0], "Normal VolumesDeleted kurnik deleted 1 volumes of this cluster: san:vm-7390-pvc-a.") ||
-		!strings.HasPrefix(events[1], "Warning VolumeCleanupFailed [VolumeCleanupFailed] The cluster stays") ||
+		!strings.HasPrefix(events[1], "Warning VolumeCleanupFailed kurnik cannot yet delete this cluster's volumes: Proxmox answered 500.") ||
 		!strings.Contains(events[1], "Proxmox answered 500") {
 		t.Errorf("events %q", events)
 	}

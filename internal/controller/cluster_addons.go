@@ -353,10 +353,8 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 		case err != nil:
 			// The cluster stays until its volumes are gone, so say why
 			// (issue #78): the owner sees the events, not the operator log.
-			r.event(c, "VolumeCleanupFailed", fmt.Sprintf("%s The cluster stays until kurnik has deleted its "+
-				"volumes, and kurnik retries: %v. If this does not clear, a platform administrator checks "+
-				"that Proxmox answers and that the cluster's placeholder VM %d is kurnik's.",
-				reasonVolumeCleanupFailed, err, vmid))
+			r.event(c, "VolumeCleanupFailed", fmt.Sprintf("kurnik cannot yet delete this cluster's volumes: %v. "+
+				"The cluster stays until they are deleted; kurnik retries.", err))
 			return ctrl.Result{}, err
 		}
 	}
@@ -413,10 +411,6 @@ func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *uns
 	}
 	return deleted, err
 }
-
-// reasonVolumeCleanupFailed starts the message of a held deletion, so the
-// console can translate it (console contract, section 6).
-const reasonVolumeCleanupFailed = "[VolumeCleanupFailed]"
 
 func (r *ClusterControllersReconciler) normalEvent(c *unstructured.Unstructured, reason, msg string) {
 	logf.Log.Info(msg, "cluster", c.GetName(), "namespace", c.GetNamespace())
