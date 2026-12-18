@@ -31,8 +31,9 @@ Every row carries a mark:
   on as it is replaced), in the group `kurnik-<installation ID>-<component>`.
   The operator makes the user with a random password, signs in as it to
   have it create its one token, named like it, without privilege
-  separation, and forgets the password. Every ACL is set for the user, so
-  the token's rights are exactly its user's. A new token is a new user; the
+  separation, and forgets the password. The token's rights are exactly
+  its user's: the ACLs set for the user and those of its groups (section
+  3). A new token is a new user; the
   old user goes with its token and grants. The user's comment marks it as
   kurnik's for that tenant. A realm that requires a second factor cannot
   hold these users. The tenant's status names no user; its tokens name
@@ -117,14 +118,18 @@ Installation roles:
 | `kurnik-<ID>-capmox-vm` | every privilege of `PVEVMAdmin` except `VM.Config.Network`, `VM.Snapshot`, `VM.Snapshot.Rollback` and `VM.Backup` ([0032](../decisions/0032-platform-writes-vm-network-devices.md)) |
 
 For a tenant with a user per token (section 1), the grants on `/`, `/nodes`
-and `/storage/<storage>` below are not the tenant's: `kurnik init` grants
-them once to the groups `kurnik-<ID>-capmox` (all three) and
-`kurnik-<ID>-csi` (the storages), for every storage of the environment, and
-the users get them through their group. They need `Permissions.Modify`,
-which the platform does not hold; the person grants the same for a storage
-added to the environment later, or runs `kurnik init` again. The operator
-makes no component user while one is missing and says which. **assumed**
-(lab run pending)
+and `/storage/<storage>` below are not set on the tenant's users, since
+they need `Permissions.Modify`, which the platform does not hold. `kurnik
+init` grants them once to groups: the audit role on `/` and `/nodes` to
+`kurnik-<ID>-capmox`, and the space role on each storage of the environment
+to that storage's group `kurnik-<ID>-storage-<storage>`. The operator puts
+a tenant's `capmox` and `csi` users into the groups of the storages the
+tenant was given, and takes them out when a storage is taken from the
+tenant, so a tenant still reaches only its own storages. For a storage
+added to the environment later, the person runs `kurnik init` again (or
+creates the group and its grant by hand); until then the operator makes or
+changes no component user of a tenant given that storage, and says which
+grant is missing. **assumed** (lab run pending)
 
 ### 3.1 Tenant token `capmox`
 

@@ -37,6 +37,7 @@ type usersPVE struct {
 	tickets       map[string]string // ticket: user
 	tokenErr      bool              // the next token creation fails
 	noGroupGrants bool              // kurnik init did not grant the groups
+	storageGrants []string          // storages whose group kurnik init granted
 	calls         []string
 }
 
@@ -81,9 +82,11 @@ func (f *usersPVE) serve(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusInternalServerError, "user '"+id+"' already exists")
 			return
 		}
-		if !f.groups[r.Form.Get("groups")] {
-			fail(http.StatusInternalServerError, "no such group")
-			return
+		for g := range strings.SplitSeq(r.Form.Get("groups"), ",") {
+			if !f.groups[g] {
+				fail(http.StatusInternalServerError, "no such group "+g)
+				return
+			}
 		}
 		f.users[id] = map[string]string{"comment": r.Form.Get("comment"), "password": r.Form.Get("password"), "groups": r.Form.Get("groups")}
 		reply(nil)
@@ -95,12 +98,8 @@ func (f *usersPVE) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		reply(nil)
-	case len(parts) == 3 && parts[1] == "users" && r.Method == http.MethodGet:
-		if f.users[parts[2]] == nil {
-			fail(http.StatusInternalServerError, "no such user")
-			return
-		}
-		reply(map[string]any{"comment": f.users[parts[2]]["comment"]})
+	case len(parts) == 3 && parts[1] == "users" && (r.Method == http.MethodGet || r.Method == http.MethodPut):
+		f.user(r, parts[2], reply, fail)
 	case len(parts) == 5 && parts[3] == "token" && r.Method == http.MethodPost:
 		f.createToken(r, parts[2], parts[4], reply, fail)
 	case strings.HasPrefix(p, "/access/groups"):
@@ -108,6 +107,25 @@ func (f *usersPVE) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		fail(http.StatusNotImplemented, "unexpected "+r.Method+" "+p)
 	}
+}
+
+// user reads a user, or changes its groups.
+func (f *usersPVE) user(r *http.Request, id string, reply func(any), fail func(int, string)) {
+	u := f.users[id]
+	if u == nil {
+		fail(http.StatusInternalServerError, "no such user")
+		return
+	}
+	if r.Method == http.MethodPut {
+		u["groups"] = r.Form.Get("groups")
+		reply(nil)
+		return
+	}
+	groups := []string{}
+	if u["groups"] != "" {
+		groups = strings.Split(u["groups"], ",")
+	}
+	reply(map[string]any{"comment": u["comment"], "groups": groups})
 }
 
 // groupsAPI reads and creates groups.
@@ -132,10 +150,15 @@ func (f *usersPVE) groupACLs() []map[string]any {
 	if f.noGroupGrants {
 		return []map[string]any{}
 	}
-	return []map[string]any{
+	out := []map[string]any{
 		{"type": "group", "ugid": "kurnik-x7k2p-capmox", "path": "/", "roleid": "kurnik-x7k2p-audit", "propagate": 0},
 		{"type": "group", "ugid": "kurnik-x7k2p-capmox", "path": "/nodes", "roleid": "kurnik-x7k2p-audit", "propagate": 1},
 	}
+	for _, s := range f.storageGrants {
+		out = append(out, map[string]any{"type": "group", "ugid": "kurnik-x7k2p-storage-" + s, "path": "/storage/" + s,
+			"roleid": "kurnik-x7k2p-space", "propagate": 1})
+	}
+	return out
 }
 
 // createToken lets only the signed-in user create its token.
@@ -313,6 +336,39 @@ func TestDeleteTenantComponentUsers(t *testing.T) {
 	slices.Sort(left)
 	if !slices.Equal(left, []string{"kurnik-x7k2p-team-a@pve", "kurnik-x7k2p-team-a_ccm-9@pve"}) {
 		t.Errorf("users left %v, want only the two others'", left)
+	}
+}
+
+// A tenant's CAPMOX and CSI users are in the groups of its storages, and
+// follow when the tenant's storages change; the cloud controller's is not.
+func TestComponentUsersStorageGroups(t *testing.T) {
+	f, c := newUsersPVE(t)
+	ctx := context.Background()
+	p := cuPlan
+	p.Storage = []string{"san"}
+	f.storageGrants = []string{"san", "fast"}
+	f.groups["kurnik-x7k2p-storage-san"], f.groups["kurnik-x7k2p-storage-fast"] = true, true
+	if _, _, err := c.ensureComponentTokens(ctx, p, nil); err != nil {
+		t.Fatal(err)
+	}
+	if g := f.users["kurnik-x7k2p-team-a_csi@pve"]["groups"]; g != "kurnik-x7k2p-csi,kurnik-x7k2p-storage-san" {
+		t.Errorf("csi groups %q", g)
+	}
+	if g := f.users["kurnik-x7k2p-team-a_ccm@pve"]["groups"]; g != "kurnik-x7k2p-ccm" {
+		t.Errorf("ccm groups %q", g)
+	}
+	p.Storage = []string{"fast"}
+	held := map[string]TokenWant{ComponentCAPMOX: {Current: "capmox"}, ComponentCSI: {Current: "csi"}, ComponentCCM: {Current: "ccm"}}
+	if _, created, err := c.ensureComponentTokens(ctx, p, held); err != nil || len(created) != 0 {
+		t.Fatalf("created %v, %v", created, err)
+	}
+	if g := f.users["kurnik-x7k2p-team-a_capmox@pve"]["groups"]; g != "kurnik-x7k2p-capmox,kurnik-x7k2p-storage-fast" {
+		t.Errorf("capmox groups after the change %q", g)
+	}
+	// A storage whose group kurnik init has not granted stops it.
+	p.Storage = []string{"other"}
+	if _, _, err := c.ensureComponentTokens(ctx, p, held); err == nil || !strings.Contains(err.Error(), "kurnik-x7k2p-storage-other") {
+		t.Errorf("err %v", err)
 	}
 }
 

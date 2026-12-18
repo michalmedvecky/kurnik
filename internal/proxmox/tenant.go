@@ -159,12 +159,11 @@ func (p TenantPlan) acls() map[string][]acl {
 	for _, id := range p.ControllerVMIDs {
 		csi = append(csi, acl{fmt.Sprintf("/vms/%d", id), pre + "csi-vm", false})
 	}
-	for _, s := range p.Storage {
-		if p.ComponentUsers {
-			break // through their groups
+	if !p.ComponentUsers { // component users: through their storage groups
+		for _, s := range p.Storage {
+			capmox = append(capmox, acl{"/storage/" + s, pre + "space", true})
+			csi = append(csi, acl{"/storage/" + s, pre + "space", true})
 		}
-		capmox = append(capmox, acl{"/storage/" + s, pre + "space", true})
-		csi = append(csi, acl{"/storage/" + s, pre + "space", true})
 	}
 	// The cloud controller reads HA groups on / for node labels; without
 	// Sys.Audit it logs that and sets no HA group label. kurnik uses none.

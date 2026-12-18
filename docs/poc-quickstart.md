@@ -267,7 +267,11 @@ moving it would replace every node of its clusters. A
 storage counts only while the environment lists it too. Taking a storage
 out of `storage` (or out of the environment) takes the tenant's right to
 allocate on it away, and its volumes there can no longer be attached: move
-or delete them first.
+or delete them first. After adding a storage to the environment, run
+`kurnik init` again with the same options: it creates the storage's group
+`kurnik-<installation>-storage-<storage>` and grants it the right to
+allocate there, which kurnik's own token cannot do. Until then, a tenant
+given that storage reports which grant is missing.
 
 The tenant's three Proxmox tokens (for CAPMOX, the CSI controller and the
 cloud controller) are replaced before they are `tokenMaxAgeDays` old (90

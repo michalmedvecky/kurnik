@@ -69,6 +69,8 @@ func TestGuard(t *testing.T) {
 		{"ACL on the reserved templates sub-pool", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p/templates", "roles", "kurnik-x7k2p-capmox-vm", "tokens", "kurnik-x7k2p-templates@pve!capmox"), false},
 		{"ACL on a pool nested deeper", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p/team-a/x", "roles", "kurnik-x7k2p-capmox-vm", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), false},
 		{"own user", "POST", "/access/users", v("userid", "kurnik-x7k2p-team-a@pve"), true},
+		{"own user into own groups", "PUT", "/access/users/kurnik-x7k2p-team-a_csi@pve", v("groups", "kurnik-x7k2p-csi,kurnik-x7k2p-storage-san"), true},
+		{"own user into a foreign group", "PUT", "/access/users/kurnik-x7k2p-team-a_csi@pve", v("groups", "kurnik-x7k2p-csi,admins"), false},
 		{"own user, other realm", "POST", "/access/users", v("userid", "kurnik-x7k2p-team-a@pam"), false},
 		{"foreign user", "DELETE", "/access/users/platform-admin@pve", nil, false},
 		{"own token", "POST", "/access/users/kurnik-x7k2p-team-a@pve/token/capmox", v("privsep", "1"), true},

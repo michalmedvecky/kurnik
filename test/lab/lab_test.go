@@ -227,6 +227,11 @@ spec:
 	}) {
 		t.Errorf("group %s has no %s on / (kurnik init grants it)", proxmox.ComponentGroup(inst, proxmox.ComponentCAPMOX), proxmox.AuditRole(inst))
 	}
+	if !slices.ContainsFunc(groupACLs, func(a struct{ Path, RoleID, Type, UGID string }) bool {
+		return a.Type == "group" && a.UGID == proxmox.StorageGroup(inst, l.storage) && a.Path == "/storage/"+l.storage
+	}) {
+		t.Errorf("group %s has no grant on storage %s (kurnik init grants it)", proxmox.StorageGroup(inst, l.storage), l.storage)
+	}
 
 	// 2. Over quota is refused with a reason (1 control plane + 3 workers of 4 vCPUs > 12).
 	l.must(fmt.Sprintf(clusterYAML, "too-big", l.ns, 3), "apply", "-f", "-")

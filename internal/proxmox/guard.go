@@ -274,6 +274,12 @@ func (g *Guard) why(method, p string, params url.Values) string {
 		if m[1] == paramUsers && !strings.HasSuffix(name, "@pve") {
 			return fmt.Sprintf("user %q is not in the pve realm", name)
 		}
+		// Group membership carries grants: only the installation's groups.
+		for _, grp := range splitList(params.Get(paramGroups)) {
+			if !g.ownName(grp) {
+				return fmt.Sprintf("group %q is not this installation's", grp)
+			}
+		}
 		return ""
 	}
 	if p == "/access/acl" {

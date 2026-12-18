@@ -118,7 +118,10 @@ kurnik's groups.
    token, grant again. The user's name carries a generation suffix when two must exist at once
    (contract, open point 4).
    *Status:* tenants made from now on get a user per token as described, and `kurnik init`
-   grants the groups. Older tenants keep their one user.
+   grants the groups. The space role is not given to the component groups for every storage,
+   which would let every tenant allocate on every storage of the environment: each storage has
+   a group `kurnik-<ID>-storage-<storage>` holding it, and a tenant's `capmox` and `csi` users are
+   members of its own storages' groups only. Older tenants keep their one user.
 7. **Bootstrap storages are made at install.** `kurnik init` creates a set of bootstrap storages
    `kurnik-<ID>-bs-<n>` (default 16) and gives the platform `PVEDatastoreAdmin` on each. The
    operator assigns a free one to each tenant, empties it when the tenant goes, and reports a
@@ -181,7 +184,7 @@ its role on the parent pool.
 | `/nodes` | `kurnik-<ID>-audit` | yes | node status, host addresses, package versions |
 | `/access` | `kurnik-<ID>-audit` | no | listing every ACL (contract rule 6) |
 | `/access/realm/pve` | `kurnik-<ID>-users` (`Realm.AllocateUser`) | no | creating tenant users |
-| `/access/groups/kurnik-<ID>-capmox`, `-csi`, `-ccm` | `kurnik-<ID>-group` (`User.Modify`) | no | creating, changing and removing tenant users |
+| `/access/groups/kurnik-<ID>-capmox`, `-csi`, `-ccm`, and `kurnik-<ID>-storage-<storage>` for each storage | `kurnik-<ID>-group` (`User.Modify`) | no | creating, changing and removing tenant users, and their storage groups |
 | `/pool/kurnik-<ID>` | `kurnik-<ID>-platform` (`Pool.Allocate`, `Pool.Audit`, every privilege of `PVEVMAdmin`, `VM.GuestAgent.Audit`) | yes | sub-pools, placeholder VMs, VM firewalls, node images, delegating pool grants |
 | `/sdn` | `kurnik-<ID>-sdn` (`SDN.Allocate`, `SDN.Audit`) | no | applying SDN |
 | `/sdn/zones/<zone>` | `PVESDNAdmin` | yes | tenant vnets and their grants |

@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -60,6 +61,42 @@ func (p TenantPlan) TokenID(name string) string {
 // one but without it (made by a person) is never taken for one.
 func (p TenantPlan) userComment(comp string) string {
 	return "kurnik " + ParentPool(p.Prefix) + " tenant " + p.Tenant + ": " + comp
+}
+
+// userGroups are the groups of a component's users: the component's
+// group and, for CAPMOX and CSI, the group of each storage the tenant was
+// given (StorageGroup), sorted.
+func (p TenantPlan) userGroups(comp string) []string {
+	groups := []string{ComponentGroup(p.Prefix, comp)}
+	if comp == ComponentCAPMOX || comp == ComponentCSI {
+		for _, s := range p.Storage {
+			groups = append(groups, StorageGroup(p.Prefix, s))
+		}
+	}
+	slices.Sort(groups)
+	return slices.Compact(groups)
+}
+
+// syncGroups puts a component user into exactly its groups, as when the
+// tenant's storages changed.
+func (c *Client) syncGroups(ctx context.Context, p TenantPlan, comp, name string) error {
+	user := p.ComponentUser(name)
+	var u struct {
+		Groups []string `json:"groups"`
+	}
+	if err := c.Get(ctx, "/access/users/"+user, nil, &u); err != nil {
+		return err
+	}
+	have := slices.Clone(u.Groups)
+	slices.Sort(have)
+	want := p.userGroups(comp)
+	if slices.Equal(have, want) {
+		return nil
+	}
+	if err := c.Put(ctx, "/access/users/"+user, url.Values{paramGroups: {strings.Join(want, ",")}}, nil); err != nil {
+		return fmt.Errorf("putting user %s into groups %v: %w", user, want, err)
+	}
+	return nil
 }
 
 // componentOf returns the component whose token is called name, or "".
@@ -117,8 +154,9 @@ func (c *Client) ensureComponentTokens(ctx context.Context, p TenantPlan, want m
 		for _, g := range missing {
 			list = append(list, g.String())
 		}
-		return nil, nil, fmt.Errorf("the component groups lack %s: run kurnik init again with the environment's "+
-			"storages, or grant them in Datacenter, Permissions (propagate as kurnik init does)", strings.Join(list, "; "))
+		return nil, nil, fmt.Errorf("the installation's groups lack %s: run kurnik init again with the environment's "+
+			"storages, or create the group and grant it in Datacenter, Permissions (propagate as kurnik init does)",
+			strings.Join(list, "; "))
 	}
 	existing, err := c.componentUsers(ctx, p)
 	if err != nil {
@@ -131,6 +169,11 @@ func (c *Client) ensureComponentTokens(ctx context.Context, p TenantPlan, want m
 		for _, name := range del {
 			// Deleting the user deletes its token and its grants.
 			if err := c.deleteIfExists(ctx, "/access/users/"+p.ComponentUser(name)); err != nil {
+				return live, created, err
+			}
+		}
+		for _, name := range keep {
+			if err := c.syncGroups(ctx, p, comp, name); err != nil {
 				return live, created, err
 			}
 		}
@@ -159,7 +202,7 @@ func (c *Client) createComponentToken(ctx context.Context, p TenantPlan, comp, n
 	}
 	password := rand.Text() // 26 characters of base32, 130 bits
 	if err := c.Post(ctx, "/access/users", url.Values{
-		paramUserID: {user}, "password": {password}, paramGroups: {ComponentGroup(p.Prefix, comp)},
+		paramUserID: {user}, "password": {password}, paramGroups: {strings.Join(p.userGroups(comp), ",")},
 		paramComment: {p.userComment(comp)},
 	}, nil); err != nil {
 		if isAlreadyExists(err) {

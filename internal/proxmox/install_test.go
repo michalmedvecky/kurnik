@@ -118,16 +118,15 @@ func TestEnsureInstallation(t *testing.T) {
 		}
 	}
 	for k, prop := range map[string]string{
-		"kurnik-x7k2p-capmox / kurnik-x7k2p-audit":            "0",
-		"kurnik-x7k2p-capmox /nodes kurnik-x7k2p-audit":       "1", // corrected
-		"kurnik-x7k2p-capmox /storage/san kurnik-x7k2p-space": "1",
-		"kurnik-x7k2p-csi /storage/san kurnik-x7k2p-space":    "1",
+		"kurnik-x7k2p-capmox / kurnik-x7k2p-audit":                 "0",
+		"kurnik-x7k2p-capmox /nodes kurnik-x7k2p-audit":            "1", // corrected
+		"kurnik-x7k2p-storage-san /storage/san kurnik-x7k2p-space": "1",
 	} {
 		if f.acls[k] != prop {
 			t.Errorf("group grant %s: propagate %q, want %q", k, f.acls[k], prop)
 		}
 	}
-	if len(f.acls) != 4 {
+	if len(f.acls) != 3 || !f.groups["kurnik-x7k2p-storage-san"] {
 		t.Errorf("group grants %v", f.acls)
 	}
 	if !f.pools["kurnik-x7k2p"] {
