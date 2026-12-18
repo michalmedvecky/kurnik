@@ -32,9 +32,10 @@ the platform's default rules. Read-side limits (query cost) were configured but 
    (Apache-2.0, the project Mimir grew from, same design; not tried) as the alternative without
    AGPL, and chose Mimir.
 2. **Object store. Accepted 2026-12-18: both, the bundled one by default.** Mimir needs
-   S3-compatible storage. By default kurnik deploys its own; an installation that already runs
-   one (Ceph RGW, an existing S3 service) names it instead, and `kurnik init` checks it. The bundled store
-   is [SeaweedFS](../spikes/reports/monitoring-object-store-2026-12-18.md) (Apache-2.0);
+   S3-compatible storage. By default kurnik deploys its own, so an installation works without
+   preparing one; an installation that already runs one (Ceph RGW, an existing S3 service) names
+   it instead, and `kurnik init` checks it. The bundled store is
+   [SeaweedFS](../spikes/reports/monitoring-object-store-2026-12-18.md) (Apache-2.0);
    when it is used, kurnik also owns its upgrades and its data's protection.
 3. **What a tenant can reach. Accepted 2026-12-18:** the monitoring gateway's address and port
    become an allowed destination of the default firewall policy (spec section 7) for every tenant
