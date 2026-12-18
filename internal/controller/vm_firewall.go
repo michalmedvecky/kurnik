@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -58,8 +60,8 @@ const ReasonFirewallChanged = "FirewallChanged"
 var gvkProxmoxMachine = schema.GroupVersionKind{Group: "infrastructure.cluster.x-k8s.io", Version: "v1alpha2",
 	Kind: "ProxmoxMachine"}
 
-// VMFirewallReconciler puts every tenant VM behind its tenant's security
-// group (decision 0023), as soon as CAPMOX has cloned it. A clone of a node
+// VMFirewallReconciler writes every tenant VM's own firewall (decisions 0023
+// and 0030, point 4), as soon as CAPMOX has cloned it. A clone of a node
 // template starts with the VM firewall on and inbound traffic dropped, so
 // the VM is closed until this has run.
 type VMFirewallReconciler struct {
@@ -73,6 +75,20 @@ type VMFirewallReconciler struct {
 	// wrote for it successfully: a change found later, for the same VM and
 	// the same wanted firewall, is someone else's.
 	written sync.Map // types.NamespacedName -> fwWritten
+
+	// hosts caches the Proxmox hosts' addresses per environment.
+	hosts hostAddressCache
+
+	// covered holds, per ProxmoxMachine, the tenant subnets its VM's
+	// firewall last dropped after a complete pass, or skip for a machine
+	// kurnik leaves alone (Uncovered).
+	covered sync.Map // types.NamespacedName -> fwCover
+}
+
+// fwCover is what one VM's firewall is known to drop.
+type fwCover struct {
+	skip    bool
+	tenants []string
 }
 
 // fwWritten is what the reconciler last wrote for one ProxmoxMachine.
@@ -95,6 +111,7 @@ type fwChange struct {
 // VMFirewallAPI is the part of the Proxmox client the reconciler uses.
 type VMFirewallAPI interface {
 	EnsureVMFirewall(ctx context.Context, v proxmox.VMFirewall) (changed []string, nicFlag bool, err error)
+	HostAddresses(ctx context.Context) ([]string, error)
 }
 
 func (r *VMFirewallReconciler) firewall(ctx context.Context, inst Installation, env *kurnikv1.ProxmoxEnvironment) (VMFirewallAPI, error) {
@@ -105,6 +122,7 @@ func (r *VMFirewallReconciler) firewall(ctx context.Context, inst Installation, 
 }
 
 // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=proxmoxmachines,verbs=get;list;watch
+// +kubebuilder:rbac:groups=kurnik.run,resources=tenants;proxmoxenvironments,verbs=get;list;watch
 
 // Reconcile writes the firewall of one ProxmoxMachine's VM.
 func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -113,6 +131,7 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err := r.Get(ctx, req.NamespacedName, pm); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.written.Delete(req.NamespacedName)
+			r.covered.Delete(req.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -145,14 +164,16 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err := r.Get(ctx, client.ObjectKey{Name: t.Spec.EnvironmentName}, &env); err != nil {
 		return ctrl.Result{}, err
 	}
-	// Only a VMID of the tenant's own range: a stale object must not put
-	// another tenant's VM behind this tenant's group.
+	// Only a VMID of the tenant's own range: a stale object must not give
+	// another tenant's VM this tenant's rules.
 	if rng := t.Status.Proxmox.MachineVMIDs; rng == nil || int(vmid) < rng.Start || int(vmid) > rng.End {
 		r.Recorder.Eventf(pm, corev1.EventTypeWarning, "FirewallFailed",
 			"VM %d is outside tenant %s's VMID range %v; kurnik leaves its firewall alone", vmid, t.Name, rng)
+		r.covered.Store(req.NamespacedName, fwCover{skip: true})
 		return ctrl.Result{}, nil
 	}
 	if len(t.Spec.Network.Subnets) == 0 {
+		r.covered.Store(req.NamespacedName, fwCover{skip: true})
 		return ctrl.Result{}, nil
 	}
 	native, err := r.nativeRouting(ctx, pm)
@@ -171,8 +192,22 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			"kurnik writes neither the network devices nor the firewall of VM %d: %s", vmid, bad)
 		return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
 	}
-	v := proxmox.VMFirewall{Node: node, VMID: int(vmid), NICs: nics,
-		Group: proxmox.TenantPlan{Prefix: inst.Prefix(), Tenant: t.Name}.FirewallGroup()}
+	tenants, err := r.tenantSubnets(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	hosts, err := r.hosts.get(ctx, env.Name, hostCacheVersion(&env), time.Now(), func(ctx context.Context) ([]string, error) {
+		return proxmoxAddresses(ctx, px, &env)
+	})
+	if err != nil {
+		r.Recorder.Eventf(pm, corev1.EventTypeWarning, "FirewallFailed",
+			"kurnik cannot write the firewall of VM %d (a new VM stays closed, an existing one keeps its "+
+				"previous rules): reading the Proxmox hosts' addresses, which it may not reach: %v",
+			vmid, err)
+		return ctrl.Result{}, fmt.Errorf("reading the Proxmox host addresses: %w", err)
+	}
+	v := proxmox.VMFirewall{Prefix: inst.Prefix(), Node: node, VMID: int(vmid), NICs: nics, Own: subnetsOf(&t), Tenants: tenants,
+		Hosts: hosts, HostAccess: hostRules(env.Spec.HostAccess)}
 	if !native {
 		// In a tunnel every packet leaves with the node's address, so the VM
 		// may send from its tenant's subnet only (decision 0026). In native
@@ -180,7 +215,7 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		// and no filter can tell them apart.
 		v.Sources = []string{t.Spec.Network.Subnets[0].CIDR}
 	}
-	want := v.Group + " " + strings.Join(v.Sources, ",")
+	want := fmt.Sprintf("%v %v %v %v %v", v.Own, v.Tenants, v.Hosts, v.HostAccess, v.Sources)
 	var prev fwWritten
 	if p, ok := r.written.Load(req.NamespacedName); ok {
 		prev = p.(fwWritten)
@@ -201,8 +236,8 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		// pass's completion look like someone else's change.
 		r.written.Store(req.NamespacedName, next)
 		r.Recorder.Eventf(pm, corev1.EventTypeWarning, "FirewallFailed",
-			"VM %d stays closed to inbound traffic until its firewall is written: %v. "+
-				"If the security group is missing, see the condition NetworkReady of tenant %s.", vmid, err, t.Name)
+			"The firewall of VM %d is not written (a new VM stays closed, an existing one keeps its previous "+
+				"rules, and a tenant added since stays not Ready): %v", vmid, err)
 		return ctrl.Result{}, fmt.Errorf("firewall of VM %d: %w", vmid, err)
 	}
 	if nicFlag {
@@ -210,7 +245,8 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			"net0 of VM %d lacked the firewall flag, so no rule applied to it; kurnik set it. The machine "+
 				"names no network device; the class should name net0 on the tenant's bridge.", vmid)
 	}
-	if err := r.record(ctx, pm, t.Name, v, prev, next, changed); err != nil {
+	r.covered.Store(req.NamespacedName, fwCover{tenants: v.Tenants})
+	if err := r.record(ctx, pm, t.Name, prev, next, changed); err != nil {
 		return ctrl.Result{}, err
 	}
 	// Again soon, to put back what someone changed on Proxmox.
@@ -220,7 +256,7 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 // record reports what a pass changed and remembers it: a change of the same
 // wanted firewall on the same VM after a complete pass is someone else's.
 func (r *VMFirewallReconciler) record(ctx context.Context, pm *unstructured.Unstructured, tenant string,
-	v proxmox.VMFirewall, prev, next fwWritten, changed []string) error {
+	prev, next fwWritten, changed []string) error {
 	key := types.NamespacedName{Namespace: pm.GetNamespace(), Name: pm.GetName()}
 	// Someone else's change: same machine and VM, the same wanted
 	// firewall, and the last pass wrote all of it. Anything else (a new
@@ -228,7 +264,7 @@ func (r *VMFirewallReconciler) record(ctx context.Context, pm *unstructured.Unst
 	foreign := len(changed) > 0 && prev.uid == next.uid && prev.vmid == next.vmid && prev.ok && prev.want == next.want
 	switch {
 	case foreign:
-		logf.FromContext(ctx).Info("VM firewall put back", "vmid", next.vmid, "group", v.Group, "changed", changed)
+		logf.FromContext(ctx).Info("VM firewall put back", "vmid", next.vmid, "changed", changed)
 		r.Recorder.Eventf(pm, corev1.EventTypeWarning, ReasonFirewallChanged,
 			"The firewall of VM %d of tenant %s was changed on Proxmox outside kurnik; kurnik put back %v. "+
 				"The tenant's own tokens cannot do this: it was a person with Proxmox rights or the platform "+
@@ -237,10 +273,9 @@ func (r *VMFirewallReconciler) record(ctx context.Context, pm *unstructured.Unst
 			next.vmid, tenant, changed, SystemNamespace)
 		next.pending = &fwChange{vmid: next.vmid, changed: changed, at: time.Now()}
 	case len(changed) > 0:
-		logf.FromContext(ctx).Info("VM firewall written", "vmid", next.vmid, "group", v.Group, "changed", changed)
+		logf.FromContext(ctx).Info("VM firewall written", "vmid", next.vmid, "changed", changed)
 		r.Recorder.Eventf(pm, corev1.EventTypeNormal, "FirewallWritten",
-			"VM %d is behind security group %s of tenant %s (changed: %v)",
-			next.vmid, v.Group, tenant, changed)
+			"VM %d holds the firewall rules of tenant %s (changed: %v)", next.vmid, tenant, changed)
 	}
 	next.ok = true
 	if next.pending != nil {
@@ -349,9 +384,30 @@ func (r *VMFirewallReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	pm.SetGroupVersionKind(gvkProxmoxMachine)
 	c := &unstructured.Unstructured{}
 	c.SetGroupVersionKind(gvkCluster)
+	// Every VM holds every tenant's subnet and its environment's host
+	// access, so a tenant or an environment that changes reaches all VMs.
 	return ctrl.NewControllerManagedBy(mgr).For(pm).Named("vmfirewall").
 		Watches(c, handler.EnqueueRequestsFromMapFunc(r.machinesOf),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&kurnikv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.allMachines),
+			builder.WithPredicates(subnetsChanged)).
+		Watches(&kurnikv1.ProxmoxEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.allMachines),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).Complete(r)
+}
+
+// allMachines returns every ProxmoxMachine.
+func (r *VMFirewallReconciler) allMachines(ctx context.Context, _ client.Object) []reconcile.Request {
+	l := &unstructured.UnstructuredList{}
+	l.SetGroupVersionKind(gvkProxmoxMachine.GroupVersion().WithKind("ProxmoxMachineList"))
+	if err := r.List(ctx, l); err != nil {
+		logf.FromContext(ctx).Error(err, "listing the machines")
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(l.Items))
+	for _, m := range l.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&m)})
+	}
+	return reqs
 }
 
 // machinesOf lists the ProxmoxMachines of a Cluster.
@@ -369,3 +425,80 @@ func (r *VMFirewallReconciler) machinesOf(ctx context.Context, c client.Object) 
 	}
 	return reqs
 }
+
+// subnetsOf returns the tenant's subnets.
+func subnetsOf(t *kurnikv1.Tenant) []string {
+	out := make([]string, 0, len(t.Spec.Network.Subnets))
+	for _, s := range t.Spec.Network.Subnets {
+		out = append(out, s.CIDR)
+	}
+	return out
+}
+
+// tenantSubnets returns every tenant subnet of the installation, sorted:
+// each VM drops traffic from all of them but its own tenant's.
+func (r *VMFirewallReconciler) tenantSubnets(ctx context.Context) ([]string, error) {
+	var tenants kurnikv1.TenantList
+	if err := r.List(ctx, &tenants); err != nil {
+		return nil, err
+	}
+	var out []string
+	for i := range tenants.Items {
+		out = append(out, subnetsOf(&tenants.Items[i])...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
+// Uncovered returns the machines whose VM firewall is not yet known to drop
+// every one of subnets, leaving out those of the tenant named except: a new
+// tenant is Ready only once every other tenant's VMs drop its subnets. A
+// machine not yet cloned has no VM; a fresh clone is closed until written.
+func (r *VMFirewallReconciler) Uncovered(ctx context.Context, except string, subnets []string) ([]string, error) {
+	l := &unstructured.UnstructuredList{}
+	l.SetGroupVersionKind(gvkProxmoxMachine.GroupVersion().WithKind("ProxmoxMachineList"))
+	if err := r.List(ctx, l); err != nil {
+		return nil, err
+	}
+	var nss corev1.NamespaceList
+	if err := r.List(ctx, &nss, client.MatchingLabels{LabelTenant: except}); err != nil {
+		return nil, err
+	}
+	own := map[string]bool{}
+	for _, ns := range nss.Items {
+		own[ns.Name] = true
+	}
+	var out []string
+	for i := range l.Items {
+		pm := &l.Items[i]
+		vmid, _, _ := unstructured.NestedInt64(pm.Object, "spec", "virtualMachineID")
+		node, _, _ := unstructured.NestedString(pm.Object, "status", "proxmoxNode")
+		if own[pm.GetNamespace()] || vmid == 0 || node == "" || !pm.GetDeletionTimestamp().IsZero() {
+			continue
+		}
+		c, ok := r.covered.Load(client.ObjectKeyFromObject(pm))
+		if ok && (c.(fwCover).skip || containsAll(c.(fwCover).tenants, subnets)) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("VM %d (%s/%s)", vmid, pm.GetNamespace(), pm.GetName()))
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func containsAll(have, want []string) bool {
+	for _, w := range want {
+		if !slices.Contains(have, w) {
+			return false
+		}
+	}
+	return true
+}
+
+// subnetsChanged passes a tenant that comes, goes, or changes its subnets:
+// what every VM's firewall holds of it.
+var subnetsChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+	o, ok1 := e.ObjectOld.(*kurnikv1.Tenant)
+	n, ok2 := e.ObjectNew.(*kurnikv1.Tenant)
+	return !ok1 || !ok2 || !slices.Equal(subnetsOf(o), subnetsOf(n))
+}}

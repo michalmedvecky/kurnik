@@ -49,6 +49,10 @@ type fakeVMFirewall struct {
 	err     error
 }
 
+func (f *fakeVMFirewall) HostAddresses(context.Context) ([]string, error) {
+	return []string{"192.0.2.10/32"}, nil
+}
+
 func (f *fakeVMFirewall) EnsureVMFirewall(_ context.Context, v proxmox.VMFirewall) ([]string, bool, error) {
 	f.calls = append(f.calls, v)
 	return f.changed, f.nicFlag, f.err
@@ -133,10 +137,12 @@ func (w *fwWorld) run(t *testing.T, px *fakeVMFirewall, pm *unstructured.Unstruc
 	return res, events, err
 }
 
-func TestVMFirewallWritesTenantGroup(t *testing.T) {
+func TestVMFirewallWritesTenantRules(t *testing.T) {
 	w := newFwWorld()
+	other := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}}
+	other.Spec.Network.Subnets = []kurnikv1.Subnet{{CIDR: "203.0.113.0/24"}}
 	px := &fakeVMFirewall{changed: []string{"rules", "options"}}
-	res, events, err := w.run(t, px, fwMachine("web-md-1", 7301, "pve1", "web"), fwCluster(nil))
+	res, events, err := w.run(t, px, fwMachine("web-md-1", 7301, "pve1", "web"), fwCluster(nil), other)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,9 +150,15 @@ func TestVMFirewallWritesTenantGroup(t *testing.T) {
 		t.Fatalf("EnsureVMFirewall called %d times", len(px.calls))
 	}
 	v := px.calls[0]
-	group := proxmox.TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a"}.FirewallGroup()
-	if v.Node != "pve1" || v.VMID != 7301 || v.Group != group {
-		t.Errorf("firewall = %+v, want pve1/7301 behind %s", v, group)
+	if v.Node != "pve1" || v.VMID != 7301 || !slices.Equal(v.Own, []string{"198.51.100.0/24"}) {
+		t.Errorf("firewall = %+v, want pve1/7301 with team-a's subnet", v)
+	}
+	// Every tenant's subnet, and the hosts, are on every VM.
+	if !slices.Equal(v.Tenants, []string{"198.51.100.0/24", "203.0.113.0/24"}) {
+		t.Errorf("tenant subnets = %v", v.Tenants)
+	}
+	if !slices.Contains(v.Hosts, "192.0.2.10/32") {
+		t.Errorf("host addresses = %v", v.Hosts)
 	}
 	// Tunnel mode (the default): the VM may send from its tenant's subnet only.
 	if !slices.Equal(v.Sources, []string{"198.51.100.0/24"}) {
@@ -305,12 +317,12 @@ func TestVMFirewallLeavesAlone(t *testing.T) {
 
 func TestVMFirewallFailure(t *testing.T) {
 	w := newFwWorld()
-	px := &fakeVMFirewall{err: errors.New("security group missing")}
+	px := &fakeVMFirewall{err: errors.New("ipset missing")}
 	_, events, err := w.run(t, px, fwMachine("web-md-1", 7301, "pve1", "web"))
 	if err == nil {
 		t.Fatal("a failed write is not retried")
 	}
-	if len(events) != 1 || !strings.Contains(events[0], "FirewallFailed") || !strings.Contains(events[0], "NetworkReady") {
+	if len(events) != 1 || !strings.Contains(events[0], "FirewallFailed") || !strings.Contains(events[0], "not Ready") {
 		t.Errorf("events = %v", events)
 	}
 }
@@ -559,7 +571,7 @@ func TestSetIsolatedHoldsFirewallChanged(t *testing.T) {
 		tn := &kurnikv1.Tenant{}
 		tn.Status.Conditions = []metav1.Condition{{Type: ConditionIsolated, Status: metav1.ConditionFalse,
 			Reason: ReasonFirewallChanged, LastTransitionTime: metav1.NewTime(time.Now().Add(-tc.age))}}
-		setIsolated(tn, env, "grp")
+		setIsolated(tn, env)
 		if c := meta.FindStatusCondition(tn.Status.Conditions, ConditionIsolated); c.Reason != tc.want {
 			t.Errorf("after %v: reason %s, want %s", tc.age, c.Reason, tc.want)
 		}
@@ -577,4 +589,73 @@ func withResourceVersion(t *testing.T, cl client.Client, o *unstructured.Unstruc
 	}
 	o.SetResourceVersion(cur.GetResourceVersion())
 	return o
+}
+
+// A new tenant is network-ready only once every other tenant's VMs drop its
+// subnets; its own VMs do not count.
+func TestVMFirewallUncovered(t *testing.T) {
+	w := newFwWorld()
+	pm := fwMachine("web-md-1", 7301, "pve1", "web")
+	newcomer := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}}
+	newcomer.Spec.Network.Subnets = []kurnikv1.Subnet{{CIDR: "203.0.113.0/24"}}
+	objs := append([]client.Object{w.tenant, w.ns, pm}, w.objects...)
+	cl := fake.NewClientBuilder().WithScheme(vmFirewallScheme(t)).WithObjects(objs...).Build()
+	px := &fakeVMFirewall{}
+	r := &VMFirewallReconciler{Client: cl, Recorder: record.NewFakeRecorder(10),
+		Firewall: func(context.Context, Installation, *kurnikv1.ProxmoxEnvironment) (VMFirewallAPI, error) {
+			return px, nil
+		}}
+	ctx := context.Background()
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pm)}
+	subnets := []string{"203.0.113.0/24"}
+	// Never written since the operator started: not known to drop it.
+	if left, err := r.Uncovered(ctx, "team-b", subnets); err != nil || len(left) != 1 {
+		t.Fatalf("before any pass: %v, %v", left, err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := r.Uncovered(ctx, "team-b", subnets); len(left) != 1 || !strings.Contains(left[0], "VM 7301") {
+		t.Errorf("written before team-b existed: %v", left)
+	}
+	if left, _ := r.Uncovered(ctx, "team-a", subnets); len(left) != 0 {
+		t.Errorf("the tenant's own VMs count: %v", left)
+	}
+	if err := cl.Create(ctx, newcomer); err != nil {
+		t.Fatal(err)
+	}
+	// A failed pass leaves it uncovered.
+	px.err = errors.New("node offline")
+	_, _ = r.Reconcile(ctx, req)
+	if left, _ := r.Uncovered(ctx, "team-b", subnets); len(left) != 1 {
+		t.Errorf("after a failed pass: %v", left)
+	}
+	px.err = nil
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := r.Uncovered(ctx, "team-b", subnets); len(left) != 0 {
+		t.Errorf("after a pass with team-b: %v", left)
+	}
+}
+
+type fakeCover []string
+
+func (f fakeCover) Uncovered(context.Context, string, []string) ([]string, error) { return f, nil }
+
+// A tenant waits for other tenants' VMs once per spec, not on every pass.
+func TestTenantWaitsForFirewalls(t *testing.T) {
+	r := &TenantReconciler{Firewalls: fakeCover{"VM 7301 (tenant-team-a/web-md-1)"}}
+	tn := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "team-b", Generation: 2}}
+	if err := r.firewallsCover(context.Background(), tn); err == nil || !strings.Contains(err.Error(), "VM 7301") {
+		t.Errorf("err = %v", err)
+	}
+	setCond(&tn.Status.Conditions, 2, "NetworkReady", true, "Ready", "")
+	if err := r.firewallsCover(context.Background(), tn); err != nil {
+		t.Errorf("checked again after it was network-ready: %v", err)
+	}
+	tn.Generation = 3
+	if err := r.firewallsCover(context.Background(), tn); err == nil {
+		t.Error("a changed spec is not checked")
+	}
 }
