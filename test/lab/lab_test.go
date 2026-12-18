@@ -284,6 +284,9 @@ spec:
 	// 4d. A grant the CAPMOX token makes on its own VM is taken back
 	// (contract, section 7, point 10).
 	l.foreignGrantCheck(ctx, px, status.Proxmox.Pool, status.Proxmox.User)
+	// 4e. The metrics collector writes to managed monitoring, and a change
+	// of its class variables reaches it (contract monitoring.md, section 5).
+	l.monitoringChecks("app", wl)
 
 	// 5. Deleting the cluster leaves nothing in the tenant's pool or on the storage.
 	vmid := l.jsonpath("-n", l.ns, "get", "cluster", "app",
