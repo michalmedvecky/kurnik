@@ -132,12 +132,12 @@ const reservedTemplates = "templates"
 // volume owners pool, or a pool nested deeper.
 func (g *Guard) tenantOfPool(pool string) (tenant string, ok bool) {
 	if rest, nested := strings.CutPrefix(pool, ParentPool(g.Prefix)+"/"); nested {
-		if rest == "" || strings.Contains(rest, "/") || rest == volumeOwners || rest == reservedTemplates || !reSubject.MatchString(g.Prefix+rest) {
+		if rest == "" || strings.Contains(rest, "/") || rest == volumeOwners || rest == reservedTemplates || strings.Contains(rest, "_") || !reSubject.MatchString(g.Prefix+rest) {
 			return "", false
 		}
 		return g.Prefix + rest, true
 	}
-	if g.ownName(pool) && reSubject.MatchString(pool) {
+	if g.ownName(pool) && !strings.Contains(pool, "_") && reSubject.MatchString(pool) {
 		return pool, true
 	}
 	return "", false
@@ -491,7 +491,7 @@ func (g *Guard) grantable(path string) (roles []string, tenant, why string) {
 		switch {
 		case slices.Contains(g.SharedStorage, s):
 			return []string{pre + "space"}, "", ""
-		case g.ownName(s) && strings.HasSuffix(s, "-bs"):
+		case g.ownName(s) && strings.HasSuffix(s, "-bs") && !strings.Contains(s, "_"):
 			// A tenant's own bootstrap storage.
 			return []string{"PVEDatastoreAdmin"}, strings.TrimSuffix(s, "-bs"), ""
 		}

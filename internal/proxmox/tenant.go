@@ -260,9 +260,9 @@ func (p TenantPlan) tenantSubject(typ, ugid string, tokens map[string][]string) 
 // staleGrants returns the entries of the tenant's live subjects
 // (tenantSubject) that the plan does not grant: a storage taken from the
 // tenant, a changed template pool or bridge, or a grant an earlier version
-// made. Subjects are judged only when live: a user named like a component
-// user may be another tenant's (a tenant made before decision 0030 named
-// <tenant>-csi).
+// made. Component users are judged only when live: one named like them
+// but not made by kurnik for this tenant (componentUsers checks the
+// comment) is left alone.
 func (p TenantPlan) staleGrants(entries []aclEntry, tokens map[string][]string) []aclEntry {
 	var out []aclEntry
 	for _, e := range entries {
@@ -589,6 +589,24 @@ func (c *Client) ForeignPendingSDN(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
+// deleteTenantUsers deletes the tenant's one user, or its component users
+// and no other user. Deleting a user removes its tokens and ACLs.
+func (c *Client) deleteTenantUsers(ctx context.Context, p TenantPlan) error {
+	if !p.ComponentUsers {
+		return c.deleteIfExists(ctx, "/access/users/"+p.User())
+	}
+	names, err := c.componentUsers(ctx, p)
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		if err := c.deleteIfExists(ctx, "/access/users/"+p.ComponentUser(n)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ErrPoolNotEmpty is returned when a tenant still has VMs on Proxmox.
 var ErrPoolNotEmpty = errors.New("the tenant's pool still holds VMs")
 
@@ -613,21 +631,8 @@ func (c *Client) DeleteTenant(ctx context.Context, p TenantPlan) error {
 	if err := c.deleteIfExists(ctx, "/storage/"+p.BootstrapStorage()); err != nil {
 		return err
 	}
-	// Deleting a user removes its tokens and ACLs.
-	if !p.ComponentUsers {
-		if err := c.deleteIfExists(ctx, "/access/users/"+p.User()); err != nil {
-			return err
-		}
-	} else {
-		names, err := c.componentUsers(ctx, p)
-		if err != nil {
-			return err
-		}
-		for _, n := range names {
-			if err := c.deleteIfExists(ctx, "/access/users/"+p.ComponentUser(n)); err != nil {
-				return err
-			}
-		}
+	if err := c.deleteTenantUsers(ctx, p); err != nil {
+		return err
 	}
 	if err := c.deletePool(ctx, p.Pool()); err != nil {
 		return err

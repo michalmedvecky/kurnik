@@ -57,8 +57,7 @@ func (p TenantPlan) TokenID(name string) string {
 }
 
 // userComment marks a component user as this tenant's: a user named like
-// one but without it (a tenant made before decision 0030 whose name ends in
-// a component's name, such as team-csi) is never taken for one.
+// one but without it (made by a person) is never taken for one.
 func (p TenantPlan) userComment(comp string) string {
 	return "kurnik " + ParentPool(p.Prefix) + " tenant " + p.Tenant + ": " + comp
 }

@@ -321,7 +321,7 @@ spec:
 		// A component user's token has its user's rights: a grant to the
 		// CSI user is the one that matters.
 		csiUser, _, _ := strings.Cut(csiToken, "!")
-		l.foreignGrantCheck(ctx, px, status.Proxmox.Pool, "users", csiUser)
+		l.foreignGrantCheck(ctx, px, status.Proxmox.Pool, paramUsers, csiUser)
 	}
 	// 4e. The metrics collector writes to managed monitoring, and a change
 	// of its class variables reaches it (contract monitoring.md, section 5).
@@ -387,7 +387,7 @@ spec:
 		gone = append(gone, "/access/users/"+u)
 	}
 	for _, p := range append(gone,
-		"/storage/" + status.Proxmox.BootstrapStorage, "/cluster/sdn/vnets/" + status.Proxmox.Vnet,
+		"/storage/"+status.Proxmox.BootstrapStorage, "/cluster/sdn/vnets/"+status.Proxmox.Vnet,
 		"/cluster/firewall/ipset/"+ipset) {
 		if err := px.Get(ctx, p, nil, nil); !proxmox.IsNotFound(err) {
 			t.Errorf("%s is still on Proxmox after the tenant was deleted (%v)", p, err)
@@ -1032,14 +1032,18 @@ func (l *lab) firewallTamperCheck(ctx context.Context, px *proxmox.Client, pool 
 // installPrefix is the installation prefix kurnik-<ID>- of a tenant's pool,
 // nested (kurnik-<ID>/<tenant>) or flat (kurnik-<ID>-<tenant>, made before
 // decision 0030).
-const paramTokens = "tokens"
-
 func installPrefix(pool, tenant string) string {
 	if parent, nested := strings.CutSuffix(pool, "/"+tenant); nested {
 		return parent + "-"
 	}
 	return strings.TrimSuffix(pool, tenant)
 }
+
+// ACL subject parameters of /access/acl.
+const (
+	paramTokens = "tokens"
+	paramUsers  = "users"
+)
 
 // labPoolMember is one member of a pool.
 type labPoolMember struct {

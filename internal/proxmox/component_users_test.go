@@ -273,9 +273,21 @@ func TestDeleteTenantComponentUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.users["kurnik-x7k2p-team-a_ccm-9@pve"] = map[string]string{"comment": "someone else"}
+	f.users["kurnik-x7k2p-team-a@pve"] = map[string]string{"comment": "someone else"}
 	names, err := c.componentUsers(context.Background(), cuPlan)
 	slices.Sort(names)
 	if err != nil || !slices.Equal(names, []string{"capmox", "ccm", "csi"}) {
 		t.Errorf("component users %v, %v", names, err)
+	}
+	if err := c.deleteTenantUsers(context.Background(), cuPlan); err != nil {
+		t.Fatal(err)
+	}
+	left := make([]string, 0, len(f.users))
+	for u := range f.users {
+		left = append(left, u)
+	}
+	slices.Sort(left)
+	if !slices.Equal(left, []string{"kurnik-x7k2p-team-a@pve", "kurnik-x7k2p-team-a_ccm-9@pve"}) {
+		t.Errorf("users left %v, want only the two others'", left)
 	}
 }
