@@ -61,7 +61,7 @@ func (r *ClusterReconciler) writeUsage(ctx context.Context, tenantName, ns strin
 		}
 		// Only reserved: measured belongs to the tenant controller.
 		t.Status.Usage.Reserved = reserved
-		ok, msg := withinQuota(t.Name, reserved, t.Spec.Quota)
+		ok, msg := withinQuota(t.Name, reserved, t.Spec.Quota.Quota)
 		reason := "WithinQuota"
 		if !ok {
 			reason = "OverQuota"

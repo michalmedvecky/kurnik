@@ -363,7 +363,7 @@ func (c *Client) deleteThrough(ctx context.Context, vmid int, tag, node, volid s
 			return fmt.Errorf("placeholder VM %d: %s holds %q, not %s; not deleting it", vmid, key, got, volid)
 		}
 	}
-	if err := c.Put(ctx, cfgPath, url.Values{"delete": {key}}, nil); err != nil {
+	if err := c.Put(ctx, cfgPath, url.Values{paramDelete: {key}}, nil); err != nil {
 		return fmt.Errorf("deleting %s through placeholder VM %d: %w", volid, vmid, err)
 	}
 	return nil

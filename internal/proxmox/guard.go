@@ -78,6 +78,7 @@ const (
 	paramComment  = "comment"
 	paramPoolID   = "poolid"
 	paramStorage  = "storage"
+	paramDelete   = "delete"
 	contentImport = "import"
 	paramType     = "type"
 	paramGroups   = "groups"
@@ -158,6 +159,11 @@ func (g *Guard) whyPoolMembers(params url.Values) string {
 		}
 	}
 	return ""
+}
+
+func (g *Guard) isTenantPool(pool string) bool {
+	_, ok := g.tenantOfPool(pool)
+	return ok
 }
 
 func (g *Guard) ownVMID(s string) bool {
@@ -395,6 +401,17 @@ func (g *Guard) whyACL(params url.Values) string {
 			return fmt.Sprintf("ACL change with %d values of %q", len(params[k]), k)
 		}
 	}
+	if len(params[paramDelete]) == 1 && params.Get(paramDelete) == "1" && g.tenantPaths(params.Get(paramPath)) {
+		// Taking any subject's grant away from a tenant's own pool,
+		// bootstrap storage or VM: what kurnik did not grant there
+		// (RemoveForeignGrants).
+		for _, k := range []string{paramUsers, paramTokens, paramGroups} {
+			if len(splitList(params.Get(k))) > 0 {
+				return ""
+			}
+		}
+		return "ACL change without a subject"
+	}
 	var owners []string // subject names without realm or token, e.g. kurnik-<ID>-team-a
 	for _, k := range []string{paramUsers, paramTokens, paramGroups} {
 		for _, s := range splitList(params.Get(k)) {
@@ -408,7 +425,7 @@ func (g *Guard) whyACL(params url.Values) string {
 	if len(owners) == 0 {
 		return "ACL change without a subject"
 	}
-	if len(params["delete"]) == 1 && params.Get("delete") == "1" {
+	if len(params[paramDelete]) == 1 && params.Get(paramDelete) == "1" {
 		// Taking a grant away from this installation's own subjects only
 		// narrows them, on any path: a storage the environment no longer
 		// lists, a template pool that changed.
@@ -486,6 +503,29 @@ func (g *Guard) grantable(path string) (roles []string, tenant, why string) {
 		return []string{"PVESDNUser"}, "", ""
 	}
 	return nil, "", fmt.Sprintf("ACL on path %q is not allowed", path)
+}
+
+// tenantPaths tells whether every path of the list is one only a tenant of
+// this installation has: its pool, its bootstrap storage or a VM of the
+// installation's range. Not the template pool or a shared storage.
+func (g *Guard) tenantPaths(list string) bool {
+	paths := splitList(list)
+	for _, path := range paths {
+		pool, isPool := strings.CutPrefix(path, "/pool/")
+		storage, isStorage := strings.CutPrefix(path, "/storage/")
+		vm, isVM := strings.CutPrefix(path, "/vms/")
+		switch {
+		case g.Prefix == "":
+			return false
+		case isPool && pool != g.TemplatePool && g.isTenantPool(pool):
+		case isStorage && g.ownName(storage) && strings.HasSuffix(storage, "-bs") && !strings.Contains(storage, "/") &&
+			!slices.Contains(g.SharedStorage, storage):
+		case isVM && g.ownVMID(vm):
+		default:
+			return false
+		}
+	}
+	return len(paths) > 0
 }
 
 func splitList(s string) []string {

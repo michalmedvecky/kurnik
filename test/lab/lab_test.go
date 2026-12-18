@@ -271,6 +271,9 @@ spec:
 	// 4c. Each tenant token is refused outside its scope (privileges
 	// contract, section 4).
 	l.privilegeChecks(ctx, px)
+	// 4d. A grant the CAPMOX token makes on its own VM is taken back
+	// (contract, section 7, point 10).
+	l.foreignGrantCheck(ctx, px, status.Proxmox.Pool, status.Proxmox.User)
 
 	// 5. Deleting the cluster leaves nothing in the tenant's pool or on the storage.
 	vmid := l.jsonpath("-n", l.ns, "get", "cluster", "app",
@@ -1000,4 +1003,49 @@ func poolMembers(ctx context.Context, px *proxmox.Client, pool string) ([]labPoo
 	}
 	return nil, &proxmox.APIError{Method: http.MethodGet, Path: "/pools", Status: http.StatusNotFound,
 		Message: "pool " + pool + " does not exist"}
+}
+
+// foreignGrantCheck has the tenant's CAPMOX token grant the role
+// kurnik-<ID>-csi-vm on one of its own VMs to the tenant's CSI token, which
+// Proxmox allows (VM.Allocate stands in for Permissions.Modify there) and
+// which is harmless: that token has the role on the whole pool already.
+// kurnik did not make the grant, so it must take it back within two minutes
+// and record the event ForeignGrantRemoved on the Tenant.
+func (l *lab) foreignGrantCheck(ctx context.Context, px *proxmox.Client, pool, user string) {
+	vms, err := px.PoolVMs(ctx, pool)
+	if err != nil || len(vms) == 0 {
+		l.t.Fatalf("pool %s: %v, %d VMs", pool, err, len(vms))
+	}
+	path := fmt.Sprintf("/vms/%d", vms[0])
+	role := installPrefix(pool, l.tenant) + "csi-vm"
+	form := url.Values{"path": {path}, "roles": {role}, "tokens": {user + "!csi"}, "propagate": {"0"}}
+	if err := send(ctx, l.tenantClient("capmox"), http.MethodPut, "/access/acl", form); err != nil {
+		if classify(err, false) != refused {
+			l.t.Fatalf("capmox granting %s on %s: %v; the check proves nothing", role, path, err)
+		}
+		l.t.Logf("privileges N10b: Proxmox refuses capmox granting %s on %s now; nothing to take back", role, path)
+		return
+	}
+	l.eventually("kurnik takes back the grant on "+path, 2*time.Minute, func() string {
+		var entries []struct {
+			Path, RoleID, UGID string
+		}
+		if err := px.Get(ctx, "/access/acl", nil, &entries); err != nil {
+			return err.Error()
+		}
+		for _, e := range entries {
+			if e.Path == path && e.RoleID == role && e.UGID == user+"!csi" {
+				return "still there"
+			}
+		}
+		return ""
+	})
+	l.eventually("event ForeignGrantRemoved on tenant "+l.tenant, time.Minute, func() string {
+		out, _ := l.kubectl("", "get", "events", "-A", "--field-selector",
+			"reason=ForeignGrantRemoved,involvedObject.name="+l.tenant, "-o", "name")
+		if strings.TrimSpace(out) == "" {
+			return "no event"
+		}
+		return ""
+	})
 }
