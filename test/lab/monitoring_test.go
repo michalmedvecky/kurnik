@@ -126,7 +126,9 @@ func (l *lab) monitoringChecks(cluster string, wl func(string, ...string) (strin
 	l.eventually("the platform's figures reach the tenant's metrics", 5*time.Minute, func() string {
 		for _, q := range []string{`kurnik_tenant_quota{job="kurnik-platform",resource="vcpus"}`,
 			`kurnik_tenant_reserved{job="kurnik-platform",resource="vcpus"}`,
-			`kurnik_pool_replicas{job="kurnik-platform",cluster="` + cluster + `"}`} {
+			`kurnik_pool_replicas{job="kurnik-platform",cluster="` + cluster + `"}`,
+			`kurnik_cluster_controller_available{job="kurnik-platform",cluster="` + cluster + `"} == 1`,
+			`kurnik_cluster_machines{job="kurnik-platform",cluster="` + cluster + `",phase="Running"}`} {
 			code, out := l.mimirCall("GET", "/prometheus/api/v1/query?query="+url.QueryEscape(q), tenant, "")
 			var res struct {
 				Data struct {

@@ -240,7 +240,7 @@ on. Mimir protects that namespace (`ruler_protected_namespaces`): tenants
 read it but cannot change it, and the gateway drops the override header.
 The operator writes it directly at Mimir, again every hour (a Mimir moved
 to another object store gets it back), and deletes the groups of earlier
-versions there: the group's name carries a version (`kurnik-default-v2`),
+versions there: the group's name carries a version (`kurnik-default-v3`),
 raised whenever its rules change.
 
 The alerts use series of the collector of section 5 and keep its
@@ -250,8 +250,10 @@ With the operator's series of section 7a: 90% or more of vCPUs, memory
 or disk reserved (`KurnikQuotaNearlyUsed`; not the number of clusters), a
 cluster with a pending refusal for 10 minutes (`KurnikClusterRefused`), a
 node pool at its autoscaling maximum (above 0) for 30 minutes
-(`KurnikNodePoolAtMaximum`), and those series missing for 15 minutes
-(`KurnikPlatformMetricsMissing`). promtool unit tests in
+(`KurnikNodePoolAtMaximum`), a cluster's Proxmox cloud or CSI controller
+unavailable for 10 minutes (`KurnikClusterControllerDown`), machines not
+running for 30 minutes (`KurnikMachinesNotRunning`), and those series
+missing for 15 minutes (`KurnikPlatformMetricsMissing`). promtool unit tests in
 `internal/monitoring/platform-rules-test.yaml` run in CI.
 They reach a receiver only once the tenant configures its Alertmanager
 (`/api/v1/alerts`); until then they show where alerts are read. A tenant
@@ -276,9 +278,12 @@ monitoring is on, directly at Mimir's OTLP endpoint (`job` label
 | `kurnik_cluster_refused` | `cluster`, `reason` | 1 while the cluster has a pending refusal |
 | `kurnik_pool_replicas` | `cluster`, `pool` | the node pool's replicas |
 | `kurnik_pool_max_replicas` | `cluster`, `pool` | the pool's autoscaling maximum, when it has one |
+| `kurnik_cluster_controller_available` | `cluster`, `component` (`ccm`, `csi`) | 1 while the Proxmox controller the operator runs for the cluster has an available replica |
+| `kurnik_cluster_machines` | `cluster`, `phase` | the cluster's machines in that phase (`Pending` when none is set) |
 
-They are 8 series per tenant, one per refused cluster and up to two per
-pool, and count against the tenant's series quota; a write Mimir refuses
+They are 8 series per tenant, one per refused cluster, up to two per
+pool, two per cluster for its controllers and one per cluster and machine
+phase, and count against the tenant's series quota; a write Mimir refuses
 in part is logged. Pushed gauges carry no staleness marker: a value that
 stops (a refusal that clears, a deleted pool) still counts for Mimir's
 lookback of 5 minutes, so its alert resolves that much later. The
@@ -286,6 +291,10 @@ tenant can write series of the same names with another `job`; the
 default alerts read only `job="kurnik-platform"`. A tenant could also
 write under that job (its own metrics are its own), which can only
 mislead itself.
+
+Metrics the hosted control planes and the cluster autoscaler expose come
+here too once they run in the management cluster (decision 0031); neither
+does yet.
 
 ## 8. Read API
 

@@ -23,6 +23,12 @@ tests:
   # A maximum of 0 is no maximum.
   - { series: 'kurnik_pool_replicas{job="kurnik-platform",cluster="web",pool="md-2"}', values: '1x40' }
   - { series: 'kurnik_pool_max_replicas{job="kurnik-platform",cluster="web",pool="md-2"}', values: '0x40' }
+  - { series: 'kurnik_cluster_controller_available{job="kurnik-platform",cluster="web",component="csi"}', values: '0x40' }
+  - { series: 'kurnik_cluster_controller_available{job="kurnik-platform",cluster="web",component="ccm"}', values: '1x40' }
+  - { series: 'kurnik_cluster_machines{job="kurnik-platform",cluster="web",phase="Running"}', values: '3x40' }
+  - { series: 'kurnik_cluster_machines{job="kurnik-platform",cluster="web",phase="Provisioning"}', values: '1x40' }
+  - { series: 'kurnik_cluster_machines{job="kurnik-platform",cluster="web",phase="Failed"}', values: '1x40' }
+  - { series: 'kurnik_cluster_machines{job="kurnik-platform",cluster="db",phase="Deleting"}', values: '2x40' }
   # A tenant's own series of the same name do not count.
   - { series: 'kurnik_cluster_refused{job="spoof",cluster="db",reason="X"}', values: '1x40' }
   alert_rule_test:
@@ -42,6 +48,18 @@ tests:
     alertname: KurnikClusterRefused
   - eval_time: 16m
     alertname: KurnikPlatformMetricsMissing
+  - eval_time: 11m
+    alertname: KurnikClusterControllerDown
+    exp_alerts:
+    - exp_labels: { severity: critical, job: kurnik-platform, cluster: web, component: csi }
+      exp_annotations:
+        summary: "The Proxmox csi controller of cluster web has not been available for 10 minutes (ccm: new nodes do not become ready; csi: volumes cannot be created, attached or resized); the platform admin looks at its Deployment in the management cluster"
+  - eval_time: 31m
+    alertname: KurnikMachinesNotRunning
+    exp_alerts:
+    - exp_labels: { severity: warning, job: kurnik-platform, cluster: web }
+      exp_annotations:
+        summary: "2 machines of cluster web have not been running for 30 minutes; kubectl get machines -l cluster.x-k8s.io/cluster-name=web shows their phase and conditions"
   - eval_time: 25m
     alertname: KurnikNodePoolAtMaximum
   - eval_time: 31m

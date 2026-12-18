@@ -345,7 +345,8 @@ Your own endpoint must accept Prometheus remote write without credentials
 and be reachable from the tenant's network. kurnik also keeps default alerts
 for every cluster of the tenant (a node not Ready, a disk or volume nearly
 full, a container restarting, a target down, a cluster refused, a node
-pool at its maximum) and for the tenant's quota (90% reserved) in the tenant's rule
+pool at its maximum, machines that do not come up, a Proxmox controller
+down) and for the tenant's quota (90% reserved) in the tenant's rule
 namespace `kurnik-platform`, which the tenant can read but not change. A withdrawn token's Secret stays
 in the cluster but no longer works.
 

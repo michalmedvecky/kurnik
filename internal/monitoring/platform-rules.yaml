@@ -5,7 +5,7 @@
 # alerts keep; the kurnik_* series come from the operator (job
 # kurnik-platform, contract section 7a). Keep this a single group; its name carries a version so a
 # change replaces it.
-name: kurnik-default-v2
+name: kurnik-default-v3
 interval: 1m
 rules:
 - alert: KurnikTargetDown
@@ -75,6 +75,22 @@ rules:
   labels: { severity: warning }
   annotations:
     summary: "Node pool {{ $labels.pool }} of cluster {{ $labels.cluster }} has been at its maximum of {{ $value }} nodes for 30 minutes; raise the pool's max-size if workloads wait for room"
+- alert: KurnikClusterControllerDown
+  # The Proxmox cloud controller (ccm) and CSI controller (csi) of each
+  # cluster run in the management cluster, run by the platform.
+  expr: kurnik_cluster_controller_available{job="kurnik-platform"} == 0
+  for: 10m
+  labels: { severity: critical }
+  annotations:
+    summary: "The Proxmox {{ $labels.component }} controller of cluster {{ $labels.cluster }} has not been available for 10 minutes (ccm: new nodes do not become ready; csi: volumes cannot be created, attached or resized); the platform admin looks at its Deployment in the management cluster"
+- alert: KurnikMachinesNotRunning
+  # Machines that have not reached Running (a VM that does not clone or
+  # boot, a node that does not join); machines being deleted do not count.
+  expr: sum by (job, cluster) (kurnik_cluster_machines{job="kurnik-platform", phase!~"Running|Deleting|Deleted"}) > 0
+  for: 30m
+  labels: { severity: warning }
+  annotations:
+    summary: "{{ $value }} machines of cluster {{ $labels.cluster }} have not been running for 30 minutes; kubectl get machines -l cluster.x-k8s.io/cluster-name={{ $labels.cluster }} shows their phase and conditions"
 - alert: KurnikPlatformMetricsMissing
   # The operator writes the kurnik_* series every minute; without them the
   # three alerts above cannot fire.
