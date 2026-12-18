@@ -22,6 +22,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -115,6 +116,27 @@ func (l *lab) monitoringChecks(cluster string, wl func(string, ...string) (strin
 	l.eventually("the agent writes to the endpoint set in metricsRemoteWrite", 5*time.Minute, func() string {
 		if !strings.Contains(agent("/api/v1/status/config"), otherRemoteWrite) {
 			return "agent configuration lacks " + otherRemoteWrite
+		}
+		return ""
+	})
+	tenant := l.tenant + "_" + l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.metadata.uid}")
+	// The operator reports the tenant's quota and its pools into its
+	// metrics (contract section 7a), which the quota and pool alerts use.
+	l.eventually("the platform's figures reach the tenant's metrics", 5*time.Minute, func() string {
+		for _, q := range []string{`kurnik_tenant_quota{job="kurnik-platform",resource="vcpus"}`,
+			`kurnik_tenant_reserved{job="kurnik-platform",resource="vcpus"}`,
+			`kurnik_pool_replicas{job="kurnik-platform",cluster="` + cluster + `"}`} {
+			code, out := l.mimirCall("GET", "/prometheus/api/v1/query?query="+url.QueryEscape(q), tenant, "")
+			var res struct {
+				Data struct {
+					Result []struct {
+						Value []any `json:"value"`
+					} `json:"result"`
+				} `json:"data"`
+			}
+			if code != 200 || json.Unmarshal([]byte(out), &res) != nil || len(res.Data.Result) == 0 {
+				return fmt.Sprintf("%s: %d %.200s", q, code, out)
+			}
 		}
 		return ""
 	})

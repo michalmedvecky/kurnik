@@ -39,6 +39,8 @@ jobs:
           { echo "groups:"; sed -n '/^name:/,$p' internal/monitoring/platform-rules.yaml |
             sed 's/^/  /; 1s/^  /- /'; } > /tmp/rules/rules.yaml
           docker run --rm -v /tmp/rules:/r:ro --entrypoint /bin/promtool prom/prometheus:v3.17.0 check rules /r/rules.yaml
+          cp internal/monitoring/platform-rules-test.yaml /tmp/rules/test.yaml
+          docker run --rm -v /tmp/rules:/r:ro -w /r --entrypoint /bin/promtool prom/prometheus:v3.17.0 test rules /r/test.yaml
 
       - name: Build the operator image
         run: docker build -t kurnik-operator:e2e .

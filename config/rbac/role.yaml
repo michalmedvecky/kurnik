@@ -65,6 +65,7 @@ rules:
   - cluster.x-k8s.io
   resources:
   - clusterclasses
+  - machinedeployments
   - machines
   verbs:
   - get
@@ -83,7 +84,6 @@ rules:
 - apiGroups:
   - cluster.x-k8s.io
   resources:
-  - machinedeployments
   - machinepools
   verbs:
   - get

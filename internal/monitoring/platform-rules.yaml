@@ -2,9 +2,10 @@
 # operator in each tenant's protected rule namespace kurnik-platform
 # (contract dev-docs/contracts/monitoring.md, section 7). Tenants can read
 # but not change them. Every series carries the label cluster, which the
-# alerts keep. Keep this a single group; its name carries a version so a
+# alerts keep; the kurnik_* series come from the operator (job
+# kurnik-platform, contract section 7a). Keep this a single group; its name carries a version so a
 # change replaces it.
-name: kurnik-default-v1
+name: kurnik-default-v2
 interval: 1m
 rules:
 - alert: KurnikTargetDown
@@ -49,3 +50,24 @@ rules:
   labels: { severity: warning }
   annotations:
     summary: "Volume claim {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} in cluster {{ $labels.cluster }} has less than 10% free"
+- alert: KurnikQuotaNearlyUsed
+  # What granted clusters reserve (every pool at its maximum plus a surge
+  # machine) against the tenant's quota.
+  expr: kurnik_tenant_reserved{job="kurnik-platform"} / (kurnik_tenant_quota{job="kurnik-platform"} > 0) >= 0.9
+  for: 15m
+  labels: { severity: warning }
+  annotations:
+    summary: "{{ $labels.resource }}: {{ $value | humanizePercentage }} of the tenant's quota is reserved; a new cluster or a larger pool may be refused. Ask the platform admin for more quota or shrink a cluster."
+- alert: KurnikClusterRefused
+  expr: kurnik_cluster_refused{job="kurnik-platform"} == 1
+  for: 10m
+  labels: { severity: warning }
+  annotations:
+    summary: "Cluster {{ $labels.cluster }} has a pending refusal ({{ $labels.reason }}); the cluster's events and its annotation kurnik.run/refused say why and what to do"
+- alert: KurnikNodePoolAtMaximum
+  # The autoscaler cannot add nodes beyond the pool's maximum.
+  expr: kurnik_pool_replicas{job="kurnik-platform"} >= kurnik_pool_max_replicas{job="kurnik-platform"}
+  for: 30m
+  labels: { severity: warning }
+  annotations:
+    summary: "Node pool {{ $labels.pool }} of cluster {{ $labels.cluster }} has been at its maximum of {{ $value }} nodes for 30 minutes; raise the pool's max-size if workloads wait for room"

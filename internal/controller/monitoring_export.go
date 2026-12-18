@@ -1,0 +1,155 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"strconv"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/monitoring"
+)
+
+// Labels and annotations of Cluster API machine deployments.
+const (
+	labelDeploymentName = "topology.cluster.x-k8s.io/deployment-name"
+	annotationMaxSize   = "cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"
+	// resourceClusters is the quota resource "clusters" in metric labels.
+	resourceClusters = "clusters"
+)
+
+var gvkMachineDeploymentList = schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: "MachineDeploymentList"}
+
+// GaugePusher writes platform gauges into a tenant's metrics.
+type GaugePusher interface {
+	PushGauges(ctx context.Context, tenant string, now time.Time, gauges []monitoring.Gauge) error
+}
+
+// MonitoringExporter reports, every Interval, what only the management
+// cluster knows into each tenant's metrics (contract section 7a): the
+// quota and what the tenant's clusters reserve, clusters with a pending
+// refusal, and each node pool's size against its autoscaling maximum. The
+// default alerts use them.
+type MonitoringExporter struct {
+	Client   client.Client
+	Mimir    GaugePusher
+	Interval time.Duration
+}
+
+// +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machinedeployments,verbs=get;list;watch
+
+// Start runs until ctx ends; it runs only on the elected operator.
+func (e *MonitoringExporter) Start(ctx context.Context) error {
+	interval := e.Interval
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+			e.exportAll(ctx, time.Now())
+		}
+	}
+}
+
+func (e *MonitoringExporter) exportAll(ctx context.Context, now time.Time) {
+	log := logf.FromContext(ctx).WithName("monitoring-export")
+	var ns corev1.Namespace
+	if err := e.Client.Get(ctx, client.ObjectKey{Name: MonitoringNamespace}, &ns); apierrors.IsNotFound(err) {
+		return // managed monitoring not installed
+	}
+	var tenants kurnikv1.TenantList
+	if err := e.Client.List(ctx, &tenants); err != nil {
+		log.Error(err, "listing tenants")
+		return
+	}
+	for i := range tenants.Items {
+		t := &tenants.Items[i]
+		if !monitoring.Enabled(t) {
+			continue
+		}
+		gauges, err := e.gauges(ctx, t)
+		if err == nil {
+			err = e.Mimir.PushGauges(ctx, monitoring.TenantID(t), now, gauges)
+		}
+		if err != nil {
+			log.Error(err, "platform metrics not written", "tenant", t.Name)
+		}
+	}
+}
+
+// gauges are a tenant's platform metrics.
+func (e *MonitoringExporter) gauges(ctx context.Context, t *kurnikv1.Tenant) ([]monitoring.Gauge, error) {
+	var out []monitoring.Gauge
+	var reserved kurnikv1.Quota
+	if t.Status.Usage != nil {
+		reserved = t.Status.Usage.Reserved
+	}
+	for _, q := range []struct {
+		resource        string
+		quota, reserved int
+	}{
+		{"vcpus", t.Spec.Quota.VCPUs, reserved.VCPUs},
+		{"memory_gib", t.Spec.Quota.MemoryGiB, reserved.MemoryGiB},
+		{"disk_gib", t.Spec.Quota.DiskGiB, reserved.DiskGiB},
+		{resourceClusters, t.Spec.Quota.Clusters, reserved.Clusters},
+	} {
+		l := map[string]string{"resource": q.resource}
+		out = append(out,
+			monitoring.Gauge{Name: "kurnik_tenant_quota", Labels: l, Value: float64(q.quota)},
+			monitoring.Gauge{Name: "kurnik_tenant_reserved", Labels: l, Value: float64(q.reserved)})
+	}
+	for _, c := range t.Status.Clusters {
+		if c.Reason != "" {
+			out = append(out, monitoring.Gauge{Name: "kurnik_cluster_refused",
+				Labels: map[string]string{"cluster": c.Name, "reason": c.Reason}, Value: 1})
+		}
+	}
+	mds := &unstructured.UnstructuredList{}
+	mds.SetGroupVersionKind(gvkMachineDeploymentList)
+	if err := e.Client.List(ctx, mds, client.InNamespace(TenantNamespace(t.Name))); err != nil {
+		return nil, err
+	}
+	for _, md := range mds.Items {
+		cluster, pool := md.GetLabels()[LabelClusterName], md.GetLabels()[labelDeploymentName]
+		if cluster == "" || pool == "" || !md.GetDeletionTimestamp().IsZero() {
+			continue
+		}
+		l := map[string]string{"cluster": cluster, "pool": pool}
+		replicas, found, _ := unstructured.NestedInt64(md.Object, "spec", "replicas")
+		if !found {
+			replicas = 1
+		}
+		out = append(out, monitoring.Gauge{Name: "kurnik_pool_replicas", Labels: l, Value: float64(replicas)})
+		if maxSize, err := strconv.Atoi(md.GetAnnotations()[annotationMaxSize]); err == nil {
+			out = append(out, monitoring.Gauge{Name: "kurnik_pool_max_replicas", Labels: l, Value: float64(maxSize)})
+		}
+	}
+	return out, nil
+}
