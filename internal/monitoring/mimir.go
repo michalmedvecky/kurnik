@@ -105,30 +105,27 @@ func (m *Mimir) DeleteTenant(ctx context.Context, tenant string) error {
 }
 
 // SetPlatformRules writes the platform's rule group into the tenant's
-// protected namespace and deletes groups of earlier versions there. It
-// can be repeated.
+// protected namespace, after deleting groups of earlier versions there (a
+// version change then needs no spare slot under the tenant's rule group
+// limit). It can be repeated.
 func (m *Mimir) SetPlatformRules(ctx context.Context, tenant string) error {
 	if tenant == "" {
 		return errors.New("no tenant")
 	}
 	path := "/prometheus/config/v1/rules/" + PlatformRuleNamespace
-	code, body, err := m.send(ctx, http.MethodPost, path, tenant, platformRules)
+	code, body, err := m.do(ctx, http.MethodGet, path, tenant)
 	if err != nil {
 		return err
-	}
-	if code != http.StatusAccepted && code != http.StatusOK {
-		return fmt.Errorf("writing the platform rules of %s: %d %s", tenant, code, short(body))
-	}
-	code, body, err = m.do(ctx, http.MethodGet, path, tenant)
-	if err != nil {
-		return err
-	}
-	if code != http.StatusOK {
-		return fmt.Errorf("reading the platform rules of %s: %d %s", tenant, code, short(body))
 	}
 	var groups map[string][]struct{ Name string }
-	if err := yaml.Unmarshal(body, &groups); err != nil {
-		return fmt.Errorf("reading the platform rules of %s: %w", tenant, err)
+	switch code {
+	case http.StatusOK:
+		if err := yaml.Unmarshal(body, &groups); err != nil {
+			return fmt.Errorf("reading the platform rules of %s: %w", tenant, err)
+		}
+	case http.StatusNotFound:
+	default:
+		return fmt.Errorf("reading the platform rules of %s: %d %s", tenant, code, short(body))
 	}
 	for _, g := range groups[PlatformRuleNamespace] {
 		if g.Name == PlatformRuleGroup {
@@ -141,6 +138,29 @@ func (m *Mimir) SetPlatformRules(ctx context.Context, tenant string) error {
 		if code != http.StatusAccepted && code != http.StatusOK && code != http.StatusNotFound {
 			return fmt.Errorf("deleting old platform rule group %s of %s: %d %s", g.Name, tenant, code, short(body))
 		}
+	}
+	code, body, err = m.send(ctx, http.MethodPost, path, tenant, platformRules)
+	if err != nil {
+		return err
+	}
+	if code != http.StatusAccepted && code != http.StatusOK {
+		return fmt.Errorf("writing the platform rules of %s: %d %s", tenant, code, short(body))
+	}
+	return nil
+}
+
+// DeletePlatformRules deletes the platform's rule namespace of a tenant
+// whose monitoring is off. It can be repeated.
+func (m *Mimir) DeletePlatformRules(ctx context.Context, tenant string) error {
+	if tenant == "" {
+		return errors.New("no tenant")
+	}
+	code, body, err := m.do(ctx, http.MethodDelete, "/prometheus/config/v1/rules/"+PlatformRuleNamespace, tenant)
+	if err != nil {
+		return err
+	}
+	if code != http.StatusAccepted && code != http.StatusOK && code != http.StatusNotFound {
+		return fmt.Errorf("deleting the platform rules of %s: %d %s", tenant, code, short(body))
 	}
 	return nil
 }

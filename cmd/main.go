@@ -76,7 +76,8 @@ func main() {
 	flag.StringVar(&volumeGuardImage, "volume-guard-image", "",
 		"Image of the volume guard put in front of each CSI controller; kurnik init sets it to the operator's image.")
 	flag.StringVar(&mimirURL, "mimir-url", "http://mimir."+controller.MonitoringNamespace+".svc:9009",
-		"Mimir's HTTP address in the management cluster, for deleting a removed tenant's metrics.")
+		"Mimir's HTTP address in the management cluster, for each tenant's default alerts and for deleting "+
+			"a removed tenant's metrics.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")

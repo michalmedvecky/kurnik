@@ -162,6 +162,33 @@ func (l *lab) monitoringData() func() {
 		!strings.Contains(out, monitoring.PlatformRuleGroup) {
 		l.t.Errorf("the tenant's platform rules lack %s: %d %s", monitoring.PlatformRuleGroup, code, out)
 	}
+	// ... and Mimir's ruler evaluates them without errors.
+	l.eventually("the platform rules evaluate", 5*time.Minute, func() string {
+		code, out := l.mimirCall("GET", "/prometheus/api/v1/rules", tenant, "")
+		var res struct {
+			Data struct {
+				Groups []struct {
+					Name  string
+					Rules []struct{ Name, Health, LastError string }
+				}
+			}
+		}
+		if code != 200 || json.Unmarshal([]byte(out), &res) != nil {
+			return fmt.Sprintf("rules API: %d %.200s", code, out)
+		}
+		for _, g := range res.Data.Groups {
+			if g.Name != monitoring.PlatformRuleGroup {
+				continue
+			}
+			for _, rule := range g.Rules {
+				if rule.Health != "ok" || rule.LastError != "" {
+					return fmt.Sprintf("rule %s: health %q %s", rule.Name, rule.Health, rule.LastError)
+				}
+			}
+			return ""
+		}
+		return "group " + monitoring.PlatformRuleGroup + " not evaluated yet"
+	})
 	group := "name: e2e\nrules:\n- record: e2e:up\n  expr: vector(1)\n"
 	for _, ns := range []string{"team", "kurnik-platform"} {
 		if code, out := l.mimirCall("POST", "/prometheus/config/v1/rules/"+ns, tenant, group); code != 202 {

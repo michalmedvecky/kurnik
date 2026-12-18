@@ -224,4 +224,10 @@ The alerts use only series of the collector of section 5 and keep its
 `cluster` label: a scrape target down, a node not Ready, a node filesystem
 or memory nearly full, a container restarting, a volume claim nearly full.
 They reach a receiver only once the tenant configures its Alertmanager
-(`/api/v1/alerts`); until then they show where alerts are read.
+(`/api/v1/alerts`); until then they show where alerts are read. A tenant
+whose monitoring is turned off (`activeSeries: 0`) has the namespace
+deleted. The group counts against the tenant's rule group limit
+(`ruler_max_rule_groups_per_tenant`, 100): a tenant at its limit keeps the
+platform's group out, which the event `PlatformRulesNotSet` on the Tenant
+reports. Old versions are deleted before the new one is written, so a
+version change needs no spare slot.

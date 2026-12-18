@@ -8,7 +8,8 @@ name: kurnik-default-v1
 interval: 1m
 rules:
 - alert: KurnikTargetDown
-  expr: up == 0
+  # A node that is not Ready has its own alert.
+  expr: up == 0 unless on (cluster, node) (kube_node_status_condition{condition="Ready", status="true"} == 0)
   for: 10m
   labels: { severity: warning }
   annotations:
@@ -21,8 +22,8 @@ rules:
     summary: "Node {{ $labels.node }} in cluster {{ $labels.cluster }} has not been Ready for 10 minutes"
 - alert: KurnikNodeFilesystemAlmostFull
   expr: |
-    node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs"}
-      / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs"} < 0.10
+    node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs", mountpoint!~"/var/lib/kubelet/.*"}
+      / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs", mountpoint!~"/var/lib/kubelet/.*"} < 0.10
   for: 15m
   labels: { severity: warning }
   annotations:
@@ -34,7 +35,10 @@ rules:
   annotations:
     summary: "{{ $labels.instance }} in cluster {{ $labels.cluster }} has less than 5% memory available"
 - alert: KurnikPodCrashLooping
-  expr: increase(kube_pod_container_status_restarts_total[15m]) > 3
+  # The kubelet's back-off reaches 5 minutes, so a looping container
+  # restarts only about three times in 15 minutes; its waiting reason
+  # says it is looping.
+  expr: max_over_time(kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}[5m]) >= 1
   for: 15m
   labels: { severity: warning }
   annotations:

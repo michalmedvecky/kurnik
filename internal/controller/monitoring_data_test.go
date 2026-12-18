@@ -21,6 +21,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -36,8 +37,16 @@ import (
 )
 
 type fakeMimir struct {
-	deleted, rules []string
-	err            error
+	deleted, rules, rulesDeleted []string
+	err                          error
+}
+
+func (m *fakeMimir) DeletePlatformRules(_ context.Context, tenant string) error {
+	if m.err != nil {
+		return m.err
+	}
+	m.rulesDeleted = append(m.rulesDeleted, tenant)
+	return nil
 }
 
 func (m *fakeMimir) SetPlatformRules(_ context.Context, tenant string) error {
@@ -92,7 +101,7 @@ func TestMonitoringDataDeletesTenant(t *testing.T) {
 		t.Fatalf("finalizers %v lack %s", f, FinalizerMonitoring)
 	}
 	res, err := r.Reconcile(ctx, teamA)
-	if err != nil || res.RequeueAfter != platformRulesResync {
+	if err != nil || res.RequeueAfter < platformRulesResync || res.RequeueAfter > platformRulesResync+10*time.Minute {
 		t.Fatalf("second pass: %v %+v", err, res)
 	}
 	if want := []string{"team-a_0f8fad5b-d9cb-469f-a165-70867728950e"}; !slices.Equal(m.rules, want) {
@@ -199,5 +208,29 @@ func TestMonitoringDataWithoutMonitoring(t *testing.T) {
 	}
 	if f, exists := tenantFinalizers(t, cl); exists {
 		t.Errorf("tenant still there with finalizers %v", f)
+	}
+}
+
+func TestMonitoringDataRulesWhenMonitoringOff(t *testing.T) {
+	ctx := context.Background()
+	r, m, cl := newDataFixture(t, true)
+	for range 2 {
+		if _, err := r.Reconcile(ctx, teamA); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var tn kurnikv1.Tenant
+	_ = cl.Get(ctx, teamA.NamespacedName, &tn)
+	tn.Spec.Quota.Metrics.ActiveSeries = new(int64(0))
+	if err := cl.Update(ctx, &tn); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.Reconcile(ctx, teamA)
+	if err != nil || res.RequeueAfter != 0 {
+		t.Fatalf("monitoring off: %v %+v", err, res)
+	}
+	id := "team-a_0f8fad5b-d9cb-469f-a165-70867728950e"
+	if !slices.Equal(m.rules, []string{id}) || !slices.Equal(m.rulesDeleted, []string{id}) {
+		t.Errorf("rules written %v, deleted %v; want each once for %s", m.rules, m.rulesDeleted, id)
 	}
 }

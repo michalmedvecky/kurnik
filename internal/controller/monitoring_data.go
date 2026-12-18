@@ -18,6 +18,8 @@ package controller
 
 import (
 	"context"
+	"math/rand/v2"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -27,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
@@ -42,6 +45,8 @@ const FinalizerMonitoring = "kurnik.run/monitoring-data"
 type MimirTenants interface {
 	// SetPlatformRules writes the platform's default alerts.
 	SetPlatformRules(ctx context.Context, tenant string) error
+	// DeletePlatformRules deletes them.
+	DeletePlatformRules(ctx context.Context, tenant string) error
 	// DeleteTenant deletes everything Mimir keeps for a tenant.
 	DeleteTenant(ctx context.Context, tenant string) error
 }
@@ -86,16 +91,27 @@ func (r *MonitoringDataReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			// The update brings the Tenant back here.
 			return ctrl.Result{}, r.Update(ctx, &t)
 		}
-		if !MonitoringEnabled(&t) {
+		if t.UID == "" {
 			return ctrl.Result{}, nil
 		}
-		if err := r.Mimir.SetPlatformRules(ctx, MonitoringTenantID(&t)); err != nil {
+		id := MonitoringTenantID(&t)
+		if !MonitoringEnabled(&t) {
+			// Monitoring turned off: no alerts about what is not collected.
+			if err := r.Mimir.DeletePlatformRules(ctx, id); err != nil {
+				r.Recorder.Eventf(&t, corev1.EventTypeWarning, "PlatformRulesNotSet",
+					"Mimir did not delete the platform's default alerts: %v. Retrying.", err)
+				return ctrl.Result{RequeueAfter: time.Minute}, nil
+			}
+			return ctrl.Result{}, nil
+		}
+		if err := r.Mimir.SetPlatformRules(ctx, id); err != nil {
 			r.Recorder.Eventf(&t, corev1.EventTypeWarning, "PlatformRulesNotSet",
-				"Mimir did not take the platform's default alerts: %v. Retrying; check that Mimir in namespace %s runs.",
-				err, MonitoringNamespace)
+				"Mimir did not take the platform's default alerts: %v. Retrying; check that Mimir in namespace %s "+
+					"runs, and that the tenant has fewer rule groups than its limit.", err, MonitoringNamespace)
 			return ctrl.Result{RequeueAfter: time.Minute}, nil
 		}
-		return ctrl.Result{RequeueAfter: platformRulesResync}, nil
+		// Spread over ten minutes, so the tenants do not all come at once.
+		return ctrl.Result{RequeueAfter: platformRulesResync + time.Duration(rand.Int64N(int64(10*time.Minute)))}, nil
 	}
 	if !controllerutil.ContainsFinalizer(&t, FinalizerMonitoring) {
 		return ctrl.Result{}, nil
@@ -165,6 +181,17 @@ func (r *MonitoringDataReconciler) monitoringInstalled(ctx context.Context) (boo
 	return err == nil && ns.DeletionTimestamp.IsZero(), err
 }
 
+// finalizersChanged passes an update that changed the finalizers: the
+// Proxmox finalizer going lets the tenant's data be deleted.
+var finalizersChanged = predicate.Funcs{
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		return !slices.Equal(e.ObjectOld.GetFinalizers(), e.ObjectNew.GetFinalizers())
+	},
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *MonitoringDataReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Installing monitoring after the tenants gives each the finalizer.
@@ -182,7 +209,10 @@ func (r *MonitoringDataReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	isMonitoringNS := predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetName() == MonitoringNamespace })
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("monitoring-data").
-		For(&kurnikv1.Tenant{}).
+		// The quota, the deletion and the finalizers matter; status
+		// updates do not.
+		For(&kurnikv1.Tenant{}, builder.WithPredicates(predicate.Or[client.Object](
+			predicate.GenerationChangedPredicate{}, deletionChanged, finalizersChanged))).
 		Watches(&corev1.Namespace{}, allTenants, builder.WithPredicates(isMonitoringNS)).
 		Complete(r)
 }
