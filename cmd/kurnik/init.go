@@ -306,16 +306,19 @@ func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret 
 		return err
 	}
 	prefix := "kurnik-" + id + "-"
-	fmt.Println("  roles, groups and parent pool on Proxmox")
-	px.Guard = &proxmox.Guard{Prefix: prefix}
+	fmt.Println("  roles, groups, their grants and parent pool on Proxmox")
+	spec, _ := env["spec"].(map[string]any)
+	storages := strings_(spec["storage"])
+	px.Guard = &proxmox.Guard{Prefix: prefix, SharedStorage: storages}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if err := px.EnsureInstallation(ctx, prefix); err != nil {
-		return fmt.Errorf("could not create the installation's roles, groups and pool on %s with the token in "+
+	if err := px.EnsureInstallation(ctx, prefix, storages); err != nil {
+		return fmt.Errorf("could not create the installation's roles, groups, group grants and pool on %s with the token in "+
 			"--token-file: %w\nCheck spec.endpoint (URL, caBundle) in %s and that the token has Administrator on / "+
 			"(docs/poc-quickstart.md), then run kurnik init again; installation %s is kept", ep.url, err, envFile, id)
 	}
-	fmt.Printf("  roles %s*, groups %scapmox, -csi, -ccm and pool %s\n", prefix, prefix, proxmox.ParentPool(prefix))
+	fmt.Printf("  roles %s*, groups %scapmox, -csi, -ccm with their grants on /, /nodes and storages %s, and pool %s\n",
+		prefix, prefix, strings.Join(storages, ", "), proxmox.ParentPool(prefix))
 	return nil
 }
 

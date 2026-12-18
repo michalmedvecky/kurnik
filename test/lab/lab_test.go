@@ -217,6 +217,16 @@ spec:
 			t.Errorf("group %s is not on Proxmox: %v", proxmox.ComponentGroup(inst, comp), err)
 		}
 	}
+	var groupACLs []struct{ Path, RoleID, Type, UGID string }
+	if err := px.Get(ctx, "/access/acl", nil, &groupACLs); err != nil {
+		t.Errorf("reading ACLs: %v", err)
+	}
+	if !slices.ContainsFunc(groupACLs, func(a struct{ Path, RoleID, Type, UGID string }) bool {
+		return a.Type == "group" && a.UGID == proxmox.ComponentGroup(inst, proxmox.ComponentCAPMOX) && a.Path == "/" &&
+			a.RoleID == proxmox.AuditRole(inst)
+	}) {
+		t.Errorf("group %s has no %s on / (kurnik init grants it)", proxmox.ComponentGroup(inst, proxmox.ComponentCAPMOX), proxmox.AuditRole(inst))
+	}
 
 	// 2. Over quota is refused with a reason (1 control plane + 3 workers of 4 vCPUs > 12).
 	l.must(fmt.Sprintf(clusterYAML, "too-big", l.ns, 3), "apply", "-f", "-")

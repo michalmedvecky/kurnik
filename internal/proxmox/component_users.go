@@ -106,6 +106,20 @@ func (c *Client) ensureComponentTokens(ctx context.Context, p TenantPlan, want m
 			return nil, nil, fmt.Errorf("%w; kurnik init makes it: run it again", err)
 		}
 	}
+	// The groups' grants give the users what every tenant's users hold;
+	// the platform cannot set them (they need Permissions.Modify).
+	missing, err := c.missingGroupGrants(ctx, p.Prefix, p.Storage)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(missing) > 0 {
+		list := make([]string, 0, len(missing))
+		for _, g := range missing {
+			list = append(list, g.String())
+		}
+		return nil, nil, fmt.Errorf("the component groups lack %s: run kurnik init again with the environment's "+
+			"storages, or grant them in Datacenter, Permissions (propagate as kurnik init does)", strings.Join(list, "; "))
+	}
 	existing, err := c.componentUsers(ctx, p)
 	if err != nil {
 		return nil, nil, err

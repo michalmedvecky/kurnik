@@ -141,9 +141,11 @@ func (p TenantPlan) acls() map[string][]acl {
 	sdnPath, _ := p.BridgePath()
 	pre := p.Prefix
 	capmox := make([]acl, 0, 6+len(p.Storage))
+	if !p.ComponentUsers {
+		// Component users hold these through their group (groupGrants).
+		capmox = append(capmox, acl{"/", AuditRole(pre), false}, acl{pathNodes, AuditRole(pre), true})
+	}
 	capmox = append(capmox, []acl{
-		{"/", AuditRole(pre), false},
-		{pathNodes, AuditRole(pre), true},
 		{"/pool/" + p.Pool(), CAPMOXVMRole(pre), true},
 		{"/pool/" + p.TemplatePool, "PVETemplateUser", true},
 		{sdnPath, "PVESDNUser", true},
@@ -158,6 +160,9 @@ func (p TenantPlan) acls() map[string][]acl {
 		csi = append(csi, acl{fmt.Sprintf("/vms/%d", id), pre + "csi-vm", false})
 	}
 	for _, s := range p.Storage {
+		if p.ComponentUsers {
+			break // through their groups
+		}
 		capmox = append(capmox, acl{"/storage/" + s, pre + "space", true})
 		csi = append(csi, acl{"/storage/" + s, pre + "space", true})
 	}

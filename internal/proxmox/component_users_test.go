@@ -30,13 +30,14 @@ import (
 // usersPVE is a small Proxmox with users, their passwords and tokens,
 // groups and sign-in.
 type usersPVE struct {
-	mu       sync.Mutex
-	users    map[string]map[string]string // userid: comment, password, groups
-	tokens   map[string]string            // full token ID: privsep
-	groups   map[string]bool
-	tickets  map[string]string // ticket: user
-	tokenErr bool              // the next token creation fails
-	calls    []string
+	mu            sync.Mutex
+	users         map[string]map[string]string // userid: comment, password, groups
+	tokens        map[string]string            // full token ID: privsep
+	groups        map[string]bool
+	tickets       map[string]string // ticket: user
+	tokenErr      bool              // the next token creation fails
+	noGroupGrants bool              // kurnik init did not grant the groups
+	calls         []string
 }
 
 func newUsersPVE(t *testing.T) (*usersPVE, *Client) {
@@ -57,6 +58,8 @@ func (f *usersPVE) serve(w http.ResponseWriter, r *http.Request) {
 	fail := func(code int, msg string) { http.Error(w, `{"message":"`+msg+`"}`, code) }
 	parts := strings.Split(strings.Trim(p, "/"), "/")
 	switch {
+	case p == "/access/acl" && r.Method == http.MethodGet:
+		reply(f.groupACLs())
 	case p == "/access/ticket" && r.Method == http.MethodPost:
 		u := f.users[r.Form.Get("username")]
 		if u == nil || u["password"] != r.Form.Get("password") {
@@ -100,17 +103,38 @@ func (f *usersPVE) serve(w http.ResponseWriter, r *http.Request) {
 		reply(map[string]any{"comment": f.users[parts[2]]["comment"]})
 	case len(parts) == 5 && parts[3] == "token" && r.Method == http.MethodPost:
 		f.createToken(r, parts[2], parts[4], reply, fail)
-	case len(parts) == 3 && parts[1] == "groups" && r.Method == http.MethodGet:
+	case strings.HasPrefix(p, "/access/groups"):
+		f.groupsAPI(r, parts, reply, fail)
+	default:
+		fail(http.StatusNotImplemented, "unexpected "+r.Method+" "+p)
+	}
+}
+
+// groupsAPI reads and creates groups.
+func (f *usersPVE) groupsAPI(r *http.Request, parts []string, reply func(any), fail func(int, string)) {
+	switch {
+	case len(parts) == 3 && r.Method == http.MethodGet:
 		if !f.groups[parts[2]] {
 			fail(http.StatusInternalServerError, "group does not exist")
 			return
 		}
 		reply(map[string]any{})
-	case p == "/access/groups" && r.Method == http.MethodPost:
+	case len(parts) == 2 && r.Method == http.MethodPost:
 		f.groups[r.Form.Get("groupid")] = true
 		reply(nil)
 	default:
-		fail(http.StatusNotImplemented, "unexpected "+r.Method+" "+p)
+		fail(http.StatusNotImplemented, "unexpected")
+	}
+}
+
+// groupACLs are what kurnik init grants the groups for no storage.
+func (f *usersPVE) groupACLs() []map[string]any {
+	if f.noGroupGrants {
+		return []map[string]any{}
+	}
+	return []map[string]any{
+		{"type": "group", "ugid": "kurnik-x7k2p-capmox", "path": "/", "roleid": "kurnik-x7k2p-audit", "propagate": 0},
+		{"type": "group", "ugid": "kurnik-x7k2p-capmox", "path": "/nodes", "roleid": "kurnik-x7k2p-audit", "propagate": 1},
 	}
 }
 
@@ -224,12 +248,12 @@ func TestComponentUserGrants(t *testing.T) {
 	}
 	live := map[string][]string{"csi": {"csi-2"}}
 	entries := []aclEntry{
-		{"/storage/san", "kurnik-x7k2p-space", "user", "kurnik-x7k2p-team-a_csi-2@pve"},         // planned
+		{"/storage/san", "kurnik-x7k2p-space", "user", "kurnik-x7k2p-team-a_csi-2@pve"},         // through the group now: stale
 		{"/storage/old", "kurnik-x7k2p-space", "user", "kurnik-x7k2p-team-a_csi-2@pve"},         // stale
 		{"/storage/san", "kurnik-x7k2p-space", aclToken, "kurnik-x7k2p-team-a_csi-2@pve!csi-2"}, // tokens hold nothing: not judged
 		{"/storage/old", "kurnik-x7k2p-space", "user", "kurnik-x7k2p-team-a_csi@pve"},           // not live: maybe another tenant's
 	}
-	if got := p.staleGrants(entries, live); !slices.Equal(got, entries[1:2]) {
+	if got := p.staleGrants(entries, live); !slices.Equal(got, entries[:2]) {
 		t.Errorf("stale %+v", got)
 	}
 	pool := []aclEntry{
@@ -289,5 +313,16 @@ func TestDeleteTenantComponentUsers(t *testing.T) {
 	slices.Sort(left)
 	if !slices.Equal(left, []string{"kurnik-x7k2p-team-a@pve", "kurnik-x7k2p-team-a_ccm-9@pve"}) {
 		t.Errorf("users left %v, want only the two others'", left)
+	}
+}
+
+// Without the groups' grants, which only kurnik init can set, no user is
+// made, and the error says what to do.
+func TestComponentTokensNeedGroupGrants(t *testing.T) {
+	f, c := newUsersPVE(t)
+	f.noGroupGrants = true
+	_, _, err := c.ensureComponentTokens(context.Background(), cuPlan, nil)
+	if err == nil || !strings.Contains(err.Error(), "run kurnik init again") || len(f.users) != 0 {
+		t.Fatalf("err %v, users %v", err, f.users)
 	}
 }

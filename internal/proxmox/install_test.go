@@ -31,6 +31,7 @@ type installPVE struct {
 	mu                   sync.Mutex
 	roles                map[string]string
 	groups, pools        map[string]bool
+	acls                 map[string]string // "group path role": propagate
 	creates, roleChanges int
 }
 
@@ -76,6 +77,20 @@ func (f *installPVE) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply([]map[string]any{{"poolid": id, "members": []any{}}})
+	case r.Method == http.MethodGet && p == "/access/acl":
+		out := make([]map[string]any, 0, len(f.acls))
+		for k, prop := range f.acls {
+			parts := strings.Fields(k)
+			out = append(out, map[string]any{"type": "group", "ugid": parts[0], "path": parts[1], "roleid": parts[2],
+				"propagate": map[string]int{"0": 0, "1": 1}[prop]})
+		}
+		reply(out)
+	case r.Method == http.MethodPut && p == "/access/acl":
+		f.creates++
+		for g := range strings.SplitSeq(r.Form.Get("groups"), ",") {
+			f.acls[g+" "+r.Form.Get("path")+" "+r.Form.Get("roles")] = r.Form.Get("propagate")
+		}
+		reply(nil)
 	case r.Method == http.MethodPost && p == "/pools":
 		f.creates++
 		f.pools[r.Form.Get("poolid")] = true
@@ -88,18 +103,32 @@ func (f *installPVE) serve(w http.ResponseWriter, r *http.Request) {
 // EnsureInstallation makes roles, component groups and the parent pool
 // once, corrects a changed role, and touches nothing on a second run.
 func TestEnsureInstallation(t *testing.T) {
-	f := &installPVE{roles: map[string]string{"kurnik-x7k2p-space": "Sys.Modify"}, groups: map[string]bool{}, pools: map[string]bool{}}
+	f := &installPVE{roles: map[string]string{"kurnik-x7k2p-space": "Sys.Modify"}, groups: map[string]bool{}, pools: map[string]bool{},
+		acls: map[string]string{"kurnik-x7k2p-capmox /nodes kurnik-x7k2p-audit": "0"}}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
-	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Guard: &Guard{Prefix: "kurnik-x7k2p-"}}
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Guard: &Guard{Prefix: "kurnik-x7k2p-", SharedStorage: []string{"san"}}}
 	ctx := context.Background()
-	if err := c.EnsureInstallation(ctx, "kurnik-x7k2p-"); err != nil {
+	if err := c.EnsureInstallation(ctx, "kurnik-x7k2p-", []string{"san"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, g := range []string{"kurnik-x7k2p-capmox", "kurnik-x7k2p-csi", "kurnik-x7k2p-ccm"} {
 		if !f.groups[g] {
 			t.Errorf("group %s missing: %v", g, f.groups)
 		}
+	}
+	for k, prop := range map[string]string{
+		"kurnik-x7k2p-capmox / kurnik-x7k2p-audit":            "0",
+		"kurnik-x7k2p-capmox /nodes kurnik-x7k2p-audit":       "1", // corrected
+		"kurnik-x7k2p-capmox /storage/san kurnik-x7k2p-space": "1",
+		"kurnik-x7k2p-csi /storage/san kurnik-x7k2p-space":    "1",
+	} {
+		if f.acls[k] != prop {
+			t.Errorf("group grant %s: propagate %q, want %q", k, f.acls[k], prop)
+		}
+	}
+	if len(f.acls) != 4 {
+		t.Errorf("group grants %v", f.acls)
 	}
 	if !f.pools["kurnik-x7k2p"] {
 		t.Errorf("parent pool missing: %v", f.pools)
@@ -113,7 +142,7 @@ func TestEnsureInstallation(t *testing.T) {
 		t.Errorf("%d role changes, want 1 (space)", f.roleChanges)
 	}
 	creates, changes := f.creates, f.roleChanges
-	if err := c.EnsureInstallation(ctx, "kurnik-x7k2p-"); err != nil {
+	if err := c.EnsureInstallation(ctx, "kurnik-x7k2p-", []string{"san"}); err != nil {
 		t.Fatal(err)
 	}
 	if f.creates != creates || f.roleChanges != changes {

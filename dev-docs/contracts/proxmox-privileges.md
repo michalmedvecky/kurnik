@@ -116,6 +116,16 @@ Installation roles:
 | `kurnik-<ID>-ccm-vm` | `VM.Audit`, `VM.GuestAgent.Audit` |
 | `kurnik-<ID>-capmox-vm` | every privilege of `PVEVMAdmin` except `VM.Config.Network`, `VM.Snapshot`, `VM.Snapshot.Rollback` and `VM.Backup` ([0032](../decisions/0032-platform-writes-vm-network-devices.md)) |
 
+For a tenant with a user per token (section 1), the grants on `/`, `/nodes`
+and `/storage/<storage>` below are not the tenant's: `kurnik init` grants
+them once to the groups `kurnik-<ID>-capmox` (all three) and
+`kurnik-<ID>-csi` (the storages), for every storage of the environment, and
+the users get them through their group. They need `Permissions.Modify`,
+which the platform does not hold; the person grants the same for a storage
+added to the environment later, or runs `kurnik init` again. The operator
+makes no component user while one is missing and says which. **assumed**
+(lab run pending)
+
 ### 3.1 Tenant token `capmox`
 
 | Path | Role | Propagate | Needed for | Mark |
