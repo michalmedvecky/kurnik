@@ -25,10 +25,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -63,9 +65,13 @@ func TestReadAPI(t *testing.T) {
 	foreign, _ := testCert(t, "front-proxy-client", false, otherCA, otherKey)
 	wrongName, _ := testCert(t, "someone", false, ca, caKey)
 
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw})
 	front := &FrontProxy{}
-	if !front.Set(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw}), []string{"front-proxy-client"}) {
-		t.Fatal("CA not taken")
+	if err := front.Set(FrontProxySettings{CA: caPEM}); err == nil {
+		t.Fatal("settings with no allowed names taken: any certificate of the CA would pass")
+	}
+	if err := front.Set(FrontProxySettings{CA: caPEM, AllowedNames: []string{"front-proxy-client"}}); err != nil {
+		t.Fatal(err)
 	}
 	var seen *http.Request
 	mimir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +86,15 @@ func TestReadAPI(t *testing.T) {
 		}
 		return "", nil
 	}
-	h := NewAPI(up, front, ids)
+	var asked Caller
+	authz := func(_ context.Context, c Caller, tenant string) (bool, string, error) {
+		asked = c
+		if c.User == "broken" {
+			return false, "", errors.New("API server down")
+		}
+		return c.User == "alice" && slices.Contains(c.Groups, "team-a-owners") && tenant != "team-c", "", nil
+	}
+	h := NewAPI(up, front, ids, authz)
 	base := "https://api" + apiPrefix
 
 	cases := []struct {
@@ -103,12 +117,16 @@ func TestReadAPI(t *testing.T) {
 		{"post", "POST", base + "/tenants/team-a/prometheus/api/v1/query", proxyCert, 405, ""},
 		{"unknown tenant", "GET", base + "/tenants/team-b/prometheus/api/v1/query", proxyCert, 404, ""},
 		{"bad tenant name", "GET", base + "/tenants/Team_A/prometheus/api/v1/query", proxyCert, 404, ""},
+		{"not authorized", "GET", base + "/tenants/team-c/prometheus/api/v1/query", proxyCert, 403, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			seen = nil
 			r := httptest.NewRequest(c.method, c.path, nil)
 			r.Header.Set("X-Remote-User", "alice")
+			r.Header.Add("X-Remote-Group", "team-a-owners")
+			r.Header.Add("X-Remote-Group", "system:authenticated")
+			r.Header.Set("X-Remote-Extra-Scopes%2Fx", "s1")
 			r.Header.Set(HeaderTenant, "team-b_1f8fad5b-d9cb-469f-a165-70867728950e")
 			r.Header.Set(headerProtection, PlatformRuleNamespace)
 			r.TLS = &tls.ConnectionState{}
@@ -141,5 +159,25 @@ func TestReadAPI(t *testing.T) {
 				t.Errorf("query %q", seen.URL.RawQuery)
 			}
 		})
+	}
+	if asked.Extra["scopes/x"][0] != "s1" || !slices.Contains(asked.Groups, "system:authenticated") {
+		t.Errorf("caller read wrongly: %+v", asked)
+	}
+
+	// The caller as the API server names it decides, not the certificate.
+	for user, want := range map[string]int{"": 401, "bob": 403, "broken": 503} {
+		r := httptest.NewRequest("GET", base+"/tenants/team-a/prometheus/api/v1/query", nil)
+		r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{proxyCert}}
+		if user != "" {
+			r.Header.Set("X-Remote-User", user)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("user %q: code %d, want %d: %s", user, w.Code, want, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "API server down") {
+			t.Errorf("internal error shown to the caller: %s", w.Body.String())
+		}
 	}
 }

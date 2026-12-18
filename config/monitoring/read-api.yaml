@@ -3,7 +3,9 @@
 # members read its metrics with their own Kubernetes credentials. The API
 # server authorizes `get tenants/prometheus` (resourceNames: the tenant)
 # before it forwards a request; the gateway accepts only the API server's
-# front-proxy client certificate and the read paths.
+# front-proxy client certificate (with an allowed name) and the read paths,
+# and authorizes the caller the API server names again with a
+# SubjectAccessReview.
 apiVersion: v1
 kind: Service
 metadata:
@@ -31,8 +33,8 @@ spec:
     name: kurnik-monitoring-api
     port: 443
 ---
-# The gateway reads Tenants (name and UID make the tenant id) and the API
-# server's front-proxy settings.
+# The gateway caches Tenants (name and UID make the tenant id) and reads
+# the API server's front-proxy settings.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -40,7 +42,7 @@ metadata:
 rules:
 - apiGroups: [kurnik.run]
   resources: [tenants]
-  verbs: [get]
+  verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -50,6 +52,22 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: kurnik:monitoring-gateway
+subjects:
+- kind: ServiceAccount
+  name: kurnik-monitoring-gateway
+  namespace: kurnik-monitoring
+---
+# The gateway asks the API server whether a caller may read a tenant's
+# metrics (SubjectAccessReview): Kubernetes' role for delegated
+# authentication and authorization.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kurnik:monitoring-gateway:auth-delegator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
 subjects:
 - kind: ServiceAccount
   name: kurnik-monitoring-gateway

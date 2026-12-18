@@ -221,6 +221,12 @@ with it.
 - **Without it.** `--monitoring=false` installs no monitoring;
   `kurnik monitoring` installs it later, with the same `--monitoring-*`
   options.
+- **Removing it.** To take managed monitoring out of an installation by
+  hand, delete the API it adds to the management cluster first,
+  `kubectl delete apiservice v1alpha1.monitoring.kurnik.run`, then the
+  namespace `kurnik-monitoring`. In the other order the API server keeps
+  asking the missing API, and deleting namespaces in the management
+  cluster waits for it.
 
 ## A tenant and a cluster
 

@@ -19,16 +19,18 @@ limitations under the License.
 // their own Kubernetes credentials. The Kubernetes API server
 // authenticates the caller and authorizes `get` on the subresource
 // tenants/prometheus of the Tenant (group monitoring.kurnik.run) before it
-// forwards the request here; this handler accepts only requests that
-// carry the API server's front-proxy client certificate.
+// forwards the request here. This handler accepts only requests that
+// carry the API server's front-proxy client certificate, and authorizes
+// the caller the API server names once more with a SubjectAccessReview.
 
 package monitoring
 
 import (
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -58,36 +60,75 @@ var tenantName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 // is no such Tenant or its monitoring is off).
 type TenantIDs func(ctx context.Context, tenant string) (string, error)
 
-// FrontProxy says which client certificates are the API server's.
-type FrontProxy struct {
-	mu           sync.RWMutex
-	pool         *x509.CertPool
-	allowedNames []string
+// FrontProxySettings are the API server's front-proxy settings, as every
+// cluster publishes them in kube-system/extension-apiserver-authentication.
+type FrontProxySettings struct {
+	// CA is the PEM bundle that signs the API server's client certificate.
+	CA []byte
+	// AllowedNames are the common names that certificate may carry. None
+	// would mean any certificate the CA signed, which the read API refuses:
+	// where that CA also signs user certificates, a user could pose as the
+	// API server.
+	AllowedNames []string
+	// UserHeaders, GroupHeaders and ExtraPrefixes name the headers that
+	// carry the authenticated caller (empty: X-Remote-User,
+	// X-Remote-Group, X-Remote-Extra-).
+	UserHeaders, GroupHeaders, ExtraPrefixes []string
 }
 
-// Set replaces the trusted CA bundle (PEM) and the allowed common names
-// (none: any certificate the CA signed).
-func (f *FrontProxy) Set(caPEM []byte, allowedNames []string) bool {
+// FrontProxy says which client certificates are the API server's, and
+// reads the caller the API server authenticated.
+type FrontProxy struct {
+	mu sync.RWMutex
+	s  FrontProxySettings
+	ca *x509.CertPool
+}
+
+// Set replaces the settings. It refuses settings with no CA or no allowed
+// names and then keeps the ones it had.
+func (f *FrontProxy) Set(s FrontProxySettings) error {
 	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(caPEM) {
-		return false
+	if !pool.AppendCertsFromPEM(s.CA) {
+		return errors.New("no front-proxy CA: the API server has no front proxy configured")
+	}
+	if len(s.AllowedNames) == 0 {
+		return errors.New("the front proxy has no allowed names (--requestheader-allowed-names): " +
+			"the read API cannot tell the API server's certificate from other certificates its CA signed")
+	}
+	if len(s.UserHeaders) == 0 {
+		s.UserHeaders = []string{"X-Remote-User"}
+	}
+	if len(s.GroupHeaders) == 0 {
+		s.GroupHeaders = []string{"X-Remote-Group"}
+	}
+	if len(s.ExtraPrefixes) == 0 {
+		s.ExtraPrefixes = []string{"X-Remote-Extra-"}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.pool, f.allowedNames = pool, allowedNames
-	return true
+	f.s, f.ca = s, pool
+	return nil
 }
 
-// Verify checks a client certificate chain presented on a TLS connection.
-func (f *FrontProxy) Verify(state *tls.ConnectionState) bool {
+// Caller is the user the API server authenticated.
+type Caller struct {
+	User   string
+	Groups []string
+	Extra  map[string][]string
+}
+
+// Verify checks that the request came from the API server, by its client
+// certificate, and returns the caller it names.
+func (f *FrontProxy) Verify(r *http.Request) (Caller, bool) {
+	state := r.TLS
 	if state == nil || len(state.PeerCertificates) == 0 {
-		return false
+		return Caller{}, false
 	}
 	f.mu.RLock()
-	pool, names := f.pool, f.allowedNames
+	s, pool := f.s, f.ca
 	f.mu.RUnlock()
 	if pool == nil {
-		return false
+		return Caller{}, false
 	}
 	leaf := state.PeerCertificates[0]
 	inter := x509.NewCertPool()
@@ -96,17 +137,52 @@ func (f *FrontProxy) Verify(state *tls.ConnectionState) bool {
 	}
 	if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter,
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
-		return false
+		return Caller{}, false
 	}
-	return len(names) == 0 || slices.Contains(names, leaf.Subject.CommonName)
+	if !slices.Contains(s.AllowedNames, leaf.Subject.CommonName) {
+		return Caller{}, false
+	}
+	c := Caller{}
+	for _, h := range s.UserHeaders {
+		if v := r.Header.Get(h); v != "" {
+			c.User = v
+			break
+		}
+	}
+	for _, h := range s.GroupHeaders {
+		c.Groups = append(c.Groups, r.Header.Values(h)...)
+	}
+	for name, values := range r.Header {
+		for _, p := range s.ExtraPrefixes {
+			if len(name) <= len(p) || !strings.EqualFold(name[:len(p)], p) {
+				continue
+			}
+			key, err := url.PathUnescape(strings.ToLower(name[len(p):]))
+			if err != nil {
+				continue
+			}
+			if c.Extra == nil {
+				c.Extra = map[string][]string{}
+			}
+			c.Extra[key] = append(c.Extra[key], values...)
+		}
+	}
+	return c, c.User != ""
 }
+
+// Authorizer asks whether a caller may read a tenant's metrics, that is
+// `get` on tenants/prometheus of the group monitoring.kurnik.run, name
+// tenant. The API server has asked the same before it forwarded the
+// request; the read API asks again so that it never relies on the network
+// alone to keep other callers out.
+type Authorizer func(ctx context.Context, c Caller, tenant string) (allowed bool, reason string, err error)
 
 // apiTenantKey carries the Mimir tenant id from the handler to Rewrite.
 type apiTenantKey struct{}
 
 // NewAPI returns the read API's handler, which forwards allowed reads to
 // Mimir at upstream for the tenant the path names.
-func NewAPI(upstream *url.URL, front *FrontProxy, ids TenantIDs) http.Handler {
+func NewAPI(upstream *url.URL, front *FrontProxy, ids TenantIDs, authz Authorizer) http.Handler {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(upstream)
@@ -117,7 +193,8 @@ func NewAPI(upstream *url.URL, front *FrontProxy, ids TenantIDs) http.Handler {
 		},
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !front.Verify(r.TLS) {
+		caller, ok := front.Verify(r)
+		if !ok {
 			apiStatus(w, http.StatusUnauthorized, metav1.StatusReasonUnauthorized, "only the Kubernetes API server may call this API")
 			return
 		}
@@ -129,26 +206,44 @@ func NewAPI(upstream *url.URL, front *FrontProxy, ids TenantIDs) http.Handler {
 			discovery(w)
 			return
 		}
-		rest, ok := strings.CutPrefix(r.URL.Path, apiPrefix+"/tenants/")
-		if !ok {
+		rest, found := strings.CutPrefix(r.URL.Path, apiPrefix+"/tenants/")
+		if !found {
 			apiStatus(w, http.StatusNotFound, metav1.StatusReasonNotFound, "no such path")
 			return
 		}
 		name, sub, _ := strings.Cut(rest, "/")
-		sub, ok = strings.CutPrefix(sub, "prometheus")
-		if !ok || !tenantName.MatchString(name) || !readPaths.MatchString(sub) {
+		sub, found = strings.CutPrefix(sub, "prometheus")
+		if !found || !tenantName.MatchString(name) || !readPaths.MatchString(sub) {
 			apiStatus(w, http.StatusNotFound, metav1.StatusReasonNotFound,
-				"the read API serves GET "+apiPrefix+"/tenants/<tenant>/prometheus/api/v1/{query,query_range,series,"+
-					"labels,label/<name>/values,metadata,rules,alerts}")
+				"the read API serves GET "+apiPrefix+"/tenants/<tenant>/prometheus/api/v1/{query,query_range,"+
+					"query_exemplars,series,labels,label/<name>/values,metadata,rules,alerts,status/buildinfo}")
 			return
 		}
 		if r.Method != http.MethodGet {
 			apiStatus(w, http.StatusMethodNotAllowed, metav1.StatusReasonMethodNotAllowed, "the read API only reads: use GET")
 			return
 		}
+		allowed, reason, err := authz(r.Context(), caller, name)
+		if err != nil {
+			slog.Error("read API: authorization failed", "tenant", name, "user", caller.User, "error", err)
+			apiStatus(w, http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable,
+				"cannot check access now; try again later")
+			return
+		}
+		if !allowed {
+			msg := "user " + caller.User + " may not read the metrics of tenant " + name +
+				": ask the tenant's owner or the platform admin (needs get on tenants/prometheus in " + APIGroup + ")"
+			if reason != "" {
+				msg += ": " + reason
+			}
+			apiStatus(w, http.StatusForbidden, metav1.StatusReasonForbidden, msg)
+			return
+		}
 		id, err := ids(r.Context(), name)
 		if err != nil {
-			apiStatus(w, http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable, "cannot read the Tenant: "+err.Error())
+			slog.Error("read API: reading the Tenant failed", "tenant", name, "error", err)
+			apiStatus(w, http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable,
+				"cannot read the Tenant now; try again later")
 			return
 		}
 		if id == "" {

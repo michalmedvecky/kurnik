@@ -10,7 +10,7 @@
 #      against kurnik's gateway with bearer tokens;
 #   4. the read API (monitoring.kurnik.run): through the Kubernetes API, a
 #      user allowed `get tenants/prometheus` on one Tenant reads its metrics
-#      and no other tenant's;
+#      and no other tenant's, and the gateway authorizes the caller itself;
 #   5. network policies: from another namespace, Mimir and the object store
 #      are unreachable and the gateway answers.
 #
@@ -116,7 +116,9 @@ q='api/v1/query?query=count(kurnik_spike_probe)'
 out=$(k get --raw "$api/tenant-a/prometheus/$q")
 [[ $(jq -r '.data.result[0].value[1]' <<<"$out") -ge 1 ]] && echo "PASS  an admin reads tenant-a's metrics" ||
   { echo "FAIL  admin read of tenant-a: $out" >&2; exit 1; }
-# alice may read tenant-a only, as the operator grants a tenant's owners.
+# alice may read tenant-a only. The operator does not run here, so the
+# grant it gives a tenant's owners is written by hand; its exact rule is
+# pinned by TestTenantMetricsReaderRole.
 k apply -f - <<EOT
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -139,9 +141,15 @@ if out=$(k --as=alice get --raw "$api/tenant-b/prometheus/$q" 2>&1); then
 fi
 grep -q Forbidden <<<"$out" && echo "PASS  tenant-a's owner is refused tenant-b: Forbidden" ||
   { echo "FAIL  tenant-b refusal: $out" >&2; exit 1; }
-out=$(k get --raw "$api/tenant-b/prometheus/api/v1/query?query=kurnik_spike_probe%7Bcluster%3D~%22a.%2A%22%7D")
-[[ $(jq -r '.data.result | length' <<<"$out") == 0 ]] && echo "PASS  tenant-b's view holds none of tenant-a's series" ||
-  { echo "FAIL  tenant-b sees tenant-a's series: $out" >&2; exit 1; }
+# Each tenant's view through the read API holds exactly the series the
+# isolation checks wrote for it (a wrong or empty tenant id would not).
+lv='api/v1/label/cluster/values?match%5B%5D=kurnik_spike_probe'
+for pair in tenant-a=a-writer,a1 tenant-b=b1,injected; do
+  t=${pair%%=*} want=${pair#*=}
+  got=$(k get --raw "$api/$t/prometheus/$lv" | jq -r '.data | sort | join(",")')
+  [[ $got == "$want" ]] && echo "PASS  $t's view through the read API is its own series ($got)" ||
+    { echo "FAIL  $t sees clusters '$got', want '$want'" >&2; exit 1; }
+done
 if out=$(k get --raw "$api/tenant-a/prometheus/api/v1/push" 2>&1); then
   echo "FAIL  the read API serves a write path: $out" >&2; exit 1
 fi
@@ -151,6 +159,20 @@ code=$(k -n default run probe-api-$RANDOM --rm -i --restart=Never --image=curlim
   "https://kurnik-monitoring-api.$ns.svc$api/tenant-a/prometheus/$q" 2>/dev/null | head -c 3 || true)
 [[ $code == 401 ]] && echo "PASS  the read API refuses a caller that is not the API server: 401" ||
   { echo "FAIL  read API without the front-proxy certificate: $code" >&2; exit 1; }
+# Even with the API server's own front-proxy certificate, the read API
+# authorizes the caller it names: bob has no grant, alice has tenant-a's.
+apiip=$(k -n $ns get service kurnik-monitoring-api -o jsonpath='{.spec.clusterIP}')
+fpcall() { # USER: the HTTP status of a read of tenant-a from the control-plane node
+  docker exec "$kind_cluster-control-plane" curl -sk -o /dev/null -w '%{http_code}' --max-time 5 \
+    --cert /etc/kubernetes/pki/front-proxy-client.crt --key /etc/kubernetes/pki/front-proxy-client.key \
+    -H "X-Remote-User: $1" -H 'X-Remote-Group: system:authenticated' "https://$apiip$api/tenant-a/prometheus/$q"
+}
+code=$(fpcall bob)
+[[ $code == 403 ]] && echo "PASS  the read API refuses a caller without a grant, front-proxy certificate or not: 403" ||
+  { echo "FAIL  bob through the front-proxy certificate: $code" >&2; exit 1; }
+code=$(fpcall alice)
+[[ $code == 200 ]] && echo "PASS  the read API serves alice through the front-proxy certificate: 200" ||
+  { echo "FAIL  alice through the front-proxy certificate: $code" >&2; exit 1; }
 
 echo
 echo "== a revoked credential is refused at once"

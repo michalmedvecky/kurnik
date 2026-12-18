@@ -47,6 +47,17 @@ spec:
     spec:
       serviceAccountName: kurnik-monitoring-gateway
       enableServiceLinks: false
+      # Tenants' writes and the read API (an APIService: while it has no
+      # endpoint, API discovery is incomplete and namespace deletion waits)
+      # need a gateway at all times: spread the replicas over nodes.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: { app.kubernetes.io/name: kurnik-monitoring-gateway }
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -97,3 +108,13 @@ spec:
   selector: { app.kubernetes.io/name: kurnik-monitoring-gateway }
   ports:
   - { name: https, port: 443, targetPort: https, nodePort: 30443 }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  namespace: kurnik-monitoring
+  name: kurnik-monitoring-gateway
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: kurnik-monitoring-gateway }
