@@ -454,6 +454,18 @@ each node's own firewall every minute, and puts back what was changed. A templat
 clones accept traffic until kurnik writes their rules. Re-import it, or turn
 its firewall on with inbound policy DROP (VM, Firewall, Options).
 
+Only kurnik grants access to a tenant's pool, VMs and bootstrap storage.
+Proxmox lets the tenant's own provider token add a grant on its VMs for
+anyone, so kurnik checks these every minute and removes any grant it did not
+make, with the event `ForeignGrantRemoved` on the Tenant. If nobody on the
+platform made it, treat the tenant's provider token as leaked: delete the
+Secret `proxmox-capmox` in the tenant's namespace and kurnik makes a new one.
+Grants you need for your own tools go on other paths, not on a tenant's.
+
+```shell
+kubectl get events -A --field-selector reason=ForeignGrantRemoved
+```
+
 ## Quota
 
 A cluster reserves quota for its largest size: the control plane and every

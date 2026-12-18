@@ -225,6 +225,13 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "cluster-access")
 		os.Exit(1)
 	}
+	if err := (&controller.TenantGrantsReconciler{
+		Client:   mgr.GetClient(),
+		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "tenant-grants")
+		os.Exit(1)
+	}
 	if err := (&controller.VMFirewallReconciler{
 		Client:   mgr.GetClient(),
 		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
