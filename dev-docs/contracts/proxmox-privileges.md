@@ -25,12 +25,24 @@ Every row carries a mark:
 | Tenant token `csi` | the CSI controller and the volume guard | Secret `proxmox-csi` in the tenant namespace, copied to `<cluster>-proxmox-csi` per cluster | one per tenant |
 | Tenant token `ccm` | the cloud controller | Secret `proxmox-ccm` in the tenant namespace, copied to `<cluster>-proxmox-ccm` per cluster | one per tenant |
 
-- The three tenant tokens belong to one user per tenant,
-  `kurnik-<installation ID>-<tenant>@pve`, and are named after the
-  component. They are created with privilege separation on, and every ACL
-  is set for the user and for the token, so a token's rights are exactly
-  its own ACLs. **verified** ([S3a](../spikes/reports/s3a-2026-12-15.md),
-  lab end-to-end test)
+- A tenant made after [0030](../decisions/0030-delegated-platform-role.md)
+  has one user per token, `kurnik-<installation ID>-<tenant>-<token>@pve`
+  (the token named after the component, `capmox`, then `capmox-2` and so
+  on as it is replaced), in the group `kurnik-<installation ID>-<component>`.
+  The operator makes the user with a random password, signs in as it to
+  have it create its one token, named like it, without privilege
+  separation, and forgets the password. Every ACL is set for the user, so
+  the token's rights are exactly its user's. A new token is a new user; the
+  old user goes with its token and grants. The user's comment marks it as
+  kurnik's for that tenant. A realm that requires a second factor cannot
+  hold these users. The tenant's status names no user; its tokens name
+  their users.
+- A tenant made before 0030 keeps its one user,
+  `kurnik-<installation ID>-<tenant>@pve`, whose three tokens are named
+  after the component and have privilege separation on; every ACL is set
+  for the user and for the token, so a token's rights are exactly its own
+  ACLs. **verified** ([S3a](../spikes/reports/s3a-2026-12-15.md), lab
+  end-to-end test)
 - The tenant's owners cannot read these Secrets: the owner role grants no
   access to Secrets. Only the controllers that use them read them.
 - CAPMOX has no credential of its own: every cluster names its tenant's
@@ -42,7 +54,8 @@ Every row carries a mark:
 
 ## 2. Rules
 
-1. **Privilege separation on** for every tenant token (section 1).
+1. **Each tenant token's rights are its own**: a user per token for tenants
+   made after 0030, privilege separation for older ones (section 1).
 2. **Installation roles.** Where no built-in role fits, kurnik defines a
    role named `kurnik-<installation ID>-<name>`. `kurnik init` creates it,
    with the groups `kurnik-<installation ID>-capmox`, `-csi` and `-ccm` (no

@@ -180,9 +180,27 @@ spec:
 	var status struct {
 		Proxmox struct {
 			Pool, User, Vnet, BootstrapStorage string
+			Tokens                             []struct{ Component, ID string }
 		} `json:"proxmox"`
 	}
 	_ = json.Unmarshal([]byte(l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.status}")), &status)
+	// The tenant's users: its one user (tenants made before decision 0030)
+	// or a user per token (point 6).
+	tenantUsers := []string{status.Proxmox.User}
+	csiToken := status.Proxmox.User + "!csi"
+	if status.Proxmox.User == "" {
+		tenantUsers = nil
+		for _, tk := range status.Proxmox.Tokens {
+			u, _, _ := strings.Cut(tk.ID, "!")
+			tenantUsers = append(tenantUsers, u)
+			if tk.Component == proxmox.ComponentCSI {
+				csiToken = tk.ID
+			}
+		}
+		if len(tenantUsers) != len(proxmox.Components) {
+			t.Fatalf("tenant status names neither a user nor a token per component: %+v", status.Proxmox)
+		}
+	}
 	if status.Proxmox.Pool == "" || status.Proxmox.Vnet == "" {
 		t.Fatalf("tenant status lacks its Proxmox objects: %+v", status)
 	}
@@ -292,13 +310,13 @@ spec:
 	// reported (decision 0030).
 	l.firewallTamperCheck(ctx, px, status.Proxmox.Pool)
 	// 4b. The CSI and cloud controller tokens see only the tenant's own tasks.
-	l.taskLogCheck(ctx, px, status.Proxmox.User)
+	l.taskLogCheck(ctx, px, installPrefix(status.Proxmox.Pool, l.tenant)+l.tenant)
 	// 4c. Each tenant token is refused outside its scope (privileges
 	// contract, section 4).
 	l.privilegeChecks(ctx, px)
 	// 4d. A grant the CAPMOX token makes on its own VM is taken back
 	// (contract, section 7, point 10).
-	l.foreignGrantCheck(ctx, px, status.Proxmox.Pool, status.Proxmox.User)
+	l.foreignGrantCheck(ctx, px, status.Proxmox.Pool, csiToken)
 	// 4e. The metrics collector writes to managed monitoring, and a change
 	// of its class variables reaches it (contract monitoring.md, section 5).
 	l.monitoringChecks("app", wl)
@@ -358,9 +376,13 @@ spec:
 		t.Errorf("pool %s is still on Proxmox after the tenant was deleted (%v)", status.Proxmox.Pool, err)
 	}
 	ipset := proxmox.TenantPlan{Prefix: prefix, Tenant: l.tenant}.IPSet()
-	for _, p := range []string{"/access/users/" + status.Proxmox.User,
+	gone := []string{}
+	for _, u := range tenantUsers {
+		gone = append(gone, "/access/users/"+u)
+	}
+	for _, p := range append(gone,
 		"/storage/" + status.Proxmox.BootstrapStorage, "/cluster/sdn/vnets/" + status.Proxmox.Vnet,
-		"/cluster/firewall/ipset/" + ipset} {
+		"/cluster/firewall/ipset/"+ipset) {
 		if err := px.Get(ctx, p, nil, nil); !proxmox.IsNotFound(err) {
 			t.Errorf("%s is still on Proxmox after the tenant was deleted (%v)", p, err)
 		}
@@ -1041,14 +1063,14 @@ func poolMembers(ctx context.Context, px *proxmox.Client, pool string) ([]labPoo
 // which is harmless: that token has the role on the whole pool already.
 // kurnik did not make the grant, so it must take it back within two minutes
 // and record the event ForeignGrantRemoved on the Tenant.
-func (l *lab) foreignGrantCheck(ctx context.Context, px *proxmox.Client, pool, user string) {
+func (l *lab) foreignGrantCheck(ctx context.Context, px *proxmox.Client, pool, csiToken string) {
 	vms, err := px.PoolVMs(ctx, pool)
 	if err != nil || len(vms) == 0 {
 		l.t.Fatalf("pool %s: %v, %d VMs", pool, err, len(vms))
 	}
 	path := fmt.Sprintf("/vms/%d", vms[0])
 	role := installPrefix(pool, l.tenant) + "csi-vm"
-	form := url.Values{"path": {path}, "roles": {role}, "tokens": {user + "!csi"}, "propagate": {"0"}}
+	form := url.Values{"path": {path}, "roles": {role}, "tokens": {csiToken}, "propagate": {"0"}}
 	if err := send(ctx, l.tenantClient("capmox"), http.MethodPut, "/access/acl", form); err != nil {
 		if classify(err, false) != refused {
 			l.t.Fatalf("capmox granting %s on %s: %v; the check proves nothing", role, path, err)
@@ -1064,7 +1086,7 @@ func (l *lab) foreignGrantCheck(ctx context.Context, px *proxmox.Client, pool, u
 			return err.Error()
 		}
 		for _, e := range entries {
-			if e.Path == path && e.RoleID == role && e.UGID == user+"!csi" {
+			if e.Path == path && e.RoleID == role && e.UGID == csiToken {
 				return "still there"
 			}
 		}

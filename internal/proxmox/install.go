@@ -32,6 +32,17 @@ import (
 // same for every tenant (decision 0030, point 6).
 func ComponentGroup(prefix, component string) string { return prefix + component }
 
+// ensureGroup makes a component's group unless it exists.
+func (c *Client) ensureGroup(ctx context.Context, prefix, comp string) error {
+	g := ComponentGroup(prefix, comp)
+	if err := c.ensure(ctx, "/access/groups/"+g, "/access/groups", url.Values{
+		paramGroupID: {g}, paramComment: {"kurnik: every tenant's " + comp + " user"},
+	}); err != nil {
+		return fmt.Errorf("group %s: %w", g, err)
+	}
+	return nil
+}
+
 // EnsureInstallation makes the installation's roles, component groups and
 // parent pool, and corrects a role whose privileges differ. Running it
 // again changes nothing.
@@ -43,11 +54,8 @@ func (c *Client) EnsureInstallation(ctx context.Context, prefix string) error {
 		return fmt.Errorf("installation roles: %w", err)
 	}
 	for _, comp := range Components {
-		g := ComponentGroup(prefix, comp)
-		if err := c.ensure(ctx, "/access/groups/"+g, "/access/groups", url.Values{
-			"groupid": {g}, paramComment: {"kurnik: every tenant's " + comp + " user"},
-		}); err != nil {
-			return fmt.Errorf("group %s: %w", g, err)
+		if err := c.ensureGroup(ctx, prefix, comp); err != nil {
+			return err
 		}
 	}
 	parent := ParentPool(prefix)

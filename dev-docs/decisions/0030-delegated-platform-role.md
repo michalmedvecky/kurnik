@@ -116,6 +116,9 @@ kurnik's groups.
    replacing the user: delete it, create it again with a new random password, sign in, create the
    token, grant again. The user's name carries a generation suffix when two must exist at once
    (contract, open point 4).
+   *Status:* tenants made from now on get a user per token as described; the ACLs are still set
+   on each user, not on the groups, until the group ACLs are made at install. Older tenants keep
+   their one user.
 7. **Bootstrap storages are made at install.** `kurnik init` creates a set of bootstrap storages
    `kurnik-<ID>-bs-<n>` (default 16) and gives the platform `PVEDatastoreAdmin` on each. The
    operator assigns a free one to each tenant, empties it when the tenant goes, and reports a

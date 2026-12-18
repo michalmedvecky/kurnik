@@ -370,6 +370,11 @@ spec:
                       type: object
                     type: array
                   user:
+                    description: |-
+                      User is the tenant's one Proxmox user, which holds all its tokens,
+                      for a tenant made before decision 0030. A newer tenant has a user per
+                      token instead (decision 0030, point 6), named in tokens, and no user
+                      here.
                     type: string
                   vmidRange:
                     description: Range is an inclusive range of integers.

@@ -64,18 +64,18 @@ func TestEnsureNestedPool(t *testing.T) {
 
 // A tenant whose status lost its pool keeps its flat pool if Proxmox has
 // it; Proxmox listing no pool counts as missing.
-func TestDetectFlatPool(t *testing.T) {
+func TestDetectLegacyPool(t *testing.T) {
 	ctx := context.Background()
 	f, c := newFakePVE(t)
 	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a"}
-	if err := c.DetectFlatPool(ctx, &p, ""); err != nil || p.FlatPool {
+	if err := c.DetectLegacy(ctx, &p, "", ""); err != nil || p.FlatPool {
 		t.Fatalf("no flat pool: FlatPool=%v, %v", p.FlatPool, err)
 	}
 	f.pools["kurnik-x7k2p-team-a"] = true
-	if err := c.DetectFlatPool(ctx, &p, "kurnik-x7k2p/team-a"); err != nil || p.FlatPool {
+	if err := c.DetectLegacy(ctx, &p, "kurnik-x7k2p/team-a", ""); err != nil || p.FlatPool {
 		t.Fatalf("status names the nested pool: FlatPool=%v, %v", p.FlatPool, err)
 	}
-	if err := c.DetectFlatPool(ctx, &p, ""); err != nil || !p.FlatPool {
+	if err := c.DetectLegacy(ctx, &p, "", ""); err != nil || !p.FlatPool {
 		t.Fatalf("flat pool exists: FlatPool=%v, %v", p.FlatPool, err)
 	}
 }
