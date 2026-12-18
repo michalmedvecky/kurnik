@@ -19,6 +19,8 @@ package monitoring
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -73,4 +75,43 @@ func TestCachedAuthorizer(t *testing.T) {
 	}
 	fail = false
 	ask(Caller{User: "carol"}, "team-a", false, 9)
+
+	// Callers that only look alike are different questions.
+	for _, pair := range [][2]Caller{
+		{{User: "x", Extra: map[string][]string{"a\x00b": {"c"}}}, {User: "x", Extra: map[string][]string{"a": {"b", "c"}}}},
+		{{User: "x"}, {User: "x", Groups: []string{""}}},
+		{{User: "x", Groups: []string{"a,b"}}, {User: "x", Groups: []string{"a", "b"}}},
+	} {
+		if authKey(pair[0], "t") == authKey(pair[1], "t") {
+			t.Errorf("%+v and %+v share a cache key", pair[0], pair[1])
+		}
+	}
+}
+
+// Reads that arrive together share one review.
+func TestCachedAuthorizerConcurrent(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	next := func(context.Context, Caller, string) (bool, string, error) {
+		calls.Add(1)
+		<-release
+		return true, "", nil
+	}
+	a := CachedAuthorizer(next, 10*time.Second, 10*time.Second, time.Now)
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if ok, _, err := a(context.Background(), Caller{User: "alice"}, "team-a"); !ok || err != nil {
+				t.Errorf("allowed %v, err %v", ok, err)
+			}
+		}()
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	if n := calls.Load(); n != 1 {
+		t.Errorf("%d reviews for one answer", n)
+	}
 }

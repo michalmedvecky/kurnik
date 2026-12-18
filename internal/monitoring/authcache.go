@@ -18,10 +18,12 @@ package monitoring
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
-	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 // cacheLimit bounds the answers kept; past it, expired answers are dropped
@@ -31,7 +33,9 @@ const cacheLimit = 10000
 // CachedAuthorizer keeps the answers of next for a short while, as the
 // Kubernetes delegating authorizer does: a dashboard sends many reads at
 // once, and each would otherwise cost a SubjectAccessReview. A grant taken
-// away counts after at most allowTTL; errors are not kept.
+// away counts after at most allowTTL, a new grant after at most denyTTL;
+// errors are not kept. Requests for the same answer that arrive together
+// share one review.
 func CachedAuthorizer(next Authorizer, allowTTL, denyTTL time.Duration, now func() time.Time) Authorizer {
 	type answer struct {
 		allowed bool
@@ -39,6 +43,7 @@ func CachedAuthorizer(next Authorizer, allowTTL, denyTTL time.Duration, now func
 		until   time.Time
 	}
 	var mu sync.Mutex
+	var flight singleflight.Group
 	cache := map[string]answer{}
 	return func(ctx context.Context, c Caller, tenant string) (bool, string, error) {
 		key := authKey(c, tenant)
@@ -49,10 +54,15 @@ func CachedAuthorizer(next Authorizer, allowTTL, denyTTL time.Duration, now func
 		if ok && t.Before(a.until) {
 			return a.allowed, a.reason, nil
 		}
-		allowed, reason, err := next(ctx, c, tenant)
+		v, err, _ := flight.Do(key, func() (any, error) {
+			allowed, reason, err := next(ctx, c, tenant)
+			return answer{allowed: allowed, reason: reason}, err
+		})
 		if err != nil {
 			return false, "", err
 		}
+		got, _ := v.(answer)
+		allowed, reason := got.allowed, got.reason
 		ttl := denyTTL
 		if allowed {
 			ttl = allowTTL
@@ -74,27 +84,24 @@ func CachedAuthorizer(next Authorizer, allowTTL, denyTTL time.Duration, now func
 	}
 }
 
-// authKey is one string for everything the answer depends on. Values are
-// joined by NUL, which no header value carries.
+// authKey is one string for everything the answer depends on: JSON, so
+// no two callers share a key whatever their names hold.
 func authKey(c Caller, tenant string) string {
 	groups := slices.Clone(c.Groups)
 	slices.Sort(groups)
-	keys := make([]string, 0, len(c.Extra))
-	for k := range c.Extra {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	var b strings.Builder
-	for _, s := range []string{tenant, c.User} {
-		b.WriteString(s)
-		b.WriteByte(0)
-	}
-	b.WriteString(strings.Join(groups, "\x00"))
-	for _, k := range keys {
-		b.WriteString("\x01" + k + "\x00")
-		v := slices.Clone(c.Extra[k])
+	extra := make(map[string][]string, len(c.Extra))
+	for k, v := range c.Extra {
+		v = slices.Clone(v)
 		slices.Sort(v)
-		b.WriteString(strings.Join(v, "\x00"))
+		extra[k] = v
 	}
-	return b.String()
+	// Marshalling strings, slices and a map of them cannot fail; map keys
+	// come out sorted.
+	b, _ := json.Marshal(struct {
+		Tenant string              `json:"t"`
+		User   string              `json:"u"`
+		Groups []string            `json:"g"`
+		Extra  map[string][]string `json:"e"`
+	}{tenant, c.User, groups, extra})
+	return string(b)
 }

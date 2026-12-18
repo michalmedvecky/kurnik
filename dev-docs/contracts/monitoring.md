@@ -275,7 +275,8 @@ answer is the Prometheus API's JSON; a refusal is a Kubernetes `Status`.
   user or group): that key stays on the control-plane nodes. Answers are
   kept for 10 seconds per caller (user, groups, extra) and tenant, as the
   Kubernetes delegating authorizer does, so a grant taken away stops
-  working within 10 seconds; failed reviews are not kept.
+  working, and a new grant starts working, within 10 seconds; failed
+  reviews are not kept, and reads that arrive together share one review.
 - Only `GET`, only the paths above. It looks the Tenant up in a cache for
   its UID and sends Mimir nothing of the caller's but the query, with the
   tenant id of section 1. A Tenant that does not exist or has monitoring
