@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 	"github.com/michalmedvecky/kurnik/internal/monitoring"
 )
 
@@ -189,6 +190,25 @@ func TestMonitoringCredentialRevoked(t *testing.T) {
 		t.Error("an opted-out cluster keeps its credential")
 	}
 
+	// The Tenant is gone, the Cluster not yet.
+	f = newCredFixture(t, 1000)
+	f.reconcile()
+	tenant := &kurnikv1.Tenant{}
+	_ = f.cl.Get(f.ctx, client.ObjectKey{Name: "team-a"}, tenant)
+	if err := f.cl.Delete(f.ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile()
+	if f.gateway() != nil {
+		t.Error("a cluster of a deleted tenant keeps its credential")
+	}
+
+	// Opting out with the string "false" counts too.
+	if managedMonitoring(clusterWith(variableManagedMonitoring, "false")) ||
+		!managedMonitoring(clusterWith(variableManagedMonitoring, true)) || !managedMonitoring(clusterWith("other", int64(1))) {
+		t.Error("managedMonitoring misread")
+	}
+
 	// The tenant has no series quota.
 	f = newCredFixture(t, 0)
 	f.reconcile()
@@ -220,4 +240,10 @@ func TestMonitoringCredentialWaits(t *testing.T) {
 	if g.gateway() != nil {
 		t.Error("an ungranted cluster got a credential")
 	}
+}
+
+func clusterWith(name string, value any) *unstructured.Unstructured {
+	c := usageCluster("x", nil)
+	_ = unstructured.SetNestedSlice(c.Object, []any{map[string]any{"name": name, "value": value}}, "spec", "topology", "variables")
+	return &c
 }

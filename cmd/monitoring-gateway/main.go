@@ -33,9 +33,11 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/informers"
@@ -145,8 +147,15 @@ func watchCredentials(ctx context.Context, cs kubernetes.Interface, namespace st
 		slog.Info("credentials loaded", "count", len(m))
 	}
 	h := cache.ResourceEventHandlerFuncs{
-		AddFunc:    func(any) { reload() },
-		UpdateFunc: func(_, _ any) { reload() },
+		AddFunc: func(any) { reload() },
+		// A resync brings every Secret again unchanged: nothing to do.
+		UpdateFunc: func(o, n any) {
+			before, ok1 := o.(*corev1.Secret)
+			after, ok2 := n.(*corev1.Secret)
+			if !ok1 || !ok2 || before.ResourceVersion != after.ResourceVersion {
+				reload()
+			}
+		},
 		DeleteFunc: func(any) { reload() },
 	}
 	if _, err := inf.Informer().AddEventHandler(h); err != nil {
@@ -154,13 +163,13 @@ func watchCredentials(ctx context.Context, cs kubernetes.Interface, namespace st
 	}
 	f.Start(ctx.Done())
 	var once sync.Once
-	ready := false
+	var ready atomic.Bool
 	return func() bool {
-		if !ready && inf.Informer().HasSynced() {
+		if !ready.Load() && inf.Informer().HasSynced() {
 			once.Do(reload)
-			ready = true
+			ready.Store(true)
 		}
-		return ready
+		return ready.Load()
 	}, nil
 }
 

@@ -23,6 +23,7 @@ limitations under the License.
 package monitoring
 
 import (
+	"context"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -114,6 +115,9 @@ var routes = []route{
 // cleans paths.
 var badPath = regexp.MustCompile(`(?i)(%2f|%2e|%5c|\\|/\.\.?(/|$)|//)`)
 
+// credentialKey carries the request's credential to the proxy's Rewrite.
+type credentialKey struct{}
+
 // Gateway is the HTTP handler in front of Mimir.
 type Gateway struct {
 	Credentials *Credentials
@@ -124,6 +128,9 @@ type Gateway struct {
 // HTTP address.
 func New(upstream *url.URL, creds *Credentials) *Gateway {
 	p := &httputil.ReverseProxy{
+		// Rewrite runs after ReverseProxy removed the hop-by-hop headers,
+		// including those the caller names in Connection, so the headers
+		// set here reach Mimir whatever the caller sent.
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(upstream)
 			// SetURL joins paths; keep the caller's path exactly, it was
@@ -131,6 +138,14 @@ func New(upstream *url.URL, creds *Credentials) *Gateway {
 			r.Out.URL.Path = r.In.URL.Path
 			r.Out.URL.RawPath = r.In.URL.RawPath
 			r.Out.Host = upstream.Host
+			// The tenant comes from the credential alone, and nothing of
+			// the caller's credential or of Mimir's escape hatches reaches
+			// Mimir.
+			cr, _ := r.In.Context().Value(credentialKey{}).(Credential)
+			r.Out.Header.Del("Authorization")
+			r.Out.Header.Del(headerProtection)
+			r.Out.Header.Del(HeaderTenant)
+			r.Out.Header.Set(HeaderTenant, cr.TenantID)
 		},
 	}
 	return &Gateway{Credentials: creds, proxy: p}
@@ -142,7 +157,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "path not allowed", http.StatusBadRequest)
 		return
 	}
-	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	ok = ok && strings.EqualFold(scheme, "Bearer")
 	cr, found := g.Credentials.Lookup(strings.TrimSpace(token))
 	if !ok || !found {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="kurnik metrics"`)
@@ -159,13 +175,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, MaxBody)
-	// The tenant comes from the credential alone, and nothing of the
-	// caller's credential or of Mimir's escape hatches reaches Mimir.
-	r.Header.Del("Authorization")
-	r.Header.Del(headerProtection)
-	r.Header.Del(HeaderTenant)
-	r.Header.Set(HeaderTenant, cr.TenantID)
-	g.proxy.ServeHTTP(w, r)
+	g.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), credentialKey{}, cr)))
 }
 
 // allowed says whether role may call method on path, and whether the path

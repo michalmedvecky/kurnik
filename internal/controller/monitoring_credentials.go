@@ -115,15 +115,18 @@ func (r *MonitoringCredentialsReconciler) Reconcile(ctx context.Context, req ctr
 	tenantName := c.GetLabels()[LabelTenant]
 	if c.GetAnnotations()[AnnotationGranted] != valueTrue || tenantName == "" ||
 		c.GetNamespace() != TenantNamespace(tenantName) {
-		return ctrl.Result{}, nil
+		// Not, or no longer, a granted cluster of its tenant.
+		return ctrl.Result{}, r.revoke(ctx, c)
 	}
 	var ns corev1.Namespace
 	if err := r.Get(ctx, client.ObjectKey{Name: MonitoringNamespace}, &ns); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err) // not installed
 	}
 	var t kurnikv1.Tenant
-	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); apierrors.IsNotFound(err) {
+		return ctrl.Result{}, r.revoke(ctx, c)
+	} else if err != nil {
+		return ctrl.Result{}, err
 	}
 	if !MonitoringEnabled(&t) || !managedMonitoring(c) {
 		return ctrl.Result{}, r.revoke(ctx, c)
@@ -216,9 +219,9 @@ func withOwner(refs []metav1.OwnerReference, owner metav1.OwnerReference) []meta
 // managedMonitoring is the cluster's opt-out variable; on unless false.
 func managedMonitoring(c *unstructured.Unstructured) bool {
 	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
-	on := true
-	variable(vars, variableManagedMonitoring, &on)
-	return on
+	var v any = true
+	variable(vars, variableManagedMonitoring, &v)
+	return v != false && v != "false"
 }
 
 // endpoint is the gateway's URL and CA, or why they are not there yet.

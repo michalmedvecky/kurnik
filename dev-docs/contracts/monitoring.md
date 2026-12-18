@@ -67,7 +67,9 @@ issues one write-only token: 32 random bytes, base64url.
   gateway's copy written first.
 - Revoked when the Cluster is deleted (the gateway's copy at once; the
   cluster's copy with the Cluster), when the tenant's `activeSeries`
-  becomes 0, or when the cluster sets `managedMonitoring: false`. A
+  becomes 0 or the Tenant is gone, when the cluster sets
+  `managedMonitoring: false`, or when it is no longer a granted cluster in
+  its tenant's namespace. A
   gateway copy whose Cluster no longer exists is removed also after the
   operator was down.
 
@@ -77,8 +79,9 @@ tenant's metrics, which their cluster does anyway.
 ## 4. Gateway
 
 - `cmd/monitoring-gateway`, shipped in the operator's image. It watches
-  the labelled Secrets of its namespace (RBAC: get, list, watch Secrets
-  there, nothing else) and serves HTTPS on Service
+  the labelled Secrets of its namespace (its RBAC, in the deployment
+  manifests of `kurnik init`: get, list, watch Secrets there, nothing
+  else) and serves HTTPS on Service
   `kurnik-monitoring-gateway`, rereading its certificate files when they
   change. Its address as seen
   from tenant networks is the installation's `monitoringURL`; the default
@@ -86,7 +89,11 @@ tenant's metrics, which their cluster does anyway.
   nothing else of the management cluster (spec section 7).
 - Authenticates every request by `Authorization: Bearer <token>`, sets
   `X-Scope-OrgID` from the credential, replacing any the caller sent, and
-  drops `X-Mimir-Ruler-Override-Namespace-Protection`.
+  drops `X-Mimir-Ruler-Override-Namespace-Protection` and the caller's
+  `Authorization`. It does so after hop-by-hop headers are removed, so a
+  caller cannot strip the tenant header by naming it in `Connection`.
+  Mimir runs with `multitenancy_enabled: true` regardless, so a request
+  without a tenant would be refused.
 - A `write` credential may only `POST /api/v1/push` and
   `POST /otlp/v1/metrics`. A `read` credential (the console's read proxy,
   later) may use the per-tenant query, rules and Alertmanager paths of the
