@@ -264,7 +264,6 @@ describe('deletion progress', () => {
       metadata: {
         ...base.metadata,
         deletionTimestamp: '2026-12-18T08:00:00Z',
-        finalizers: ['cluster.cluster.x-k8s.io'],
       },
       status: {
         conditions: [
@@ -281,8 +280,8 @@ describe('deletion progress', () => {
       since: '2026-12-18T08:00:00Z',
       machinesLeft: 1,
       message: '* MachineDeployments: md-0',
-      waitingFor: ['cluster.cluster.x-k8s.io'],
     });
+    expect(deletionProgress(c, null)?.machinesLeft).toBeNull();
   });
 });
 

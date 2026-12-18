@@ -24,7 +24,6 @@ export interface ObjectMeta {
   uid?: string;
   creationTimestamp?: string;
   deletionTimestamp?: string;
-  finalizers?: string[];
   generation?: number;
   resourceVersion?: string;
   labels?: Record<string, string>;

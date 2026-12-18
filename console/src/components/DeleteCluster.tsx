@@ -78,7 +78,8 @@ export function DeleteClusterDialog({
     const answer = await deleteCluster(namespace, name, false);
     setBusy(false);
     setResult(answer);
-    if (!answer.error) {
+    // Someone else may have deleted it first: then it is gone, as asked.
+    if (!answer.error || answer.status === 404) {
       onClose();
     }
   }
@@ -130,7 +131,7 @@ export function DeleteClusterDialog({
           color="error"
           variant="contained"
           onClick={remove}
-          disabled={!confirmed || refused || busy}
+          disabled={!check || !confirmed || refused || busy}
         >
           {t('Delete cluster')}
         </Button>
@@ -146,8 +147,10 @@ export function DeletionSection({ progress }: { progress: DeletionProgress }) {
     <SectionBox title={t('Deletion')}>
       <LinearProgress sx={{ mb: 2 }} />
       <Typography paragraph>
-        {t('Deletion asked for at {{time}}.', { time: new Date(progress.since).toLocaleString() })}{' '}
-        {progress.machinesLeft > 0
+        {t('Deletion requested at {{time}}.', { time: new Date(progress.since).toLocaleString() })}{' '}
+        {progress.machinesLeft === null
+          ? ''
+          : progress.machinesLeft > 0
           ? t('Nodes still being removed: {{n}}.', { n: progress.machinesLeft })
           : t('All nodes are removed; the rest of the cluster is being cleaned up.')}
       </Typography>
@@ -155,11 +158,6 @@ export function DeletionSection({ progress }: { progress: DeletionProgress }) {
         <Alert severity="info" sx={{ whiteSpace: 'pre-wrap', mb: 1 }}>
           {progress.message}
         </Alert>
-      )}
-      {progress.waitingFor.length > 0 && (
-        <Typography variant="body2" color="text.secondary">
-          {t('Waiting for: {{list}}', { list: progress.waitingFor.join(', ') })}
-        </Typography>
       )}
     </SectionBox>
   );

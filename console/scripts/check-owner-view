@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks, against the fixtures, what the console relies on to find a tenant
-# owner's tenant (console contract C4 and src/lib/whoami.ts): a
+# owner's tenant (console contract C4 and src/lib/whoami.ts), and that the
+# owner may delete their clusters only: a
 # SelfSubjectRulesReview names the owned tenant, the owner reads it with a
 # field selector, and cannot list the others.
 set -euo pipefail
@@ -23,4 +24,11 @@ if kubectl get "${as[@]}" tenants.kurnik.run -o name >/dev/null 2>&1; then
 fi
 kubectl get "${as[@]}" clusterclasses.cluster.x-k8s.io -n kurnik-system -o name | grep -q standard-
 kubectl get "${as[@]}" clusters.cluster.x-k8s.io -n tenant-team-a -o name | grep -q cluster.cluster.x-k8s.io/web
+# Deleting a cluster (the cluster page's Delete button): an owner may delete
+# their tenant's clusters, and no other tenant's.
+kubectl delete "${as[@]}" --dry-run=server clusters.cluster.x-k8s.io web -n tenant-team-a >/dev/null
+if kubectl auth can-i "${as[@]}" delete clusters.cluster.x-k8s.io -n tenant-team-b >/dev/null 2>&1; then
+  echo "an owner can delete another tenant's clusters" >&2
+  exit 1
+fi
 echo "owner view: ok"
