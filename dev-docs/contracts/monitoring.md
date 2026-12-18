@@ -35,40 +35,74 @@ configuration (`runtime_config.file`). The operator owns the file and
 writes over any other change. Mimir's global limits, for ids not in the
 file, are the platform's to keep small; the gateway never sets such an id.
 
-## 3. Credentials per cluster (proposed; gateway PR)
+## 3. Credentials per cluster
 
 For each granted Cluster of a tenant with managed monitoring, the operator
 issues one write-only token: 32 random bytes, base64url.
 
-- The gateway's copy: Secret `kurnik-monitoring/cred-<hash>`, labelled
+- The gateway's copy: Secret `cred-<hash>` in the namespace
+  `kurnik-monitoring-credentials`, which holds nothing else (the gateway may
+  read every Secret there, so it cannot read the CA key or the object
+  store's key in `kurnik-monitoring`), labelled
   `kurnik.run/monitoring-credential: "true"`, with keys `sha256` (hex of the
   token), `tenantID` and `role` (`write`). The token itself is not kept
-  there. `<hash>` is derived from the tenant and cluster names.
+  there. `<hash>` is the first 20 hex digits of the SHA-256 of
+  `<namespace>/<cluster>`; labels `kurnik.run/tenant`,
+  `kurnik.run/cluster-namespace` and `cluster.x-k8s.io/cluster-name` name
+  the cluster. A Secret that is not well formed, or a hash two Secrets
+  claim for different tenants or roles, is not trusted.
 - The cluster's copy: delivered into the workload cluster as Secret
   `kurnik-monitoring/kurnik-monitoring` with keys `token`, `url` (the
-  gateway's remote-write base URL) and `ca.crt` (the CA of the gateway's
-  certificate), through a ClusterResourceSet in the tenant namespace that
-  selects only that Cluster.
-- Revoked, both copies, when the Cluster is deleted or the tenant's
-  `activeSeries` becomes 0.
+  gateway's base URL; the collector appends `/api/v1/push`) and `ca.crt`
+  (the CA of the gateway's certificate), through a ClusterResourceSet
+  `<cluster>-monitoring` (strategy `Reconcile`) and its resource Secret of
+  the same name in the tenant namespace, both owned by the Cluster. The
+  operator labels the Cluster `kurnik.run/monitoring-cluster: <cluster>`
+  for the set's selector.
+- The gateway's URL comes from ConfigMap `kurnik-monitoring-gateway`
+  (key `url`, https only), its CA from the gateway's certificate Secret
+  `kurnik-monitoring-gateway-tls` (key `ca.crt`); both are written by
+  `kurnik init`. A change to either reaches every cluster's copy with the
+  same token. Until both exist the Cluster gets the event
+  `MonitoringNotReady`.
+- The token in the cluster's copy is kept as long as the gateway's copy
+  holds its hash for the same tenant; otherwise a new one is issued, the
+  gateway's copy written first.
+- Revoked when the Cluster is deleted (the gateway's copy at once; the
+  cluster's copy with the Cluster), when the tenant's `activeSeries`
+  becomes 0 or the Tenant is gone, when the cluster sets
+  `managedMonitoring: false`, or when it is no longer a granted cluster in
+  its tenant's namespace. A
+  gateway copy whose Cluster no longer exists is removed also after the
+  operator was down.
 
 Tenant owners may read the cluster's copy: it only writes their own
 tenant's metrics, which their cluster does anyway.
 
-## 4. Gateway (proposed; gateway PR)
+## 4. Gateway
 
-- Serves HTTPS on Service `kurnik-monitoring-gateway`. Its address as seen
+- `cmd/monitoring-gateway`, shipped in the operator's image. It watches
+  the labelled Secrets of `kurnik-monitoring-credentials` (its RBAC, in the deployment
+  manifests of `kurnik init`: get, list, watch Secrets there, nothing
+  else; it runs in `kurnik-monitoring`) and serves HTTPS on Service
+  `kurnik-monitoring-gateway`, rereading its certificate files when they
+  change. Its address as seen
   from tenant networks is the installation's `monitoringURL`; the default
   firewall policy lets tenant networks reach that address and port and
   nothing else of the management cluster (spec section 7).
 - Authenticates every request by `Authorization: Bearer <token>`, sets
   `X-Scope-OrgID` from the credential, replacing any the caller sent, and
-  drops `X-Mimir-Ruler-Override-Namespace-Protection`.
+  drops `X-Mimir-Ruler-Override-Namespace-Protection` and the caller's
+  `Authorization`. It does so after hop-by-hop headers are removed, so a
+  caller cannot strip the tenant header by naming it in `Connection`.
+  Mimir runs with `multitenancy_enabled: true` regardless, so a request
+  without a tenant would be refused.
 - A `write` credential may only `POST /api/v1/push` and
   `POST /otlp/v1/metrics`. A `read` credential (the console's read proxy,
   later) may use the per-tenant query, rules and Alertmanager paths of the
   spike's allow-list. Every other path is refused with 403; paths with
-  encoded slashes, dots or backslashes or dot segments with 400.
+  encoded slashes, dots or backslashes, dot segments or empty segments with
+  400; a missing or unknown token with 401. Bodies over 16 MiB are cut.
 - Mimir and the object store are reachable only from the gateway and the
   platform (network policy).
 

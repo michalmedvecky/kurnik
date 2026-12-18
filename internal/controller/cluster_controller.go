@@ -422,7 +422,7 @@ func (r *ClusterReconciler) claim(ctx context.Context, c *unstructured.Unstructu
 			APIVersion: gvkCluster.GroupVersion().String(), Kind: kindCluster, Name: c.GetName(), UID: c.GetUID(),
 		}})
 		_ = unstructured.SetNestedField(cl.Object, map[string]any{
-			"apiGroup": groupIPAM, "kind": "InClusterIPPool", "name": pool,
+			"apiGroup": groupIPAM, fieldKind: "InClusterIPPool", "name": pool,
 		}, "spec", "poolRef")
 		return "", false, r.Create(ctx, cl)
 	}

@@ -100,7 +100,7 @@ func ensureWorkloadOwners(ctx context.Context, c client.Client, t *kurnikv1.Tena
 		crs.Object["spec"] = map[string]any{
 			"strategy":        "Reconcile",
 			"clusterSelector": map[string]any{"matchLabels": map[string]any{LabelTenant: t.Name}},
-			"resources":       []any{map[string]any{"kind": "ConfigMap", fieldName: ownersName}},
+			"resources":       []any{map[string]any{fieldKind: "ConfigMap", fieldName: ownersName}},
 		}
 		return nil
 	})

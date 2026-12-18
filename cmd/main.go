@@ -221,6 +221,12 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "monitoring-limits")
 		os.Exit(1)
 	}
+	if err := (&controller.MonitoringCredentialsReconciler{
+		Client: mgr.GetClient(), Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "monitoring-credentials")
+		os.Exit(1)
+	}
 	if err := (&controller.ClusterAccessReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "cluster-access")
 		os.Exit(1)
