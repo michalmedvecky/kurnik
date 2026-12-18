@@ -170,9 +170,15 @@ tenant comes from the token, never from the cluster.
 - The kubelets' serving certificates are signed by the cluster CA: the
   class sets `rotate-server-certificates` on every kubelet, and the add-on
   kubelet-csr-approver approves a request only from `system:node:<name>`,
-  with a DNS name that is the node's own and starts with the cluster's
-  name, and IP addresses in the cluster's node network (`kurnik.network`
-  gateway and prefix); it never denies. The collector and metrics-server
+  with a DNS name that starts with the node's name and the cluster's, and
+  IP addresses a node may have (`kurnik.network.nodePrefixes`, written by
+  the operator: the node pool without the cluster's API endpoint and
+  LoadBalancer addresses, so no node gets a certificate that clients
+  would take for the API server's); it never denies. It does not tie an
+  address to the node that asks: a node can get a certificate for another
+  node's address, which only metrics-server and the collector trust. A
+  new control-plane node waits for its certificate (the control plane
+  provider reaches etcd through the kubelet). The collector and metrics-server
   verify kubelets against the cluster CA.
 - metrics-server (spec section 9, for `kubectl top` and autoscaling) is a
   separate add-on of the same set, not part of this collector.

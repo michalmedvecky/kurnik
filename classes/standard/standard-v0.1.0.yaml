@@ -178,6 +178,10 @@ spec:
               gateway: { type: string }
               prefix: { type: integer, minimum: 8, maximum: 30 }
               nodeAddressPool: { type: string, description: "InClusterIPPool in the cluster's namespace" }
+              nodePrefixes:
+                type: array
+                items: { type: string }
+                description: "addresses nodes may have (the node pool without the API endpoint and LoadBalancer addresses), as CIDR prefixes"
           credentialsSecret: { type: string, default: proxmox-capmox }
           controllerVMID: { type: integer, minimum: 100, description: "VMID that owns the cluster's CSI volumes; no VM has it." }
           controlPlaneEndpoint: { type: string }

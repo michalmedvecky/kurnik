@@ -284,29 +284,11 @@ spec:
 	// or another tenant's credentials.
 	l.credentialChecks("app")
 
-	// 3d. Kubelet serving certificates signed by the cluster CA, and
-	// resource metrics from metrics-server (spec section 9), which now
-	// verifies them.
-	l.eventually("every kubelet serving certificate approved", 10*time.Minute, func() string {
-		out, err := wl("", "get", "csr", "-o",
-			`jsonpath={range .items[?(@.spec.signerName=="kubernetes.io/kubelet-serving")]}{.spec.username}={.status.certificate}{"\n"}{end}`)
-		nodes, nerr := wl("", "get", "nodes", "-o", "name")
-		if err != nil || nerr != nil {
-			return fmt.Sprintf("%v %v", err, nerr)
-		}
-		signed := map[string]bool{}
-		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-			if user, cert, ok := strings.Cut(line, "="); ok && cert != "" {
-				signed[strings.TrimPrefix(user, "system:node:")] = true
-			}
-		}
-		for _, n := range strings.Fields(nodes) {
-			if n = strings.TrimPrefix(n, "node/"); !signed[n] {
-				return "no signed serving certificate for node " + n
-			}
-		}
-		return ""
-	})
+	// 3d. Resource metrics from metrics-server (spec section 9) for every
+	// node: metrics-server verifies each kubelet's serving certificate
+	// against the cluster CA, so this also shows every kubelet got one
+	// signed (approved CSRs are deleted after an hour, so they are not
+	// counted instead).
 	l.eventually("kubectl top nodes", 10*time.Minute, func() string {
 		out, err := wl("", "top", "nodes", "--no-headers")
 		measured := 0
@@ -315,7 +297,8 @@ spec:
 				measured++
 			}
 		}
-		if err != nil || measured < 2 || strings.Contains(out, "<unknown>") {
+		nodes, _ := wl("", "get", "nodes", "--no-headers", "-o", "custom-columns=N:.metadata.name")
+		if err != nil || measured < 2 || measured != len(strings.Fields(nodes)) || strings.Contains(out, "<unknown>") {
 			return fmt.Sprintf("%d nodes measured: %v %.200s", measured, err, out)
 		}
 		return ""

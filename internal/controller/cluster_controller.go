@@ -188,12 +188,17 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		nodes = env.Status.Nodes
 	}
 	machines := t.Status.Proxmox.MachineVMIDs
+	nodeNet, err := nodePrefixes(sub.Addresses, append([]string{endpoint}, lbs...)...)
+	if err != nil {
+		return r.refuse(ctx, c, "InvalidNetwork", err.Error(), time.Minute)
+	}
 	value := map[string]any{
 		"environmentName":       env.Name,
 		"proxmoxPool":           t.Status.Proxmox.Pool,
 		"vmidRange":             map[string]any{"start": int64(machines.Start), "end": int64(machines.End)},
 		"controllerVMID":        int64(controllerVMID),
-		"network":               map[string]any{"bridge": t.Status.Proxmox.Vnet, "gateway": sub.Gateway, "prefix": int64(prefix), "nodeAddressPool": PoolNodes},
+		"network": map[string]any{"bridge": t.Status.Proxmox.Vnet, "gateway": sub.Gateway, "prefix": int64(prefix),
+			"nodeAddressPool": PoolNodes, "nodePrefixes": toAny(nodeNet)},
 		"credentialsSecret":     SecretName("capmox"),
 		"controlPlaneEndpoint":  endpoint,
 		"loadBalancerAddresses": toAny(lbs),

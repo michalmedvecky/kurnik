@@ -389,12 +389,17 @@ spec:
 # kubelet ask for a serving certificate signed by the cluster CA
 # (rotate-server-certificates), and this controller approves the requests
 # that come from a node of this cluster: the requester is system:node:<name>,
-# the DNS name is the node's own and starts with the cluster's name, and
-# every IP address is in the cluster's node network. DNS is not asked
+# the DNS name starts with the node's name and the cluster's, and every IP
+# address is one a node may have (kurnik.network.nodePrefixes: the node pool
+# without the API endpoint and LoadBalancer addresses, so no node gets a
+# certificate clients would take for the API server's; the approver does
+# not tie an address to the node that asks). DNS is not asked
 # (tenant networks need not resolve node names). It never denies, so a
 # request it does not approve stays pending for an admin to look at. Until
 # a kubelet's certificate is approved, its logs, exec and metrics do not
-# answer.
+# answer, and neither does its etcd for the control plane provider: a new
+# control-plane node waits for the approver. The approver relies on node
+# addresses coming from the kubelet's --node-ip (the CCM's default mode).
 apiVersion: addons.cluster.x-k8s.io/v1alpha1
 kind: HelmChartProxy
 metadata:
@@ -411,9 +416,14 @@ spec:
   valuesTemplate: |
     {{- $kurnik := dict }}
     {{- range .Cluster.spec.topology.variables }}{{ if eq .name "kurnik" }}{{ $kurnik = .value }}{{ end }}{{ end }}
-    providerRegex: '^{{ .Cluster.metadata.name }}-[a-z0-9-]+$'
+    providerRegex: '^{{ regexQuoteMeta .Cluster.metadata.name }}-[a-z0-9-]+$'
     providerIpPrefixes:
-    - '{{ $kurnik.network.gateway }}/{{ $kurnik.network.prefix }}'
+    {{- range (get $kurnik.network "nodePrefixes" | default list) }}
+    - '{{ . }}'
+    {{- else }}
+    # No node addresses known: approve no request that names an address.
+    - '0.0.0.0/32'
+    {{- end }}
     bypassDnsResolution: true
     skipDenyStep: true
     metrics: { enable: false }
