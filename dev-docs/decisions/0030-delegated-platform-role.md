@@ -150,7 +150,10 @@ kurnik's groups.
    lowest-numbered one that no tenant of the environment holds (its status names it, read past the
    cache), empties it on every node first and skips one whose node is offline (a bootstrap ISO holds
    a join secret). The guard lets a storage be granted only to the tenant whose status holds it, and
-   lets kurnik delete any file on it. Tenants made before keep `kurnik-<ID>-<tenant>-bs`; an
+   lets kurnik delete any file on it. Because the tenant's `PVEDatastoreAdmin` there lets its token
+   grant that role to anyone (lab probe N10b), kurnik takes away every grant on the storage but the
+   platform user's when it empties the storage for a new tenant and when the tenant is deleted, so a
+   grant made by one tenant never shows the next tenant's join secrets. Tenants made before keep `kurnik-<ID>-<tenant>-bs`; an
    installation whose init made none keeps the old behaviour. The grant of `PVEDatastoreAdmin` on
    each to the platform user comes with the platform user (step 6); the foreign-grant sweep must
    then leave that grant alone. Known limits: the tenant's status is the only record of who holds
