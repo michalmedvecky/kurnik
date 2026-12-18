@@ -153,7 +153,10 @@ The environment shows `READY True` and the Proxmox version; the class
 `kurnik init` creates the kind cluster `kurnik`, installs Cluster API, the
 Proxmox provider (without credentials of its own: every cluster uses its
 tenant's token), the IPAM and Helm add-on providers and the tenant operator,
-stores the token, creates the environment and applies the cluster classes. It
+stores the token, creates the installation's roles, the groups
+`kurnik-<installation ID>-capmox`, `-csi` and `-ccm` and the parent pool
+`kurnik-<installation ID>` on Proxmox, creates the environment and applies the
+cluster classes. It
 ends when the environment has reached Proxmox; if it cannot, it prints why.
 
 To let tenant owners sign in to their clusters with your OpenID Connect
@@ -506,9 +509,10 @@ cluster or tenant cannot go, it stops and says which command shows why; run
 it again once that is fixed.
 
 On Proxmox, the node templates and the template pool stay, and so do the
-installation's four roles, `kurnik-<installation ID>-*` (the ID is in the
-`kurnik init` output, and `kurnik uninstall` prints it at the end). Delete the
-roles in Datacenter, Permissions, Roles if you will not install kurnik again. The pool of placeholder VMs, `kurnik-<installation ID>/volume_owners`,
+installation's roles and groups, `kurnik-<installation ID>-*` (the ID is in
+the `kurnik init` output, and `kurnik uninstall` prints it at the end). Delete
+them in Datacenter, Permissions, Roles and Groups if you will not install
+kurnik again. The pool of placeholder VMs, `kurnik-<installation ID>/volume_owners`,
 goes with the last cluster's placeholder; the parent pool
 `kurnik-<installation ID>` stays. If they are still there and empty, delete
 them in Datacenter, Permissions, Pools, the sub-pool first.

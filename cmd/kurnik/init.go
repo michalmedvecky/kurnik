@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"errors"
 	"flag"
@@ -33,6 +34,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/michalmedvecky/kurnik"
+	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
 
 // Versions installed by init. Pinned: an upgrade is a kurnik release.
@@ -236,17 +238,21 @@ func (o initOptions) run() error {
 		return err
 	}
 
-	step("Installation, platform token and ProxmoxEnvironment %q", envName)
 	id, err := installationID(ctx)
 	if err != nil {
 		return err
 	}
+	step("Installation, platform token and ProxmoxEnvironment %q", envName)
 	tokenSecret := envName + "-platform-token"
 	objs, err := o.installationObjects(id, tokenSecret, tokenID, secret)
 	if err != nil {
 		return err
 	}
 	if err := apply(ctx, objs); err != nil {
+		return err
+	}
+	// After the ID is saved: a run that fails here keeps the ID next time.
+	if err := ensureProxmoxInstallation(o.environment, id, tokenID, secret); err != nil {
 		return err
 	}
 	spec, _ := env["spec"].(map[string]any)
@@ -276,6 +282,29 @@ kurnik is installed (installation %s). Next:
   kubectl --context %s apply -f tenant.yaml     # a Tenant in environment %q
   kubectl --context %s apply -f cluster.yaml    # a Cluster in the tenant's namespace
 `, id, ctx, envName, ctx)
+	return nil
+}
+
+// ensureProxmoxInstallation makes the installation's roles, component
+// groups and parent pool on Proxmox (decision 0030, points 1, 5 and 6).
+func ensureProxmoxInstallation(envFile, id, tokenID, secret string) error {
+	env, err := readImageEnv(envFile)
+	if err != nil {
+		return err
+	}
+	px, err := proxmox.NewClient(env.url, tokenID, secret, []byte(env.ca), env.insecure, nil)
+	if err != nil {
+		return err
+	}
+	prefix := "kurnik-" + id + "-"
+	fmt.Println("  roles, groups and parent pool on Proxmox")
+	px.Guard = &proxmox.Guard{Prefix: prefix}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := px.EnsureInstallation(ctx, prefix); err != nil {
+		return fmt.Errorf("on Proxmox: %w", err)
+	}
+	fmt.Printf("  roles %s*, groups %scapmox, -csi, -ccm and pool %s\n", prefix, prefix, proxmox.ParentPool(prefix))
 	return nil
 }
 
