@@ -483,7 +483,7 @@ func createIfMissing(ctx, kind, name string, args ...string) error {
 		slices.Concat([]string{flagContext, ctx, "-n", monitoringNS, "create", kind, name}, args)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil && !strings.Contains(stderr.String(), "AlreadyExists") {
+	if err := cmd.Run(); err != nil && !strings.Contains(stderr.String(), "already exists") {
 		return fmt.Errorf("creating %s %s: %w: %s", kind, name, err, stderr.String())
 	}
 	return nil
