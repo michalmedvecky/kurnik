@@ -75,6 +75,7 @@ const (
 	paramRoles    = "roles"
 	paramTokens   = "tokens"
 	paramPath     = "path"
+	paramDelete   = "delete"
 	paramComment  = "comment"
 	contentImport = "import"
 	paramType     = "type"
@@ -342,7 +343,7 @@ func (g *Guard) whyACL(params url.Values) string {
 			return fmt.Sprintf("ACL change with %d values of %q", len(params[k]), k)
 		}
 	}
-	if len(params["delete"]) == 1 && params.Get("delete") == "1" && g.tenantPaths(params.Get(paramPath)) {
+	if len(params[paramDelete]) == 1 && params.Get(paramDelete) == "1" && g.tenantPaths(params.Get(paramPath)) {
 		// Taking any subject's grant away from a tenant's own pool,
 		// bootstrap storage or VM: what kurnik did not grant there
 		// (RemoveForeignGrants).
@@ -366,7 +367,7 @@ func (g *Guard) whyACL(params url.Values) string {
 	if len(owners) == 0 {
 		return "ACL change without a subject"
 	}
-	if len(params["delete"]) == 1 && params.Get("delete") == "1" {
+	if len(params[paramDelete]) == 1 && params.Get(paramDelete) == "1" {
 		// Taking a grant away from this installation's own subjects only
 		// narrows them, on any path: a storage the environment no longer
 		// lists, a template pool that changed.
