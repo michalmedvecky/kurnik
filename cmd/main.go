@@ -246,6 +246,8 @@ func main() {
 			&webhook.Admission{Handler: kwebhook.MachineQuota{Reader: mgr.GetAPIReader()}})
 		mgr.GetWebhookServer().Register("/validate-credentials-namespace",
 			&webhook.Admission{Handler: kwebhook.CredentialsNamespace{}})
+		mgr.GetWebhookServer().Register("/validate-cluster-parts",
+			&webhook.Admission{Handler: kwebhook.ClusterParts{Reader: mgr.GetAPIReader()}})
 	}
 	_ = admission.Allowed
 	// +kubebuilder:scaffold:builder

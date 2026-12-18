@@ -37,7 +37,7 @@ console never shows what the user could not read with `kubectl`.
 | `/kurnik` | everyone | owners: their tenant's quota and clusters; administrators: tenants, Proxmox environments, all clusters |
 | `/kurnik/tenants/:tenant` | owners of it, administrators | one tenant's quota and clusters |
 | `/kurnik/tenants/:tenant/new-cluster` | owners, administrators | the create-cluster form with the platform's dry-run answer |
-| `/kurnik/clusters/:namespace/:name` | owners, administrators | one cluster: state, node pools, nodes, access and kubeconfig, conditions, events |
+| `/kurnik/clusters/:namespace/:name` | owners, administrators | one cluster: state, node pools, nodes, access and kubeconfig, conditions, events; **Delete cluster** (dry run first, confirmed by typing the name) and, while Cluster API removes it, the deletion's progress (nodes left, the `Deleting` condition). The page watches the cluster, so it says when the deletion has finished. |
 
 Administrators change a tenant's quota from the tenants table. Every
 write is sent as a dry run first, and the console shows what the API
