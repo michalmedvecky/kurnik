@@ -255,6 +255,9 @@ Findings:
 
 ## Open points
 
+Points 1-5 were decided by the product owner on 2026-12-17 and 2026-12-18; see
+[decision 0031](../../decisions/0031-managed-monitoring-backend.md).
+
 1. Backend and its licence: Mimir (AGPL-3.0, recommended), VictoriaMetrics or Cortex (decision
    0031, product owner).
 2. Object store: required from the site, or shipped with kurnik (decision 0031, product owner).
