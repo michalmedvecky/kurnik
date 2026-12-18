@@ -11,6 +11,11 @@ patches:
 # kurnik-system is checked too; the platform's own controllers are exempt, so
 # CAPMOX and Cluster API do not depend on the operator being up.
 - path: credentials_scope_patch.yaml
+# Deleting a part of a running cluster: every namespace; the platform's
+# controllers and Kubernetes' own (garbage collector, namespace deletion,
+# CRD removal) are exempt, and only parts of a Cluster are sent, so deleting
+# a Cluster or a namespace never waits on the operator.
+- path: cluster_parts_scope_patch.yaml
 - path: ca_injection_patch.yaml
   target:
     kind: MutatingWebhookConfiguration

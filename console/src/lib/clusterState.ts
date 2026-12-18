@@ -148,3 +148,29 @@ export function poolRows(c: ClusterObject, mds: MachineDeploymentObject[]): Pool
     return { ...p, ready: md?.status?.readyReplicas, current: md?.status?.replicas };
   });
 }
+
+export interface DeletionProgress {
+  /** When the deletion was asked for. */
+  since: string;
+  /** Machines of the cluster that still exist; null while not known. */
+  machinesLeft: number | null;
+  /** What Cluster API says it is waiting for, from the Deleting condition. */
+  message: string | null;
+}
+
+/** How far the deletion of a cluster is, or null when it is not being deleted. */
+export function deletionProgress(
+  c: ClusterObject,
+  machines: { metadata: { name: string } }[] | null
+): DeletionProgress | null {
+  const since = c.metadata.deletionTimestamp;
+  if (!since) {
+    return null;
+  }
+  const deleting = findCondition(c.status?.conditions, 'Deleting');
+  return {
+    since,
+    machinesLeft: machines ? machines.length : null,
+    message: deleting?.message?.trim() || null,
+  };
+}

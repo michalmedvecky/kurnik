@@ -20,6 +20,7 @@
 
 import { K8s, useTranslation } from '@kinvolk/headlamp-plugin/lib';
 import {
+  Link,
   Loader,
   NameValueTable,
   ObjectEventList,
@@ -28,8 +29,15 @@ import {
   StatusLabel,
 } from '@kinvolk/headlamp-plugin/lib/CommonComponents';
 import { Alert, Box, Button, Typography } from '@mui/material';
+import { useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { clusterState, findCondition, PoolRow, poolRows } from '../lib/clusterState';
+import {
+  clusterState,
+  deletionProgress,
+  findCondition,
+  PoolRow,
+  poolRows,
+} from '../lib/clusterState';
 import {
   AccessData,
   accessProblem,
@@ -50,6 +58,8 @@ import {
   MachineObject,
 } from '../resources/types';
 import { PhaseLabel, ReasonAlert } from './common';
+import { DeleteClusterDialog, DeletionSection } from './DeleteCluster';
+import { routeHome } from './Landing';
 
 type T = (key: string, opts?: Record<string, unknown>) => string;
 
@@ -191,20 +201,36 @@ export function ClusterDetailView({
   machines,
   access,
   accessError,
+  onDelete,
 }: {
   cluster: ClusterObject;
   deployments: MachineDeploymentObject[];
-  machines: MachineObject[];
+  machines: MachineObject[] | null;
   access: AccessData | null;
   accessError?: boolean;
+  /** Opens the deletion dialog; no button when absent. */
+  onDelete?: () => void;
 }) {
   const { t } = useTranslation();
   const state = clusterState(cluster);
+  const deletion = deletionProgress(cluster, machines);
   const topo = cluster.spec.topology;
   const reserved = clusterReserved(cluster);
   return (
     <>
-      <SectionBox title={cluster.metadata.name}>
+      <SectionBox
+        title={cluster.metadata.name}
+        headerProps={{
+          actions:
+            onDelete && !deletion
+              ? [
+                  <Button key="delete" color="error" variant="outlined" onClick={onDelete}>
+                    {t('Delete cluster')}
+                  </Button>,
+                ]
+              : null,
+        }}
+      >
         {state.phase === 'waiting' && state.refusal && <ReasonAlert message={state.refusal} />}
         {state.phase === 'waiting' && !state.refusal && (
           <Alert severity="info">
@@ -241,6 +267,7 @@ export function ClusterDetailView({
           ]}
         />
       </SectionBox>
+      {deletion && <DeletionSection progress={deletion} />}
       <SectionBox title={t('Node pools')}>
         <SimpleTable
           columns={[
@@ -295,7 +322,7 @@ export function ClusterDetailView({
             },
             { label: t('Version'), getter: (m: MachineObject) => m.spec.version ?? '' },
           ]}
-          data={machines}
+          data={machines ?? []}
           emptyMessage={t('No nodes yet.')}
         />
       </SectionBox>
@@ -315,11 +342,29 @@ export function ClusterDetailView({
 export function ClusterDetail() {
   const { t } = useTranslation();
   const { namespace, name } = useParams<{ namespace: string; name: string }>();
-  const [cluster, error] = CapiCluster.useGet(name, namespace);
+  // A watched list rather than a get: a get keeps showing the last copy of
+  // the object after it is gone, so a finished deletion would never show.
+  const [found, error] = CapiCluster.useList({
+    namespace,
+    fieldSelector: `metadata.name=${name}`,
+  });
+  const cluster =
+    found?.find(c => c.metadata.name === name && c.metadata.namespace === namespace) ?? null;
   const selector = { namespace, labelSelector: `${labelClusterName}=${name}` };
   const [deployments] = MachineDeployment.useList(selector);
   const [machines] = Machine.useList(selector);
   const [access, accessErr] = K8s.ResourceClasses.ConfigMap.useGet(`${name}-access`, namespace);
+  const [deleting, setDeleting] = useState(false);
+  if (found && !cluster) {
+    return (
+      <SectionBox title={name}>
+        <Alert severity="info">
+          {t('Cluster {{name}} does not exist, or its deletion has finished.', { name })}{' '}
+          <Link routeName={routeHome}>{t('Back to the kurnik console')}</Link>
+        </Alert>
+      </SectionBox>
+    );
+  }
   if (error) {
     return (
       <SectionBox title={name}>
@@ -335,9 +380,16 @@ export function ClusterDetail() {
       <ClusterDetailView
         cluster={cluster.jsonData}
         deployments={deployments?.map(d => d.jsonData) ?? []}
-        machines={machines?.map(m => m.jsonData) ?? []}
+        machines={machines?.map(m => m.jsonData) ?? null}
         access={(access?.jsonData?.data as AccessData | undefined) ?? null}
         accessError={!!accessErr && accessErr.status !== 404}
+        onDelete={() => setDeleting(true)}
+      />
+      <DeleteClusterDialog
+        namespace={namespace}
+        name={name}
+        open={deleting}
+        onClose={() => setDeleting(false)}
       />
       <ObjectEventList object={cluster} />
     </>

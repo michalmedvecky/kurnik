@@ -75,6 +75,7 @@ const (
 	paramRoles    = "roles"
 	paramTokens   = "tokens"
 	paramPath     = "path"
+	paramDelete   = "delete"
 	paramComment  = "comment"
 	paramPoolID   = "poolid"
 	paramStorage  = "storage"

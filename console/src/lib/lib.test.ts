@@ -18,7 +18,13 @@ import { describe, expect, it } from 'vitest';
 import { ClusterClassObject, ClusterObject, TenantObject } from '../resources/types';
 import { compareReleases, offeredClass, offeredClasses, sizeSchema } from './classes';
 import { buildCluster, ClusterForm, formProblems, parseReservation } from './clusterSpec';
-import { clusterState, poolRows, poolSizes, workerCountLabel } from './clusterState';
+import {
+  clusterState,
+  deletionProgress,
+  poolRows,
+  poolSizes,
+  workerCountLabel,
+} from './clusterState';
 import {
   accessProblem,
   buildKubeconfig,
@@ -240,6 +246,43 @@ const cc = (
       },
     ],
   },
+});
+
+describe('deletion progress', () => {
+  const base = {
+    apiVersion: 'cluster.x-k8s.io/v1beta2',
+    kind: 'Cluster',
+    metadata: { name: 'web', namespace: 'tenant-team-a' },
+    spec: {},
+  } as unknown as ClusterObject;
+  it('is null for a cluster not being deleted', () => {
+    expect(deletionProgress(base, [])).toBeNull();
+  });
+  it('counts machines left and shows what Cluster API waits for', () => {
+    const c = {
+      ...base,
+      metadata: {
+        ...base.metadata,
+        deletionTimestamp: '2026-12-18T08:00:00Z',
+      },
+      status: {
+        conditions: [
+          {
+            type: 'Deleting',
+            status: 'True',
+            reason: 'WaitingForWorkersDeletion',
+            message: ' * MachineDeployments: md-0 ',
+          },
+        ],
+      },
+    } as unknown as ClusterObject;
+    expect(deletionProgress(c, [{ metadata: { name: 'm1' } }])).toEqual({
+      since: '2026-12-18T08:00:00Z',
+      machinesLeft: 1,
+      message: '* MachineDeployments: md-0',
+    });
+    expect(deletionProgress(c, null)?.machinesLeft).toBeNull();
+  });
 });
 
 describe('classes', () => {
