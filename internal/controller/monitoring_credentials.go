@@ -326,6 +326,16 @@ func (r *MonitoringCredentialsReconciler) revoke(ctx context.Context, c *unstruc
 	crs.SetName(c.GetName() + MonitoringSuffix)
 	res := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + MonitoringSuffix}}
 	for _, o := range []client.Object{crs, res} {
+		// Only what kurnik made for this cluster; a user's object of the
+		// same name stays.
+		if err := r.Get(ctx, client.ObjectKeyFromObject(o), o); apierrors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if o.GetLabels()[LabelClusterName] != c.GetName() || o.GetLabels()[LabelTenant] == "" {
+			continue
+		}
 		if err := r.Delete(ctx, o); client.IgnoreNotFound(err) != nil {
 			return err
 		}

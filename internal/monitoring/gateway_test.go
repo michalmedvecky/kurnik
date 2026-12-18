@@ -76,7 +76,7 @@ func TestGateway(t *testing.T) {
 			map[string]string{HeaderTenant: idA + "|" + idB}, 200, idA},
 		{"the tenant header cannot be made hop-by-hop", "POST", "/api/v1/push", "writer-a",
 			map[string]string{"Connection": "X-Scope-OrgID, close"}, 200, idA},
-		{"neither can the credential's", "POST", "/api/v1/push", "writer-a",
+		{"nor in lower case", "POST", "/api/v1/push", "writer-a",
 			map[string]string{"Connection": "x-scope-orgid"}, 200, idA},
 		{"bearer is case-insensitive", "POST", "/api/v1/push", "",
 			map[string]string{"Authorization": "bearer writer-a"}, 200, idA},

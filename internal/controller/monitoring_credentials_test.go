@@ -229,6 +229,21 @@ func TestMonitoringCredentialWaits(t *testing.T) {
 	if f.gateway() != nil {
 		t.Error("issued a credential without an endpoint")
 	}
+	// A user's Secret named like the credential, beside an ungranted
+	// cluster, is not touched.
+	h := newCredFixture(t, 1000)
+	hc := &unstructured.Unstructured{}
+	hc.SetGroupVersionKind(gvkCluster)
+	_ = h.cl.Get(h.ctx, h.req.NamespacedName, hc)
+	hc.SetAnnotations(nil)
+	_ = h.cl.Update(h.ctx, hc)
+	mine := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: h.req.Namespace, Name: "web" + MonitoringSuffix}}
+	_ = h.cl.Create(h.ctx, mine)
+	h.reconcile()
+	if err := h.cl.Get(h.ctx, client.ObjectKeyFromObject(mine), mine); err != nil {
+		t.Error("deleted a Secret kurnik did not make")
+	}
+
 	// A Cluster that is not granted gets nothing.
 	g := newCredFixture(t, 1000)
 	c := &unstructured.Unstructured{}

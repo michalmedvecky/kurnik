@@ -142,6 +142,10 @@ func New(upstream *url.URL, creds *Credentials) *Gateway {
 			// the caller's credential or of Mimir's escape hatches reaches
 			// Mimir.
 			cr, _ := r.In.Context().Value(credentialKey{}).(Credential)
+			if cr.TenantID == "" {
+				// Never reached through ServeHTTP; fail closed anyway.
+				cr.TenantID = "kurnik-no-tenant"
+			}
 			r.Out.Header.Del("Authorization")
 			r.Out.Header.Del(headerProtection)
 			r.Out.Header.Del(HeaderTenant)
