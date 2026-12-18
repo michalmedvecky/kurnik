@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -96,6 +97,8 @@ func (f *platformPVE) serve(w http.ResponseWriter, r *http.Request) {
 func TestEnsurePlatformUser(t *testing.T) {
 	f := &platformPVE{roles: map[string]string{}, users: map[string]bool{}, acls: map[userGrant]bool{
 		{"/", "Administrator", true}: true, // more than it should hold
+		// The administrator's, for a tenant with existingVnet: it stays.
+		{"/sdn/zones/tenants/vlan20", "PVESDNAdmin", true}: true,
 	}, tokens: map[string]url.Values{}}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
@@ -113,7 +116,7 @@ func TestEnsurePlatformUser(t *testing.T) {
 		t.Errorf("users %v, roles %v", f.users, f.roles)
 	}
 	want := platformGrants("kurnik-x7k2p-", scope)
-	if len(f.acls) != len(want) {
+	if len(f.acls) != len(want)+1 || !f.acls[userGrant{"/sdn/zones/tenants/vlan20", "PVESDNAdmin", true}] {
 		t.Errorf("%d grants, want %d: %v", len(f.acls), len(want), f.acls)
 	}
 	for _, w := range want {
@@ -124,10 +127,13 @@ func TestEnsurePlatformUser(t *testing.T) {
 	if f.acls[userGrant{"/", "Administrator", true}] {
 		t.Error("the extra grant stays")
 	}
+	if f.roles["kurnik-x7k2p-templates"] != "Pool.Allocate,Pool.Audit,VM.Audit,VM.Clone" {
+		t.Errorf("template pool role %q", f.roles["kurnik-x7k2p-templates"])
+	}
 	for _, must := range []userGrant{
 		{"/storage/kurnik-x7k2p-bs-2", "PVEDatastoreAdmin", true},
 		{"/access/groups/kurnik-x7k2p-storage-san", "kurnik-x7k2p-group", false},
-		{"/pool/kurnik-templates", "kurnik-x7k2p-platform", true},
+		{"/pool/kurnik-templates", "kurnik-x7k2p-templates", true},
 		{"/sdn", "kurnik-x7k2p-sdn", false},
 	} {
 		if !f.acls[must] {
@@ -151,8 +157,14 @@ func TestEnsurePlatformUser(t *testing.T) {
 func TestGuardPlatformGrants(t *testing.T) {
 	g := testGuard()
 	g.Zone = "kurnik"
+	g.TemplatePool = "kurnik-images"
 	acl := func(path, role string) url.Values {
-		return url.Values{"path": {path}, "roles": {role}, "users": {"kurnik-x7k2p-platform@pve"}}
+		v := url.Values{"path": {path}, "roles": {role}, "users": {"kurnik-x7k2p-platform@pve"}}
+		if p, ok := strings.CutSuffix(path, "!"); ok { // "!" marks propagate=0
+			v.Set("path", p)
+			v.Set("propagate", "0")
+		}
+		return v
 	}
 	if g.Check("PUT", "/access/acl", acl("/access/realm/pve", "kurnik-x7k2p-users")) == nil {
 		t.Error("the operator's guard lets it grant the platform user")
@@ -162,7 +174,14 @@ func TestGuardPlatformGrants(t *testing.T) {
 		path, role string
 		ok         bool
 	}{
-		{"/access/realm/pve", "kurnik-x7k2p-users", true},
+		{"/access/realm/pve!", "kurnik-x7k2p-users", true},
+		{"/access/realm/pve", "kurnik-x7k2p-users", false}, // propagated: not the table's
+		{"/sdn!", "kurnik-x7k2p-sdn", true},
+		{"/sdn", "kurnik-x7k2p-sdn", false},
+		{"/pool/kurnik-images", "kurnik-x7k2p-templates", true},
+		{"/pool/kurnik-images", "kurnik-x7k2p-platform", false},
+		{"/storage/kurnik-x7k2p-bs-7!", "PVEDatastoreAdmin", false},
+		{"/storage/kurnik-x7k2p-bs-x", "PVEDatastoreAdmin", false},
 		{"/pool/kurnik-x7k2p", "kurnik-x7k2p-platform", true},
 		{"/storage/kurnik-x7k2p-bs-7", "PVEDatastoreAdmin", true},
 		{"/sdn/zones/kurnik", "PVESDNAdmin", true},
@@ -175,5 +194,54 @@ func TestGuardPlatformGrants(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Errorf("%s on %s: %v", tc.role, tc.path, err)
 		}
+	}
+}
+
+// kurnik init finds what the narrow token could not reach, also for a tenant
+// whose status was lost, and removes component users' early direct grants
+// through the guard.
+func TestLegacyObjectsAndEarlyGrants(t *testing.T) {
+	var removed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		switch p := strings.TrimPrefix(r.URL.Path, "/api2/json"); {
+		case p == "/pools":
+			_, _ = w.Write([]byte(`{"data":[{"poolid":"kurnik-x7k2p"},{"poolid":"kurnik-x7k2p/team-b"},` +
+				`{"poolid":"kurnik-x7k2p-team-a"},{"poolid":"dev"},{"poolid":"kurnik-y9-team-c"}]}`))
+		case p == "/access/users":
+			_, _ = w.Write([]byte(`{"data":[` +
+				`{"userid":"kurnik-x7k2p-team-a@pve","comment":"kurnik kurnik-x7k2p tenant team-a"},` +
+				`{"userid":"kurnik-x7k2p-team-b_csi@pve","comment":"kurnik kurnik-x7k2p tenant team-b"},` +
+				`{"userid":"kurnik-x7k2p-platform@pve","comment":"kurnik x7k2p platform (operator)"},` +
+				`{"userid":"svc-backup@pve","comment":"kurnik kurnik-x7k2p tenant team-a"}]}`))
+		case p == "/access/acl" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"data":[` +
+				`{"type":"user","ugid":"kurnik-x7k2p-team-b_capmox@pve","path":"/","roleid":"kurnik-x7k2p-audit"},` +
+				`{"type":"user","ugid":"kurnik-x7k2p-team-b_capmox@pve","path":"/nodes","roleid":"kurnik-x7k2p-audit"},` +
+				`{"type":"user","ugid":"kurnik-x7k2p-team-b_csi@pve","path":"/storage/san","roleid":"kurnik-x7k2p-space"},` +
+				`{"type":"user","ugid":"kurnik-x7k2p-team-b_csi@pve","path":"/vms/104990","roleid":"kurnik-x7k2p-csi-vm"},` +
+				`{"type":"user","ugid":"kurnik-x7k2p-team-a@pve","path":"/","roleid":"kurnik-x7k2p-audit"},` +
+				`{"type":"group","ugid":"kurnik-x7k2p-capmox","path":"/","roleid":"kurnik-x7k2p-audit"}]}`))
+		case p == "/access/acl":
+			removed = append(removed, r.Form.Get("users")+" "+r.Form.Get("path"))
+			_, _ = w.Write([]byte(`{"data":null}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	g := testGuard()
+	g.Install = true
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Guard: g}
+	ctx := context.Background()
+	legacy, err := c.LegacyObjects(ctx, "kurnik-x7k2p-")
+	if err != nil || !slices.Equal(legacy, []string{"pool kurnik-x7k2p-team-a", "user kurnik-x7k2p-team-a@pve"}) {
+		t.Errorf("legacy %v, %v", legacy, err)
+	}
+	n, err := c.RemoveEarlyComponentGrants(ctx, "kurnik-x7k2p-")
+	want := []string{"kurnik-x7k2p-team-b_capmox@pve /", "kurnik-x7k2p-team-b_capmox@pve /nodes",
+		"kurnik-x7k2p-team-b_csi@pve /storage/san"}
+	if err != nil || n != 3 || !slices.Equal(removed, want) {
+		t.Errorf("removed %v (%d), %v", removed, n, err)
 	}
 }

@@ -63,8 +63,10 @@ type initOptions struct {
 	loadImages    bool
 	bootstrap     int
 	platformToken string
-	oidc          oidcOptions
-	monitoring    monitoringOptions
+	// newPlatformToken replaces the platform token even when it works.
+	newPlatformToken bool
+	oidc             oidcOptions
+	monitoring       monitoringOptions
 }
 
 // oidcOptions is the identity provider workload clusters trust (console
@@ -123,6 +125,9 @@ func runInit(args []string) error {
 	flags.StringVar(&o.platformToken, "platform-token", platformNarrow,
 		"which token the operator gets: narrow (a kurnik-<ID>-platform user that kurnik init makes, decision 0030) "+
 			"or given (the --token-file token itself)")
+	flags.BoolVar(&o.newPlatformToken, "new-platform-token", false,
+		"make the platform user a new token even when its current one works, for example after a leak; "+
+			"the old token stops working at once")
 	flags.BoolVar(&o.loadImages, "load-images", false,
 		"load the operator and provider images from the local Docker into kind (development)")
 	flags.StringVar(&o.oidc.issuerURL, "oidc-issuer-url", "",
@@ -315,7 +320,7 @@ kurnik is installed (installation %s). Next:
 // (decision 0030) and returns that token for the operator; stored is the
 // token the operator has now, kept when it is the platform token and works.
 func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret string, bootstrap int,
-	mode string, stored func() (string, string)) (string, string, error) {
+	mode string, newToken bool, stored func() (string, string)) (string, string, error) {
 	ep, err := endpointOf(env, envFile)
 	if err != nil {
 		return "", "", err
@@ -355,9 +360,28 @@ func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret 
 	}
 	fmt.Printf("  bootstrap storages %s to %s under %s\n", proxmox.SharedBootstrapStorage(prefix, 1),
 		proxmox.SharedBootstrapStorage(prefix, bootstrap), root)
+	if mode == platformNarrow {
+		// A tenant whose Kubernetes status was lost is found here.
+		legacy, err := px.LegacyObjects(ctx, prefix)
+		if err != nil {
+			return "", "", err
+		}
+		if len(legacy) > 0 {
+			fmt.Printf("  Proxmox holds %s from before the narrow platform token, which cannot reach them; the "+
+				"operator keeps the token from --token-file until those tenants are made again (decision 0030)\n",
+				strings.Join(legacy, ", "))
+			mode = platformGiven
+		}
+	}
 	if mode != platformNarrow {
 		fmt.Println("  the operator uses the token from --token-file")
 		return tokenID, secret, nil
+	}
+	if n, err := px.RemoveEarlyComponentGrants(ctx, prefix); err != nil {
+		return "", "", fmt.Errorf("could not remove component users' direct grants, which they now hold "+
+			"through groups: %w; run kurnik init again once it is fixed", err)
+	} else if n > 0 {
+		fmt.Printf("  removed %d direct grants of component users, held through their groups now\n", n)
 	}
 	ids, err := px.StorageIDs(ctx)
 	if err != nil {
@@ -369,7 +393,7 @@ func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret 
 		return "", "", fmt.Errorf("could not make the platform user %s and its grants on %s: %w; run kurnik init "+
 			"again once it is fixed; installation %s is kept", proxmox.PlatformUser(prefix), ep.url, err, id)
 	}
-	if sid, ssec := stored(); sid == proxmox.PlatformTokenID(prefix) && ssec != "" {
+	if sid, ssec := stored(); !newToken && sid == proxmox.PlatformTokenID(prefix) && ssec != "" {
 		if check, err := proxmox.NewClient(ep.url, sid, ssec, []byte(ep.ca), ep.insecure, nil); err == nil &&
 			check.Get(ctx, "/version", nil, nil) == nil {
 			fmt.Printf("  platform user %s with its grants; the operator keeps its token\n", proxmox.PlatformUser(prefix))
@@ -440,7 +464,7 @@ func (o initOptions) proxmoxAndToken(ctx string, env map[string]any, id, tokenSe
 		return err
 	}
 	storeID, storeSecret, err := ensureProxmoxInstallation(env, o.environment, id, tokenID, secret, o.bootstrap,
-		mode, func() (string, string) { return storedToken(ctx, tokenSecret) })
+		mode, o.newPlatformToken, func() (string, string) { return storedToken(ctx, tokenSecret) })
 	if err != nil {
 		return err
 	}

@@ -45,6 +45,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 	"github.com/michalmedvecky/kurnik/internal/monitoring"
@@ -89,6 +90,26 @@ type TenantReconciler struct {
 	// while: a change of an environment reconciles all its tenants at once,
 	// and each would otherwise read every node's interfaces again.
 	hosts hostAddressCache
+
+	// Wake reconciles the Tenant it carries; see Waker.
+	Wake chan event.GenericEvent
+}
+
+// Waker returns a function that reconciles the named Tenant at once. Call
+// it before SetupWithManager.
+func (r *TenantReconciler) Waker() func(tenant string) {
+	if r.Wake == nil {
+		r.Wake = make(chan event.GenericEvent, 64)
+	}
+	ch := r.Wake
+	return func(tenant string) {
+		t := &kurnikv1.Tenant{}
+		t.SetName(tenant)
+		select {
+		case ch <- event.GenericEvent{Object: t}:
+		default: // full: the periodic reconcile comes anyway
+		}
+	}
 }
 
 // +kubebuilder:rbac:groups=kurnik.run,resources=tenants;proxmoxenvironments,verbs=get;list;watch;update;patch
@@ -738,6 +759,9 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&kurnikv1.ProxmoxEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.tenantsOfEnvironment),
 			builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, firewallOnChanged))).
 		Named("tenant")
+	if r.Wake != nil {
+		b = b.WatchesRawSource(source.Channel(r.Wake, &handler.EnqueueRequestForObject{}))
+	}
 	// A new release's add-on set reaches the tenants' copies at once, not
 	// at the next periodic reconcile. Only where the add-on provider is
 	// installed.

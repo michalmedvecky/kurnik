@@ -54,8 +54,14 @@ func platformRoles(prefix string) map[string]string {
 		prefix + "group":     "User.Modify",
 		prefix + "sdn":       "SDN.Allocate,SDN.Audit",
 		prefix + "sdn-audit": "SDN.Audit",
+		templateRole(prefix): "Pool.Allocate,Pool.Audit,VM.Audit,VM.Clone",
 	}
 }
+
+// templateRole is the platform's role on a template pool outside the parent
+// pool, which may hold VMs that are not kurnik's: enough to read and clone
+// the templates and to grant tenants PVETemplateUser there, nothing more.
+func templateRole(prefix string) string { return prefix + "templates" }
 
 // PlatformScope is what the platform user is given rights on, besides the
 // installation's own objects.
@@ -94,7 +100,7 @@ func platformGrants(prefix string, s PlatformScope) []userGrant {
 		g = append(g, userGrant{"/sdn/zones/" + s.Zone, "PVESDNAdmin", true})
 	}
 	if t := s.TemplatePool; t != "" && t != ParentPool(prefix) && !strings.HasPrefix(t, ParentPool(prefix)+"/") {
-		g = append(g, userGrant{"/pool/" + t, PlatformRole(prefix), true})
+		g = append(g, userGrant{"/pool/" + t, templateRole(prefix), true})
 	}
 	for _, c := range Components {
 		g = append(g, userGrant{"/access/groups/" + ComponentGroup(prefix, c), prefix + "group", false})
@@ -138,7 +144,7 @@ func (c *Client) EnsurePlatformUser(ctx context.Context, prefix string, s Platfo
 		}
 		g := userGrant{e.Path, e.RoleID, e.Propagate == 1}
 		have[g] = true
-		if !slices.Contains(want, g) {
+		if !slices.Contains(want, g) && !adminBridgeGrant(g, s.Zone) {
 			if err := c.Put(ctx, "/access/acl", url.Values{paramPath: {g.path}, paramRoles: {g.role},
 				paramUsers: {user}, paramDelete: {"1"}}, nil); err != nil {
 				return fmt.Errorf("taking away %s: %w", g, err)
@@ -155,6 +161,19 @@ func (c *Client) EnsurePlatformUser(ctx context.Context, prefix string, s Platfo
 		}
 	}
 	return nil
+}
+
+// adminBridgeGrant tells whether g is a grant the Proxmox administrator
+// gave the platform user on a vnet or bridge outside kurnik's zone, for
+// tenants with existingVnet (decision 0030, point 8). kurnik init does not
+// know those tenants, so it leaves such grants alone.
+func adminBridgeGrant(g userGrant, zone string) bool {
+	rest, ok := strings.CutPrefix(g.path, "/sdn/zones/")
+	if !ok || g.role != "PVESDNAdmin" {
+		return false
+	}
+	z, _, _ := strings.Cut(rest, "/")
+	return z != zone
 }
 
 // PlatformToken makes a new token for the platform user, without
@@ -176,4 +195,72 @@ func (c *Client) PlatformToken(ctx context.Context, prefix string) (id, secret s
 		return "", "", fmt.Errorf("no secret came back for token %s", PlatformTokenID(prefix))
 	}
 	return PlatformTokenID(prefix), out.Value, nil
+}
+
+// LegacyObjects names what an installation still has on Proxmox from before
+// decision 0030, which the narrow platform token cannot reach: tenants'
+// flat pools kurnik-<ID>-<tenant> and the flat placeholder pool, and users
+// that kurnik made as a tenant's one user. kurnik init asks it with the
+// administrator's token, so that a tenant whose Kubernetes status was lost
+// still keeps the installation on that token.
+func (c *Client) LegacyObjects(ctx context.Context, prefix string) ([]string, error) {
+	var pools []struct {
+		PoolID string `json:"poolid"`
+	}
+	if err := c.Get(ctx, "/pools", nil, &pools); err != nil {
+		return nil, fmt.Errorf("listing pools: %w", err)
+	}
+	var out []string
+	for _, p := range pools {
+		if strings.HasPrefix(p.PoolID, prefix) {
+			out = append(out, "pool "+p.PoolID)
+		}
+	}
+	var users []struct {
+		UserID  string `json:"userid"`
+		Comment string `json:"comment"`
+	}
+	if err := c.Get(ctx, "/access/users", nil, &users); err != nil {
+		return nil, fmt.Errorf("listing users: %w", err)
+	}
+	tenantOf := "kurnik " + ParentPool(prefix) + " tenant "
+	for _, u := range users {
+		// A component user has "_" in its name; a tenant name has none.
+		if strings.HasPrefix(u.UserID, prefix) && !strings.Contains(u.UserID, "_") && strings.HasPrefix(u.Comment, tenantOf) {
+			out = append(out, "user "+u.UserID)
+		}
+	}
+	return out, nil
+}
+
+// RemoveEarlyComponentGrants takes away the grants that component users
+// made before group ACLs held directly: the audit role on / and /nodes and
+// the space role on storages, which they now hold through their groups. The
+// narrow platform token cannot remove them (Permissions.Modify on / and
+// /nodes, Datastore.Allocate on a storage), so kurnik init does, with the
+// administrator's token, before the operator switches (decision 0030,
+// point 6). It returns how many it removed.
+func (c *Client) RemoveEarlyComponentGrants(ctx context.Context, prefix string) (int, error) {
+	var entries []aclEntry
+	if err := c.Get(ctx, "/access/acl", nil, &entries); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range entries {
+		user, ok := strings.CutSuffix(e.UGID, "@pve")
+		if e.Type != aclUser || !ok || !strings.HasPrefix(user, prefix) || !strings.Contains(user, "_") {
+			continue
+		}
+		audit := (e.Path == "/" || e.Path == pathNodes) && e.RoleID == AuditRole(prefix)
+		space := strings.HasPrefix(e.Path, "/storage/") && e.RoleID == prefix+"space"
+		if !audit && !space {
+			continue
+		}
+		if err := c.Put(ctx, "/access/acl", url.Values{paramPath: {e.Path}, paramRoles: {e.RoleID},
+			paramUsers: {e.UGID}, paramDelete: {"1"}}, nil); err != nil {
+			return n, fmt.Errorf("taking %s on %s away from %s: %w", e.RoleID, e.Path, e.UGID, err)
+		}
+		n++
+	}
+	return n, nil
 }

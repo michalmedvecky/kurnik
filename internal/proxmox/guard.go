@@ -628,16 +628,17 @@ func (g *Guard) whyPlatformACL(params url.Values) string {
 		return ""
 	}
 	path, role := params.Get(paramPath), params.Get(paramRoles)
-	if sharedBootstrapNumber(g.Prefix, strings.TrimPrefix(path, "/storage/")) > 0 && role == roleDatastoreAdmin {
+	// Proxmox propagates unless told not to.
+	propagate := params.Get(paramPropagate) != "0"
+	scope := PlatformScope{Zone: g.Zone, TemplatePool: g.TemplatePool, Storages: g.SharedStorage}
+	if bs := strings.TrimPrefix(path, "/storage/"); sharedBootstrapNumber(g.Prefix, bs) > 0 {
+		scope.Bootstrap = []string{bs}
+	}
+	if slices.Contains(platformGrants(g.Prefix, scope), userGrant{path, role, propagate}) {
 		return ""
 	}
-	scope := PlatformScope{Zone: g.Zone, TemplatePool: g.TemplatePool, Storages: g.SharedStorage}
-	for _, pg := range platformGrants(g.Prefix, scope) {
-		if pg.path == path && pg.role == role {
-			return ""
-		}
-	}
-	return fmt.Sprintf("%s on %s is not one of the platform user's grants (decision 0030)", role, path)
+	return fmt.Sprintf("%s on %s (propagate %v) is not one of the platform user's grants (decision 0030)",
+		role, path, propagate)
 }
 
 // repeatedACLParam refuses an ACL change that gives a parameter twice:

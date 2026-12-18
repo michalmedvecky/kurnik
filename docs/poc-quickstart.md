@@ -269,6 +269,15 @@ The quota also has a metrics part for managed monitoring, which defaults to
 Writes beyond the active series or the rate are refused; `activeSeries: 0`
 gives the tenant no managed monitoring.
 
+Instead of a network of its own, a tenant can use a vnet or bridge that the
+Proxmox administrator prepared: `network.existingVnet: <zone>/<vnet>`. With
+the narrow platform token, the administrator first grants the platform user
+`PVESDNAdmin` on it (Datacenter, Permissions, Add, User Permission, path
+`/sdn/zones/<zone>/<vnet>`, user `kurnik-<installation>-platform@pve`);
+without that grant the tenant stays not Ready with an error naming the path.
+`kurnik init` leaves such grants alone. The tenant shares that network with
+whoever else uses it.
+
 `kubectl apply -f tenant.yaml`, then wait for `kubectl get tenant team-a` to
 show `Ready`. The tenant's namespace is `tenant-team-a`; its Proxmox pool is
 `kurnik-<installation>/team-a`, under the installation's parent pool
@@ -548,7 +557,8 @@ had to put back a node's firewall that was changed on Proxmox outside kurnik.
 kurnik checks every node's firewall once a minute. The tenant's own Proxmox
 tokens cannot make such a change; a person with Proxmox rights or the
 platform token can, so if nobody on the platform did, treat the platform
-token as leaked and replace it. The event
+token as leaked and replace it with `kurnik init --new-platform-token` (with
+the same options as the first run). The event
 `FirewallChanged` on the node's ProxmoxMachine names what was put back:
 
 ```shell
@@ -664,3 +674,7 @@ install kurnik again. The pool of placeholder VMs, `kurnik-<installation ID>/vol
 goes with the last cluster's placeholder; the parent pool
 `kurnik-<installation ID>` stays. If they are still there and empty, delete
 them in Datacenter, Permissions, Pools, the sub-pool first.
+
+The platform user `kurnik-<installation ID>-platform@pve` stays too, and its
+token keeps working: delete the user in Datacenter, Permissions, Users right
+away, which deletes its token.

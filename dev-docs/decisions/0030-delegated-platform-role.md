@@ -151,6 +151,8 @@ kurnik's groups.
 8. **SDN.** `SDN.Allocate` on the installation's zone (propagated) and on `/sdn` (not propagated,
    for applying). Grants on a vnet use `SDN.Allocate` there (fact 1). A bridge given with
    `existingVnet` needs the person to grant the platform `PVESDNAdmin` on that bridge's path.
+   *Status:* `kurnik init` leaves the platform user's `PVESDNAdmin` grants on vnets outside the
+   installation's zone alone, so a re-run keeps them; the quickstart says how to make one.
 
 ### A tenant's own token can switch off its VMs' firewall
 
@@ -218,10 +220,24 @@ its role on the parent pool.
 privilege separation for the operator (`--platform-token narrow`, the default). Added to the
 table: `kurnik-<ID>-sdn-audit` (`SDN.Audit`) propagated on `/sdn`, because the host-address ipset
 needs every zone's subnet gateways; the platform role on the template pool when it is not under
-the parent pool, to grant `PVETemplateUser` there. The import storage row is left out: `kurnik
-image` runs with the person's own token. The operator finds groups in the group list and reports a
-missing role or group as "run kurnik init again". An installation with tenants made before 0030
-keeps the given token.
+the parent pool, a role `kurnik-<ID>-templates` (`Pool.Allocate`, `Pool.Audit`, `VM.Audit`,
+`VM.Clone`) on the template pool when it is not under the parent pool, to grant `PVETemplateUser`
+there without rights on other VMs a shared template pool may hold. The import storage row is left
+out: `kurnik image` runs with the person's own token. The operator finds groups in the group list
+and reports a missing role or group as "run kurnik init again". The CSI grant on a controller VMID
+is made once the VMID holds its placeholder (the platform has `VM.Allocate` there only through the
+placeholders' pool); the cluster controller wakes the tenant when it makes one. An installation
+with tenants made before 0030, found from tenants' status or, with the administrator's token, from
+flat pools and tenant users on Proxmox, keeps the given token. Before switching, `kurnik init`
+removes the direct grants that component users got before group ACLs (point 6).
+`--new-platform-token` replaces a working token, for example after a leak. Known limits: the
+platform token stays when the installation is uninstalled or switched to `given` (delete the user
+on Proxmox); a tenant's `capmox` user can remove the platform's grant on its bootstrap storage,
+which stops that storage's emptying until `kurnik init` runs again; and a foreign grant of a role
+the platform does not fully hold (for example `Administrator`) can only be removed by a Proxmox
+administrator, as the operator's error says. Not yet proven end to end: the lab's installation has
+tenants from before 0030, so it runs in `given` mode; the narrow token needs a lab run on a fresh
+installation.
 
 ### What the platform token can still do that a tenant token cannot
 
