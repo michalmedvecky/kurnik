@@ -54,18 +54,22 @@ tests:
     - exp_labels: { severity: critical, job: kurnik-platform, cluster: web, component: csi }
       exp_annotations:
         summary: "The Proxmox csi controller of cluster web has not been available for 10 minutes (ccm: new nodes do not become ready; csi: volumes cannot be created, attached or resized); the platform admin looks at its Deployment in the management cluster"
-  - eval_time: 31m
+  - eval_time: 4m
+    alertname: KurnikMachinesNotRunning
+  - eval_time: 3m
+    alertname: KurnikMachinesNotDeleted
+  - eval_time: 6m
     alertname: KurnikMachinesNotRunning
     exp_alerts:
     - exp_labels: { severity: warning, job: kurnik-platform, cluster: web, state: starting }
       exp_annotations:
-        summary: "2 machines of cluster web are not running; kubectl get machines -n <the tenant's namespace> -l cluster.x-k8s.io/cluster-name=web shows their phase and conditions"
+        summary: "2 machine(s) of cluster web not running; kubectl get machines -n <the tenant's namespace> -l cluster.x-k8s.io/cluster-name=web shows their phase and conditions"
   - eval_time: 6m
     alertname: KurnikMachinesNotDeleted
     exp_alerts:
     - exp_labels: { severity: warning, job: kurnik-platform, cluster: db, state: deleting }
       exp_annotations:
-        summary: "1 machines of cluster db have been deleting for over an hour; their conditions say what holds them (a pod disruption budget, a volume, Proxmox)"
+        summary: "1 machine(s) of cluster db deleting for over an hour; their conditions say what holds them (a pod disruption budget, a volume, Proxmox)"
   - eval_time: 25m
     alertname: KurnikNodePoolAtMaximum
   - eval_time: 31m

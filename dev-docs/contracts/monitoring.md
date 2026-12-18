@@ -252,8 +252,10 @@ cluster with a pending refusal for 10 minutes (`KurnikClusterRefused`), a
 node pool at its autoscaling maximum (above 0) for 30 minutes
 (`KurnikNodePoolAtMaximum`), a cluster's Proxmox cloud or CSI controller
 unavailable for 10 minutes (`KurnikClusterControllerDown`), machines not
-running 30 minutes after they were created or after they left Running
-(`KurnikMachinesNotRunning`), machines deleting for over an hour
+running 30 minutes after they were created, or older machines out of
+Running, for 5 minutes (`KurnikMachinesNotRunning`; the classes replace
+machines rather than update them in place, so an older machine out of
+Running has failed), machines deleting for over an hour
 (`KurnikMachinesNotDeleted`), and those series
 missing for 15 minutes (`KurnikPlatformMetricsMissing`). promtool unit tests in
 `internal/monitoring/platform-rules-test.yaml` run in CI.

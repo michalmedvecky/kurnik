@@ -182,7 +182,9 @@ func (e *MonitoringExporter) gauges(ctx context.Context, t *kurnikv1.Tenant, now
 	// stuck counts machines that should have finished by now: not running
 	// 30 minutes after they were created, or still there an hour after
 	// their deletion began. A rolling update has machines in other phases
-	// for longer than that, but each one only briefly.
+	// for longer than that, but each one only briefly. (An older machine
+	// out of Running counts at once: the classes replace machines rather
+	// than update them in place, so that is a failure.)
 	stuck := map[key]int{}
 	for _, m := range machines.Items {
 		cluster := m.GetLabels()[LabelClusterName]

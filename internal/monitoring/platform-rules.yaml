@@ -85,13 +85,13 @@ rules:
     summary: "The Proxmox {{ $labels.component }} controller of cluster {{ $labels.cluster }} has not been available for 10 minutes (ccm: new nodes do not become ready; csi: volumes cannot be created, attached or resized); the platform admin looks at its Deployment in the management cluster"
 - alert: KurnikMachinesNotRunning
   # Machines not running 30 minutes after they were created (a VM that
-  # does not clone or boot, a node that does not join), or running ones
-  # that left Running (failed, updated in place) for 30 minutes.
+  # does not clone or boot, a node that does not join) or older machines
+  # out of Running (failed); the exporter applies the 30 minutes.
   expr: kurnik_cluster_machines_stuck{job="kurnik-platform", state="starting"} > 0
-  for: 30m
+  for: 5m
   labels: { severity: warning }
   annotations:
-    summary: "{{ $value }} machines of cluster {{ $labels.cluster }} are not running; kubectl get machines -n <the tenant's namespace> -l cluster.x-k8s.io/cluster-name={{ $labels.cluster }} shows their phase and conditions"
+    summary: "{{ $value }} machine(s) of cluster {{ $labels.cluster }} not running; kubectl get machines -n <the tenant's namespace> -l cluster.x-k8s.io/cluster-name={{ $labels.cluster }} shows their phase and conditions"
 - alert: KurnikMachinesNotDeleted
   # Machines whose deletion began more than an hour ago (a drain that
   # blocks, a VM Proxmox does not delete); the cluster's deletion waits.
@@ -99,7 +99,7 @@ rules:
   for: 5m
   labels: { severity: warning }
   annotations:
-    summary: "{{ $value }} machines of cluster {{ $labels.cluster }} have been deleting for over an hour; their conditions say what holds them (a pod disruption budget, a volume, Proxmox)"
+    summary: "{{ $value }} machine(s) of cluster {{ $labels.cluster }} deleting for over an hour; their conditions say what holds them (a pod disruption budget, a volume, Proxmox)"
 - alert: KurnikPlatformMetricsMissing
   # The operator writes the kurnik_* series every minute; without them the
   # quota, refusal, node pool, controller and machine alerts cannot fire.
