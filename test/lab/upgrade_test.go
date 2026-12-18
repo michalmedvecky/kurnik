@@ -218,7 +218,7 @@ func (l *lab) upgradeAfter() {
 // all of them are Running and none is being deleted.
 func (l *lab) machines(cluster string) ([]string, bool, error) {
 	out, err := l.kubectl("", "-n", l.ns, "get", "machines", "-l", "cluster.x-k8s.io/cluster-name="+cluster,
-		"-o", `go-template={{range .items}}{{.metadata.name}} {{.status.phase}} {{.metadata.deletionTimestamp}}{{"\n"}}{{end}}`)
+		"-o", `go-template={{range .items}}{{.metadata.name}} {{.status.phase}}{{with .metadata.deletionTimestamp}} deleting{{end}}{{"\n"}}{{end}}`)
 	if err != nil {
 		return nil, false, fmt.Errorf("kubectl get machines: %w: %s", err, out)
 	}
@@ -230,7 +230,7 @@ func (l *lab) machines(cluster string) ([]string, bool, error) {
 			continue
 		}
 		names = append(names, f[0])
-		if len(f) < 2 || f[1] != "Running" || (len(f) > 2 && f[2] != "<no value>") {
+		if len(f) != 2 || f[1] != "Running" {
 			all = false
 		}
 	}
