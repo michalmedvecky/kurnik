@@ -281,7 +281,7 @@ func (c *Client) removeStaleGrants(ctx context.Context, p TenantPlan, tokens map
 		if e.Type == aclToken {
 			subject = paramTokens
 		}
-		params := url.Values{paramPath: {e.Path}, paramRoles: {e.RoleID}, "delete": {"1"}, subject: {e.UGID}}
+		params := url.Values{paramPath: {e.Path}, paramRoles: {e.RoleID}, paramDelete: {"1"}, subject: {e.UGID}}
 		if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
 			return fmt.Errorf("removing %s on %s from %s: %w", e.RoleID, e.Path, e.UGID, err)
 		}
@@ -693,7 +693,7 @@ func (c *Client) RemoveForeignGrants(ctx context.Context, p TenantPlan) ([]Grant
 		if subject == "" {
 			subject = paramUsers
 		}
-		params := url.Values{paramPath: {e.Path}, paramRoles: {e.RoleID}, "delete": {"1"}, subject: {e.UGID}}
+		params := url.Values{paramPath: {e.Path}, paramRoles: {e.RoleID}, paramDelete: {"1"}, subject: {e.UGID}}
 		if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
 			errs = append(errs, fmt.Errorf("%s on %s for %s: %w", e.RoleID, e.Path, e.UGID, err))
 			continue
