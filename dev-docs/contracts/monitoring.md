@@ -151,6 +151,8 @@ tenant comes from the token, never from the cluster.
   values are pod-template annotations), and a new or changed `url` or
   configuration template restarts it through its liveness probe (within a
   few minutes, after the kubelet syncs the volume).
+- The agent's ClusterRole lists and watches Services: EndpointSlice
+  discovery of the API server needs them.
 - A ClusterResourceSet never deletes what it applied, so a revoked
   credential's Secret stays in the workload cluster with a token the gateway
   refuses (401). With `managedMonitoring: false` the agent no longer writes

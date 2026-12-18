@@ -404,3 +404,20 @@ func TestChangeFormSendsCurrentValues(t *testing.T) {
 		t.Errorf("without one: %v", f)
 	}
 }
+
+func TestRemoteCounter(t *testing.T) {
+	m := `# HELP prometheus_remote_storage_samples_total Total number of samples sent.
+prometheus_remote_storage_samples_total{remote_name="a",url="https://gw:30443/api/v1/push"} 120
+prometheus_remote_storage_samples_total{remote_name="b",url="http://192.0.2.1:9/api/v1/write"} 7
+prometheus_remote_storage_samples_failed_total{remote_name="a",url="https://gw:30443/api/v1/push"} 0
+`
+	if got := remoteCounter(m, "prometheus_remote_storage_samples_total", "https://gw:30443/api/v1/push"); got != 120 {
+		t.Errorf("sent = %v, want 120", got)
+	}
+	if got := remoteCounter(m, "prometheus_remote_storage_samples_failed_total", "https://gw:30443/api/v1/push"); got != 0 {
+		t.Errorf("failed = %v, want 0", got)
+	}
+	if got := remoteCounter(m, "prometheus_remote_storage_samples_total", "https://other"); got != 0 {
+		t.Errorf("other url = %v, want 0", got)
+	}
+}
