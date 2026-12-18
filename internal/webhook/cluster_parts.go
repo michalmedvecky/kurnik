@@ -34,9 +34,9 @@ const (
 	reasonPartOfCluster = "[PartOfCluster]"
 	kindCluster         = "Cluster"
 
-	// AnnotationAllowDelete lets an administrator delete one part of a
+	// AnnotationAllowPartDelete lets an administrator delete one part of a
 	// running cluster on purpose, for example a Machine to replace a node.
-	AnnotationAllowDelete = "kurnik.run/allow-delete"
+	AnnotationAllowPartDelete = "kurnik.run/allow-part-delete"
 	// annotationDeleteForMove is set by clusterctl move on what it deletes
 	// from the source cluster, for webhooks like this one.
 	annotationDeleteForMove = "clusterctl.cluster.x-k8s.io/delete-for-move"
@@ -52,9 +52,11 @@ const (
 // An object belongs to a Cluster by Cluster API's label
 // cluster.x-k8s.io/cluster-name or an owner reference to a Cluster. Allowed:
 // objects of no Cluster, of a Cluster that is gone or being deleted, objects
-// annotated kurnik.run/allow-delete: "true" or marked by clusterctl move.
+// annotated kurnik.run/allow-part-delete: "true" or marked by clusterctl move.
 // The platform's controllers and Kubernetes' own (garbage collector,
-// namespace deletion) are exempt by matchConditions.
+// namespace deletion) are exempt by matchConditions, which also send only
+// parts of a Cluster here: deleting a Cluster itself never waits on the
+// operator.
 type ClusterParts struct {
 	// Reader reads Clusters past the cache.
 	Reader client.Reader
@@ -77,7 +79,7 @@ func (p ClusterParts) Handle(ctx context.Context, req admission.Request) admissi
 	ann := u.GetAnnotations()
 	// clusterctl sets its annotation with an empty value.
 	_, moving := ann[annotationDeleteForMove]
-	if ann[AnnotationAllowDelete] == annotationTrue || moving {
+	if ann[AnnotationAllowPartDelete] == annotationTrue || moving {
 		return admission.Allowed("")
 	}
 	name := owningCluster(u)
@@ -109,9 +111,9 @@ func (p ClusterParts) Handle(ctx context.Context, req admission.Request) admissi
 	}
 	return admission.Denied(fmt.Sprintf("%s %s %q is part of Cluster %q, which is not being deleted; deleting "+
 		"only this part leaves the cluster half deleted. To remove the cluster, delete the Cluster %q instead. "+
-		"To change it, edit the Cluster's spec.topology. An administrator who means to delete this part, for "+
-		"example a Machine to replace a node, first sets the annotation %s: \"true\" on it.",
-		reasonPartOfCluster, kind, u.GetName(), name, name, AnnotationAllowDelete))
+		"An administrator who means to delete this part, for example a Machine to replace a node, first sets "+
+		"the annotation %s: \"true\" on it.",
+		reasonPartOfCluster, kind, u.GetName(), name, name, AnnotationAllowPartDelete))
 }
 
 // owningCluster returns the name of the Cluster u belongs to, or "".

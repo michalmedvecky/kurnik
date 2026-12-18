@@ -107,7 +107,7 @@ with it. Code font only when it means the command.
 | --- | --- |
 | Namespace of kurnik itself | `kurnik-system` |
 | Namespace of a tenant | `tenant-<tenant>` |
-| Labels and annotations | prefix `kurnik.run/`, key in kebab-case: `kurnik.run/tenant`, `kurnik.run/allow-delete-with-retained-volumes` |
+| Labels and annotations | prefix `kurnik.run/`, key in kebab-case: `kurnik.run/tenant`, `kurnik.run/allow-delete-with-retained-volumes`, `kurnik.run/allow-part-delete` |
 | Finalizers | `kurnik.run/<what-is-cleaned-up>` |
 | RBAC objects | `kurnik:<role>[:<object>]`, for example `kurnik:tenant-owner`, `kurnik:kubeconfig:<cluster>` |
 | Secrets with a Proxmox token | `proxmox-<component>`: `proxmox-capmox`, `proxmox-csi`, `proxmox-ccm` |

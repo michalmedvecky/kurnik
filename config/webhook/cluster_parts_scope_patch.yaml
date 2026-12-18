@@ -14,3 +14,16 @@ webhooks:
       request.userInfo.username.startsWith('system:serviceaccount:kube-system:') ||
       request.userInfo.username == 'system:kube-controller-manager' ||
       request.userInfo.username == 'system:apiserver')
+  # Only parts of a Cluster reach the webhook: deleting a Cluster, a class
+  # or anything that belongs to no Cluster never waits on the operator.
+  - name: not-a-cluster-or-class
+    expression: |-
+      !(request.resource.group == 'cluster.x-k8s.io' &&
+      request.resource.resource in ['clusters', 'clusterclasses'])
+  - name: part-of-a-cluster
+    expression: |-
+      (has(oldObject.metadata.labels) &&
+      'cluster.x-k8s.io/cluster-name' in oldObject.metadata.labels) ||
+      (has(oldObject.metadata.ownerReferences) &&
+      oldObject.metadata.ownerReferences.exists(o, o.kind == 'Cluster' &&
+      o.apiVersion.startsWith('cluster.x-k8s.io/')))

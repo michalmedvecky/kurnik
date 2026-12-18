@@ -79,9 +79,9 @@ func TestClusterParts(t *testing.T) {
 		{"cluster being deleted", part("ProxmoxCluster", "infrastructure.cluster.x-k8s.io", of("old"), nil), true},
 		{"cluster gone", part("ProxmoxCluster", "infrastructure.cluster.x-k8s.io", of("gone"), nil), true},
 		{"no cluster", part("ProxmoxClusterTemplate", "infrastructure.cluster.x-k8s.io", nil, nil), true},
-		{"allowed on purpose", part("Machine", "cluster.x-k8s.io", of("web"), map[string]any{AnnotationAllowDelete: "true"}), true},
+		{"allowed on purpose", part("Machine", "cluster.x-k8s.io", of("web"), map[string]any{AnnotationAllowPartDelete: "true"}), true},
 		{"clusterctl move", part("Machine", "cluster.x-k8s.io", of("web"), map[string]any{annotationDeleteForMove: ""}), true},
-		{"allow-delete not true", part("Machine", "cluster.x-k8s.io", of("web"), map[string]any{AnnotationAllowDelete: "yes"}), false},
+		{"allow-delete not true", part("Machine", "cluster.x-k8s.io", of("web"), map[string]any{AnnotationAllowPartDelete: "yes"}), false},
 		{"the Cluster itself", part("Cluster", "cluster.x-k8s.io", of("web"), nil), true},
 	}
 	for _, c := range cases {
@@ -92,7 +92,7 @@ func TestClusterParts(t *testing.T) {
 		}
 		if !r.Allowed {
 			for _, want := range []string{"[PartOfCluster]", `is part of Cluster "web"`, `delete the Cluster "web" instead`,
-				AnnotationAllowDelete} {
+				AnnotationAllowPartDelete} {
 				if !strings.Contains(r.Result.Message, want) {
 					t.Errorf("%s: message %q lacks %q", c.name, r.Result.Message, want)
 				}
@@ -102,5 +102,21 @@ func TestClusterParts(t *testing.T) {
 	// Without a way to read the Cluster, a part is not deleted.
 	if r := deleteRequest(t, ClusterParts{}, cases[0].obj); r.Allowed {
 		t.Error("deletion allowed without a reader")
+	}
+	if r := deleteRequest(t, ClusterParts{Reader: failingReader{}}, cases[0].obj); r.Allowed {
+		t.Error("deletion allowed when the Cluster could not be read")
+	}
+	// An owner named Cluster from another API group is not a Cluster.
+	foreign := map[string]any{"apiVersion": "example.com/v1", "kind": "Cluster", "name": "web", "uid": "u"}
+	if r := deleteRequest(t, p, part("ProxmoxCluster", "infrastructure.cluster.x-k8s.io", nil, nil, foreign)); !r.Allowed {
+		t.Errorf("an owner from another group counted: %v", r.Result)
+	}
+	// Without the request's namespace, the object's own is used.
+	r := p.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Operation: admissionv1.Delete, OldObject: runtime.RawExtension{Raw: mustJSON(t, cases[0].obj)},
+		Kind: metav1.GroupVersionKind{Group: "infrastructure.cluster.x-k8s.io", Version: "v1", Kind: "ProxmoxCluster"},
+	}})
+	if r.Allowed {
+		t.Error("deletion allowed without the request's namespace")
 	}
 }
