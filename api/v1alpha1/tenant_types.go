@@ -28,6 +28,44 @@ type Quota struct {
 	Clusters  int `json:"clusters"`
 }
 
+// TenantQuota is what a tenant may take: Proxmox resources, which admission
+// enforces, and managed monitoring (decision 0031).
+type TenantQuota struct {
+	Quota `json:",inline"`
+	// metrics limits the tenant's managed monitoring. The operator writes
+	// these into the metrics backend's limits for the tenant.
+	// +kubebuilder:default={}
+	// +optional
+	Metrics MetricsQuota `json:"metrics,omitempty"`
+}
+
+// MetricsQuota is the metrics part of a tenant's quota (decision 0031).
+// Storage is not limited in bytes: it follows from active series and
+// retention.
+type MetricsQuota struct {
+	// activeSeries is the most series the tenant's clusters may keep active
+	// together; writes of more are refused. 0 turns managed monitoring off
+	// for the tenant: its clusters get no credentials for it.
+	// +kubebuilder:default=100000
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100000000
+	// +optional
+	ActiveSeries *int64 `json:"activeSeries,omitempty"`
+	// samplesPerSecond is the most samples per second the tenant may write
+	// together, averaged; short bursts of twenty times as much pass.
+	// +kubebuilder:default=20000
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100000000
+	// +optional
+	SamplesPerSecond *int64 `json:"samplesPerSecond,omitempty"`
+	// retentionDays is how long the tenant's metrics are kept.
+	// +kubebuilder:default=30
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=3650
+	// +optional
+	RetentionDays *int32 `json:"retentionDays,omitempty"`
+}
+
 // Subnet of a tenant network.
 type Subnet struct {
 	// cidr of the tenant network, e.g. 198.51.100.0/24.
@@ -67,7 +105,7 @@ type TenantNetwork struct {
 type TenantSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="environmentName is immutable"
 	EnvironmentName string        `json:"environmentName"`
-	Quota           Quota         `json:"quota"`
+	Quota           TenantQuota   `json:"quota"`
 	Network         TenantNetwork `json:"network"`
 	// storage IDs this tenant may use; the first is the default. Only IDs the
 	// environment also lists count. Removing one takes the tenant's right to

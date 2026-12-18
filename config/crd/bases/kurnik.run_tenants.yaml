@@ -131,7 +131,9 @@ spec:
                   type: string
                 type: array
               quota:
-                description: Quota of a tenant.
+                description: |-
+                  TenantQuota is what a tenant may take: Proxmox resources, which admission
+                  enforces, and managed monitoring (decision 0031).
                 properties:
                   clusters:
                     type: integer
@@ -139,6 +141,40 @@ spec:
                     type: integer
                   memoryGiB:
                     type: integer
+                  metrics:
+                    default: {}
+                    description: |-
+                      metrics limits the tenant's managed monitoring. The operator writes
+                      these into the metrics backend's limits for the tenant.
+                    properties:
+                      activeSeries:
+                        default: 100000
+                        description: |-
+                          activeSeries is the most series the tenant's clusters may keep active
+                          together; writes of more are refused. 0 turns managed monitoring off
+                          for the tenant: its clusters get no credentials for it.
+                        format: int64
+                        maximum: 100000000
+                        minimum: 0
+                        type: integer
+                      retentionDays:
+                        default: 30
+                        description: retentionDays is how long the tenant's metrics
+                          are kept.
+                        format: int32
+                        maximum: 3650
+                        minimum: 1
+                        type: integer
+                      samplesPerSecond:
+                        default: 20000
+                        description: |-
+                          samplesPerSecond is the most samples per second the tenant may write
+                          together, averaged; short bursts of twenty times as much pass.
+                        format: int64
+                        maximum: 100000000
+                        minimum: 1
+                        type: integer
+                    type: object
                   vcpus:
                     type: integer
                 required:

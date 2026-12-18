@@ -495,8 +495,8 @@ candidates named are **(unverified)**.
 - Retention and volume count against a tenant quota, like everything else.
 - Still possible: send metrics elsewhere (the remote-write variable of 0.1) and use no managed monitoring at all.
 - The storage backend is Grafana Mimir behind a gateway that sets the tenant from the caller's credential (decided
-  2026-12-17/18, decision 0031). Its S3-compatible object store is the site's own or one kurnik deploys (which is
-  the default: open). The Tenant quota gets a metrics part set by the administrator.
+  2026-12-17/18, decision 0031). Its S3-compatible object store is one kurnik deploys by default, or the site's own
+  when the installation names one. The Tenant quota gets a metrics part set by the administrator.
 
 **What 0.1 must already do for this**
 - Everything the console needs is in object status and conditions, never only in logs or metrics.

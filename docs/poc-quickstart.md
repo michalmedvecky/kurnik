@@ -200,6 +200,11 @@ spec:
   owners: [group:team-a-admins]
 ```
 
+The quota also has a metrics part for managed monitoring, which defaults to
+`metrics: { activeSeries: 100000, samplesPerSecond: 20000, retentionDays: 30 }`.
+Writes beyond the active series or the rate are refused; `activeSeries: 0`
+gives the tenant no managed monitoring.
+
 `kubectl apply -f tenant.yaml`, then wait for `kubectl get tenant team-a` to
 show `Ready`. The tenant's namespace is `tenant-team-a`; its Proxmox pool is
 `kurnik-<installation>/team-a`, under the installation's parent pool
@@ -444,6 +449,18 @@ kurnik checks the tenant's security group and ipsets every ten minutes, and
 each node's own firewall every minute, and puts back what was changed. A template imported before kurnik closed templates is open: its
 clones accept traffic until kurnik writes their rules. Re-import it, or turn
 its firewall on with inbound policy DROP (VM, Firewall, Options).
+
+Only kurnik grants access to a tenant's pool, VMs and bootstrap storage.
+Proxmox lets the tenant's own provider token add a grant on its VMs for
+anyone, so kurnik checks these every minute and removes any grant it did not
+make, with the event `ForeignGrantRemoved` on the Tenant. If nobody on the
+platform made it, treat the tenant's provider token as leaked: delete the
+Secret `proxmox-capmox` in the tenant's namespace and kurnik makes a new one.
+Grants you need for your own tools go on other paths, not on a tenant's.
+
+```shell
+kubectl get events -A --field-selector reason=ForeignGrantRemoved
+```
 
 ## Quota
 

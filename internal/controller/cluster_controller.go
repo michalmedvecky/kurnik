@@ -345,7 +345,7 @@ func (r *ClusterReconciler) decide(ctx context.Context, c *unstructured.Unstruct
 		return 0, "", "", err
 	}
 	granted, usedVMIDs := grantedSoFar(all.Items, c.GetName())
-	hard := t.Spec.Quota
+	hard := t.Spec.Quota.Quota
 	var over []string
 	check := func(what string, g, w, h int) {
 		if OverQuota(g, w, h) {

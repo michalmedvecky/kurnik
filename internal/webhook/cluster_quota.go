@@ -124,11 +124,11 @@ func (p ClusterPause) checkGrowth(ctx context.Context, ns string, oldU, newU *un
 	grown := raised
 	grown.Clusters = 0
 	others.Clusters = 0
-	if overQuota(others, grown, t.Spec.Quota) != "" {
+	if overQuota(others, grown, t.Spec.Quota.Quota) != "" {
 		return "", fmt.Sprintf("%s Cluster %q cannot grow: at its largest it would reserve %s, but tenant %q "+
 			"can give it at most %s. Lower the replicas, the node sizes or the autoscaler maximum, or ask a "+
 			"platform administrator to raise the tenant's quota.",
-			reasonOverQuota, newU.GetName(), amounts(raised), t.Name, atMost(others, grown, t.Spec.Quota)), nil
+			reasonOverQuota, newU.GetName(), amounts(raised), t.Name, atMost(others, grown, t.Spec.Quota.Quota)), nil
 	}
 	b, err := json.Marshal(raised)
 	return string(b), "", err
@@ -151,10 +151,10 @@ func (p ClusterPause) createWarnings(ctx context.Context, ns string, u *unstruct
 	if err != nil {
 		return nil, err
 	}
-	left := remaining(others, t.Spec.Quota)
+	left := remaining(others, t.Spec.Quota.Quota)
 	out := []string{fmt.Sprintf("%s Cluster %q reserves %s at its largest; tenant %q has %s left.",
 		reasonReservation, u.GetName(), amounts(want), t.Name, amounts(left))}
-	if over := overQuota(others, want, t.Spec.Quota); over != "" {
+	if over := overQuota(others, want, t.Spec.Quota.Quota); over != "" {
 		out = append(out, fmt.Sprintf("%s Cluster %q will wait, paused, until it fits: tenant %q has %s. "+
 			"Lower the replicas, the node sizes or the autoscaler maximum, delete another cluster, or ask a "+
 			"platform administrator to raise the tenant's quota.", reasonOverQuota, u.GetName(), t.Name, over))
