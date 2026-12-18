@@ -17,11 +17,14 @@ limitations under the License.
 package kurnik
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"path"
 	"slices"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -75,5 +78,46 @@ func TestClassesCarryTheirOffer(t *testing.T) {
 	}
 	if found == 0 {
 		t.Fatal("no ClusterClass found under classes/")
+	}
+}
+
+// TestReleasedClassesUnchanged checks that no released class release or
+// add-on set changed (decision 0033): Cluster API refuses changes to the
+// templates of an applied class, so kurnik init on an installation would
+// stop halfway. A change goes into a new release.
+func TestReleasedClassesUnchanged(t *testing.T) {
+	list, err := fs.ReadFile(Manifests, "classes/released.sha256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	for line := range strings.SplitSeq(string(list), "\n") {
+		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		want, p, ok := strings.Cut(line, "  ")
+		if !ok {
+			t.Fatalf("classes/released.sha256: bad line %q", line)
+		}
+		listed[p] = true
+		b, err := fs.ReadFile(Manifests, p)
+		if err != nil {
+			t.Errorf("%s is released but missing: %v", p, err)
+			continue
+		}
+		if got := fmt.Sprintf("%x", sha256.Sum256(b)); got != want {
+			t.Errorf("%s is released and must not change; put the change into a new class release "+
+				"(classes/README.md)", p)
+		}
+	}
+	// Every class release and add-on set is listed once it exists, so a
+	// release cannot reach an installation without being frozen.
+	for _, root := range []string{"classes", "addons"} {
+		_ = fs.WalkDir(Manifests, root, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && path.Ext(p) == ".yaml" && !listed[p] {
+				t.Errorf("%s is not listed in classes/released.sha256", p)
+			}
+			return err
+		})
 	}
 }

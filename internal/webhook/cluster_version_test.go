@@ -76,10 +76,14 @@ func TestVersionCheck(t *testing.T) {
 			versioned("standard-v0.2.0", "v1.37.0", 1, false), reasonUnsupportedVersion},
 		{"scale on a dropped version", admissionv1.Update, versioned("standard-v0.2.0", "v1.35.0", 1, false),
 			versioned("standard-v0.2.0", "v1.35.0", 2, false), ""},
-		{"class and version change together", admissionv1.Update, versioned("open", "v1.35.0", 1, false),
-			versioned("standard-v0.2.0", "v1.36.8", 1, false), ""},
-		{"class change keeps a dropped version", admissionv1.Update, versioned("open", "v1.35.0", 1, false),
-			versioned("standard-v0.2.0", "v1.35.0", 1, false), reasonUnsupportedVersion},
+		// Before the grant a cluster may still pick another class.
+		{"class and version change together", admissionv1.Update, versioned("open", "v1.35.0", 1, true),
+			versioned("standard-v0.2.0", "v1.36.8", 1, true), ""},
+		{"class change keeps a dropped version", admissionv1.Update, versioned("open", "v1.35.0", 1, true),
+			versioned("standard-v0.2.0", "v1.35.0", 1, true), reasonUnsupportedVersion},
+		// A granted cluster keeps its class (decision 0033).
+		{"granted cluster moves class", admissionv1.Update, versioned("open", "v1.36.8", 1, false),
+			versioned("standard-v0.2.0", "v1.36.8", 1, false), reasonClassChange},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

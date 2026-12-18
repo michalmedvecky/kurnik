@@ -6,6 +6,7 @@ require (
 	github.com/container-storage-interface/spec v1.14.0
 	github.com/onsi/ginkgo/v2 v2.27.4
 	github.com/onsi/gomega v1.39.0
+	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb
 	golang.org/x/sync v0.25.0
 	google.golang.org/grpc v1.85.1
 	k8s.io/api v0.37.0

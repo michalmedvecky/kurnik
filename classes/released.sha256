@@ -1,0 +1,7 @@
+# Released class releases and their add-on sets (decision 0033). A released file
+# never changes: Cluster API refuses changes to the templates it applied. A change
+# goes into a new release. Checked by TestReleasedClassesUnchanged.
+4992f6fbc4960739e4ee3b27eb8fd57a63bbe3cad9f36ee58e9fc36dedddb014  classes/standard/standard-v0.1.0.yaml
+24871a383f5b4988dfc1e02d6408d8da8401f5df523cb3127264561b29999142  addons/standard-v0.1.0/addons.yaml
+64d925aafd8467779dbbed29e852238943adab279a63cfff8daceae92eff2273  classes/standard/standard-v0.2.0.yaml
+4b54154ba8d7e1c84d4827ae915f7e84a21cb5e2cccdb92723654a9a15e36c55  addons/standard-v0.2.0/addons.yaml

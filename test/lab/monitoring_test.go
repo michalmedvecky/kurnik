@@ -72,10 +72,18 @@ func (l *lab) monitoringChecks(cluster string, wl func(string, ...string) (strin
 			} `json:"data"`
 		}
 		_ = json.Unmarshal([]byte(agent("/api/v1/targets")), &targets)
-		up := map[string]int{}
+		up, down := map[string]int{}, map[string]int{}
 		for _, t := range targets.Data.ActiveTargets {
 			if t.Health == "up" {
 				up[t.ScrapePool]++
+			} else {
+				down[t.ScrapePool]++
+			}
+		}
+		// The kubelet jobs verify each kubelet's serving certificate.
+		for _, job := range []string{"kubelet", "cadvisor"} {
+			if down[job] > 0 {
+				return fmt.Sprintf("%d targets of job %s down (serving certificate not signed or not trusted?)", down[job], job)
 			}
 		}
 		for _, job := range []string{"apiserver", "kubelet", "cadvisor", "node-exporter", "kube-state-metrics"} {

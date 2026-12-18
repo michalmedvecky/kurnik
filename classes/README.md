@@ -12,3 +12,21 @@ Every class carries the labels `kurnik.run/class-family` (`standard`,
 recommended first (console contract C5). The operator's webhook refuses any
 other version when a cluster is created or its version or class changes;
 `classes_test.go` checks every class carries all three.
+
+`standard/standard-v0.2.0.yaml` is the same class with kubelet serving
+certificates signed by the cluster CA (`rotate-server-certificates`), which
+the approver of its add-on set signs for the addresses in
+`kurnik.network.nodePrefixes`; the operator writes that field only for a
+class whose schema declares it.
+
+## Releases never change
+
+A class release and its add-on set never change once they are on `main`
+([decision 0033](../dev-docs/decisions/0033-class-releases-never-change.md)):
+Cluster API refuses changes to the templates of an applied class, and a
+cluster of the release would roll or lose its add-ons. A change goes into a
+new release: copy both files to the next release name, change the copy, and
+add both to `released.sha256` (`sha256sum <files> >> classes/released.sha256`).
+`TestReleasedClassesUnchanged` fails when a listed file changes or a class or
+add-on file is not listed. A granted cluster cannot move to another class
+yet: the webhook refuses it with `[ClassChange]`.

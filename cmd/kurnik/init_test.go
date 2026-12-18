@@ -17,8 +17,11 @@ limitations under the License.
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -138,5 +141,38 @@ func TestLegacyTenants(t *testing.T) {
 	got := legacyTenants([]byte(list))
 	if len(got) != 3 || got[0] != "old-pool" || got[1] != "old-user" || got[2] != "own-bs" {
 		t.Errorf("legacy tenants %v", got)
+	}
+}
+
+// Add-on sets are applied before the classes, and a failing file does not
+// stop the rest: the lab once ended with a half-applied release because a
+// class template was refused first.
+func TestApplyClassesOrderAndFailures(t *testing.T) {
+	var applied []string
+	kubectl := func(args ...string) error {
+		f := args[len(args)-1]
+		applied = append(applied, f)
+		if strings.Contains(f, "/classes/") {
+			return errors.New("field is immutable")
+		}
+		return nil
+	}
+	err := applyClasses(kubectl, "/bundle")
+	firstClass := slices.IndexFunc(applied, func(f string) bool { return strings.Contains(f, "/classes/") })
+	lastAddon := -1
+	for i, f := range applied {
+		if strings.Contains(f, "/addons/") {
+			lastAddon = i
+		}
+	}
+	if firstClass < 0 || lastAddon < 0 || lastAddon > firstClass {
+		t.Fatalf("add-on sets are not applied before the classes: %v", applied)
+	}
+	classes := len(applied) - firstClass
+	if classes < 2 {
+		t.Fatalf("want every class file tried after a failure, got %v", applied)
+	}
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d of the cluster class", classes)) {
+		t.Fatalf("error %v does not report the %d failed files", err, classes)
 	}
 }

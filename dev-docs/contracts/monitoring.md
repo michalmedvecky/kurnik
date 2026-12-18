@@ -166,17 +166,37 @@ tenant comes from the token, never from the cluster.
   `cluster` beyond the tenant.
 - Series the tenant's quota is better spent without are dropped at the
   agent: request latency histograms of the API server and the kubelet, and
-  per-device or per-filesystem cAdvisor series. The kubelet is scraped
-  without verifying its serving certificate (kubelets serve self-signed
-  ones); verifying it once serving certificates are signed through the API
-  is a follow-up.
+  per-device or per-filesystem cAdvisor series.
+- From class release `standard-v0.2.0` on, the kubelets' serving
+  certificates are signed by the cluster CA (`standard-v0.1.0` keeps
+  self-signed ones, which its metrics-server and collector do not verify,
+  and gets no `nodePrefixes`): the class sets `rotate-server-certificates`
+  on every kubelet, and the add-on kubelet-csr-approver approves a request only from `system:node:<name>`,
+  with a DNS name that starts with the node's name and the cluster's, and
+  IP addresses a node may have (`kurnik.network.nodePrefixes`, written by
+  the operator: the node pool without the cluster's API endpoint and
+  LoadBalancer addresses, so no node gets a certificate that clients
+  would take for the API server's); it never denies. It does not tie an
+  address to the node that asks: a node can get a certificate for another
+  node's address, which metrics-server and the collector's kubelet jobs
+  trust; the collector checks the API server by its name
+  (`kubernetes.default.svc`), which no node can get. The operator keeps
+  `nodePrefixes` current when the tenant's addresses change; removing
+  addresses that running nodes still have stops their next certificate
+  renewal, so take nodes off an address range before removing it. A pool
+  that does not parse leaves the old prefixes and a Warning event
+  `InvalidNetwork` on each cluster. A
+  new control-plane node waits for its certificate (the control plane
+  provider reaches etcd through the kubelet). The collector and metrics-server
+  verify kubelets against the cluster CA.
 - metrics-server (spec section 9, for `kubectl top` and autoscaling) is a
   separate add-on of the same set, not part of this collector.
 - Images (pinned): `prom/prometheus:v3.17.0`,
   `prom/node-exporter:v1.13.1`,
   `registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0`, and
   for the metrics-server add-on `registry.k8s.io/metrics-server/metrics-server:v0.9.2`
-  with its chart. The offline bundle must carry them.
+  and for the approver `ghcr.io/postfinance/kubelet-csr-approver:v1.2.16`,
+  with their charts. The offline bundle must carry them.
 
 ## 6. Data of a deleted tenant
 
