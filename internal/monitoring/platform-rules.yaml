@@ -84,18 +84,27 @@ rules:
   annotations:
     summary: "The Proxmox {{ $labels.component }} controller of cluster {{ $labels.cluster }} has not been available for 10 minutes (ccm: new nodes do not become ready; csi: volumes cannot be created, attached or resized); the platform admin looks at its Deployment in the management cluster"
 - alert: KurnikMachinesNotRunning
-  # Machines that have not reached Running (a VM that does not clone or
-  # boot, a node that does not join); machines being deleted do not count.
-  expr: sum by (job, cluster) (kurnik_cluster_machines{job="kurnik-platform", phase!~"Running|Deleting|Deleted"}) > 0
+  # Machines not running 30 minutes after they were created (a VM that
+  # does not clone or boot, a node that does not join), or running ones
+  # that left Running (failed, updated in place) for 30 minutes.
+  expr: kurnik_cluster_machines_stuck{job="kurnik-platform", state="starting"} > 0
   for: 30m
   labels: { severity: warning }
   annotations:
-    summary: "{{ $value }} machines of cluster {{ $labels.cluster }} have not been running for 30 minutes; kubectl get machines -l cluster.x-k8s.io/cluster-name={{ $labels.cluster }} shows their phase and conditions"
+    summary: "{{ $value }} machines of cluster {{ $labels.cluster }} are not running; kubectl get machines -n <the tenant's namespace> -l cluster.x-k8s.io/cluster-name={{ $labels.cluster }} shows their phase and conditions"
+- alert: KurnikMachinesNotDeleted
+  # Machines whose deletion began more than an hour ago (a drain that
+  # blocks, a VM Proxmox does not delete); the cluster's deletion waits.
+  expr: kurnik_cluster_machines_stuck{job="kurnik-platform", state="deleting"} > 0
+  for: 5m
+  labels: { severity: warning }
+  annotations:
+    summary: "{{ $value }} machines of cluster {{ $labels.cluster }} have been deleting for over an hour; their conditions say what holds them (a pod disruption budget, a volume, Proxmox)"
 - alert: KurnikPlatformMetricsMissing
   # The operator writes the kurnik_* series every minute; without them the
-  # three alerts above cannot fire.
+  # quota, refusal, node pool, controller and machine alerts cannot fire.
   expr: absent(kurnik_tenant_quota{job="kurnik-platform"})
   for: 15m
   labels: { severity: warning }
   annotations:
-    summary: "The platform has not reported this tenant's quota for 15 minutes, so quota, refusal and node pool alerts cannot fire; tell the platform admin (operator logs: platform metrics not written)"
+    summary: "The platform has not reported this tenant's quota for 15 minutes, so quota, refusal, node pool, controller and machine alerts cannot fire; tell the platform admin (operator logs: platform metrics not written)"

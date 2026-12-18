@@ -252,7 +252,9 @@ cluster with a pending refusal for 10 minutes (`KurnikClusterRefused`), a
 node pool at its autoscaling maximum (above 0) for 30 minutes
 (`KurnikNodePoolAtMaximum`), a cluster's Proxmox cloud or CSI controller
 unavailable for 10 minutes (`KurnikClusterControllerDown`), machines not
-running for 30 minutes (`KurnikMachinesNotRunning`), and those series
+running 30 minutes after they were created or after they left Running
+(`KurnikMachinesNotRunning`), machines deleting for over an hour
+(`KurnikMachinesNotDeleted`), and those series
 missing for 15 minutes (`KurnikPlatformMetricsMissing`). promtool unit tests in
 `internal/monitoring/platform-rules-test.yaml` run in CI.
 They reach a receiver only once the tenant configures its Alertmanager
@@ -280,10 +282,11 @@ monitoring is on, directly at Mimir's OTLP endpoint (`job` label
 | `kurnik_pool_max_replicas` | `cluster`, `pool` | the pool's autoscaling maximum, when it has one |
 | `kurnik_cluster_controller_available` | `cluster`, `component` (`ccm`, `csi`) | 1 while the Proxmox controller the operator runs for the cluster has an available replica |
 | `kurnik_cluster_machines` | `cluster`, `phase` | the cluster's machines in that phase (`Pending` when none is set) |
+| `kurnik_cluster_machines_stuck` | `cluster`, `state` (`starting`, `deleting`) | machines not running more than 30 minutes after creation; machines deleting for over an hour |
 
 They are 8 series per tenant, one per refused cluster, up to two per
-pool, two per cluster for its controllers and one per cluster and machine
-phase, and count against the tenant's series quota; a write Mimir refuses
+pool, two per cluster for its controllers, two per cluster for stuck
+machines and one per cluster and machine phase, and count against the tenant's series quota; a write Mimir refuses
 in part is logged. Pushed gauges carry no staleness marker: a value that
 stops (a refusal that clears, a deleted pool) still counts for Mimir's
 lookback of 5 minutes, so its alert resolves that much later. The
@@ -291,6 +294,11 @@ tenant can write series of the same names with another `job`; the
 default alerts read only `job="kurnik-platform"`. A tenant could also
 write under that job (its own metrics are its own), which can only
 mislead itself.
+
+"Available" means the controller's Deployment has an available replica:
+the process runs, which does not prove it works (the controllers have no
+readiness check). A cluster whose CSI controller the operator holds back
+(event `PlaceholderBlocked`) has no csi series and no alert.
 
 Metrics the hosted control planes and the cluster autoscaler expose come
 here too once they run in the management cluster (decision 0031); neither

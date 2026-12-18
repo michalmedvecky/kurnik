@@ -74,7 +74,8 @@ func TestMonitoringExporter(t *testing.T) {
 			Name: "web-proxmox-" + comp, Labels: map[string]string{LabelClusterName: "web", LabelTenant: "team-a"}},
 			Status: appsv1.DeploymentStatus{AvailableReplicas: available}}
 	}
-	machine := func(name, phase string) *unstructured.Unstructured {
+	now := time.Now()
+	machine := func(name, phase string, age time.Duration, deleting time.Duration) *unstructured.Unstructured {
 		u := &unstructured.Unstructured{}
 		u.SetAPIVersion("cluster.x-k8s.io/v1beta2")
 		u.SetKind("Machine")
@@ -84,14 +85,21 @@ func TestMonitoringExporter(t *testing.T) {
 		if phase != "" {
 			_ = unstructured.SetNestedField(u.Object, phase, "status", "phase")
 		}
+		u.SetCreationTimestamp(metav1.NewTime(now.Add(-age)))
+		if deleting > 0 {
+			u.SetFinalizers([]string{"machine.cluster.x-k8s.io"})
+			u.SetDeletionTimestamp(&metav1.Time{Time: now.Add(-deleting)})
+		}
 		return u
 	}
 	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(on, off, ns,
 		md("web-md-0-x", "web", "md-0", 5, "5"), md("web-md-1-y", "web", "md-1", 2, ""),
 		md("other-md-0-z", "other", "md-0", 9, "9"), dep("ccm", 1), dep("csi", 0),
-		machine("m1", "Running"), machine("m2", "Running"), machine("m3", "Provisioning"), machine("m4", "")).Build()
+		machine("m1", "Running", 2*time.Hour, 0), machine("m2", "Running", 2*time.Hour, 0),
+		machine("m3", "Provisioning", time.Hour, 0), machine("m4", "", time.Minute, 0),
+		machine("m5", "Deleting", 3*time.Hour, 2*time.Hour), machine("m6", "Deleting", 3*time.Hour, time.Minute)).Build()
 	push := fakePusher{}
-	(&MonitoringExporter{Client: cl, Mimir: push}).exportAll(context.Background(), time.Now())
+	(&MonitoringExporter{Client: cl, Mimir: push}).exportAll(context.Background(), now)
 
 	if _, ok := push["team-b_u-b"]; ok || len(push) != 1 {
 		t.Fatalf("pushed for %v, want team-a only (team-b has monitoring off)", keys(push))
@@ -113,6 +121,9 @@ func TestMonitoringExporter(t *testing.T) {
 		"kurnik_cluster_machines map[cluster:web phase:Running]=2",
 		"kurnik_cluster_machines map[cluster:web phase:Provisioning]=1",
 		"kurnik_cluster_machines map[cluster:web phase:Pending]=1",
+		"kurnik_cluster_machines map[cluster:web phase:Deleting]=2",
+		"kurnik_cluster_machines_stuck map[cluster:web state:starting]=1",
+		"kurnik_cluster_machines_stuck map[cluster:web state:deleting]=1",
 	} {
 		if !slices.Contains(got, want) {
 			t.Errorf("missing %s in %v", want, got)

@@ -43,6 +43,9 @@ const (
 	// labelCluster is the metric label that names a cluster, as the
 	// collector in the class sets it.
 	labelCluster = "cluster"
+	// States of kurnik_cluster_machines_stuck.
+	stuckStarting = "starting"
+	stuckDeleting = "deleting"
 )
 
 var (
@@ -107,10 +110,10 @@ func (e *MonitoringExporter) exportAll(ctx context.Context, now time.Time) {
 		if !monitoring.Enabled(t) {
 			continue
 		}
-		gauges, err := e.gauges(ctx, t)
+		gauges, err := e.gauges(ctx, t, now)
 		if err != nil {
-			// The quota and refusals still go out without the pools.
-			log.Error(err, "node pools of the tenant not read", "tenant", t.Name)
+			// The quota and refusals still go out without the rest.
+			log.Error(err, "clusters of the tenant not read in full", "tenant", t.Name)
 		}
 		if err := e.Mimir.PushGauges(ctx, monitoring.TenantID(t), now, gauges); err != nil {
 			log.Error(err, "platform metrics not written", "tenant", t.Name)
@@ -119,7 +122,7 @@ func (e *MonitoringExporter) exportAll(ctx context.Context, now time.Time) {
 }
 
 // gauges are a tenant's platform metrics.
-func (e *MonitoringExporter) gauges(ctx context.Context, t *kurnikv1.Tenant) ([]monitoring.Gauge, error) {
+func (e *MonitoringExporter) gauges(ctx context.Context, t *kurnikv1.Tenant, now time.Time) ([]monitoring.Gauge, error) {
 	var out []monitoring.Gauge
 	var reserved kurnikv1.Quota
 	if t.Status.Usage != nil {
@@ -176,6 +179,11 @@ func (e *MonitoringExporter) gauges(ctx context.Context, t *kurnikv1.Tenant) ([]
 	}
 	type key struct{ cluster, phase string }
 	phases := map[key]int{}
+	// stuck counts machines that should have finished by now: not running
+	// 30 minutes after they were created, or still there an hour after
+	// their deletion began. A rolling update has machines in other phases
+	// for longer than that, but each one only briefly.
+	stuck := map[key]int{}
 	for _, m := range machines.Items {
 		cluster := m.GetLabels()[LabelClusterName]
 		if cluster == "" {
@@ -186,10 +194,24 @@ func (e *MonitoringExporter) gauges(ctx context.Context, t *kurnikv1.Tenant) ([]
 			phase = "Pending"
 		}
 		phases[key{cluster, phase}]++
+		stuck[key{cluster, stuckStarting}] += 0
+		stuck[key{cluster, stuckDeleting}] += 0
+		switch {
+		case m.GetDeletionTimestamp() != nil:
+			if now.Sub(m.GetDeletionTimestamp().Time) > time.Hour {
+				stuck[key{cluster, stuckDeleting}]++
+			}
+		case phase != "Running" && now.Sub(m.GetCreationTimestamp().Time) > 30*time.Minute:
+			stuck[key{cluster, stuckStarting}]++
+		}
 	}
 	for k, n := range phases {
 		out = append(out, monitoring.Gauge{Name: "kurnik_cluster_machines",
 			Labels: map[string]string{labelCluster: k.cluster, "phase": k.phase}, Value: float64(n)})
+	}
+	for k, n := range stuck {
+		out = append(out, monitoring.Gauge{Name: "kurnik_cluster_machines_stuck",
+			Labels: map[string]string{labelCluster: k.cluster, "state": k.phase}, Value: float64(n)})
 	}
 	mds := &unstructured.UnstructuredList{}
 	mds.SetGroupVersionKind(gvkMachineDeploymentList)
