@@ -13,9 +13,11 @@ The workers of a running cluster rolled to kubelets that ask for serving certifi
 approver to sign them.
 
 Each class release also has its own add-on set, chosen by the label `kurnik.run/addon-set`, which
-the operator sets when it grants a cluster. The Cluster API add-on provider uninstalls a chart
-from a cluster that stops matching its `HelmChartProxy`, so handing a running cluster from one set
-to the next would uninstall its add-ons, Cilium among them, before the new set installs them.
+the operator sets only when it grants a cluster. Moving a running cluster to another class today
+keeps the old add-on set under the new templates (for `standard-v0.2.0`: kubelets that ask for
+serving certificates and no approver). Changing the label as well would not help: the Cluster API
+add-on provider uninstalls a chart from a cluster that stops matching its `HelmChartProxy`, so the
+cluster would lose its add-ons, Cilium among them, before the new set installs them.
 
 ## Decision
 

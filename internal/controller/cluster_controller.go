@@ -577,7 +577,10 @@ func (r *ClusterReconciler) addNodePrefixes(ctx context.Context, c *unstructured
 // classTakesNodePrefixes tells whether the cluster's class declares
 // kurnik.network.nodePrefixes. Cluster API refuses a variable value with a
 // field its class does not declare, so clusters of a class release from
-// before the field (standard-v0.1.0) never get it.
+// before the field (standard-v0.1.0) never get it; for them a node pool
+// that does not parse is not a reason to refuse, as before the field. The
+// read is a live GET unless the manager caches unstructured objects; cheap
+// at today's reconcile rate.
 func (r *ClusterReconciler) classTakesNodePrefixes(ctx context.Context, c *unstructured.Unstructured) (bool, error) {
 	name, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "name")
 	ns, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "namespace")

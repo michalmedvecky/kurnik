@@ -113,12 +113,15 @@ spec:
 		return ""
 	})
 	l.eventually("machines Running", 10*time.Minute, func() string {
-		if m, all := l.machines(upgradeName); !all {
-			return fmt.Sprintf("machines %v not all Running", m)
+		if m, all, err := l.machines(upgradeName); err != nil || !all {
+			return fmt.Sprintf("machines %v not all Running (%v)", m, err)
 		}
 		return ""
 	})
-	machines, _ := l.machines(upgradeName)
+	machines, _, err := l.machines(upgradeName)
+	if err != nil {
+		t.Fatal(err)
+	}
 	versions, err := json.Marshal(l.classVersions(oldestClass))
 	if err != nil {
 		t.Fatal(err)
@@ -152,11 +155,12 @@ func (l *lab) upgradeAfter() {
 	}
 
 	// 1. The old class release is as it was: kurnik init applied the same
-	// files, so no object of it got a new resourceVersion.
+	// files, so no object of it got a new generation (status writes do not
+	// count).
 	got := l.classVersions(oldestClass)
 	for obj, v := range wantVersions {
 		if got[obj] != v {
-			t.Errorf("%s changed in the upgrade (resourceVersion %s, was %s): a released class must not change",
+			t.Errorf("%s changed in the upgrade (generation %s, was %s): a released class must not change",
 				obj, got[obj], v)
 		}
 	}
@@ -170,7 +174,12 @@ func (l *lab) upgradeAfter() {
 	// roll it within that time.
 	deadline := time.Now().Add(5 * time.Minute)
 	for time.Now().Before(deadline) {
-		have, all := l.machines(upgradeName)
+		have, all, err := l.machines(upgradeName)
+		if err != nil {
+			t.Logf("reading machines (retried): %v", err)
+			time.Sleep(15 * time.Second)
+			continue
+		}
 		if !slices.Equal(have, wantMachines) || !all {
 			t.Fatalf("machines of cluster %s changed after the upgrade: %v, were %v (all Running: %v)",
 				upgradeName, have, wantMachines, all)
@@ -207,9 +216,12 @@ func (l *lab) upgradeAfter() {
 
 // machines returns the sorted names of a cluster's machines and whether
 // all of them are Running and none is being deleted.
-func (l *lab) machines(cluster string) ([]string, bool) {
-	out := l.jsonpath("-n", l.ns, "get", "machines", "-l", "cluster.x-k8s.io/cluster-name="+cluster,
+func (l *lab) machines(cluster string) ([]string, bool, error) {
+	out, err := l.kubectl("", "-n", l.ns, "get", "machines", "-l", "cluster.x-k8s.io/cluster-name="+cluster,
 		"-o", `go-template={{range .items}}{{.metadata.name}} {{.status.phase}} {{.metadata.deletionTimestamp}}{{"\n"}}{{end}}`)
+	if err != nil {
+		return nil, false, fmt.Errorf("kubectl get machines: %w: %s", err, out)
+	}
 	var names []string
 	all := true
 	for line := range strings.SplitSeq(out, "\n") {
@@ -223,15 +235,16 @@ func (l *lab) machines(cluster string) ([]string, bool) {
 		}
 	}
 	slices.Sort(names)
-	return names, all && len(names) > 0
+	return names, all && len(names) > 0, nil
 }
 
-// classVersions maps every object of a class release to its resourceVersion.
+// classVersions maps every object of a class release to its generation,
+// which only a change of its spec raises.
 func (l *lab) classVersions(release string) map[string]string {
 	versions := map[string]string{}
 	for _, kind := range classObjects {
 		out := l.must("", "-n", "kurnik-system", "get", kind,
-			"-o", `go-template={{range .items}}{{.metadata.name}} {{.metadata.resourceVersion}}{{"\n"}}{{end}}`)
+			"-o", `go-template={{range .items}}{{.metadata.name}} {{.metadata.generation}}{{"\n"}}{{end}}`)
 		for line := range strings.SplitSeq(out, "\n") {
 			name, rv, ok := strings.Cut(strings.TrimSpace(line), " ")
 			if ok && (name == release || strings.HasPrefix(name, release+"-")) {
