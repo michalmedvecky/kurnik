@@ -220,9 +220,23 @@ Proxmox wrongly allows it.
 - The operator creates the tokens with the tenant. The secret is written
   once into its Secret and never logged.
 - A token whose Secret is lost is replaced: the operator deletes it on
-  Proxmox, creates it again and rewrites the Secret.
+  Proxmox, creates one under the next name (`csi-2`, `csi-3`, ...;
+  conventions, section 4) and rewrites the Secret.
+- Rotation by age: at nine tenths of the Tenant's `tokenMaxAgeDays`
+  (default 90) the operator creates the next token of the component, grants
+  it what the old one has, and writes it to the Secret with the annotations
+  `kurnik.run/token-creation-time` and `kurnik.run/previous-token`. Both
+  tokens hold the grants until the old one is deleted, which happens when
+  every consumer uses the new one: for `capmox` 15 minutes after the switch
+  (CAPMOX reads the Secret on every reconcile, S3a), for `csi` and `ccm`
+  once every cluster's copy `<cluster>-proxmox-<component>` holds the new
+  token and its Deployment has rolled out. `status.proxmox.tokens` and the
+  condition `TokensRotated` show the state; `TokenTooOld` says a consumer
+  kept the old token past the maximum age.
+- When a later step fails after tokens were created, their secrets are
+  still written, except a rotation's new token: the old one still works,
+  and the new one is replaced once a reconcile succeeds.
 - The tokens, the user and its ACLs are removed with the tenant.
-- Rotation by age is not implemented in 0.2 (section 7, point 4).
 - The installation roles of section 3 stay when the last tenant goes, and
   `kurnik uninstall` leaves them: the person removes them by hand, as the
   uninstall output says.
@@ -234,7 +248,7 @@ Proxmox wrongly allows it.
 | 1 | A platform role narrower than `Administrator`, and how to grant tenant ACLs without `Permissions.Modify` on `/` | team 2 |
 | 2 | Reducing `kurnik-<ID>-capmox-vm` further, to the privileges CAPMOX uses; `PVESDNUser` on the vnet may no longer be needed now that the platform writes the network devices, but a clone checks `SDN.Use` on every device of its source, so that holds only while node templates have no device | team 3 |
 | 3 | Privileges for HA registration and anti-affinity | team 3, P3 |
-| 4 | Rotation by age: token names that allow two tokens of one component at once | team 2 with team 4 |
+| 4 | ~~Rotation by age~~: done (section 6); a lab run of a real rotation is still due | team 2, team 5 |
 | 5 | Done: lab tests `privilegeChecks` and `credentialChecks` | team 5 |
 | 6 | The tokens of the tenant `system` when the management cluster moves onto Proxmox ([0012](../decisions/0012-management-cluster-grows-in-steps.md)); its VMs must not carry the rule of 0029 | teams 2 and 4 |
 | 7 | A condition that reports a VM of someone else inside a tenant's VMID range | team 2 |
