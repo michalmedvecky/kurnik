@@ -24,6 +24,8 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o manager cmd/main.go
 # The volume guard ships in the same image (decision 0011).
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o volume-guard ./cmd/volume-guard
+# So does the monitoring gateway (decision 0031).
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o monitoring-gateway ./cmd/monitoring-gateway
 
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
@@ -31,6 +33,7 @@ FROM gcr.io/distroless/static:nonroot
 WORKDIR /
 COPY --from=builder /workspace/manager .
 COPY --from=builder /workspace/volume-guard .
+COPY --from=builder /workspace/monitoring-gateway .
 USER 65532:65532
 
 ENTRYPOINT ["/manager"]
