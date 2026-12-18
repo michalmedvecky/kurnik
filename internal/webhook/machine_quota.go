@@ -164,7 +164,7 @@ func (m MachineQuota) withinCluster(ctx context.Context, ns string, md *unstruct
 		return "", fmt.Errorf("no reader to look up cluster %s", cluster)
 	}
 	c := &unstructured.Unstructured{}
-	c.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCluster, Version: versionCluster, Kind: "Cluster"})
+	c.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCluster, Version: versionCluster, Kind: kindCluster})
 	if err := m.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: cluster}, c); err != nil {
 		if apierrors.IsNotFound(err) {
 			return fmt.Sprintf("%s MachineDeployment %q names Cluster %q, which does not exist, so it reserves "+

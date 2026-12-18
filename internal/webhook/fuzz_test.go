@@ -221,3 +221,18 @@ func FuzzCredentialsAdmission(f *testing.F) {
 		}
 	})
 }
+
+// FuzzClusterPartsAdmission feeds arbitrary deletions to the cluster-parts
+// webhook: it must never panic, and never allows what it cannot decode.
+func FuzzClusterPartsAdmission(f *testing.F) {
+	admissionSeeds(f)
+	f.Fuzz(func(t *testing.T, obj, old []byte, op uint8) {
+		req := fuzzRequest(obj, old, op)
+		req.Operation = admissionv1.Delete
+		req.OldObject = runtime.RawExtension{Raw: old}
+		r := ClusterParts{Reader: testPause(t).Reader}.Handle(context.Background(), req)
+		if r.Allowed && !json.Valid(old) {
+			t.Fatalf("an undecodable body was allowed: %q", old)
+		}
+	})
+}
