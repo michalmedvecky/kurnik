@@ -62,16 +62,9 @@ func (f *usersPVE) serve(w http.ResponseWriter, r *http.Request) {
 	case p == "/access/acl" && r.Method == http.MethodGet:
 		reply(f.groupACLs())
 	case p == "/access/ticket" && r.Method == http.MethodPost:
-		u := f.users[r.Form.Get("username")]
-		if u == nil || u["password"] != r.Form.Get("password") {
-			fail(http.StatusUnauthorized, "authentication failure")
-			return
-		}
-		tk := "ticket-" + r.Form.Get("username")
-		f.tickets[tk] = r.Form.Get("username")
-		reply(map[string]any{"ticket": tk, "CSRFPreventionToken": "csrf"})
+		f.signIn(r, reply, fail)
 	case p == "/access/users" && r.Method == http.MethodGet:
-		out := []map[string]string{}
+		out := make([]map[string]string, 0, len(f.users))
 		for id, u := range f.users {
 			out = append(out, map[string]string{"userid": id, "comment": u["comment"]})
 		}
@@ -381,4 +374,22 @@ func TestComponentTokensNeedGroupGrants(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "run kurnik init again") || len(f.users) != 0 {
 		t.Fatalf("err %v, users %v", err, f.users)
 	}
+}
+
+// signIn answers POST /access/ticket like Proxmox.
+func (f *usersPVE) signIn(r *http.Request, reply func(any), fail func(int, string)) {
+	if r.Header.Get("Authorization") != "" {
+		// Proxmox refuses a sign-in that carries an API token.
+		fail(http.StatusForbidden, "Permission check failed "+
+			"(URI '/access/ticket' not available with API token, need proper ticket.)")
+		return
+	}
+	u := f.users[r.Form.Get("username")]
+	if u == nil || u["password"] != r.Form.Get("password") {
+		fail(http.StatusUnauthorized, "authentication failure")
+		return
+	}
+	tk := "ticket-" + r.Form.Get("username")
+	f.tickets[tk] = r.Form.Get("username")
+	reply(map[string]any{"ticket": tk, "CSRFPreventionToken": "csrf"})
 }
