@@ -391,6 +391,20 @@ its nodes for a minute or two, while Cilium restarts.
 The tenant's condition `Isolated` says whether this is in force; it is False
 while the datacenter firewall is off, and before the environment has checked
 it (reason `FirewallUnknown`; see the environment's condition `FirewallOn`).
+It is also False, with reason `FirewallChanged`, for 30 minutes after kurnik
+had to put back a node's firewall that was changed on Proxmox outside kurnik.
+kurnik checks every node's firewall once a minute. The tenant's own Proxmox
+tokens cannot make such a change; a person with Proxmox rights or the
+platform token can, so if nobody on the platform did, treat the platform
+token as leaked and replace it. The event
+`FirewallChanged` on the node's ProxmoxMachine names what was put back:
+
+```shell
+kubectl -n tenant-team-a get events --field-selector reason=FirewallChanged
+```
+
+kurnik remembers what it wrote only while it runs: a change made while the
+operator was restarting is put back without this warning.
 
 A node starts closed (its template's firewall drops inbound traffic) and opens
 when kurnik has written its rules, a few seconds after the clone. kurnik also
@@ -407,8 +421,8 @@ not the tenant's:
 kubectl -n tenant-team-a get events --field-selector reason=FirewallFailed
 ```
 
-kurnik checks the firewall rules every ten minutes and puts back what was
-changed. A template imported before kurnik closed templates is open: its
+kurnik checks the tenant's security group and ipsets every ten minutes, and
+each node's own firewall every minute, and puts back what was changed. A template imported before kurnik closed templates is open: its
 clones accept traffic until kurnik writes their rules. Re-import it, or turn
 its firewall on with inbound policy DROP (VM, Firewall, Options).
 

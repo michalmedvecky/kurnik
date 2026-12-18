@@ -232,7 +232,19 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.Status().Update(ctx, &t); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: next}, nil
+	return ctrl.Result{RequeueAfter: min(next, tenantRequeue(&t, time.Now()))}, nil
+}
+
+// tenantRequeue is ten minutes, or less when a FirewallChanged hold ends
+// sooner, so Isolated turns True again when the hold ends.
+func tenantRequeue(t *kurnikv1.Tenant, now time.Time) time.Duration {
+	d := 10 * time.Minute
+	if c := meta.FindStatusCondition(t.Status.Conditions, ConditionIsolated); c != nil && c.Reason == ReasonFirewallChanged {
+		if left := c.LastTransitionTime.Add(FirewallChangedHold).Sub(now) + time.Second; left > 0 && left < d {
+			d = left
+		}
+	}
+	return d
 }
 
 func (r *TenantReconciler) plan(inst Installation, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) proxmox.TenantPlan {
@@ -361,10 +373,19 @@ func setIsolated(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment, group str
 		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, false, c.Reason,
 			"The tenant's firewall rules are written but not enforced: "+c.Message)
 	default:
+		if prev := meta.FindStatusCondition(t.Status.Conditions, ConditionIsolated); prev != nil &&
+			prev.Reason == ReasonFirewallChanged && time.Since(prev.LastTransitionTime.Time) < FirewallChangedHold {
+			// A VM's firewall was put back recently: keep saying so.
+			return
+		}
 		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, true, "FirewallRules",
 			"other tenants' subnets are dropped by security group "+group)
 	}
 }
+
+// FirewallChangedHold is how long a tenant's condition Isolated stays False
+// after kurnik put back a VM firewall that was changed outside kurnik.
+const FirewallChangedHold = 30 * time.Minute
 
 func (r *TenantReconciler) writeTokenSecret(ctx context.Context, t *kurnikv1.Tenant, ns, comp string, tok proxmox.Token,
 	env *kurnikv1.ProxmoxEnvironment, created time.Time, previous string) error {
