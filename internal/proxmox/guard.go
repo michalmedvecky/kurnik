@@ -96,7 +96,7 @@ var (
 	reContent = regexp.MustCompile(`^/nodes/[a-z0-9-]+/storage/([a-z0-9-]+)/content(?:/(.+))?$`)
 	reVolVMID = regexp.MustCompile(`(?:^|[:/])(?:vm|base)-(\d+)-|user-data-(\d+)\.iso$`)
 	reFwGroup = regexp.MustCompile(`^/cluster/firewall/(groups|ipset)(?:/([^/]+)(?:/.+)?)?$`)
-	reSubject = regexp.MustCompile(`^([a-z0-9-]+)(@[a-z0-9]+)?(![a-z0-9-]+)?$`)
+	reSubject = regexp.MustCompile(`^([a-z0-9-]+(?:_[a-z0-9-]+)?)(@[a-z0-9]+)?(![a-z0-9-]+)?$`)
 )
 
 // Check returns nil when the change may go ahead.
@@ -421,6 +421,11 @@ func (g *Guard) whyACL(params url.Values) string {
 			if m == nil || !g.ownName(m[1]) {
 				return fmt.Sprintf("ACL subject %q is not this installation's", s)
 			}
+			// A component user's token has its user's rights and no grant of
+			// its own (decision 0030, point 6).
+			if k != paramUsers && strings.Contains(m[1], "_") {
+				return fmt.Sprintf("ACL subject %q: grants go to a component user, not to its token or a group", s)
+			}
 			owners = append(owners, m[1])
 		}
 	}
@@ -531,13 +536,13 @@ func (g *Guard) tenantPaths(list string) bool {
 }
 
 // ofTenant tells whether subject name o (no realm, no token) is tenant's:
-// its user, or one of its component users <tenant>-<token name> (decision
+// its user, or one of its component users <tenant>_<token name> (decision
 // 0030, point 6).
 func ofTenant(o, tenant string) bool {
 	if o == tenant {
 		return true
 	}
-	name, ok := strings.CutPrefix(o, tenant+"-")
+	name, ok := strings.CutPrefix(o, tenant+"_")
 	return ok && componentOf(name) != ""
 }
 

@@ -26,7 +26,7 @@ import (
 
 // One Proxmox user per tenant component (decision 0030, point 6). A tenant
 // made after decision 0030 (ComponentUsers) has, for each token of a
-// component, a user kurnik-<ID>-<tenant>-<name>@pve, name being
+// component, a user kurnik-<ID>-<tenant>_<name>@pve, name being
 // TokenName(component, n), with one token of the same name and without
 // privilege separation, so the token has exactly its user's rights. The
 // user is in the component's group (ComponentGroup). kurnik makes the user
@@ -34,9 +34,18 @@ import (
 // and forgets the password. A new token (rotation, a lost Secret) is a new
 // user; the old one is deleted with its token and grants.
 
-// ComponentUser is the user that holds the token name of a component.
-func (p TenantPlan) ComponentUser(name string) string {
-	return p.Prefix + p.Tenant + "-" + name + "@pve"
+// ComponentUser is the user that holds the token name of a component. The
+// "_" cannot be in a Kubernetes name, so no tenant's user, of either
+// scheme, can have the name of another tenant's component user (with "-",
+// tenant a's csi user would be tenant a-csi's one user).
+func (p TenantPlan) ComponentUser(name string) string { return p.componentUserPrefix() + name + "@pve" }
+
+func (p TenantPlan) componentUserPrefix() string { return p.Prefix + p.Tenant + "_" }
+
+// legacyComment marks a tenant's one user (tenants made before decision
+// 0030).
+func (p TenantPlan) legacyComment() string {
+	return "kurnik " + ParentPool(p.Prefix) + " tenant " + p.Tenant
 }
 
 // TokenID is the full ID of the tenant's token name.
@@ -74,7 +83,7 @@ func (c *Client) componentUsers(ctx context.Context, p TenantPlan) ([]string, er
 	if err := c.Get(ctx, "/access/users", nil, &users); err != nil {
 		return nil, err
 	}
-	pre := p.Prefix + p.Tenant + "-"
+	pre := p.componentUserPrefix()
 	var names []string
 	for _, u := range users {
 		rest, ok := strings.CutPrefix(u.UserID, pre)
@@ -141,8 +150,9 @@ func (c *Client) createComponentToken(ctx context.Context, p TenantPlan, comp, n
 		paramComment: {p.userComment(comp)},
 	}, nil); err != nil {
 		if isAlreadyExists(err) {
-			return Token{}, fmt.Errorf("creating user %s: %w; it is not kurnik's user for tenant %s (its comment "+
-				"is not %q): rename the tenant or remove that user", user, err, p.Tenant, p.userComment(comp))
+			return Token{}, fmt.Errorf("creating user %s: %w; kurnik did not make it for tenant %s (its comment "+
+				"is not %q), so it does not touch it: find out whose it is from its comment", user, err, p.Tenant,
+				p.userComment(comp))
 		}
 		return Token{}, fmt.Errorf("creating user %s: %w", user, err)
 	}

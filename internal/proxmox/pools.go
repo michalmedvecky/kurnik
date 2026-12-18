@@ -59,10 +59,15 @@ func (c *Client) DetectLegacy(ctx context.Context, p *TenantPlan, statusPool, st
 		}
 	}
 	if statusUser == "" && p.ComponentUsers {
-		var u map[string]any
+		var u struct {
+			Comment string `json:"comment"`
+		}
 		switch err := c.Get(ctx, "/access/users/"+p.User(), nil, &u); {
-		case err == nil:
+		case err == nil && u.Comment == p.legacyComment():
 			p.ComponentUsers = false
+		case err == nil:
+			return fmt.Errorf("user %s exists but kurnik did not make it for tenant %s (its comment is not %q); "+
+				"kurnik does not touch it: find out whose it is from its comment", p.User(), p.Tenant, p.legacyComment())
 		case !IsNotFound(err):
 			return fmt.Errorf("looking for user %s: %w", p.User(), err)
 		}

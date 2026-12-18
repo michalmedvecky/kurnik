@@ -59,6 +59,9 @@ func (c *Client) SignIn(ctx context.Context, user, password string) (*Client, er
 		CSRF    string `json:"CSRFPreventionToken"`
 		NeedTFA int    `json:"NeedTFA"`
 	}
+	if c.Guard == nil || !c.Guard.ownName(user) || !strings.HasSuffix(user, "@pve") {
+		return nil, fmt.Errorf("refused by the kurnik guard: signing in as %s, which is not a user of this installation in the pve realm", user)
+	}
 	form := url.Values{"username": {user}, "password": {password}}
 	if err := c.do(ctx, http.MethodPost, "/access/ticket", form, &t); err != nil {
 		return nil, fmt.Errorf("signing in as %s: %w", user, err)

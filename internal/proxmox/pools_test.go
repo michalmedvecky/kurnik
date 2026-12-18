@@ -92,3 +92,27 @@ func TestPoolNotListed(t *testing.T) {
 		t.Errorf("err = %v, want not found", err)
 	}
 }
+
+// A tenant whose status lost its user keeps its one user if Proxmox has it
+// with kurnik's comment; a user of that name that kurnik did not make stops
+// the tenant rather than be taken.
+func TestDetectLegacyUser(t *testing.T) {
+	ctx := context.Background()
+	f, c := newUsersPVE(t)
+	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", ComponentUsers: true, FlatPool: true}
+	if err := c.DetectLegacy(ctx, &p, "kurnik-x7k2p-team-a", ""); err != nil || !p.ComponentUsers {
+		t.Fatalf("no user: ComponentUsers=%v, %v", p.ComponentUsers, err)
+	}
+	f.users["kurnik-x7k2p-team-a@pve"] = map[string]string{"comment": "a person"}
+	if err := c.DetectLegacy(ctx, &p, "kurnik-x7k2p-team-a", ""); err == nil {
+		t.Fatal("a foreign user was taken for the tenant's")
+	}
+	f.users["kurnik-x7k2p-team-a@pve"]["comment"] = "kurnik kurnik-x7k2p tenant team-a"
+	if err := c.DetectLegacy(ctx, &p, "kurnik-x7k2p-team-a", ""); err != nil || p.ComponentUsers {
+		t.Fatalf("kurnik's user: ComponentUsers=%v, %v", p.ComponentUsers, err)
+	}
+	p.ComponentUsers = true
+	if err := c.DetectLegacy(ctx, &p, "kurnik-x7k2p-team-a", "kurnik-x7k2p-team-a@pve"); err != nil || !p.ComponentUsers {
+		t.Fatalf("status names the user: the plan decides, not the lookup: %v, %v", p.ComponentUsers, err)
+	}
+}

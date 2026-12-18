@@ -186,13 +186,24 @@ type aclEntry struct {
 // users, only the users carry grants; their tokens have none of their own.
 func (p TenantPlan) subjectComponent(typ, ugid string) string {
 	if p.ComponentUsers {
-		rest, ok := strings.CutPrefix(ugid, p.Prefix+p.Tenant+"-")
-		name, isUser := strings.CutSuffix(rest, "@pve")
-		if !ok || !isUser || typ != "user" {
-			return ""
-		}
-		return componentOf(name)
+		return p.componentUserOf(typ, ugid)
 	}
+	return p.legacySubjectOf(typ, ugid)
+}
+
+// componentUserOf is subjectComponent for component users.
+func (p TenantPlan) componentUserOf(typ, ugid string) string {
+	rest, ok := strings.CutPrefix(ugid, p.componentUserPrefix())
+	name, isUser := strings.CutSuffix(rest, "@pve")
+	if !ok || !isUser || typ != "user" {
+		return ""
+	}
+	return componentOf(name)
+}
+
+// legacySubjectOf is subjectComponent for a tenant's one user and its
+// tokens.
+func (p TenantPlan) legacySubjectOf(typ, ugid string) string {
 	switch typ {
 	case "user":
 		if ugid == p.User() {
@@ -235,7 +246,7 @@ func (p TenantPlan) tenantSubject(typ, ugid string, tokens map[string][]string) 
 		return false
 	}
 	names := tokens[comp]
-	if len(names) == 0 {
+	if len(names) == 0 && !p.ComponentUsers {
 		names = []string{comp}
 	}
 	for _, n := range names {
@@ -286,7 +297,7 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, want map[string
 	if err := c.ensureRoles(ctx, p.Prefix); err != nil {
 		return nil, err
 	}
-	comment := "kurnik " + strings.TrimSuffix(p.Prefix, "-") + " tenant " + p.Tenant
+	comment := p.legacyComment()
 	if err := c.ensurePool(ctx, p.Pool(), comment); err != nil {
 		return nil, err
 	}
@@ -603,10 +614,11 @@ func (c *Client) DeleteTenant(ctx context.Context, p TenantPlan) error {
 		return err
 	}
 	// Deleting a user removes its tokens and ACLs.
-	if err := c.deleteIfExists(ctx, "/access/users/"+p.User()); err != nil {
-		return err
-	}
-	if p.ComponentUsers {
+	if !p.ComponentUsers {
+		if err := c.deleteIfExists(ctx, "/access/users/"+p.User()); err != nil {
+			return err
+		}
+	} else {
 		names, err := c.componentUsers(ctx, p)
 		if err != nil {
 			return err
@@ -735,7 +747,13 @@ func (p TenantPlan) foreignGrants(entries []aclEntry, vms []int) []aclEntry {
 	for _, e := range entries {
 		// Any of the tenant's tokens (a rotation's too) with a grant the
 		// plan makes for its component is kurnik's.
-		comp := p.subjectComponent(e.Type, e.UGID)
+		// Both schemes' subjects count, whichever the plan has: the names
+		// cannot be another tenant's, and a plan built from a status that
+		// lost the tenant's user must not take its grants away.
+		comp := p.componentUserOf(e.Type, e.UGID)
+		if comp == "" {
+			comp = p.legacySubjectOf(e.Type, e.UGID)
+		}
 		if own[e.Path] && (comp == "" || !p.planned(comp, e.Path, e.RoleID)) {
 			out = append(out, e)
 		}

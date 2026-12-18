@@ -26,7 +26,7 @@ Every row carries a mark:
 | Tenant token `ccm` | the cloud controller | Secret `proxmox-ccm` in the tenant namespace, copied to `<cluster>-proxmox-ccm` per cluster | one per tenant |
 
 - A tenant made after [0030](../decisions/0030-delegated-platform-role.md)
-  has one user per token, `kurnik-<installation ID>-<tenant>-<token>@pve`
+  has one user per token, `kurnik-<installation ID>-<tenant>_<token>@pve`
   (the token named after the component, `capmox`, then `capmox-2` and so
   on as it is replaced), in the group `kurnik-<installation ID>-<component>`.
   The operator makes the user with a random password, signs in as it to
@@ -36,7 +36,11 @@ Every row carries a mark:
   old user goes with its token and grants. The user's comment marks it as
   kurnik's for that tenant. A realm that requires a second factor cannot
   hold these users. The tenant's status names no user; its tokens name
-  their users.
+  their users. The `_` is in no Kubernetes name, so no tenant's user can
+  have the name of another tenant's component user. Grants go only to the
+  users, never to their tokens. **assumed** (Proxmox rules read from
+  source, access-control 9.2.1: a token without privilege separation may
+  be made by its own user; lab run pending)
 - A tenant made before 0030 keeps its one user,
   `kurnik-<installation ID>-<tenant>@pve`, whose three tokens are named
   after the component and have privilege separation on; every ACL is set
@@ -72,7 +76,7 @@ Every row carries a mark:
 5. **Every boundary has a test.** Section 4 lists what each token must not
    be able to do, and where that is shown.
 6. **Nothing is granted by hand.** The operator sets every tenant ACL on
-   each reconcile and removes every grant of the tenant's user and tokens
+   each reconcile and removes every grant of the tenant's users and tokens
    that this section does not give them: a storage taken from the tenant, a
    changed template pool or bridge, a storage the environment no longer
    lists, a grant of an earlier version. It finds them in `/access/acl`,
@@ -266,7 +270,8 @@ Proxmox wrongly allows it.
 - When a later step fails after tokens were created, their secrets are
   still written, except a rotation's new token: the old one still works,
   and the new one is replaced once a reconcile succeeds.
-- The tokens, the user and its ACLs are removed with the tenant.
+- The tokens, the user or users and their ACLs are removed with the
+  tenant.
 - The installation roles of section 3, the component groups and the parent
   pool stay when the last tenant goes, and `kurnik uninstall` leaves them: the person removes them by hand, as the
   uninstall output says.

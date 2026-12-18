@@ -97,7 +97,7 @@ func (f *usersPVE) serve(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusInternalServerError, "no such user")
 			return
 		}
-		reply(map[string]any{})
+		reply(map[string]any{"comment": f.users[parts[2]]["comment"]})
 	case len(parts) == 5 && parts[3] == "token" && r.Method == http.MethodPost:
 		f.createToken(r, parts[2], parts[4], reply, fail)
 	case len(parts) == 3 && parts[1] == "groups" && r.Method == http.MethodGet:
@@ -142,7 +142,7 @@ func TestComponentTokensCreated(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, comp := range Components {
-		user := "kurnik-x7k2p-team-a-" + comp + "@pve"
+		user := "kurnik-x7k2p-team-a_" + comp + "@pve"
 		u := f.users[user]
 		if u == nil || u["groups"] != "kurnik-x7k2p-"+comp || u["comment"] != cuPlan.userComment(comp) {
 			t.Errorf("%s: user %v", comp, u)
@@ -176,25 +176,27 @@ func TestComponentTokensRotate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(created) != 1 || created["csi"].ID != "kurnik-x7k2p-team-a-csi-2@pve!csi-2" || !slices.Equal(live["csi"], []string{"csi-2", "csi"}) {
+	if len(created) != 1 || created["csi"].ID != "kurnik-x7k2p-team-a_csi-2@pve!csi-2" || !slices.Equal(live["csi"], []string{"csi-2", "csi"}) {
 		t.Fatalf("created %+v, live %v", created, live)
 	}
 	held[ComponentCSI] = TokenWant{Current: "csi-2"}
 	if _, _, err := c.ensureComponentTokens(ctx, cuPlan, held); err != nil {
 		t.Fatal(err)
 	}
-	if f.users["kurnik-x7k2p-team-a-csi@pve"] != nil || f.users["kurnik-x7k2p-team-a-csi-2@pve"] == nil {
+	if f.users["kurnik-x7k2p-team-a_csi@pve"] != nil || f.users["kurnik-x7k2p-team-a_csi-2@pve"] == nil {
 		t.Errorf("users after the rotation: %v", f.users)
 	}
 }
 
 // A user left without its token is deleted and the next name used; a user
-// named like a component user but without kurnik's comment (a tenant made
-// before decision 0030 called team-a-csi) is not touched.
+// named like a component user but without kurnik's comment (made by a
+// person) is not touched, and the tenant's own users are not confused with
+// another tenant's one user (tenant team-a-ccm made before decision 0030).
 func TestComponentTokensLeftoverAndForeignUser(t *testing.T) {
 	f, c := newUsersPVE(t)
 	ctx := context.Background()
 	f.groups["kurnik-x7k2p-csi"] = true
+	f.users["kurnik-x7k2p-team-a_ccm@pve"] = map[string]string{"comment": "made by hand"}
 	f.users["kurnik-x7k2p-team-a-ccm@pve"] = map[string]string{"comment": "kurnik kurnik-x7k2p tenant team-a-ccm"}
 	f.tokenErr = true
 	if _, created, err := c.ensureComponentTokens(ctx, cuPlan, nil); err == nil || len(created) != 0 {
@@ -204,11 +206,11 @@ func TestComponentTokensLeftoverAndForeignUser(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("taking the foreign user's name: created %v, err %v", created, err)
 	}
-	if f.users["kurnik-x7k2p-team-a-capmox@pve"] != nil || f.users["kurnik-x7k2p-team-a-capmox-2@pve"] == nil {
+	if f.users["kurnik-x7k2p-team-a_capmox@pve"] != nil || f.users["kurnik-x7k2p-team-a_capmox-2@pve"] == nil {
 		t.Errorf("leftover user kept or next name not used: %v", f.users)
 	}
-	if f.users["kurnik-x7k2p-team-a-ccm@pve"]["comment"] != "kurnik kurnik-x7k2p tenant team-a-ccm" {
-		t.Error("the foreign user was changed")
+	if f.users["kurnik-x7k2p-team-a_ccm@pve"]["comment"] != "made by hand" || f.users["kurnik-x7k2p-team-a-ccm@pve"] == nil {
+		t.Error("a foreign user was changed")
 	}
 }
 
@@ -217,23 +219,23 @@ func TestComponentTokensLeftoverAndForeignUser(t *testing.T) {
 func TestComponentUserGrants(t *testing.T) {
 	p := cuPlan
 	p.TemplatePool, p.Storage, p.Zone, p.VnetPrefix = "kurnik-templates", []string{"san"}, "kurnik", "k"
-	if got := p.grantSubjects([]string{"csi-2", "csi"}); got.Encode() != "users=kurnik-x7k2p-team-a-csi-2%40pve%2Ckurnik-x7k2p-team-a-csi%40pve" {
+	if got := p.grantSubjects([]string{"csi-2", "csi"}); got.Encode() != "users=kurnik-x7k2p-team-a_csi-2%40pve%2Ckurnik-x7k2p-team-a_csi%40pve" {
 		t.Errorf("subjects %s", got.Encode())
 	}
 	live := map[string][]string{"csi": {"csi-2"}}
 	entries := []aclEntry{
-		{"/storage/san", "kurnik-x7k2p-space", "user", "kurnik-x7k2p-team-a-csi-2@pve"},         // planned
-		{"/storage/old", "kurnik-x7k2p-space", "user", "kurnik-x7k2p-team-a-csi-2@pve"},         // stale
-		{"/storage/san", "kurnik-x7k2p-space", aclToken, "kurnik-x7k2p-team-a-csi-2@pve!csi-2"}, // tokens hold nothing: not judged
-		{"/storage/old", "kurnik-x7k2p-space", "user", "kurnik-x7k2p-team-a-csi@pve"},           // not live: maybe another tenant's
+		{"/storage/san", "kurnik-x7k2p-space", "user", "kurnik-x7k2p-team-a_csi-2@pve"},         // planned
+		{"/storage/old", "kurnik-x7k2p-space", "user", "kurnik-x7k2p-team-a_csi-2@pve"},         // stale
+		{"/storage/san", "kurnik-x7k2p-space", aclToken, "kurnik-x7k2p-team-a_csi-2@pve!csi-2"}, // tokens hold nothing: not judged
+		{"/storage/old", "kurnik-x7k2p-space", "user", "kurnik-x7k2p-team-a_csi@pve"},           // not live: maybe another tenant's
 	}
 	if got := p.staleGrants(entries, live); !slices.Equal(got, entries[1:2]) {
 		t.Errorf("stale %+v", got)
 	}
 	pool := []aclEntry{
-		{"/pool/kurnik-x7k2p/team-a", "kurnik-x7k2p-csi-vm", "user", "kurnik-x7k2p-team-a-csi-2@pve"},
-		{"/pool/kurnik-x7k2p/team-a", "kurnik-x7k2p-csi-vm", aclToken, "kurnik-x7k2p-team-a-csi-2@pve!csi-2"},
-		{"/pool/kurnik-x7k2p/team-a", "kurnik-x7k2p-capmox-vm", "user", "kurnik-x7k2p-team-a-csi@pve"},
+		{"/pool/kurnik-x7k2p/team-a", "kurnik-x7k2p-csi-vm", "user", "kurnik-x7k2p-team-a_csi-2@pve"},
+		{"/pool/kurnik-x7k2p/team-a", "kurnik-x7k2p-csi-vm", aclToken, "kurnik-x7k2p-team-a_csi-2@pve!csi-2"},
+		{"/pool/kurnik-x7k2p/team-a", "kurnik-x7k2p-capmox-vm", "user", "kurnik-x7k2p-team-a_csi@pve"},
 	}
 	if got := p.foreignGrants(pool, nil); !slices.Equal(got, pool[1:]) {
 		t.Errorf("foreign %+v", got)
@@ -245,16 +247,22 @@ func TestComponentUserGrants(t *testing.T) {
 func TestGuardComponentUsers(t *testing.T) {
 	g := testGuard()
 	for subj, ok := range map[string]bool{
-		"kurnik-x7k2p-team-a-capmox@pve":   true,
-		"kurnik-x7k2p-team-a-capmox-3@pve": true,
+		"kurnik-x7k2p-team-a_capmox@pve":   true,
+		"kurnik-x7k2p-team-a_capmox-3@pve": true,
 		"kurnik-x7k2p-team-b-capmox@pve":   false,
 		"kurnik-x7k2p-team-a-other@pve":    false,
-		"kurnik-x7k2p-team-a-capmox-x@pve": false,
+		"kurnik-x7k2p-team-a_capmox-x@pve": false,
+		"kurnik-x7k2p-team-a-capmox@pve":   false, // tenant team-a-capmox's one user
 	} {
 		err := g.Check(http.MethodPut, "/access/acl", v("path", "/pool/kurnik-x7k2p/team-a", "roles", "kurnik-x7k2p-capmox-vm", "users", subj))
 		if (err == nil) != ok {
 			t.Errorf("%s: allowed=%v (%v)", subj, err == nil, err)
 		}
+	}
+	// A component user's token gets no grant of its own.
+	if err := g.Check(http.MethodPut, "/access/acl", v("path", "/pool/kurnik-x7k2p/team-a", "roles", "kurnik-x7k2p-capmox-vm",
+		"tokens", "kurnik-x7k2p-team-a_capmox@pve!capmox")); err == nil {
+		t.Error("a component user's token was granted")
 	}
 }
 
@@ -264,7 +272,7 @@ func TestDeleteTenantComponentUsers(t *testing.T) {
 	if _, _, err := c.ensureComponentTokens(context.Background(), cuPlan, nil); err != nil {
 		t.Fatal(err)
 	}
-	f.users["kurnik-x7k2p-team-a-ccm-9@pve"] = map[string]string{"comment": "someone else"}
+	f.users["kurnik-x7k2p-team-a_ccm-9@pve"] = map[string]string{"comment": "someone else"}
 	names, err := c.componentUsers(context.Background(), cuPlan)
 	slices.Sort(names)
 	if err != nil || !slices.Equal(names, []string{"capmox", "ccm", "csi"}) {
