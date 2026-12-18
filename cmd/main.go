@@ -198,7 +198,11 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "environment")
 		os.Exit(1)
 	}
-	tenants := &controller.TenantReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader()}
+	vmFirewalls := &controller.VMFirewallReconciler{
+		Client:   mgr.GetClient(),
+		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as below
+	}
+	tenants := &controller.TenantReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Firewalls: vmFirewalls}
 	wakeTenant := tenants.Waker()
 	if err := tenants.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "tenant")
@@ -254,10 +258,7 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "tenant-grants")
 		os.Exit(1)
 	}
-	if err := (&controller.VMFirewallReconciler{
-		Client:   mgr.GetClient(),
-		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
-	}).SetupWithManager(mgr); err != nil {
+	if err := vmFirewalls.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "vm-firewall")
 		os.Exit(1)
 	}

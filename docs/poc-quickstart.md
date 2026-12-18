@@ -489,26 +489,35 @@ kubectl patch tenant <tenant> --type=json -p '[
 ## Tenant isolation
 
 Each tenant has its own network, and tenants do not reach each other's nodes,
-API servers or load balancer addresses. kurnik keeps, on Proxmox:
+API servers or load balancer addresses. kurnik keeps, on every node VM of
+a tenant, in the VM's own firewall (VM, Firewall):
 
-- an ipset `kurnik-<installation ID>-_tenants` with every tenant's subnet,
-  and one `kurnik-<installation ID>-<tenant>` with the tenant's own;
-- a security group per tenant that accepts traffic from the tenant's own
-  subnet and drops traffic from every other tenant subnet;
-- an ipset `kurnik-<installation ID>-_proxmox` with every address of the
-  Proxmox hosts: each node's cluster address and configured interface
-  addresses, every SDN subnet gateway, all IPv6 link-local addresses
-  (`fe80::/10`), and the addresses the API endpoints resolve to in the
-  management cluster. The tenant's security group drops everything the
-  tenant's node VMs send to them, except what the environment's
-  `hostAccess` allows (see below);
-- on every node VM of the tenant, the VM firewall on with that group as its
-  only rule. Anything else, such as the management cluster or users of a
-  load balancer address, gets through.
+- ipsets `kurnik-<installation ID>-own` with the tenant's subnets,
+  `kurnik-<installation ID>-tenants` with every tenant's subnet, and
+  `kurnik-<installation ID>-proxmox` with every address of the Proxmox
+  hosts: each node's cluster address and configured interface addresses,
+  every SDN subnet gateway, all IPv6 link-local addresses (`fe80::/10`),
+  and the addresses the API endpoints resolve to in the management cluster;
+- rules that accept traffic from the tenant's own subnet, drop traffic from
+  every other tenant subnet, and drop everything the VM sends to the
+  Proxmox hosts, except what the environment's `hostAccess` allows (see
+  below);
+- the VM firewall on. Anything else, such as the management cluster or
+  users of a load balancer address, gets through.
+
+A new tenant's subnets are added to every node VM of the installation, and
+the tenant becomes Ready only once all of them drop its subnets: until then
+its condition `NetworkReady` is False with reason `FirewallPending` and
+names VMs still to be written. A VM whose firewall kurnik cannot write (its
+node is offline, say) says why in a `FirewallFailed` event. Tenants made by an earlier kurnik also have datacenter ipsets and a
+security group from before; their VMs no longer use them, and they go when
+the tenant is deleted. If kurnik's token may no longer change the datacenter
+firewall by then, they stay and the operator log names them: remove them
+under Datacenter, Firewall.
 
 Nothing is allowed to the hosts by default. If tenant VMs need a service
 there, for example DNS when a host is the tenant's DNS server, allow it in
-the environment, and the operator rewrites every tenant's security group:
+the environment, and the operator rewrites the rules of every node VM:
 
 ```yaml
 spec:
@@ -583,8 +592,8 @@ not the tenant's:
 kubectl -n tenant-team-a get events --field-selector reason=FirewallFailed
 ```
 
-kurnik checks the tenant's security group and ipsets every ten minutes, and
-each node's own firewall every minute, and puts back what was changed. A template imported before kurnik closed templates is open: its
+kurnik checks each node's own firewall every minute and puts back what was
+changed. A template imported before kurnik closed templates is open: its
 clones accept traffic until kurnik writes their rules. Re-import it, or turn
 its firewall on with inbound policy DROP (VM, Firewall, Options).
 

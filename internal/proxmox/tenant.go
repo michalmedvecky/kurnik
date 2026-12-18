@@ -699,9 +699,6 @@ func (c *Client) DeleteTenant(ctx context.Context, p TenantPlan) error {
 	if len(vms) > 0 {
 		return fmt.Errorf("%w: %v", ErrPoolNotEmpty, vms)
 	}
-	if err := c.DeleteTenantFirewall(ctx, p); err != nil {
-		return err
-	}
 	// Bootstrap ISOs left behind (CAPMOX removes its own; check anyway).
 	if err := c.deleteStorageContent(ctx, p); err != nil {
 		return err
