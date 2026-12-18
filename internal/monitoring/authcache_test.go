@@ -100,13 +100,11 @@ func TestCachedAuthorizerConcurrent(t *testing.T) {
 	a := CachedAuthorizer(next, 10*time.Second, 10*time.Second, time.Now)
 	var wg sync.WaitGroup
 	for range 20 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if ok, _, err := a(context.Background(), Caller{User: "alice"}, "team-a"); !ok || err != nil {
 				t.Errorf("allowed %v, err %v", ok, err)
 			}
-		}()
+		})
 	}
 	time.Sleep(50 * time.Millisecond)
 	close(release)
