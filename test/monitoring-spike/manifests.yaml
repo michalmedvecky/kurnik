@@ -1,6 +1,67 @@
-# Mimir and its gateway for the monitoring spike. Applied by kind.sh into the
-# namespace kurnik-monitoring-spike; the ConfigMaps and the Secret come from
-# kind.sh as well.
+# SeaweedFS, Mimir and the gateway for the monitoring spike. Applied by
+# kind.sh into the namespace kurnik-monitoring-spike; the ConfigMaps and
+# Secrets come from kind.sh as well.
+#
+# SeaweedFS stands in for the object store kurnik would bundle for small
+# installations: one pod running master, volume server, filer and S3 gateway.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: seaweedfs
+  labels: { app.kubernetes.io/name: seaweedfs }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: seaweedfs }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: seaweedfs }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10002
+        fsGroup: 10002
+      containers:
+        - name: seaweedfs
+          image: chrislusf/seaweedfs:4.58
+          args:
+            - server
+            - -dir=/data
+            - -ip=127.0.0.1
+            - -ip.bind=0.0.0.0
+            - -volume.max=20
+            - -master.volumeSizeLimitMB=100
+            - -s3
+            - -s3.port=8333
+            - -s3.config=/etc/seaweedfs/s3.json
+          ports:
+            - { name: s3, containerPort: 8333 }
+          readinessProbe:
+            tcpSocket: { port: s3 }
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: config, mountPath: /etc/seaweedfs }
+            - { name: data, mountPath: /data }
+      volumes:
+        - name: config
+          secret: { secretName: seaweedfs-s3 }
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: seaweedfs
+  labels: { app.kubernetes.io/name: seaweedfs }
+spec:
+  selector: { app.kubernetes.io/name: seaweedfs }
+  ports:
+    - { name: s3, port: 8333, targetPort: s3 }
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,7 +82,11 @@ spec:
       containers:
         - name: mimir
           image: grafana/mimir:3.2.7
-          args: ["-config.file=/etc/mimir/mimir.yaml"]
+          args: ["-config.file=/etc/mimir/mimir.yaml", "-config.expand-env=true"]
+          env:
+            - { name: MIMIR_S3_ENDPOINT, value: "seaweedfs.kurnik-monitoring-spike.svc:8333" }
+          envFrom:
+            - secretRef: { name: mimir-s3 }
           ports:
             - { name: http, containerPort: 9009 }
           readinessProbe:

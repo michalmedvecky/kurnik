@@ -1,6 +1,8 @@
 # Grafana Mimir in monolithic mode for the managed-monitoring spike.
-# One process, local disk, no object store: enough to show isolation, not a
-# production layout (see dev-docs/spikes/reports/monitoring-2026-12-17.md).
+# One process, storing in an S3-compatible bucket (in the spike, SeaweedFS as
+# kurnik would bundle it): enough to show isolation and the object store, not
+# a production layout (see dev-docs/spikes/reports/). Run with
+# -config.expand-env=true; the S3 settings come from the environment.
 target: all,alertmanager
 multitenancy_enabled: true
 
@@ -15,9 +17,13 @@ server:
 
 common:
   storage:
-    backend: filesystem
-    filesystem:
-      dir: /data/mimir/blocks
+    backend: s3
+    s3:
+      endpoint: ${MIMIR_S3_ENDPOINT}
+      bucket_name: mimir
+      insecure: true
+      access_key_id: ${MIMIR_S3_ACCESS_KEY_ID}
+      secret_access_key: ${MIMIR_S3_SECRET_ACCESS_KEY}
 
 # Every path Mimir writes is under /data/mimir (an emptyDir in the pod; Mimir
 # does not create it), so it runs as a non-root user from a read-only working
@@ -37,7 +43,6 @@ compactor:
 
 ruler_storage:
   storage_prefix: rules
-  local: {}
 
 alertmanager_storage:
   storage_prefix: alertmanager
