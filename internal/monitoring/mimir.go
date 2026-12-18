@@ -139,7 +139,7 @@ func (m *Mimir) SetPlatformRules(ctx context.Context, tenant string) error {
 			return fmt.Errorf("deleting old platform rule group %s of %s: %d %s", g.Name, tenant, code, short(body))
 		}
 	}
-	code, body, err = m.send(ctx, http.MethodPost, path, tenant, platformRules)
+	code, body, err = m.send(ctx, http.MethodPost, path, tenant, platformRules, "application/yaml")
 	if err != nil {
 		return err
 	}
@@ -166,10 +166,10 @@ func (m *Mimir) DeletePlatformRules(ctx context.Context, tenant string) error {
 }
 
 func (m *Mimir) do(ctx context.Context, method, path, tenant string) (int, []byte, error) {
-	return m.send(ctx, method, path, tenant, nil)
+	return m.send(ctx, method, path, tenant, nil, "")
 }
 
-func (m *Mimir) send(ctx context.Context, method, path, tenant string, body []byte) (int, []byte, error) {
+func (m *Mimir) send(ctx context.Context, method, path, tenant string, body []byte, contentType string) (int, []byte, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -179,7 +179,7 @@ func (m *Mimir) send(ctx context.Context, method, path, tenant string, body []by
 		return 0, nil, err
 	}
 	if body != nil {
-		req.Header.Set("Content-Type", "application/yaml")
+		req.Header.Set("Content-Type", contentType)
 	}
 	req.Header.Set(HeaderTenant, tenant)
 	// Only the platform may change its protected namespace; this client

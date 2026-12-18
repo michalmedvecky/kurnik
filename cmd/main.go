@@ -239,6 +239,12 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "monitoring-data")
 		os.Exit(1)
 	}
+	if err := mgr.Add(&controller.MonitoringExporter{
+		Client: mgr.GetClient(), Mimir: &monitoring.Mimir{URL: mimirURL, HTTP: &http.Client{Timeout: 30 * time.Second}},
+	}); err != nil {
+		setupLog.Error(err, "Failed to add the platform metrics exporter")
+		os.Exit(1)
+	}
 	if err := (&controller.MonitoringCredentialsReconciler{
 		Client: mgr.GetClient(), Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
 	}).SetupWithManager(mgr); err != nil {

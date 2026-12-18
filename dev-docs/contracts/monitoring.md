@@ -240,12 +240,19 @@ on. Mimir protects that namespace (`ruler_protected_namespaces`): tenants
 read it but cannot change it, and the gateway drops the override header.
 The operator writes it directly at Mimir, again every hour (a Mimir moved
 to another object store gets it back), and deletes the groups of earlier
-versions there: the group's name carries a version (`kurnik-default-v1`),
+versions there: the group's name carries a version (`kurnik-default-v2`),
 raised whenever its rules change.
 
-The alerts use only series of the collector of section 5 and keep its
+The alerts use series of the collector of section 5 and keep its
 `cluster` label: a scrape target down, a node not Ready, a node filesystem
 or memory nearly full, a container restarting, a volume claim nearly full.
+With the operator's series of section 7a: 90% or more of vCPUs, memory
+or disk reserved (`KurnikQuotaNearlyUsed`; not the number of clusters), a
+cluster with a pending refusal for 10 minutes (`KurnikClusterRefused`), a
+node pool at its autoscaling maximum (above 0) for 30 minutes
+(`KurnikNodePoolAtMaximum`), and those series missing for 15 minutes
+(`KurnikPlatformMetricsMissing`). promtool unit tests in
+`internal/monitoring/platform-rules-test.yaml` run in CI.
 They reach a receiver only once the tenant configures its Alertmanager
 (`/api/v1/alerts`); until then they show where alerts are read. A tenant
 whose monitoring is turned off (`activeSeries: 0`) has the namespace
@@ -254,6 +261,31 @@ deleted. The group counts against the tenant's rule group limit
 platform's group out, which the event `PlatformRulesNotSet` on the Tenant
 reports. Old versions are deleted before the new one is written, so a
 version change needs no spare slot.
+
+## 7a. What the platform reports into a tenant's metrics
+
+Some facts only the management cluster knows. Every minute the elected
+operator writes them, as gauges, into each tenant's metrics whose
+monitoring is on, directly at Mimir's OTLP endpoint (`job` label
+`kurnik-platform`):
+
+| Series | Labels | Value |
+| --- | --- | --- |
+| `kurnik_tenant_quota` | `resource` (`vcpus`, `memory_gib`, `disk_gib`, `clusters`) | the tenant's quota |
+| `kurnik_tenant_reserved` | `resource` | what granted clusters reserve (`status.usage.reserved`) |
+| `kurnik_cluster_refused` | `cluster`, `reason` | 1 while the cluster has a pending refusal |
+| `kurnik_pool_replicas` | `cluster`, `pool` | the node pool's replicas |
+| `kurnik_pool_max_replicas` | `cluster`, `pool` | the pool's autoscaling maximum, when it has one |
+
+They are 8 series per tenant, one per refused cluster and up to two per
+pool, and count against the tenant's series quota; a write Mimir refuses
+in part is logged. Pushed gauges carry no staleness marker: a value that
+stops (a refusal that clears, a deleted pool) still counts for Mimir's
+lookback of 5 minutes, so its alert resolves that much later. The
+tenant can write series of the same names with another `job`; the
+default alerts read only `job="kurnik-platform"`. A tenant could also
+write under that job (its own metrics are its own), which can only
+mislead itself.
 
 ## 8. Read API
 

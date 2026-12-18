@@ -350,8 +350,9 @@ spec:
 		csiUser, _, _ := strings.Cut(csiToken, "!")
 		l.foreignGrantCheck(ctx, px, status.Proxmox.Pool, paramUsers, csiUser)
 	}
-	// 4e. The metrics collector writes to managed monitoring, and a change
-	// of its class variables reaches it (contract monitoring.md, section 5).
+	// 4e. The metrics collector writes to managed monitoring, a change of
+	// its class variables reaches it (contract monitoring.md, section 5),
+	// and the operator's figures reach the tenant's metrics (section 7a).
 	l.monitoringChecks("app", wl)
 
 	// 5. Deleting the cluster leaves nothing in the tenant's pool or on the storage.
