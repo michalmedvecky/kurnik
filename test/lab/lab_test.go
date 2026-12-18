@@ -189,6 +189,16 @@ spec:
 	if _, err := poolMembers(ctx, px, status.Proxmox.Pool); err != nil {
 		t.Fatalf("pool %s is not on Proxmox: %v", status.Proxmox.Pool, err)
 	}
+	// What kurnik init made on Proxmox (decision 0030, points 1, 5 and 6).
+	inst := installPrefix(status.Proxmox.Pool, l.tenant)
+	if _, err := poolMembers(ctx, px, proxmox.ParentPool(inst)); err != nil {
+		t.Errorf("parent pool %s is not on Proxmox: %v", proxmox.ParentPool(inst), err)
+	}
+	for _, comp := range proxmox.Components {
+		if err := px.Get(ctx, "/access/groups/"+proxmox.ComponentGroup(inst, comp), nil, nil); err != nil {
+			t.Errorf("group %s is not on Proxmox: %v", proxmox.ComponentGroup(inst, comp), err)
+		}
+	}
 
 	// 2. Over quota is refused with a reason (1 control plane + 3 workers of 4 vCPUs > 12).
 	l.must(fmt.Sprintf(clusterYAML, "too-big", l.ns, 3), "apply", "-f", "-")

@@ -157,7 +157,9 @@ stores the token, creates the installation's roles, the groups
 `kurnik-<installation ID>-capmox`, `-csi` and `-ccm` and the parent pool
 `kurnik-<installation ID>` on Proxmox, creates the environment and applies the
 cluster classes. It
-ends when the environment has reached Proxmox; if it cannot, it prints why.
+ends when the environment has reached Proxmox. If it cannot reach Proxmox, or
+the token may not create those objects, it prints why; running it again is
+safe and keeps the installation ID.
 
 To let tenant owners sign in to their clusters with your OpenID Connect
 provider, add `--oidc-issuer-url https://idp.example.com --oidc-client-id

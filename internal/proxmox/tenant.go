@@ -332,7 +332,9 @@ func (c *Client) ensureRoles(ctx context.Context, prefix string) error {
 		privs, ok := have[n]
 		switch {
 		case !ok:
-			if err := c.Post(ctx, "/access/roles", url.Values{"roleid": {n}, "privs": {want[n]}}, nil); err != nil {
+			// Made meanwhile by kurnik init or the operator: corrected next time.
+			if err := c.Post(ctx, "/access/roles", url.Values{"roleid": {n}, "privs": {want[n]}}, nil); err != nil &&
+				!isAlreadyExists(err) {
 				return err
 			}
 		case samePrivs(privs, want[n]):

@@ -44,8 +44,12 @@ Every row carries a mark:
 
 1. **Privilege separation on** for every tenant token (section 1).
 2. **Installation roles.** Where no built-in role fits, kurnik defines a
-   role named `kurnik-<installation ID>-<name>`. The operator creates it and
-   corrects its privileges on every tenant reconcile. Two installations on
+   role named `kurnik-<installation ID>-<name>`. `kurnik init` creates it,
+   with the groups `kurnik-<installation ID>-capmox`, `-csi` and `-ccm` (no
+   ACLs yet) and the parent pool `kurnik-<installation ID>`
+   ([0030](../decisions/0030-delegated-platform-role.md), points 1, 5 and 6).
+   Until the platform token is the narrow one, the operator also creates it
+   and corrects its privileges on every tenant reconcile. Two installations on
    one Proxmox cluster therefore do not change each other's roles.
 3. **Scoped paths.** A tenant token has ACLs only on the paths of section 3.
    Only CAPMOX holds an ACL on `/`, and only for `Sys.Audit`, without
@@ -249,8 +253,8 @@ Proxmox wrongly allows it.
   still written, except a rotation's new token: the old one still works,
   and the new one is replaced once a reconcile succeeds.
 - The tokens, the user and its ACLs are removed with the tenant.
-- The installation roles of section 3 stay when the last tenant goes, and
-  `kurnik uninstall` leaves them: the person removes them by hand, as the
+- The installation roles of section 3, the component groups and the parent
+  pool stay when the last tenant goes, and `kurnik uninstall` leaves them: the person removes them by hand, as the
   uninstall output says.
 
 ## 7. Open points
