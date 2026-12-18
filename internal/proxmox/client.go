@@ -71,10 +71,30 @@ func IsNotFound(err error) bool {
 			strings.Contains(m, "not found") || strings.Contains(m, "could not find"))
 }
 
-// IsForbidden tells whether Proxmox refused the request for missing privileges.
+// IsForbidden tells whether Proxmox refused the request for missing
+// privileges. Proxmox answers most refusals with 403, but some (an ACL
+// whose role the caller does not fully hold, a guest moved into a pool)
+// come back as 400 or 500 with the permission message in the body (spike
+// S9): those count too.
 func IsForbidden(err error) bool {
 	var ae *APIError
-	return errors.As(err, &ae) && (ae.Status == http.StatusForbidden || ae.Status == http.StatusUnauthorized)
+	if !errors.As(err, &ae) {
+		return false
+	}
+	if ae.Status == http.StatusForbidden || ae.Status == http.StatusUnauthorized {
+		return true
+	}
+	if ae.Status != http.StatusInternalServerError && ae.Status != http.StatusBadRequest {
+		return false
+	}
+	m := strings.ToLower(ae.Message)
+	for _, s := range []string{"permission check failed", "requires 'permissions.modify'",
+		"superset of privileges", "not available with api token"} {
+		if strings.Contains(m, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // NewClient returns a client. caPEM empty means the system trust store;
