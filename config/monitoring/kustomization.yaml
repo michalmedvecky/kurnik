@@ -12,6 +12,7 @@ resources:
 - gateway.yaml
 - certificates.yaml
 - network-policies.yaml
+- read-api.yaml
 configMapGenerator:
 - name: mimir
   namespace: kurnik-monitoring

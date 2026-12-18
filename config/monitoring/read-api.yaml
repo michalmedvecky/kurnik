@@ -1,0 +1,70 @@
+# The read API (contract section 8): the gateway also serves the aggregated
+# Kubernetes API monitoring.kurnik.run/v1alpha1, through which a tenant's
+# members read its metrics with their own Kubernetes credentials. The API
+# server authorizes `get tenants/prometheus` (resourceNames: the tenant)
+# before it forwards a request; the gateway accepts only the API server's
+# front-proxy client certificate and the read paths.
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: kurnik-monitoring
+  name: kurnik-monitoring-api
+spec:
+  selector: { app.kubernetes.io/name: kurnik-monitoring-gateway }
+  ports:
+  - { name: api, port: 443, targetPort: api }
+---
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata:
+  name: v1alpha1.monitoring.kurnik.run
+  annotations:
+    # cert-manager's CA injector fills caBundle from the gateway certificate.
+    cert-manager.io/inject-ca-from: kurnik-monitoring/kurnik-monitoring-gateway
+spec:
+  group: monitoring.kurnik.run
+  version: v1alpha1
+  groupPriorityMinimum: 1000
+  versionPriority: 15
+  service:
+    namespace: kurnik-monitoring
+    name: kurnik-monitoring-api
+    port: 443
+---
+# The gateway reads Tenants (name and UID make the tenant id) and the API
+# server's front-proxy settings.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kurnik:monitoring-gateway
+rules:
+- apiGroups: [kurnik.run]
+  resources: [tenants]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kurnik:monitoring-gateway
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kurnik:monitoring-gateway
+subjects:
+- kind: ServiceAccount
+  name: kurnik-monitoring-gateway
+  namespace: kurnik-monitoring
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  namespace: kube-system
+  name: kurnik-monitoring-gateway-auth-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: extension-apiserver-authentication-reader
+subjects:
+- kind: ServiceAccount
+  name: kurnik-monitoring-gateway
+  namespace: kurnik-monitoring

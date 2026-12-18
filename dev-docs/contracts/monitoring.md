@@ -232,3 +232,37 @@ deleted. The group counts against the tenant's rule group limit
 platform's group out, which the event `PlatformRulesNotSet` on the Tenant
 reports. Old versions are deleted before the new one is written, so a
 version change needs no spare slot.
+
+## 8. Read API (proposed; waits for the product owner)
+
+Tenant members read their metrics through the Kubernetes API of the
+management cluster, with their own credentials, so the console needs no
+credential of its own (console contract, principle 1):
+
+    GET /apis/monitoring.kurnik.run/v1alpha1/tenants/<tenant>/prometheus/api/v1/<read>
+
+where `<read>` is one of `query`, `query_range`, `query_exemplars`,
+`series`, `labels`, `label/<name>/values`, `metadata`, `rules`, `alerts`,
+`status/buildinfo`, with the Prometheus HTTP API's query parameters. The
+answer is the Prometheus API's JSON; a refusal is a Kubernetes `Status`.
+
+- The monitoring gateway serves it as an aggregated API
+  (`APIService v1alpha1.monitoring.kurnik.run`, Service
+  `kurnik-monitoring-api`, port 8444 of the gateway pods, serving
+  certificate from cert-manager, which injects its CA into the APIService).
+- The API server authenticates the caller and authorizes `get` on the
+  resource `tenants/prometheus` of group `monitoring.kurnik.run`, with the
+  Tenant's name as resource name, before it forwards the request. The
+  operator grants it to the Tenant's owners (ClusterRole and binding
+  `kurnik:tenant-metrics-reader:<tenant>`, owned by the Tenant).
+  Administrators have it through `*`.
+- The gateway answers only requests that carry the API server's
+  front-proxy client certificate (CA and allowed names from ConfigMap
+  `kube-system/extension-apiserver-authentication`, reread every minute),
+  only `GET`, only the paths above; it looks the Tenant up for its UID and
+  sends Mimir nothing of the caller's but the query, with the tenant id of
+  section 1. A Tenant that does not exist or has monitoring off is a 404.
+- An aggregated API that does not answer makes the API server's discovery
+  incomplete, which can hold up namespace deletion in the management
+  cluster. The gateway runs two replicas; removing managed monitoring by
+  hand must delete the APIService first.

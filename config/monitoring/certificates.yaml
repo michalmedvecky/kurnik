@@ -44,4 +44,5 @@ spec:
   dnsNames:
   - kurnik-monitoring-gateway
   - kurnik-monitoring-gateway.kurnik-monitoring.svc
+  - kurnik-monitoring-api.kurnik-monitoring.svc
   issuerRef: { name: kurnik-monitoring-ca, kind: Issuer }

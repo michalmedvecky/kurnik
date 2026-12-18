@@ -60,8 +60,10 @@ spec:
         - --health=:8081
         - --upstream=http://mimir:9009
         - --namespace=kurnik-monitoring-credentials
+        - --api-listen=:8444
         ports:
         - { name: https, containerPort: 8443 }
+        - { name: api, containerPort: 8444 }
         - { name: health, containerPort: 8081 }
         readinessProbe:
           httpGet: { path: /readyz, port: health }

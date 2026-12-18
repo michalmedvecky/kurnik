@@ -137,6 +137,12 @@ rules:
   verbs:
   - update
 - apiGroups:
+  - monitoring.kurnik.run
+  resources:
+  - tenants/prometheus
+  verbs:
+  - get
+- apiGroups:
   - rbac.authorization.k8s.io
   resources:
   - clusterrolebindings

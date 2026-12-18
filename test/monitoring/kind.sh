@@ -8,7 +8,10 @@
 #      labelled Secrets) and limits as it writes them (kurnik-mimir-limits);
 #   3. the spike's isolation checks (test/monitoring-spike/check.sh) run
 #      against kurnik's gateway with bearer tokens;
-#   4. network policies: from another namespace, Mimir and the object store
+#   4. the read API (monitoring.kurnik.run): through the Kubernetes API, a
+#      user allowed `get tenants/prometheus` on one Tenant reads its metrics
+#      and no other tenant's;
+#   5. network policies: from another namespace, Mimir and the object store
 #      are unreachable and the gateway answers.
 #
 # Usage: KIND_CLUSTER=monitoring IMAGE=kurnik-operator:e2e test/monitoring/kind.sh
@@ -37,9 +40,25 @@ key=$(k -n $ns get secret mimir-s3 -o jsonpath='{.data.MIMIR_S3_SECRET_ACCESS_KE
 [[ $(k -n $ns get certificate kurnik-monitoring-gateway -o jsonpath='{.spec.ipAddresses[0]}') == 127.0.0.1 ]] ||
   { echo "FAIL  a second run took the address out of the certificate" >&2; exit 1; }
 
+echo "== two Tenants (the read API finds a tenant id by the Tenant's name and UID)"
+k apply -f "$root/config/crd/bases/kurnik.run_tenants.yaml"
+k wait crd/tenants.kurnik.run --for=condition=Established --timeout=60s
+for t in tenant-a tenant-b; do
+  k apply -f - <<EOT
+apiVersion: kurnik.run/v1alpha1
+kind: Tenant
+metadata: { name: $t }
+spec:
+  environmentName: main
+  quota: { vcpus: 1, memoryGiB: 1, diskGiB: 1, clusters: 1 }
+  network: { subnets: [{ cidr: 192.0.2.0/24, gateway: 192.0.2.1, addresses: [192.0.2.20-192.0.2.30] }] }
+  storage: [local]
+EOT
+done
+ta=tenant-a_$(k get tenant tenant-a -o jsonpath='{.metadata.uid}')
+tb=tenant-b_$(k get tenant tenant-b -o jsonpath='{.metadata.uid}')
+
 echo "== credentials and limits, as the operator writes them"
-ta=tenant-a_0f8fad5b-d9cb-469f-a165-70867728950e
-tb=tenant-b_7c9e6679-7425-40de-944b-e07fc1f90ae7
 token() { openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'; }
 sha() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
 ra=$(token) rb=$(token) wa=$(token)
@@ -88,6 +107,50 @@ sleep 2
 echo "== isolation checks against kurnik's gateway"
 AUTH=bearer TENANT_A=$ta TENANT_B=$tb CURL_OPTS="--cacert $ca $resolve" \
   "$root/test/monitoring-spike/check.sh" "$gw" "$ra" "$rb" "$wa" http://127.0.0.1:19009
+
+echo
+echo "== the read API, through the Kubernetes API"
+k wait apiservice/v1alpha1.monitoring.kurnik.run --for=condition=Available --timeout=180s
+api=/apis/monitoring.kurnik.run/v1alpha1/tenants
+q='api/v1/query?query=count(kurnik_spike_probe)'
+out=$(k get --raw "$api/tenant-a/prometheus/$q")
+[[ $(jq -r '.data.result[0].value[1]' <<<"$out") -ge 1 ]] && echo "PASS  an admin reads tenant-a's metrics" ||
+  { echo "FAIL  admin read of tenant-a: $out" >&2; exit 1; }
+# alice may read tenant-a only, as the operator grants a tenant's owners.
+k apply -f - <<EOT
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: "kurnik:tenant-metrics-reader:tenant-a" }
+rules:
+- { apiGroups: [monitoring.kurnik.run], resources: [tenants/prometheus], resourceNames: [tenant-a], verbs: [get] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: "kurnik:tenant-metrics-reader:tenant-a" }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "kurnik:tenant-metrics-reader:tenant-a" }
+subjects: [{ apiGroup: rbac.authorization.k8s.io, kind: User, name: alice }]
+EOT
+sleep 2
+out=$(k --as=alice get --raw "$api/tenant-a/prometheus/$q")
+[[ $(jq -r '.status' <<<"$out") == success ]] && echo "PASS  tenant-a's owner reads its metrics" ||
+  { echo "FAIL  owner read of tenant-a: $out" >&2; exit 1; }
+if out=$(k --as=alice get --raw "$api/tenant-b/prometheus/$q" 2>&1); then
+  echo "FAIL  tenant-a's owner reads tenant-b: $out" >&2; exit 1
+fi
+grep -q Forbidden <<<"$out" && echo "PASS  tenant-a's owner is refused tenant-b: Forbidden" ||
+  { echo "FAIL  tenant-b refusal: $out" >&2; exit 1; }
+out=$(k get --raw "$api/tenant-b/prometheus/api/v1/query?query=kurnik_spike_probe%7Bcluster%3D~%22a.%2A%22%7D")
+[[ $(jq -r '.data.result | length' <<<"$out") == 0 ]] && echo "PASS  tenant-b's view holds none of tenant-a's series" ||
+  { echo "FAIL  tenant-b sees tenant-a's series: $out" >&2; exit 1; }
+if out=$(k get --raw "$api/tenant-a/prometheus/api/v1/push" 2>&1); then
+  echo "FAIL  the read API serves a write path: $out" >&2; exit 1
+fi
+echo "PASS  the read API serves no write path"
+code=$(k -n default run probe-api-$RANDOM --rm -i --restart=Never --image=curlimages/curl:8.11.1 -q -- \
+  curl -sk -o /dev/null -w '%{http_code}' --max-time 5 \
+  "https://kurnik-monitoring-api.$ns.svc$api/tenant-a/prometheus/$q" 2>/dev/null | head -c 3 || true)
+[[ $code == 401 ]] && echo "PASS  the read API refuses a caller that is not the API server: 401" ||
+  { echo "FAIL  read API without the front-proxy certificate: $code" >&2; exit 1; }
 
 echo
 echo "== a revoked credential is refused at once"

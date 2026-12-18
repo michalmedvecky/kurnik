@@ -322,6 +322,13 @@ full, a container restarting, a target down) in the tenant's rule
 namespace `kurnik-platform`, which the tenant can read but not change. A withdrawn token's Secret stays
 in the cluster but no longer works.
 
+The tenant's owners read its metrics with their own Kubernetes credentials,
+through the management cluster's API, for example:
+
+```shell
+kubectl get --raw '/apis/monitoring.kurnik.run/v1alpha1/tenants/team-a/prometheus/api/v1/query?query=up'
+```
+
 With an identity provider, the tenant's owners are `cluster-admin` in the
 cluster under their provider names with the prefix `oidc:`: the owner
 `group:team-a-admins` is the group `oidc:team-a-admins`. What a kubeconfig
