@@ -87,6 +87,13 @@ export function useViewer(): ViewerState {
   return state;
 }
 
+/** The API server could not be asked: no answer, a timeout or a gateway error. */
+function isUnreachable(status: number | undefined): boolean {
+  return (
+    status === undefined || status === 408 || status === 502 || status === 503 || status === 504
+  );
+}
+
 export interface AdmissionAnswer {
   /** Admission warnings, each starting with its reason. */
   warnings: string[];
@@ -119,9 +126,7 @@ export async function createCluster(
     return { warnings: parseWarningHeader(res.headers.get('Warning')), error: null };
   } catch (err) {
     const status = (err as { status?: number })?.status;
-    const unreachable =
-      status === undefined || status === 408 || status === 502 || status === 503 || status === 504;
-    return { warnings: [], error: apiErrorMessage(err), unreachable };
+    return { warnings: [], error: apiErrorMessage(err), unreachable: isUnreachable(status) };
   }
 }
 
@@ -146,5 +151,28 @@ export async function patchTenantQuota(
     return { warnings: parseWarningHeader(res.headers.get('Warning')), error: null };
   } catch (err) {
     return { warnings: [], error: apiErrorMessage(err) };
+  }
+}
+
+/**
+ * Deletes a Cluster, as a dry run or for real. Cluster API then removes its
+ * machines, and the platform their VMs and volumes. The dry run asks the
+ * API server whether it would allow the deletion, before the user confirms.
+ */
+export async function deleteCluster(
+  namespace: string,
+  name: string,
+  dryRun: boolean
+): Promise<AdmissionAnswer> {
+  const path =
+    `/apis/cluster.x-k8s.io/v1beta2/namespaces/${encodeURIComponent(namespace)}` +
+    `/clusters/${encodeURIComponent(name)}` +
+    (dryRun ? '?dryRun=All' : '');
+  try {
+    const res: Response = await ApiProxy.request(path, { method: 'DELETE', isJSON: false });
+    return { warnings: parseWarningHeader(res.headers.get('Warning')), error: null };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    return { warnings: [], error: apiErrorMessage(err), unreachable: isUnreachable(status) };
   }
 }
