@@ -62,6 +62,8 @@ func run() error {
 	namespace := flag.String("namespace", "kurnik-monitoring-credentials", "namespace of the credential Secrets")
 	certFile := flag.String("tls-cert-file", "/etc/gateway/tls/tls.crt", "serving certificate, PEM; reread on change")
 	keyFile := flag.String("tls-key-file", "/etc/gateway/tls/tls.key", "its key, PEM")
+	apiListen := flag.String("api-listen", "",
+		"address of the HTTPS listener for the read API "+monitoring.APIGroup+" (an aggregated Kubernetes API); empty: off")
 	flag.Parse()
 	up, err := url.Parse(*upstream)
 	if err != nil || up.Scheme == "" || up.Host == "" {
@@ -77,7 +79,8 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	cs, err := kubernetes.NewForConfig(ctrl.GetConfigOrDie())
+	cfg := ctrl.GetConfigOrDie()
+	cs, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return err
 	}
@@ -107,9 +110,17 @@ func run() error {
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    64 << 10,
 	}
-	errs := make(chan error, 2)
+	errs := make(chan error, 3)
 	go func() { errs <- healthSrv.ListenAndServe() }()
 	go func() { errs <- srv.ListenAndServeTLS("", "") }()
+	var apiSrv *http.Server
+	if *apiListen != "" {
+		if apiSrv, err = readAPIServer(ctx, cs, cfg, *apiListen, up, certs); err != nil {
+			return err
+		}
+		go func() { errs <- apiSrv.ListenAndServeTLS("", "") }()
+		slog.Info("read API listening", "address", *apiListen)
+	}
 	slog.Info("monitoring gateway listening", "address", *listen, "upstream", up.String(), "namespace", *namespace)
 	select {
 	case err := <-errs:
@@ -119,6 +130,9 @@ func run() error {
 	shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	_ = healthSrv.Shutdown(shutdown)
+	if apiSrv != nil {
+		_ = apiSrv.Shutdown(shutdown)
+	}
 	return srv.Shutdown(shutdown)
 }
 

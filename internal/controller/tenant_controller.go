@@ -47,6 +47,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/monitoring"
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
 
@@ -100,6 +101,7 @@ type TenantReconciler struct {
 // tenant-reader roles grant, so it can write them without either.
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles;clusterrolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusterclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=monitoring.kurnik.run,resources=tenants/prometheus,verbs=get
 // +kubebuilder:rbac:groups=ipam.cluster.x-k8s.io,resources=inclusterippools;ipaddressclaims;ipaddresses,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=addons.cluster.x-k8s.io,resources=helmchartproxies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters,verbs=get;list;watch;update;patch
@@ -514,7 +516,7 @@ func (r *TenantReconciler) ensureAddonSets(ctx context.Context, t *kurnikv1.Tena
 }
 
 func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tenant, ns string) error {
-	read := []string{"get", "list", "watch"}
+	read := []string{verbGet, "list", "watch"}
 	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "kurnik:tenant-owner"}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
 		role.Labels = tenantLabels(t)
@@ -568,6 +570,27 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 		crb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindClusterRole, Name: reader.Name}
 		crb.Subjects = subjects
 		return controllerutil.SetOwnerReference(t, crb, r.Scheme())
+	}); err != nil {
+		return err
+	}
+	// Monitoring contract section 8: owners read the tenant's metrics
+	// through the read API; a role of its own, so nothing else bound to
+	// the tenant reader gets it.
+	metrics := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: tenantMetricsReaderName(t.Name)}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, metrics, func() error {
+		metrics.Labels = tenantLabels(t)
+		metrics.Rules = []rbacv1.PolicyRule{{APIGroups: []string{monitoring.APIGroup},
+			Resources: []string{"tenants/prometheus"}, ResourceNames: []string{t.Name}, Verbs: []string{verbGet}}}
+		return controllerutil.SetOwnerReference(t, metrics, r.Scheme())
+	}); err != nil {
+		return err
+	}
+	mrb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: tenantMetricsReaderName(t.Name)}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, mrb, func() error {
+		mrb.Labels = tenantLabels(t)
+		mrb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindClusterRole, Name: metrics.Name}
+		mrb.Subjects = subjects
+		return controllerutil.SetOwnerReference(t, mrb, r.Scheme())
 	}); err != nil {
 		return err
 	}
@@ -629,6 +652,11 @@ const classReaderName = "kurnik:clusterclass-reader"
 // tenantReaderName names the cluster-scoped objects that let a tenant's
 // owners read it.
 func tenantReaderName(tenant string) string { return "kurnik:tenant-reader:" + tenant }
+
+// verbGet is the RBAC verb get.
+const verbGet = "get"
+
+func tenantMetricsReaderName(tenant string) string { return "kurnik:tenant-metrics-reader:" + tenant }
 
 // VolumeGuardServiceAccount is the volume guards' identity in a tenant
 // namespace: it may read the tenant and nothing else.

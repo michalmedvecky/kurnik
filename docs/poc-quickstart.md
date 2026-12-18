@@ -221,6 +221,12 @@ with it.
 - **Without it.** `--monitoring=false` installs no monitoring;
   `kurnik monitoring` installs it later, with the same `--monitoring-*`
   options.
+- **Removing it.** To take managed monitoring out of an installation by
+  hand, delete the API it adds to the management cluster first,
+  `kubectl delete apiservice v1alpha1.monitoring.kurnik.run`, then the
+  namespace `kurnik-monitoring`. In the other order the API server keeps
+  asking the missing API, and deleting namespaces in the management
+  cluster waits for it.
 
 ## A tenant and a cluster
 
@@ -321,6 +327,13 @@ for every cluster of the tenant (a node not Ready, a disk or volume nearly
 full, a container restarting, a target down) in the tenant's rule
 namespace `kurnik-platform`, which the tenant can read but not change. A withdrawn token's Secret stays
 in the cluster but no longer works.
+
+The tenant's owners read its metrics with their own Kubernetes credentials,
+through the management cluster's API, for example:
+
+```shell
+kubectl get --raw '/apis/monitoring.kurnik.run/v1alpha1/tenants/team-a/prometheus/api/v1/query?query=up'
+```
 
 With an identity provider, the tenant's owners are `cluster-admin` in the
 cluster under their provider names with the prefix `oidc:`: the owner

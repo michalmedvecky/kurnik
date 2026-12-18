@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/monitoring"
 )
 
 // Managed monitoring (decision 0031): Grafana Mimir behind the monitoring
@@ -62,13 +63,13 @@ const (
 // keeps a tenant that is deleted and made again under the same name apart
 // from the old one's metrics; the name keeps it readable.
 func MonitoringTenantID(t *kurnikv1.Tenant) string {
-	return t.Name + "_" + string(t.UID)
+	return monitoring.TenantID(t)
 }
 
 // MonitoringEnabled says whether the tenant gets managed monitoring: its
 // series quota is above zero.
 func MonitoringEnabled(t *kurnikv1.Tenant) bool {
-	return t.DeletionTimestamp.IsZero() && t.UID != "" && derefInt64(t.Spec.Quota.Metrics.ActiveSeries) > 0
+	return monitoring.Enabled(t)
 }
 
 // mimirLimits are the per-tenant limits kurnik sets, in Mimir's names.

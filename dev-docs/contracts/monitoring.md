@@ -83,8 +83,10 @@ tenant's metrics, which their cluster does anyway.
 
 - `cmd/monitoring-gateway`, shipped in the operator's image. It watches
   the labelled Secrets of `kurnik-monitoring-credentials` (its RBAC, in the deployment
-  manifests of `kurnik init`: get, list, watch Secrets there, nothing
-  else; it runs in `kurnik-monitoring`) and serves HTTPS on Service
+  manifests of `kurnik init`: get, list, watch Secrets there; for the read
+  API of section 8 also get, list, watch Tenants, read
+  `kube-system/extension-apiserver-authentication` and create
+  SubjectAccessReviews; it runs in `kurnik-monitoring`) and serves HTTPS on Service
   `kurnik-monitoring-gateway`, rereading its certificate files when they
   change. Its address as seen
   from tenant networks is the installation's `monitoringURL`; the default
@@ -232,3 +234,52 @@ deleted. The group counts against the tenant's rule group limit
 platform's group out, which the event `PlatformRulesNotSet` on the Tenant
 reports. Old versions are deleted before the new one is written, so a
 version change needs no spare slot.
+
+## 8. Read API
+
+Tenant members read their metrics through the Kubernetes API of the
+management cluster, with their own credentials, so the console needs no
+credential of its own (console contract, principle 1):
+
+    GET /apis/monitoring.kurnik.run/v1alpha1/tenants/<tenant>/prometheus/api/v1/<read>
+
+where `<read>` is one of `query`, `query_range`, `query_exemplars`,
+`series`, `labels`, `label/<name>/values`, `metadata`, `rules`, `alerts`,
+`status/buildinfo`, with the Prometheus HTTP API's query parameters. The
+answer is the Prometheus API's JSON; a refusal is a Kubernetes `Status`.
+
+- The monitoring gateway serves it as an aggregated API
+  (`APIService v1alpha1.monitoring.kurnik.run`, Service
+  `kurnik-monitoring-api`, port 8444 of the gateway pods, serving
+  certificate from cert-manager, which injects its CA into the APIService).
+- The API server authenticates the caller and authorizes `get` on the
+  resource `tenants/prometheus` of group `monitoring.kurnik.run`, with the
+  Tenant's name as resource name, before it forwards the request. The
+  operator grants it to the Tenant's owners (ClusterRole and binding
+  `kurnik:tenant-metrics-reader:<tenant>`, owned by the Tenant).
+  Administrators have it through `*`.
+- The gateway answers only requests that carry the API server's
+  front-proxy client certificate with one of its allowed names (CA, allowed
+  names and the names of the caller headers from ConfigMap
+  `kube-system/extension-apiserver-authentication`, reread every minute).
+  A cluster whose front proxy has no allowed names gets no read API (every
+  request is refused and the gateway logs why), because then any
+  certificate of that CA would pass, and some clusters sign user
+  certificates with it. Until the settings are read, the read API refuses
+  requests; writes are not affected.
+- It then authorizes the caller the API server names (user, groups,
+  extra) again with a SubjectAccessReview for the same `get`; a refusal is
+  a 403 that names the permission missing. This is defence in depth
+  against a gap in the API server's own authorization of the aggregated
+  path, not against a holder of the front-proxy key (who can name any
+  user or group): that key stays on the control-plane nodes. One review
+  per read; a short cache is a possible later optimisation.
+- Only `GET`, only the paths above. It looks the Tenant up in a cache for
+  its UID and sends Mimir nothing of the caller's but the query, with the
+  tenant id of section 1. A Tenant that does not exist or has monitoring
+  off is a 404. Internal errors are logged, not returned.
+- An aggregated API that does not answer makes the API server's discovery
+  incomplete, which can hold up namespace deletion in the management
+  cluster. The gateway runs two replicas spread over nodes, with a
+  PodDisruptionBudget of one; removing managed monitoring by hand must
+  delete the APIService first (user docs: quickstart, "Removing it").

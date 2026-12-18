@@ -22,6 +22,9 @@ spec:
   - ports:
     - { port: 8443, protocol: TCP }
     - { port: 8081, protocol: TCP }
+    # The read API: the API server's address is not known here; the
+    # gateway accepts only its front-proxy certificate.
+    - { port: 8444, protocol: TCP }
 ---
 # Mimir: from the gateway and from the platform (the operator, kurnik-system).
 apiVersion: networking.k8s.io/v1

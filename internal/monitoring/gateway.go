@@ -50,6 +50,10 @@ const (
 	headerProtection = "X-Mimir-Ruler-Override-Namespace-Protection"
 )
 
+// noTenant is a tenant id no tenant has: a request that lost its tenant
+// fails closed.
+const noTenant = "kurnik-no-tenant"
+
 // MaxBody is the largest request the gateway passes. Prometheus sends
 // about 2000 samples per remote-write request, far below it.
 const MaxBody = 16 << 20
@@ -144,7 +148,7 @@ func New(upstream *url.URL, creds *Credentials) *Gateway {
 			cr, _ := r.In.Context().Value(credentialKey{}).(Credential)
 			if cr.TenantID == "" {
 				// Never reached through ServeHTTP; fail closed anyway.
-				cr.TenantID = "kurnik-no-tenant"
+				cr.TenantID = noTenant
 			}
 			r.Out.Header.Del("Authorization")
 			r.Out.Header.Del(headerProtection)
