@@ -28,7 +28,9 @@ package lab
 //     configuration, so a call that passes the privilege check stops at the
 //     digest check and changes nothing; it also sends the values the object
 //     already has, where they were read, in case the digest check failed too;
-//   - an ACL probe removes an entry that does not exist;
+//   - an ACL probe removes an entry that does not exist (foreignGrantCheck
+//     in lab_test.go is the one step that really adds a grant, a harmless
+//     one, to see kurnik take it back);
 //   - start, stop, delete and the one create (N2) name an unused controller
 //     VMID of the tenant, which no VM has (placeholder VMs sit only on the
 //     VMIDs of clusters) and CAPMOX never takes; if the
@@ -38,10 +40,11 @@ package lab
 // of the privilege check) is a problem too: it proves nothing.
 //
 // Two probes of capmox are recorded, not judged, because its roles hold the
-// privilege and the contract has not settled them: changing its own
-// bootstrap storage entry (section 7, point 8) and the ACL of its own VMs
-// and bootstrap storage (VM.Allocate, Datastore.Allocate). The lab run logs
-// what Proxmox answers.
+// privilege: changing its own bootstrap storage entry (section 7, point 8)
+// and the ACL of its own VMs and bootstrap storage (VM.Allocate,
+// Datastore.Allocate). Proxmox allows the second; kurnik takes such grants
+// back (section 7, point 10), which foreignGrantCheck shows. The lab run
+// logs what Proxmox answers.
 
 import (
 	"context"
