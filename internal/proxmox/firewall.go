@@ -196,56 +196,114 @@ func sameRules(have, want []fwRule) bool {
 	return true
 }
 
-// DeleteTenantFirewall removes the tenant's security group and ipset and
-// its entry in the installation's ipset, which goes when it is empty. Call
-// it once the tenant has no VMs.
+// LegacyFirewallLeft names datacenter firewall objects of a tenant made
+// before decision 0030, point 4, that the platform token may not remove
+// (they need Sys.Modify on /). The tenant's VMs no longer use them.
+type LegacyFirewallLeft struct{ Objects []string }
+
+func (e *LegacyFirewallLeft) Error() string {
+	return "datacenter firewall objects of the tenant are left, unused, because the platform token may not " +
+		"remove them; remove them by hand (Datacenter, Firewall): " + strings.Join(e.Objects, ", ")
+}
+
+// DeleteTenantFirewall removes the datacenter security group and ipset a
+// tenant made before decision 0030, point 4 has, and its entry in the
+// installation's ipset, which goes when it is empty. It deletes only what
+// exists, so a tenant that never had them needs no right on the datacenter
+// firewall; where the token may not delete, it returns *LegacyFirewallLeft.
+// Call it once the tenant has no VMs.
 func (c *Client) DeleteTenantFirewall(ctx context.Context, p TenantPlan) error {
-	group := pathFwGroups + p.FirewallGroup()
-	var rules []fwRule
-	if err := c.Get(ctx, group, nil, &rules); err != nil && !IsNotFound(err) {
+	var groups []struct{ Group string }
+	if err := c.Get(ctx, "/cluster/firewall/groups", nil, &groups); err != nil {
 		return err
 	}
-	for _, r := range slices.Backward(rules) {
-		if err := c.Delete(ctx, group+"/"+strconv.Itoa(r.Pos), nil, nil); err != nil {
-			return err
-		}
-	}
-	if err := c.deleteIfExists(ctx, group); err != nil {
+	var sets []struct{ Name string }
+	if err := c.Get(ctx, "/cluster/firewall/ipset", nil, &sets); err != nil {
 		return err
 	}
-	err := c.Delete(ctx, pathFwIPSet+p.IPSet(), url.Values{paramForce: {"1"}}, nil)
-	if err != nil && !IsNotFound(err) {
-		return err
+	hasSet := func(n string) bool {
+		return slices.ContainsFunc(sets, func(s struct{ Name string }) bool { return s.Name == n })
 	}
-	all := pathFwIPSet + TenantsIPSet(p.Prefix)
-	var entries []ipsetEntry
-	if err := c.Get(ctx, all, nil, &entries); err != nil {
-		if IsNotFound(err) {
+	var left []string
+	del := func(what, path string, params url.Values) error {
+		err := c.Delete(ctx, path, params, nil)
+		switch {
+		case err == nil || IsNotFound(err):
+			return nil
+		case IsForbidden(err):
+			left = append(left, what)
 			return nil
 		}
 		return err
 	}
-	left := 0
-	for _, e := range entries {
-		if e.Comment != p.tenantComment() {
-			left++
-			continue
+	group := pathFwGroups + p.FirewallGroup()
+	if slices.ContainsFunc(groups, func(g struct{ Group string }) bool { return g.Group == p.FirewallGroup() }) {
+		var rules []fwRule
+		if err := c.Get(ctx, group, nil, &rules); err != nil && !IsNotFound(err) {
+			return err
 		}
-		if err := c.deleteIfExists(ctx, all+"/"+url.PathEscape(e.CIDR)); err != nil {
+		for _, r := range slices.Backward(rules) {
+			if err := del("security group "+p.FirewallGroup(), group+"/"+strconv.Itoa(r.Pos), nil); err != nil {
+				return err
+			}
+			if len(left) > 0 {
+				break
+			}
+		}
+		if len(left) == 0 {
+			if err := del("security group "+p.FirewallGroup(), group, nil); err != nil {
+				return err
+			}
+		}
+	}
+	if hasSet(p.IPSet()) {
+		if err := del("ipset "+p.IPSet(), pathFwIPSet+p.IPSet(), url.Values{paramForce: {"1"}}); err != nil {
 			return err
 		}
 	}
-	if left > 0 {
-		return nil
+	all := TenantsIPSet(p.Prefix)
+	if !hasSet(all) {
+		return leftErr(left)
+	}
+	var entries []ipsetEntry
+	if err := c.Get(ctx, pathFwIPSet+all, nil, &entries); err != nil && !IsNotFound(err) {
+		return err
+	}
+	others := 0
+	for _, e := range entries {
+		if e.Comment != p.tenantComment() {
+			others++
+			continue
+		}
+		if err := del("entry "+e.CIDR+" of ipset "+all, pathFwIPSet+all+"/"+url.PathEscape(e.CIDR), nil); err != nil {
+			return err
+		}
+	}
+	if others > 0 || len(left) > 0 {
+		return leftErr(left)
 	}
 	// The last tenant's group, the only one that used it, is gone. It goes
 	// before the tenants' set, so a retry after a failure here finds the
 	// tenants' set and comes back to it.
-	err = c.Delete(ctx, pathFwIPSet+ProxmoxIPSet(p.Prefix), url.Values{paramForce: {"1"}}, nil)
-	if err != nil && !IsNotFound(err) {
-		return err
+	if hasSet(ProxmoxIPSet(p.Prefix)) {
+		if err := del("ipset "+ProxmoxIPSet(p.Prefix), pathFwIPSet+ProxmoxIPSet(p.Prefix),
+			url.Values{paramForce: {"1"}}); err != nil {
+			return err
+		}
 	}
-	return c.deleteIfExists(ctx, all)
+	if len(left) == 0 {
+		if err := del("ipset "+all, pathFwIPSet+all, nil); err != nil {
+			return err
+		}
+	}
+	return leftErr(left)
+}
+
+func leftErr(left []string) error {
+	if len(left) == 0 {
+		return nil
+	}
+	return &LegacyFirewallLeft{Objects: slices.Compact(left)}
 }
 
 // VMFirewall is what EnsureVMFirewall writes on one VM.

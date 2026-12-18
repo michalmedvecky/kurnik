@@ -19,6 +19,7 @@ package proxmox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -40,6 +41,7 @@ type fwFake struct {
 	comments map[string]string // group -> comment
 	changes  int
 	failOnce string // a DELETE of this path fails once
+	forbid   bool   // datacenter firewall changes are refused, as without Sys.Modify
 	pending  bool   // device changes stay pending, as on a running VM
 }
 
@@ -106,6 +108,10 @@ func (f *fwFake) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		f.changes++
 	}
+	if f.forbid && r.Method != http.MethodGet && strings.HasPrefix(p, "/cluster/firewall") {
+		http.Error(w, `{"message":"Permission check failed (/, Sys.Modify)"}`, http.StatusForbidden)
+		return
+	}
 	if r.Method == http.MethodDelete && p == f.failOnce {
 		f.failOnce = ""
 		http.Error(w, `{"message":"try again"}`, http.StatusServiceUnavailable)
@@ -113,6 +119,14 @@ func (f *fwFake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	pre, rest, isIPSet := ipsetPath(p)
 	switch {
+	case isIPSet && rest == "" && pre == "" && r.Method == http.MethodGet:
+		out := []map[string]string{}
+		for n := range f.ipsets {
+			if !strings.Contains(n, "/") {
+				out = append(out, map[string]string{"name": n})
+			}
+		}
+		reply(out)
 	case isIPSet && rest == "" && r.Method == http.MethodPost:
 		f.ipsets[pre+r.Form.Get("name")] = []ipsetEntry{}
 		reply(nil)
@@ -148,46 +162,7 @@ func (f *fwFake) serve(w http.ResponseWriter, r *http.Request) {
 		ipf, _ := strconv.Atoi(o.Get("ipfilter"))
 		reply(map[string]any{"enable": e, "policy_in": o.Get("policy_in"), "ipfilter": ipf})
 	default:
-		key, ok := f.rulesKey(p)
-		if !ok {
-			notFound()
-			return
-		}
-		name, pos, hasPos := strings.Cut(key, "/")
-		if strings.HasPrefix(key, "vm/") {
-			parts := strings.SplitN(key, "/", 3)
-			name, pos, hasPos = parts[0]+"/"+parts[1], "", len(parts) == 3
-			if hasPos {
-				pos = parts[2]
-			}
-		}
-		rules, exists := f.rules[name]
-		if !exists && !strings.HasPrefix(name, "vm/") {
-			notFound()
-			return
-		}
-		switch {
-		case r.Method == http.MethodGet:
-			for i := range rules {
-				rules[i].Pos = i
-			}
-			reply(rules)
-		case r.Method == http.MethodPost:
-			e, _ := strconv.Atoi(r.Form.Get("enable"))
-			nr := fwRule{Type: r.Form.Get("type"), Action: r.Form.Get("action"), Source: r.Form.Get("source"),
-				Dest: r.Form.Get("dest"), Proto: r.Form.Get("proto"), Dport: r.Form.Get("dport"), Enable: e}
-			f.rules[name] = append([]fwRule{nr}, rules...)
-			reply(nil)
-		case hasPos:
-			i, _ := strconv.Atoi(pos)
-			f.rules[name] = slices.Delete(rules, i, i+1)
-			reply(nil)
-		case len(rules) > 0:
-			http.Error(w, `{"message":"Security group is not empty"}`, http.StatusInternalServerError)
-		default:
-			delete(f.rules, name)
-			reply(nil)
-		}
+		f.serveRules(w, r, p, reply, notFound)
 	}
 }
 
@@ -269,9 +244,31 @@ func TestDeleteLegacyTenantFirewall(t *testing.T) {
 	if len(f.ipsets) != 0 || len(f.rules) != 0 {
 		t.Errorf("left: ipsets %v, groups %v", f.ipsets, f.rules)
 	}
-	// Deleting again, or a tenant that never had them, is fine.
+	// Deleting again, or a tenant that never had them, is fine, and needs
+	// no right on the datacenter firewall.
+	f.forbid = true
 	if err := c.DeleteTenantFirewall(ctx, b); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Without Sys.Modify the old objects stay, named, and the tenant can go.
+func TestDeleteLegacyTenantFirewallForbidden(t *testing.T) {
+	f := newFwFake()
+	c := fwClient(t, f)
+	ctx := context.Background()
+	a := fwPlan("team-a", "192.0.2.0/24")
+	if err := c.legacyTenantFirewall(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	f.forbid = true
+	err := c.DeleteTenantFirewall(ctx, a)
+	left, ok := errors.AsType[*LegacyFirewallLeft](err)
+	if !ok || !strings.Contains(err.Error(), a.FirewallGroup()) || !strings.Contains(err.Error(), a.IPSet()) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(left.Objects) == 0 {
+		t.Error("no objects named")
 	}
 }
 
@@ -650,4 +647,56 @@ func (c *Client) ensureIPSetExact(ctx context.Context, name, setComment string, 
 		}
 	}
 	return nil
+}
+
+// serveRules answers the rules of a security group or a VM.
+func (f *fwFake) serveRules(w http.ResponseWriter, r *http.Request, p string, reply func(any), notFound func()) {
+	key, ok := f.rulesKey(p)
+	if !ok {
+		notFound()
+		return
+	}
+	name, pos, hasPos := strings.Cut(key, "/")
+	if strings.HasPrefix(key, "vm/") {
+		parts := strings.SplitN(key, "/", 3)
+		name, pos, hasPos = parts[0]+"/"+parts[1], "", len(parts) == 3
+		if hasPos {
+			pos = parts[2]
+		}
+	}
+	rules, exists := f.rules[name]
+	if !exists && !strings.HasPrefix(name, "vm/") {
+		notFound()
+		return
+	}
+	switch {
+	case r.Method == http.MethodGet:
+		for i := range rules {
+			rules[i].Pos = i
+		}
+		reply(rules)
+	case r.Method == http.MethodPost:
+		for _, k := range []string{"source", "dest"} {
+			if set, ok := strings.CutPrefix(r.Form.Get(k), "+guest/"); ok {
+				if _, exists := f.ipsets[strings.TrimPrefix(name, "vm/")+"/"+set]; !exists {
+					http.Error(w, `{"message":"no such ipset '`+set+`'"}`, http.StatusBadRequest)
+					return
+				}
+			}
+		}
+		e, _ := strconv.Atoi(r.Form.Get("enable"))
+		nr := fwRule{Type: r.Form.Get("type"), Action: r.Form.Get("action"), Source: r.Form.Get("source"),
+			Dest: r.Form.Get("dest"), Proto: r.Form.Get("proto"), Dport: r.Form.Get("dport"), Enable: e}
+		f.rules[name] = append([]fwRule{nr}, rules...)
+		reply(nil)
+	case hasPos:
+		i, _ := strconv.Atoi(pos)
+		f.rules[name] = slices.Delete(rules, i, i+1)
+		reply(nil)
+	case len(rules) > 0:
+		http.Error(w, `{"message":"Security group is not empty"}`, http.StatusInternalServerError)
+	default:
+		delete(f.rules, name)
+		reply(nil)
+	}
 }

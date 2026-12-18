@@ -98,9 +98,13 @@ kurnik's groups.
    *Status:* done. The rules name VM ipsets `kurnik-<ID>-own`, `-tenants` and `-proxmox` as
    `+guest/<name>` (pve-firewall skips a rule whose ipset is missing, so the ipsets are written
    first). The VM firewall reconciler lists all tenants and is woken by any tenant or environment
-   change. Tenants made earlier keep their datacenter group and ipsets, unused, until they are
-   deleted; deleting them needs `Sys.Modify`, so it must happen before the token narrows, or a
-   person removes them.
+   change. A new tenant becomes Ready only once every other tenant's VMs drop its subnets
+   (reason `FirewallPending`), which keeps the old guarantee that a tenant is isolated before it
+   can run anything. Tenants made earlier keep their datacenter group and ipsets, unused, until
+   they are deleted; the operator lists them first and deletes only what exists, and where the
+   token may not (no `Sys.Modify`), it logs what is left and the tenant goes anyway.
+   Open: every VM drops every tenant subnet of the installation, across environments; a subnet
+   is checked against reserved ranges only of its own environment.
 5. **Roles are created at install, not by the operator.** `kurnik init` creates the installation
    roles; the operator reads them and reports a condition when one differs, but does not change
    them (fact 2; contract rule 2 changes).

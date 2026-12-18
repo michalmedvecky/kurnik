@@ -285,7 +285,7 @@ spec:
 	l.volumeGuardCheck(wl)
 	l.releasedVolumeCheck(wl)
 
-	// 4a. Tenant isolation: every node behind the tenant's firewall group,
+	// 4a. Tenant isolation: every node holds its tenant's firewall rules,
 	// the tenant reaches itself and not another tenant.
 	l.isolationChecks(ctx, px, inst, status.Proxmox.Pool, lb, wl)
 	// 4a'. A firewall the tenant's own token turned off is put back and
@@ -407,6 +407,8 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, prefix, p
 		if opts.Enable != 1 || opts.PolicyIn != "ACCEPT" || len(rules) < 3 ||
 			rules[0].Action != "ACCEPT" || rules[0].Source != "+guest/"+prefix+proxmox.VMIPSetOwn ||
 			rules[1].Action != "DROP" || rules[1].Source != "+guest/"+prefix+proxmox.VMIPSetTenants ||
+			rules[len(rules)-1].Type != "out" || rules[len(rules)-1].Action != "DROP" ||
+			rules[len(rules)-1].Dest != "+guest/"+prefix+proxmox.VMIPSetHosts ||
 			len(own) != 1 || own[0].CIDR != os.Getenv("KURNIK_LAB_SUBNET") || !strings.Contains(cfg.Net0, "firewall=1") {
 			l.t.Errorf("VM %d does not hold its tenant's firewall: options %+v, rules %+v, own %+v, net0 %s",
 				m.VMID, opts, rules, own, cfg.Net0)

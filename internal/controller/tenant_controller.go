@@ -89,6 +89,12 @@ type TenantReconciler struct {
 	// while: a change of an environment reconciles all its tenants at once,
 	// and each would otherwise read every node's interfaces again.
 	hosts hostAddressCache
+
+	// Firewalls tells which VMs do not yet drop a tenant's subnets; nil
+	// skips the check (tests).
+	Firewalls interface {
+		Uncovered(ctx context.Context, except string, subnets []string) ([]string, error)
+	}
 }
 
 // +kubebuilder:rbac:groups=kurnik.run,resources=tenants;proxmoxenvironments,verbs=get;list;watch;update;patch
@@ -195,6 +201,9 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err != nil {
 		return r.fail(ctx, &t, "NetworkReady", "FirewallError",
 			fmt.Errorf("reading the Proxmox hosts' addresses, which the tenant's VMs may not reach: %w", err))
+	}
+	if err := r.firewallsCover(ctx, &t); err != nil {
+		return r.fail(ctx, &t, "NetworkReady", "FirewallPending", err)
 	}
 	if err := r.ensurePools(ctx, &t, ns); err != nil {
 		return r.fail(ctx, &t, "NetworkReady", "AddressPools", err)
@@ -318,6 +327,15 @@ func (r *TenantReconciler) delete(ctx context.Context, t *kurnikv1.Tenant, px *p
 		res, _ := r.fail(ctx, t, "Ready", "DeletionBlocked", fmt.Errorf("removing the tenant from Proxmox: %w", err))
 		res.RequeueAfter = 15 * time.Second
 		return res, nil
+	}
+	if err := px.DeleteTenantFirewall(ctx, plan); err != nil {
+		if _, ok := errors.AsType[*proxmox.LegacyFirewallLeft](err); !ok {
+			res, _ := r.fail(ctx, t, "Ready", "DeletionBlocked", fmt.Errorf("removing the tenant's firewall objects: %w", err))
+			res.RequeueAfter = 15 * time.Second
+			return res, nil
+		}
+		// Unused since decision 0030, point 4: the tenant goes anyway.
+		logf.FromContext(ctx).Info("tenant deleted with leftovers", "tenant", t.Name, "leftovers", err.Error())
 	}
 	var n corev1.Namespace
 	if err := r.Get(ctx, client.ObjectKey{Name: ns}, &n); err == nil {
@@ -941,4 +959,30 @@ func endpointAddresses(ctx context.Context, r ipResolver, urls []string) ([]stri
 		}
 	}
 	return out, nil
+}
+
+// firewallsCover fails while a VM of another tenant does not yet drop the
+// tenant's subnets: each VM holds every tenant's subnets in its own firewall
+// (decision 0030, point 4), and the VM firewall reconciler adds a new one.
+// Once the tenant was network-ready for its current spec, it is not checked
+// again: a VM cloned later is closed until its firewall is written.
+func (r *TenantReconciler) firewallsCover(ctx context.Context, t *kurnikv1.Tenant) error {
+	if r.Firewalls == nil {
+		return nil
+	}
+	if c := meta.FindStatusCondition(t.Status.Conditions, "NetworkReady"); c != nil &&
+		c.Status == metav1.ConditionTrue && c.ObservedGeneration == t.Generation {
+		return nil
+	}
+	left, err := r.Firewalls.Uncovered(ctx, t.Name, subnetsOf(t))
+	if err != nil {
+		return err
+	}
+	if len(left) == 0 {
+		return nil
+	}
+	shown := left[:min(len(left), 5)]
+	return fmt.Errorf("%d VMs of other tenants do not drop this tenant's subnets yet, among them %s; kurnik "+
+		"writes them within seconds, and a VM whose firewall it cannot write says why in a FirewallFailed event",
+		len(left), strings.Join(shown, ", "))
 }

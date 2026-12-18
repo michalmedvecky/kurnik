@@ -464,7 +464,7 @@ Each tenant has its own network, and tenants do not reach each other's nodes,
 API servers or load balancer addresses. kurnik keeps, on every node VM of
 a tenant, in the VM's own firewall (VM, Firewall):
 
-- ipsets `kurnik-<installation ID>-own` with the tenant's subnet,
+- ipsets `kurnik-<installation ID>-own` with the tenant's subnets,
   `kurnik-<installation ID>-tenants` with every tenant's subnet, and
   `kurnik-<installation ID>-proxmox` with every address of the Proxmox
   hosts: each node's cluster address and configured interface addresses,
@@ -477,10 +477,15 @@ a tenant, in the VM's own firewall (VM, Firewall):
 - the VM firewall on. Anything else, such as the management cluster or
   users of a load balancer address, gets through.
 
-A new tenant's subnet is added to every node VM of the installation within
-seconds. Tenants made by an earlier kurnik also have datacenter ipsets and a
+A new tenant's subnets are added to every node VM of the installation, and
+the tenant becomes Ready only once all of them drop its subnets: until then
+its condition `NetworkReady` is False with reason `FirewallPending` and
+names VMs still to be written. A VM whose firewall kurnik cannot write (its
+node is offline, say) says why in a `FirewallFailed` event. Tenants made by an earlier kurnik also have datacenter ipsets and a
 security group from before; their VMs no longer use them, and they go when
-the tenant is deleted.
+the tenant is deleted. If kurnik's token may no longer change the datacenter
+firewall by then, they stay and the operator log names them: remove them
+under Datacenter, Firewall.
 
 Nothing is allowed to the hosts by default. If tenant VMs need a service
 there, for example DNS when a host is the tenant's DNS server, allow it in
