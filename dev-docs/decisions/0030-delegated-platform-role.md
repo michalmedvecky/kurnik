@@ -98,6 +98,9 @@ kurnik's groups.
 5. **Roles are created at install, not by the operator.** `kurnik init` creates the installation
    roles; the operator reads them and reports a condition when one differs, but does not change
    them (fact 2; contract rule 2 changes).
+   *Status:* `kurnik init` creates the installation roles, the component groups of point 6
+   (still without their ACLs) and the parent pool. Until the platform token is the narrow one, the operator still creates and
+   corrects the roles too.
 6. **One Proxmox user per tenant component.** `kurnik-<ID>-<tenant>-capmox@pve`, `-csi@pve`,
    `-ccm@pve`, each in the group `kurnik-<ID>-capmox`, `-csi` or `-ccm`. The operator creates each
    user with a random password, signs in as that user and has it create its own token *without*

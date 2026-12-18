@@ -124,9 +124,10 @@ func (o uninstallOptions) run() error {
 	}
 	fmt.Println("\nkurnik is uninstalled. On Proxmox, the node templates and their pool stay.")
 	if id != "" {
-		fmt.Printf("So do the installation's roles, kurnik-%s-*: delete them in Datacenter, Permissions, Roles\n"+
-			"if you do not install kurnik again. Its parent pool kurnik-%s stays too; delete it, and an empty\n"+
-			"kurnik-%s/volume_owners first, in Datacenter, Permissions, Pools.\n", id, id, id)
+		fmt.Printf("So do the installation's roles and groups, kurnik-%s-*: delete them in Datacenter,\n"+
+			"Permissions, Roles and Groups if you do not install kurnik again. Its parent pool kurnik-%s\n"+
+			"stays too; delete it, and an empty kurnik-%s/volume_owners first, in Datacenter, Permissions, Pools.\n",
+			id, id, id)
 	}
 	return nil
 }

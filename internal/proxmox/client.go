@@ -71,6 +71,13 @@ func IsNotFound(err error) bool {
 			strings.Contains(m, "not found") || strings.Contains(m, "could not find"))
 }
 
+// isAlreadyExists tells whether Proxmox refused a create because the
+// object exists ("role 'x' already exists").
+func isAlreadyExists(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && strings.Contains(strings.ToLower(ae.Message), "already exists")
+}
+
 // IsForbidden tells whether Proxmox refused the request for missing
 // privileges. Proxmox answers most refusals with 403, but some (an ACL
 // whose role the caller does not fully hold, a guest moved into a pool)
