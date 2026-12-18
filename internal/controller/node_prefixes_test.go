@@ -17,8 +17,17 @@ limitations under the License.
 package controller
 
 import (
+	"context"
+	"reflect"
 	"slices"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 )
 
 func TestNodePrefixes(t *testing.T) {
@@ -32,5 +41,62 @@ func TestNodePrefixes(t *testing.T) {
 	}
 	if _, err := nodePrefixes([]string{"192.0.2.30-192.0.2.20"}); err == nil {
 		t.Error("a reversed range was taken")
+	}
+}
+
+// A granted cluster's node prefixes follow the tenant's node pool and
+// never include the cluster's own API endpoint or LoadBalancer addresses;
+// a cluster granted before the field existed gets it.
+func TestRefreshNodePrefixes(t *testing.T) {
+	ctx := context.Background()
+	c := &unstructured.Unstructured{}
+	c.SetGroupVersionKind(gvkCluster)
+	c.SetNamespace(TenantNamespace("team-a"))
+	c.SetName("web")
+	c.SetAnnotations(map[string]string{AnnotationGranted: valueTrue})
+	_ = unstructured.SetNestedSlice(c.Object, []any{map[string]any{"name": "kurnik", "value": map[string]any{
+		"controlPlaneEndpoint":  "192.0.2.20",
+		"loadBalancerAddresses": []any{"192.0.2.200"},
+		"network":               map[string]any{"gateway": "192.0.2.1", "prefix": int64(24)},
+	}}}, "spec", "topology", "variables")
+	tenant := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}, Spec: kurnikv1.TenantSpec{
+		Network: kurnikv1.TenantNetwork{Subnets: []kurnikv1.Subnet{{CIDR: "192.0.2.0/24", Gateway: "192.0.2.1",
+			Addresses: []string{"192.0.2.20-192.0.2.23"}}}}}}
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(c, tenant).Build()
+	r := &ClusterReconciler{Client: cl, APIReader: cl}
+	prefixes := func() []any {
+		got := &unstructured.Unstructured{}
+		got.SetGroupVersionKind(gvkCluster)
+		if err := cl.Get(ctx, client.ObjectKeyFromObject(c), got); err != nil {
+			t.Fatal(err)
+		}
+		vars, _, _ := unstructured.NestedSlice(got.Object, "spec", "topology", "variables")
+		var v map[string]any
+		variable(vars, "kurnik", &v)
+		p, _ := v["network"].(map[string]any)["nodePrefixes"].([]any)
+		return p
+	}
+	refresh := func() {
+		t.Helper()
+		got := &unstructured.Unstructured{}
+		got.SetGroupVersionKind(gvkCluster)
+		_ = cl.Get(ctx, client.ObjectKeyFromObject(c), got)
+		if err := r.refreshNodePrefixes(ctx, got, "team-a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	refresh()
+	if got := prefixes(); !reflect.DeepEqual(got, []any{"192.0.2.21/32", "192.0.2.22/31"}) {
+		t.Fatalf("prefixes %v, want the pool without the endpoint", got)
+	}
+	// The pool grows (and now also holds the LoadBalancer address).
+	tenant.Spec.Network.Subnets[0].Addresses = []string{"192.0.2.20-192.0.2.23", "192.0.2.200-192.0.2.201"}
+	if err := cl.Update(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
+	if got := prefixes(); !reflect.DeepEqual(got, []any{"192.0.2.21/32", "192.0.2.22/31", "192.0.2.201/32"}) {
+		t.Fatalf("prefixes %v after the pool grew", got)
 	}
 }

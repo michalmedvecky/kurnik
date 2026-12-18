@@ -176,7 +176,10 @@ tenant comes from the token, never from the cluster.
   LoadBalancer addresses, so no node gets a certificate that clients
   would take for the API server's); it never denies. It does not tie an
   address to the node that asks: a node can get a certificate for another
-  node's address, which only metrics-server and the collector trust. A
+  node's address, which metrics-server and the collector's kubelet jobs
+  trust; the collector checks the API server by its name
+  (`kubernetes.default.svc`), which no node can get. The operator keeps
+  `nodePrefixes` current when the tenant's addresses change. A
   new control-plane node waits for its certificate (the control plane
   provider reaches etcd through the kubelet). The collector and metrics-server
   verify kubelets against the cluster CA.

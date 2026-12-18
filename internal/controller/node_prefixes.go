@@ -56,9 +56,12 @@ func nodePrefixes(pool []string, exclude ...string) ([]string, error) {
 		}
 	}
 	for _, a := range exclude {
-		if ip, err := netip.ParseAddr(a); err == nil {
-			b.Remove(ip)
+		ip, err := netip.ParseAddr(a)
+		if err != nil {
+			// Not removing it would leave the address approvable.
+			return nil, fmt.Errorf("address %q to leave out: %w", a, err)
 		}
+		b.Remove(ip)
 	}
 	set, err := b.IPSet()
 	if err != nil {

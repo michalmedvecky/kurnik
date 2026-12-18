@@ -273,7 +273,10 @@ spec:
             scheme: https
             kubernetes_sd_configs: [{ role: endpointslice, namespaces: { names: [default] } }]
             authorization: { credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token }
-            tls_config: { ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt }
+            # By name, not by the control-plane node's address: a node can get
+            # a serving certificate for another node's address (kubelet
+            # approver below), never for this name.
+            tls_config: { ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt, server_name: kubernetes.default.svc }
             relabel_configs:
             - { source_labels: [__meta_kubernetes_service_name], regex: kubernetes, action: keep }
             # The request latency histograms alone are tens of thousands of
