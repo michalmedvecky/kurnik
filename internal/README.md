@@ -6,7 +6,7 @@ team 3).
 | Package | Contents |
 | --- | --- |
 | `proxmox` | A small Proxmox API client. Every change goes through `Guard`, which refuses anything outside the installation's prefix, VMID range, SDN zone and storages. `tenant.go` creates and deletes what a tenant has on Proxmox; `volumes.go` deletes a cluster's CSI volumes. |
-| `controller` | Reconcilers. `environment` checks the platform token; `tenant` builds a tenant on Proxmox and in the management cluster; `cluster-grant` checks quota, claims addresses and writes the `kurnik` class variable before it unpauses a Cluster; `cluster-controllers` runs the Proxmox cloud controller and CSI controller of each cluster in the management cluster and deletes the cluster's volumes when it goes. |
+| `controller` | Reconcilers. `environment` checks the platform token; `tenant` builds a tenant on Proxmox and in the management cluster; `cluster-grant` checks quota, claims addresses and writes the `kurnik` class variable before it unpauses a Cluster; `cluster-controllers` runs the Proxmox cloud controller and CSI controller of each cluster in the management cluster and deletes the cluster's volumes when it goes; `monitoring-limits` writes every tenant's metrics quota into the runtime configuration of the metrics backend (decision 0031). |
 | `webhook` | Admission: every new Cluster in a tenant namespace is paused and stripped of platform values until the operator grants it; clusters without the platform's managed topology, growth past the quota, worker pools outside a topology and credential references into another namespace are refused. See [webhook/README.md](webhook/README.md). |
 
 Unit tests run with `make test`; the guard has a table test of what it
