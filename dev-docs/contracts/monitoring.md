@@ -235,7 +235,7 @@ platform's group out, which the event `PlatformRulesNotSet` on the Tenant
 reports. Old versions are deleted before the new one is written, so a
 version change needs no spare slot.
 
-## 8. Read API (proposed; waits for the product owner)
+## 8. Read API
 
 Tenant members read their metrics through the Kubernetes API of the
 management cluster, with their own credentials, so the console needs no
