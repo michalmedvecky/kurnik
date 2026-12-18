@@ -264,6 +264,9 @@ func (r *TenantReconciler) plan(inst Installation, env *kurnikv1.ProxmoxEnvironm
 		SNAT:           t.Spec.Network.SNAT,
 		HostAccess:     hostRules(env.Spec.HostAccess),
 	}
+	// A tenant made before parent pools keeps its flat pool (decision 0030,
+	// point 1; product owner 2026-12-18).
+	p.FlatPool = t.Status.Proxmox.Pool != "" && t.Status.Proxmox.Pool == p.LegacyPool()
 	if cr := t.Status.Proxmox.ControllerVMIDs; cr != nil {
 		for id := cr.Start; id <= cr.End; id++ {
 			p.ControllerVMIDs = append(p.ControllerVMIDs, id)

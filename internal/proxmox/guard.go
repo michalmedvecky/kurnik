@@ -76,6 +76,7 @@ const (
 	paramTokens   = "tokens"
 	paramPath     = "path"
 	paramComment  = "comment"
+	paramPoolID   = "poolid"
 	contentImport = "import"
 	paramType     = "type"
 	paramGroups   = "groups"
@@ -107,6 +108,34 @@ func (g *Guard) Check(method, path string, params url.Values) error {
 
 func (g *Guard) ownName(n string) bool { return g.Prefix != "" && strings.HasPrefix(n, g.Prefix) }
 
+// ownPool tells whether pool is the installation's: its parent pool
+// kurnik-<ID>, a pool nested under it, or a flat pool named with Prefix
+// (tenants made before decision 0030).
+func (g *Guard) ownPool(pool string) bool {
+	if g.ownName(pool) {
+		return true
+	}
+	parent := ParentPool(g.Prefix)
+	return g.Prefix != "" && (pool == parent || strings.HasPrefix(pool, parent+"/"))
+}
+
+// tenantOfPool returns the subject name (kurnik-<ID>-<tenant>) of a
+// tenant's pool, flat or nested one level under the parent pool; ok is
+// false for any other pool, such as the parent pool itself, the template or
+// volume owners pool, or a pool nested deeper.
+func (g *Guard) tenantOfPool(pool string) (tenant string, ok bool) {
+	if rest, nested := strings.CutPrefix(pool, ParentPool(g.Prefix)+"/"); nested {
+		if rest == "" || strings.Contains(rest, "/") || rest == volumeOwners || !reSubject.MatchString(g.Prefix+rest) {
+			return "", false
+		}
+		return g.Prefix + rest, true
+	}
+	if g.ownName(pool) && reSubject.MatchString(pool) {
+		return pool, true
+	}
+	return "", false
+}
+
 func (g *Guard) ownVMID(s string) bool {
 	id, err := strconv.Atoi(s)
 	return err == nil && id >= g.VMIDMin && id <= g.VMIDMax && g.VMIDMax > 0
@@ -126,7 +155,7 @@ func (g *Guard) whyQemu(id string, params url.Values) string {
 	if n := params.Get("newid"); n != "" && !g.ownVMID(n) {
 		return fmt.Sprintf("new VMID %q is outside %d-%d", n, g.VMIDMin, g.VMIDMax)
 	}
-	if pool := params.Get("pool"); pool != "" && !g.ownName(pool) {
+	if pool := params.Get("pool"); pool != "" && !g.ownPool(pool) {
 		return fmt.Sprintf("pool %q is not this installation's", pool)
 	}
 	// An unused disk is how a placeholder frees a volume: only one owned by
@@ -195,9 +224,9 @@ func (g *Guard) why(method, p string, params url.Values) string {
 	if m := rePool.FindStringSubmatch(p); m != nil {
 		id := m[1]
 		if id == "" {
-			id = params.Get("poolid")
+			id = params.Get(paramPoolID)
 		}
-		if !g.ownName(id) {
+		if !g.ownPool(id) {
 			return fmt.Sprintf("pool %q is not this installation's", id)
 		}
 		return ""
@@ -294,7 +323,7 @@ func (g *Guard) whyImage(method, p string, params url.Values) string {
 	vm := regexp.MustCompile(`^/nodes/[a-z0-9-]+/qemu/` + vmid + `(/config|/template|/firewall/options)$`)
 	switch {
 	case method == http.MethodPost && p == "/pools":
-		if params.Get("poolid") != g.TemplatePool {
+		if params.Get(paramPoolID) != g.TemplatePool {
 			return fmt.Sprintf("only pool %q may be created", g.TemplatePool)
 		}
 		return ""
@@ -404,8 +433,9 @@ func (g *Guard) grantable(path string) (roles []string, tenant, why string) {
 		switch {
 		case pool != "" && pool == g.TemplatePool:
 			return []string{"PVETemplateUser"}, "", ""
-		case g.ownName(pool):
-			return []string{CAPMOXVMRole(pre), pre + "csi-vm", pre + "ccm-vm"}, pool, ""
+		}
+		if tenant, ok := g.tenantOfPool(pool); ok {
+			return []string{CAPMOXVMRole(pre), pre + "csi-vm", pre + "ccm-vm"}, tenant, ""
 		}
 		return nil, "", fmt.Sprintf("ACL on pool %q, which is not this installation's", pool)
 	case strings.HasPrefix(path, "/storage/"):

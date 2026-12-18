@@ -67,7 +67,10 @@ Every row carries a mark:
 
 ## 3. What each credential may do
 
-Placeholders: `<pool>` is the tenant's pool `kurnik-<ID>-<tenant>`,
+Placeholders: `<pool>` is the tenant's pool `kurnik-<ID>/<tenant>`, a
+sub-pool of the installation's parent pool (a tenant made before
+[0030](../decisions/0030-delegated-platform-role.md) keeps its flat pool
+`kurnik-<ID>-<tenant>`),
 `<templates>` the environment's template pool, `<storage>` each storage ID
 the tenant may use, `<bs>` the tenant's own bootstrap storage
 `kurnik-<ID>-<tenant>-bs`, `<vnet path>` the tenant's vnet
@@ -77,7 +80,7 @@ controller VMIDs: the top of its range, one per cluster. The CSI
 controller names a cluster's volumes after its controller VMID, so the
 volumes have an owner inside the tenant's range. On each cluster's
 controller VMID the operator keeps a placeholder VM, stopped and without
-disks, in the pool `kurnik-<ID>-volume_owners`, on which no tenant token has
+disks, in the pool `kurnik-<ID>/volume_owners`, on which no tenant token has
 a grant: it is the volumes' owner on Proxmox, and the operator deletes a
 released volume through it ([0027](../decisions/0027-operator-deletes-released-volumes.md),
 amendment).
@@ -168,7 +171,7 @@ tested one by one):
 | tenant firewall groups and ipsets | `Sys.Modify` | `/` (the datacenter firewall) |
 | each tenant VM's network devices, firewall options, rules and ipset | `VM.Config.Network`, `VM.Audit` | `/vms/<id>` |
 | bootstrap storages | `Datastore.Allocate` | `/storage` |
-| placeholder VMs; deleting volumes through them | `Pool.Allocate`; `VM.Allocate`, `VM.Config.Disk`, `VM.Migrate`, `VM.Audit`; `Datastore.Audit` | `/pool/kurnik-<ID>-volume_owners`; `/vms/<controller VMID>`; `/storage/<storage>` |
+| placeholder VMs; deleting volumes through them | `Pool.Allocate`; `VM.Allocate`, `VM.Config.Disk`, `VM.Migrate`, `VM.Audit`; `Datastore.Audit` | `/pool/kurnik-<ID>/volume_owners`; `/vms/<controller VMID>`; `/storage/<storage>` |
 | reading usage, nodes and host addresses | `Sys.Audit`, `VM.Audit`, `Datastore.Audit` | `/`, `/nodes`, `/vms`, `/storage` |
 | node images (`kurnik image`) | `Datastore.AllocateTemplate`, `VM.Allocate`, `VM.Config.*` | the import storage, `/pool/<templates>` |
 

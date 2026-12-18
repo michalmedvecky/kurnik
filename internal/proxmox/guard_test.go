@@ -49,6 +49,19 @@ func TestGuard(t *testing.T) {
 		{"own pool", "POST", "/pools", v("poolid", "kurnik-x7k2p-team-a"), true},
 		{"foreign pool", "POST", "/pools", v("poolid", "dev"), false},
 		{"other installation's pool", "DELETE", "/pools/kurnik-aaaaa-team-a", nil, false},
+		{"parent pool", "POST", "/pools", v("poolid", "kurnik-x7k2p"), true},
+		{"own nested pool", "POST", "/pools", v("poolid", "kurnik-x7k2p/team-a"), true},
+		{"nested pool of another installation", "DELETE", "/pools", v("poolid", "kurnik-aaaaa/team-a"), false},
+		{"nested pool under a longer parent", "POST", "/pools", v("poolid", "kurnik-x7k2pz/team-a"), false},
+		{"moving VMs into own nested pool", "PUT", "/pools", v("poolid", "kurnik-x7k2p/volume_owners", "vms", "104990", "allow-move", "1"), true},
+		{"moving VMs into a foreign pool", "PUT", "/pools", v("poolid", "dev", "vms", "104990", "allow-move", "1"), false},
+		{"VM into own nested pool", "POST", "/nodes/pve1/qemu", v("vmid", "104990", "pool", "kurnik-x7k2p/volume_owners"), true},
+		{"VM into a foreign nested pool", "POST", "/nodes/pve1/qemu", v("vmid", "104990", "pool", "dev/x"), false},
+		{"ACL on own nested pool", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p/team-a", "roles", "kurnik-x7k2p-capmox-vm", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), true},
+		{"ACL on another tenant's nested pool", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p/team-b", "roles", "kurnik-x7k2p-capmox-vm", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), false},
+		{"ACL on the parent pool", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p", "roles", "kurnik-x7k2p-capmox-vm", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), false},
+		{"ACL on the volume owners pool", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p/volume_owners", "roles", "kurnik-x7k2p-csi-vm", "tokens", "kurnik-x7k2p-volume_owners@pve!csi"), false},
+		{"ACL on a pool nested deeper", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p/team-a/x", "roles", "kurnik-x7k2p-capmox-vm", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), false},
 		{"own user", "POST", "/access/users", v("userid", "kurnik-x7k2p-team-a@pve"), true},
 		{"own user, other realm", "POST", "/access/users", v("userid", "kurnik-x7k2p-team-a@pam"), false},
 		{"foreign user", "DELETE", "/access/users/platform-admin@pve", nil, false},
@@ -125,10 +138,10 @@ func TestGuard(t *testing.T) {
 // component", section 3) do not drift apart.
 func TestGuardAllowsTenantPlan(t *testing.T) {
 	g := testGuard()
-	for _, bridge := range []string{"", "localnetwork/vmbr0"} {
+	for i, bridge := range []string{"", "localnetwork/vmbr0"} {
 		p := TenantPlan{Prefix: g.Prefix, Tenant: "team-a", TemplatePool: g.TemplatePool,
 			Storage: g.SharedStorage, ControllerVMIDs: []int{104990, 104991}, Zone: g.Zone,
-			VnetPrefix: g.VnetPrefix, ExistingBridge: bridge}
+			VnetPrefix: g.VnetPrefix, ExistingBridge: bridge, FlatPool: i == 1}
 		for comp, list := range p.acls() {
 			for _, a := range list {
 				params := v("path", a.path, "roles", a.role, "tokens", p.User()+"!"+comp)

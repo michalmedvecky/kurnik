@@ -84,24 +84,8 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 				"pool": vm.pool, "tags": vm.tags})
 		}
 		reply(out)
-	case len(parts) == 2 && parts[0] == "pools" && r.Method == http.MethodGet:
-		if !f.pools[parts[1]] {
-			http.Error(w, `{"message":"pool does not exist"}`, http.StatusInternalServerError)
-			return
-		}
-		var members []map[string]any
-		for id, vm := range f.vms {
-			if vm.pool == parts[1] {
-				members = append(members, map[string]any{"type": "qemu", "vmid": id})
-			}
-		}
-		reply(map[string]any{"members": members})
-	case len(parts) == 2 && parts[0] == "pools" && r.Method == http.MethodDelete:
-		delete(f.pools, parts[1])
-		reply(nil)
-	case p == "/pools" && r.Method == http.MethodPost:
-		f.pools[r.Form.Get("poolid")] = true
-		reply(nil)
+	case p == "/pools":
+		f.poolsAPI(r, reply, fail)
 	case r.Method == http.MethodPost && len(parts) == 3 && parts[2] == "qemu":
 		id := atoi(r.Form.Get("vmid"))
 		if !f.pools[r.Form.Get("pool")] {
@@ -117,6 +101,71 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 		reply(f.content(r, parts))
 	default:
 		http.Error(w, "unexpected "+r.Method+" "+p, http.StatusNotImplemented)
+	}
+}
+
+// poolsAPI serves /pools as Proxmox VE 8.1 and later do, with the pool's ID
+// in the poolid parameter: a nested pool needs its parent, and a pool with
+// sub-pools cannot be deleted.
+func (f *fakePVE) poolsAPI(r *http.Request, reply func(any), fail func(string)) {
+	id := r.Form.Get("poolid")
+	if r.Method == http.MethodDelete {
+		id = r.URL.Query().Get("poolid")
+	}
+	parent, _, nested := strings.Cut(id, "/")
+	switch r.Method {
+	case http.MethodGet:
+		if !f.pools[id] {
+			fail("pool '" + id + "' does not exist")
+			return
+		}
+		members := []map[string]any{}
+		for vmid, vm := range f.vms {
+			if vm.pool == id {
+				members = append(members, map[string]any{"type": "qemu", "vmid": vmid})
+			}
+		}
+		reply([]map[string]any{{"poolid": id, "members": members}})
+	case http.MethodPost:
+		if nested && !f.pools[parent] {
+			fail("parent '" + parent + "' does not exist")
+			return
+		}
+		f.pools[id] = true
+		reply(nil)
+	case http.MethodPut:
+		if !f.pools[id] {
+			fail("pool '" + id + "' does not exist")
+			return
+		}
+		for s := range strings.SplitSeq(r.Form.Get("vms"), ",") {
+			vm := f.vms[atoi(s)]
+			switch {
+			case vm == nil:
+				fail("no such VM " + s)
+				return
+			case vm.pool != "" && r.Form.Get("allow-move") != "1":
+				fail("VM " + s + " is already a pool member")
+				return
+			}
+			vm.pool = id
+		}
+		reply(nil)
+	case http.MethodDelete:
+		for other := range f.pools {
+			if strings.HasPrefix(other, id+"/") {
+				fail("pool '" + id + "' is not empty (contains sub-pools)")
+				return
+			}
+		}
+		for _, vm := range f.vms {
+			if vm.pool == id {
+				fail("pool '" + id + "' is not empty")
+				return
+			}
+		}
+		delete(f.pools, id)
+		reply(nil)
 	}
 }
 
@@ -222,7 +271,7 @@ func TestPlaceholderLifecycle(t *testing.T) {
 		t.Fatalf("second ensure: %v", err)
 	}
 	vm := f.vms[104900]
-	if vm == nil || vm.name != "kurnik-x7k2p-team-a-web-volumes" || vm.pool != "kurnik-x7k2p-volume_owners" ||
+	if vm == nil || vm.name != "kurnik-x7k2p-team-a-web-volumes" || vm.pool != "kurnik-x7k2p/volume_owners" ||
 		vm.tags != "kurnik-x7k2p;kurnik-volumes" || vm.node != "pve2" || !f.pools[vm.pool] {
 		t.Fatalf("placeholder = %+v, pools %v", vm, f.pools)
 	}
@@ -281,6 +330,34 @@ func TestPlaceholderLifecycle(t *testing.T) {
 		if strings.Contains(call, "destroy-unreferenced") {
 			t.Errorf("call %s", call)
 		}
+	}
+}
+
+// A placeholder made before parent pools sits in the flat pool
+// kurnik-<ID>-volume_owners: it still deletes volumes there, and the next
+// ensure moves it under the parent pool and removes the emptied flat pool.
+func TestPlaceholderMovesFromLegacyPool(t *testing.T) {
+	ctx := context.Background()
+	f, c := newFakePVE(t)
+	legacy := "kurnik-x7k2p-volume_owners"
+	f.pools[legacy] = true
+	f.vms[104900] = &fakeVM{name: testPH.Name, cfgName: testPH.Name, node: "pve1", pool: legacy,
+		tags: "kurnik-x7k2p;kurnik-volumes", cfg: map[string]string{}}
+	f.volumes["san:vm-104900-pvc-1"] = true
+	if err := c.DeleteThroughPlaceholder(ctx, 104900, testPH.Tag, "", "san:vm-104900-pvc-1"); err != nil {
+		t.Fatalf("deleting through a placeholder in the flat pool: %v", err)
+	}
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); err != nil {
+		t.Fatal(err)
+	}
+	if vm := f.vms[104900]; vm.pool != testPH.Pool || f.pools[legacy] || !f.pools["kurnik-x7k2p"] {
+		t.Fatalf("pool %q, pools %v", vm.pool, f.pools)
+	}
+	if _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.pools[testPH.Pool] || !f.pools["kurnik-x7k2p"] {
+		t.Errorf("pools after the last placeholder: %v (the parent pool stays)", f.pools)
 	}
 }
 

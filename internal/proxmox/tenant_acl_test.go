@@ -63,8 +63,9 @@ func TestTaskLogOnlyForCAPMOX(t *testing.T) {
 // tenant, the audit role that csi and ccm held before 0028. Grants of
 // other subjects and current grants stay.
 func TestStaleGrants(t *testing.T) {
+	// A tenant made before decision 0030, which keeps its flat pool.
 	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", TemplatePool: "kurnik-templates",
-		Storage: []string{"san"}, ControllerVMIDs: []int{7390}, Zone: "kurnik", VnetPrefix: "k"}
+		Storage: []string{"san"}, ControllerVMIDs: []int{7390}, Zone: "kurnik", VnetPrefix: "k", FlatPool: true}
 	u := p.User()
 	entries := []aclEntry{
 		{"/storage/san", "kurnik-x7k2p-space", "user", u},
@@ -132,6 +133,8 @@ func TestEnsureTenantKeepsNewTokensOnError(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":[]}`))
 		case r.Method == http.MethodGet && (p == "/access/roles" || p == "/storage"):
 			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == http.MethodGet && p == "/pools":
+			_, _ = w.Write([]byte(`{"data":[{"poolid":"` + r.URL.Query().Get("poolid") + `"}]}`))
 		case r.Method == http.MethodGet:
 			_, _ = w.Write([]byte(`{"data":{}}`))
 		case r.Method == http.MethodPost && strings.Contains(p, "/token/"):

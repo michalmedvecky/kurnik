@@ -62,10 +62,10 @@ type TenantPlan struct {
 	// ("vm-<id>-pvc-..."); no VM has them. Proxmox checks access to such a
 	// volume on /vms/<id>, so the CSI token gets its role there.
 	ControllerVMIDs []int
+	// FlatPool keeps a tenant made before decision 0030 in its flat pool
+	// (Pool).
+	FlatPool bool
 }
-
-// Pool of the tenant.
-func (p TenantPlan) Pool() string { return p.Prefix + p.Tenant }
 
 // User of the tenant, in the pve realm.
 func (p TenantPlan) User() string { return p.Prefix + p.Tenant + "@pve" }
@@ -223,7 +223,7 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, want map[string
 		return nil, err
 	}
 	comment := "kurnik " + strings.TrimSuffix(p.Prefix, "-") + " tenant " + p.Tenant
-	if err := c.ensure(ctx, "/pools/"+p.Pool(), "/pools", url.Values{"poolid": {p.Pool()}, paramComment: {comment}}); err != nil {
+	if err := c.ensurePool(ctx, p.Pool(), comment); err != nil {
 		return nil, err
 	}
 	if err := c.ensureBootstrapStorage(ctx, p, comment); err != nil {
@@ -355,7 +355,9 @@ func samePrivs(a, b string) bool {
 func (c *Client) ensureBootstrapStorage(ctx context.Context, p TenantPlan, comment string) error {
 	params := url.Values{
 		"storage": {p.BootstrapStorage()}, paramType: {"dir"},
-		"path":    {strings.TrimRight(p.BootstrapDir, "/") + "/" + p.Pool()},
+		// The tenant's pool name before decision 0030: a directory, kept
+		// so an existing storage entry does not change.
+		"path":    {strings.TrimRight(p.BootstrapDir, "/") + "/" + p.LegacyPool()},
 		"content": {"iso"}, "mkdir": {"1"}, "create-base-path": {"1"},
 	}
 	if len(p.Nodes) > 0 {
@@ -487,26 +489,6 @@ func (c *Client) ForeignPendingSDN(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// PoolVMs lists the VMIDs in a pool.
-func (c *Client) PoolVMs(ctx context.Context, pool string) ([]int, error) {
-	var p struct {
-		Members []struct {
-			Type string `json:"type"`
-			VMID int    `json:"vmid"`
-		} `json:"members"`
-	}
-	if err := c.Get(ctx, "/pools/"+pool, nil, &p); err != nil {
-		return nil, err
-	}
-	var ids []int
-	for _, m := range p.Members {
-		if m.Type == "qemu" || m.Type == "lxc" {
-			ids = append(ids, m.VMID)
-		}
-	}
-	return ids, nil
-}
-
 // ErrPoolNotEmpty is returned when a tenant still has VMs on Proxmox.
 var ErrPoolNotEmpty = errors.New("the tenant's pool still holds VMs")
 
@@ -514,9 +496,13 @@ var ErrPoolNotEmpty = errors.New("the tenant's pool still holds VMs")
 // pool holds a VM. Volumes are not deleted here: they belong to the volume
 // life cycle (API contract, section 8).
 func (c *Client) DeleteTenant(ctx context.Context, p TenantPlan) error {
-	vms, err := c.PoolVMs(ctx, p.Pool())
-	if err != nil && !IsNotFound(err) {
-		return err
+	var vms []int
+	for _, pool := range []string{p.Pool(), p.LegacyPool()} {
+		in, err := c.PoolVMs(ctx, pool)
+		if err != nil && !IsNotFound(err) {
+			return err
+		}
+		vms = append(vms, in...)
 	}
 	if len(vms) > 0 {
 		return fmt.Errorf("%w: %v", ErrPoolNotEmpty, vms)
@@ -535,8 +521,10 @@ func (c *Client) DeleteTenant(ctx context.Context, p TenantPlan) error {
 	if err := c.deleteIfExists(ctx, "/access/users/"+p.User()); err != nil {
 		return err
 	}
-	if err := c.deleteIfExists(ctx, "/pools/"+p.Pool()); err != nil {
-		return err
+	for _, pool := range []string{p.Pool(), p.LegacyPool()} {
+		if err := c.deletePool(ctx, pool); err != nil {
+			return err
+		}
 	}
 	if p.ExistingBridge == "" {
 		v := p.Vnet()

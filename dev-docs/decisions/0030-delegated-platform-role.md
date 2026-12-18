@@ -70,14 +70,20 @@ kurnik's groups.
 
 1. **One parent pool per installation.** Tenant pools become sub-pools `kurnik-<ID>/<tenant>`, the
    template pool `kurnik-<ID>/templates`. The platform's VM rights come from its role on the
-   parent pool, so they reach only kurnik's VMs (fact 8).
+   parent pool, so they reach only kurnik's VMs (fact 8). **Existing tenants keep their flat
+   pool** `kurnik-<ID>-<tenant>` (product owner, 2026-12-18): the pool is part of their clusters'
+   machine templates, so moving them would replace every node once. Only tenants made after this
+   change get a sub-pool; a tenant's status names its pool, and the operator keeps a flat pool it
+   finds there. Such an installation keeps the `Administrator` platform token until its old
+   tenants are recreated, since the parent pool's role does not reach their VMs.
 2. **A placeholder VM per controller VMID.** The operator creates a stopped VM without disks,
    named `kurnik-<ID>-<tenant>-<cluster>-volumes`, on each cluster's controller VMID, in the
    sub-pool `kurnik-<ID>/volume_owners`, on which no tenant token has a grant: the `capmox` token,
    `PVEVMAdmin` on the tenant's sub-pool, can neither delete nor change it. The CSI token keeps its
    grant on `/vms/<controller VMID>`, and the VMID can no longer be taken by anyone else (contract,
-   open point 7). Implemented in PR 65 with a top-level pool `kurnik-<ID>-volume_owners`, which
-   moves under the parent pool with point 1. The CSI token's `VM.Config.Disk` on the placeholder
+   open point 7). Implemented in PR 65 with a top-level pool `kurnik-<ID>-volume_owners`; with
+   point 1 the operator moves each placeholder into `kurnik-<ID>/volume_owners` and deletes the
+   emptied top-level pool. The CSI token's `VM.Config.Disk` on the placeholder
    lets it delete its own clusters' volumes the same way as point 3; the product owner accepted
    that on 2026-12-17 (only its own tenant, through placeholder VMs).
 3. **Released volumes are deleted through their owner VM.** The operator puts the volume into
