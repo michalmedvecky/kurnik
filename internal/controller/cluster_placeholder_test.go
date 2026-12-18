@@ -44,6 +44,7 @@ type fakePlaceholders struct {
 	adopt   []bool
 	orphans bool // the VMID owns volumes
 	deleted []string
+	vols    []string // volumes DeletePlaceholder reports deleted
 	err     error
 }
 
@@ -58,7 +59,7 @@ func (f *fakePlaceholders) EnsurePlaceholder(_ context.Context, nodes, storages 
 
 func (f *fakePlaceholders) DeletePlaceholder(_ context.Context, p proxmox.Placeholder, nodes, storages []string) ([]string, error) {
 	f.deleted = append(f.deleted, fmt.Sprintf("%d %s %s %s %v %v", p.VMID, p.Name, p.Pool, p.Tag, nodes, storages))
-	return nil, f.err
+	return f.vols, f.err
 }
 
 func reconcileWith(t *testing.T, cl client.Client, c *unstructured.Unstructured, ph *fakePlaceholders,
@@ -172,6 +173,50 @@ func TestClusterDeletionDeletesPlaceholder(t *testing.T) {
 	want := "7390 kurnik-x7k2p-team-a-web-volumes kurnik-x7k2p/volume_owners kurnik-x7k2p [pve1 pve2] [san]"
 	if !slices.Equal(ph.deleted, []string{want}) {
 		t.Errorf("deleted %v", ph.deleted)
+	}
+}
+
+// A deletion held by kurnik.run/volumes says what happened in events, which
+// the owner sees, not only in the operator's log (issue #78).
+func TestClusterDeletionReportsCleanup(t *testing.T) {
+	cl, c := placeholderWorld(t, true)
+	ph := &fakePlaceholders{vols: []string{"san:vm-7390-pvc-a"}, err: errors.New("Proxmox answered 500")}
+	rec := record.NewFakeRecorder(10)
+	if _, err := reconcileWith(t, cl, c, ph, rec); err == nil {
+		t.Fatal("a failed cleanup returned no error")
+	}
+	events := drain(rec)
+	if len(events) != 2 ||
+		!strings.HasPrefix(events[0], "Normal VolumesDeleted kurnik deleted 1 volumes of this cluster: san:vm-7390-pvc-a.") ||
+		!strings.HasPrefix(events[1], "Warning VolumeCleanupFailed [VolumeCleanupFailed] The cluster stays") ||
+		!strings.Contains(events[1], "Proxmox answered 500") {
+		t.Errorf("events %q", events)
+	}
+	var held unstructured.Unstructured
+	held.SetGroupVersionKind(gvkCluster)
+	if err := cl.Get(context.Background(), client.ObjectKeyFromObject(c), &held); err != nil ||
+		!slices.Contains(held.GetFinalizers(), FinalizerVolumes) {
+		t.Fatalf("finalizer gone after a failed cleanup: %v %v", held.GetFinalizers(), err)
+	}
+
+	ph.err = nil
+	if _, err := reconcileWith(t, cl, c, ph, rec); err != nil {
+		t.Fatal(err)
+	}
+	if events := drain(rec); len(events) != 1 || !strings.HasPrefix(events[0], "Normal VolumesDeleted ") {
+		t.Errorf("events %q", events)
+	}
+}
+
+func drain(rec *record.FakeRecorder) []string {
+	var out []string
+	for {
+		select {
+		case e := <-rec.Events:
+			out = append(out, e)
+		default:
+			return out
+		}
 	}
 }
 

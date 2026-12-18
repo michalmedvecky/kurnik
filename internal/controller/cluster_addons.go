@@ -339,7 +339,11 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 	}
 	vmid, _ := strconv.Atoi(c.GetAnnotations()[AnnotationControllerVMID])
 	if vmid > 0 {
-		err := r.deleteVolumes(ctx, c, vmid)
+		deleted, err := r.deleteVolumes(ctx, c, vmid)
+		if len(deleted) > 0 {
+			r.normalEvent(c, "VolumesDeleted", fmt.Sprintf("kurnik deleted %d volumes of this cluster: %s.",
+				len(deleted), strings.Join(deleted, ", ")))
+		}
 		switch {
 		case errors.Is(err, proxmox.ErrForeignVM):
 			// The VM on the VMID is not kurnik's, so its volumes are not
@@ -347,6 +351,12 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 			r.event(c, "VolumesNotDeleted", fmt.Sprintf("kurnik deleted none of this cluster's volumes: %v. "+
 				"Volumes named vm-%d-... are left to whoever owns that VM.", err, vmid))
 		case err != nil:
+			// The cluster stays until its volumes are gone, so say why
+			// (issue #78): the owner sees the events, not the operator log.
+			r.event(c, "VolumeCleanupFailed", fmt.Sprintf("%s The cluster stays until kurnik has deleted its "+
+				"volumes, and kurnik retries: %v. If this does not clear, a platform administrator checks "+
+				"that Proxmox answers and that the cluster's placeholder VM %d is kurnik's.",
+				reasonVolumeCleanupFailed, err, vmid))
 			return ctrl.Result{}, err
 		}
 	}
@@ -371,38 +381,48 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 // ProxmoxEnvironment, never from the Cluster, which its owner may edit: the
 // VMID must be one of the tenant's controller VMIDs, and the storages are the
 // tenant's that the environment also lists.
-func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *unstructured.Unstructured, vmid int) error {
+func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *unstructured.Unstructured,
+	vmid int) ([]string, error) {
 	t, env, err := tenantOfNamespace(ctx, r.Client, c.GetNamespace())
 	if err != nil {
-		return fmt.Errorf("not deleting volumes of VMID %d: %w", vmid, err)
+		return nil, fmt.Errorf("not deleting volumes of VMID %d: %w", vmid, err)
 	}
 	cr := t.Status.Proxmox.ControllerVMIDs
 	if cr == nil || vmid < cr.Start || vmid > cr.End {
-		return fmt.Errorf("controller VMID %d is not one of tenant %s's; not deleting its volumes", vmid, t.Name)
+		return nil, fmt.Errorf("controller VMID %d is not one of tenant %s's; not deleting its volumes", vmid, t.Name)
 	}
 	storages := tenantStorages(t, env)
 	nodes := env.Status.Nodes
 	if len(nodes) == 0 {
-		return fmt.Errorf("environment %s lists no Proxmox node", env.Name)
+		return nil, fmt.Errorf("environment %s lists no Proxmox node", env.Name)
 	}
 	inst, err := readInstallation(ctx, r.Client)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	px, err := r.placeholders(ctx, env)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// The volumes on the tenant's storages go one by one through the
-	// placeholder's configuration, then the placeholder.
+	// placeholder's configuration, then the placeholder. What was deleted
+	// before a failure is reported too.
 	deleted, err := px.DeletePlaceholder(ctx, placeholderOf(inst, t.Name, c.GetName(), vmid), nodes, storages)
-	if err != nil {
-		return err
-	}
 	if len(deleted) > 0 {
 		logf.FromContext(ctx).Info("deleted the cluster's volumes", "cluster", c.GetName(), "volumes", deleted)
 	}
-	return nil
+	return deleted, err
+}
+
+// reasonVolumeCleanupFailed starts the message of a held deletion, so the
+// console can translate it (console contract, section 6).
+const reasonVolumeCleanupFailed = "[VolumeCleanupFailed]"
+
+func (r *ClusterControllersReconciler) normalEvent(c *unstructured.Unstructured, reason, msg string) {
+	logf.Log.Info(msg, "cluster", c.GetName(), "namespace", c.GetNamespace())
+	if r.Recorder != nil {
+		r.Recorder.Event(c, corev1.EventTypeNormal, reason, msg)
+	}
 }
 
 func (r *ClusterControllersReconciler) event(c *unstructured.Unstructured, reason, msg string) {
