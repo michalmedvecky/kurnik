@@ -161,7 +161,8 @@ spec:
       metadata: { name: "kurnik:metrics" }
       rules:
       - apiGroups: [""]
-        resources: [nodes, nodes/metrics, pods]
+        # services: EndpointSlice discovery reads the Service of each slice.
+        resources: [nodes, nodes/metrics, pods, services]
         verbs: [get, list, watch]
       - apiGroups: [discovery.k8s.io]
         resources: [endpointslices]
@@ -329,7 +330,13 @@ spec:
         strategy: { type: Recreate }
         selector: { matchLabels: { app.kubernetes.io/name: kurnik-metrics } }
         template:
-          metadata: { labels: { app.kubernetes.io/name: kurnik-metrics } }
+          metadata:
+            labels: { app.kubernetes.io/name: kurnik-metrics }
+            # The agent reads its configuration only at start: a change of
+            # these variables replaces the pod.
+            annotations:
+              kurnik.run/managed-monitoring: "{{ $managed }}"
+              kurnik.run/metrics-remote-write: "{{ $remote }}"
           spec:
             serviceAccountName: kurnik-metrics
             securityContext: { runAsNonRoot: true, runAsUser: 65534, fsGroup: 65534, seccompProfile: { type: RuntimeDefault } }
@@ -337,14 +344,16 @@ spec:
             # The managed endpoint comes from the credential kurnik
             # delivers, which may come after the agent started: its URL is
             # put into the configuration at start, and the liveness probe
-            # restarts the agent when the URL in the credential differs.
+            # restarts the agent when the URL in the credential differs, or
+            # when the configuration template changed (an add-on update).
             # The token and the CA are read on every request.
             - name: prometheus
               image: prom/prometheus:v3.17.0
               command: [sh, -c]
               args:
               - |
-                cp /etc/kurnik-metrics/prometheus.yml /work/prometheus.yml
+                cp /etc/kurnik-metrics/prometheus.yml /work/template.yml
+                cp /work/template.yml /work/prometheus.yml
                 cat /etc/kurnik-monitoring/url >/work/url 2>/dev/null || : >/work/url
                 {{- if $managed }}
                 if [ -s /work/url ]; then
@@ -358,7 +367,7 @@ spec:
               ports: [{ name: http, containerPort: 9090 }]
               readinessProbe: { httpGet: { path: /-/ready, port: http } }
               livenessProbe:
-                exec: { command: [sh, -c, "cat /etc/kurnik-monitoring/url 2>/dev/null | cmp -s - /work/url"] }
+                exec: { command: [sh, -c, "cat /etc/kurnik-monitoring/url 2>/dev/null | cmp -s - /work/url && cmp -s /etc/kurnik-metrics/prometheus.yml /work/template.yml"] }
                 periodSeconds: 60
                 failureThreshold: 2
               resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 1Gi } }
