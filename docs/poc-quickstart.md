@@ -194,7 +194,9 @@ kurnik init ... --monitoring-address 192.0.2.10
 
 The gateway listens on port 30443 of the management cluster's nodes; with
 kind, `kurnik init` publishes that port on this machine when it creates the
-kind cluster, so the address is this machine's. Allow tenant networks to
+kind cluster, so the address is this machine's. Running `kurnik init` again
+without the `--monitoring-*` options keeps the address and object store set
+before. Allow tenant networks to
 reach that address and port; they need nothing else of the management
 cluster. A kind cluster created by an earlier kurnik does not publish the
 port: delete it with `kurnik uninstall` and run `kurnik init` again, or give
@@ -210,7 +212,10 @@ with it.
   a key for that bucket only), `--monitoring-s3-region` if the store needs
   one and `--monitoring-s3-insecure` for plain HTTP. `kurnik init` lists,
   writes and deletes a test object in the bucket first and stops if it
-  cannot.
+  cannot. Moving from the bundled store to your own stops the bundled one
+  and starts Mimir on the empty bucket; the metrics so far stay on the
+  bundled store's volume (`kubectl -n kurnik-monitoring delete pvc
+  seaweedfs-data` deletes them).
 - **Size.** `--monitoring-storage-size 50Gi` for the bundled store. What a
   tenant may keep is its metrics quota (see the tenant below).
 - **Without it.** `--monitoring=false` installs no monitoring;

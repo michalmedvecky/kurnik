@@ -2,6 +2,7 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  namespace: kurnik-monitoring
   name: default-deny-ingress
 spec:
   podSelector: {}
@@ -11,6 +12,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  namespace: kurnik-monitoring
   name: kurnik-monitoring-gateway
 spec:
   podSelector:
@@ -25,6 +27,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  namespace: kurnik-monitoring
   name: mimir
 spec:
   podSelector:

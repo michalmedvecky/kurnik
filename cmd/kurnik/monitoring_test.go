@@ -88,8 +88,7 @@ func TestMonitoringOverlay(t *testing.T) {
 			Patch  string            `json:"patch"`
 		} `json:"patches"`
 	}
-	read := func(o monitoringOptions) overlay {
-		b, err := o.monitoringOverlay("ghcr.io/x/kurnik-operator:v0.2.0")
+	read := func(b []byte, err error) (overlay, string) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -97,27 +96,59 @@ func TestMonitoringOverlay(t *testing.T) {
 		if err := yaml.Unmarshal(b, &ov); err != nil {
 			t.Fatal(err)
 		}
-		return ov
+		all := ""
+		for _, p := range ov.Patches {
+			all += p.Target["kind"] + "/" + p.Target["name"] + " " + p.Patch + "\n"
+		}
+		return ov, all
 	}
-	ov := read(monitoringOptions{enabled: true, address: "192.0.2.10", storageSize: "50Gi"})
-	if strings.Join(ov.Resources, ",") != "../config/monitoring,../config/monitoring/object-store" {
+	ov, all := read(monitoringOptions{enabled: true, address: "192.0.2.10"}.
+		monitoringOverlay("reg.example:5000/x/op:v0.2.0", "abc"))
+	if strings.Join(ov.Resources, ",") != "../config/monitoring" {
 		t.Errorf("resources %v", ov.Resources)
 	}
-	if ov.Images[0].NewName != "ghcr.io/x/kurnik-operator" || ov.Images[0].NewTag != "v0.2.0" {
+	if ov.Images[0].NewName != "reg.example:5000/x/op" || ov.Images[0].NewTag != "v0.2.0" {
 		t.Errorf("images %+v", ov.Images)
 	}
-	all := ""
-	for _, p := range ov.Patches {
-		all += p.Target["name"] + " " + p.Patch + "\n"
-	}
-	if !strings.Contains(all, `"50Gi"`) || !strings.Contains(all, `"/spec/ipAddresses","value":["192.0.2.10"]`) {
+	if !strings.Contains(all, `"/spec/ipAddresses","value":["192.0.2.10"]`) ||
+		!strings.Contains(all, `Deployment/mimir`) || !strings.Contains(all, `"kurnik.run/object-store":"abc"`) {
 		t.Errorf("patches:\n%s", all)
 	}
-	ov = read(monitoringOptions{enabled: true, address: "metrics.example.org:443",
-		s3: siteS3{endpoint: "s3.example.org"}})
-	if strings.Join(ov.Resources, ",") != "../config/monitoring" || len(ov.Patches) != 1 ||
-		!strings.Contains(ov.Patches[0].Patch, `"/spec/dnsNames/-","value":"metrics.example.org"`) {
-		t.Errorf("site S3 overlay %+v", ov)
+	_, all = read(monitoringOptions{enabled: true, address: "metrics.example.org:443"}.monitoringOverlay("op", "x"))
+	if !strings.Contains(all, `"/spec/dnsNames/-","value":"metrics.example.org"`) {
+		t.Errorf("patches:\n%s", all)
+	}
+	ov, all = read(monitoringOptions{storageSize: "50Gi"}.objectStoreOverlay(), nil)
+	if strings.Join(ov.Resources, ",") != "../config/monitoring/object-store" || !strings.Contains(all, `"50Gi"`) {
+		t.Errorf("object store overlay %+v %s", ov, all)
+	}
+}
+
+func TestMonitoringFill(t *testing.T) {
+	site := previous{url: "https://192.0.2.10:30443", s3: map[string][]byte{"MIMIR_S3_ENDPOINT": []byte("s3.example.org")}}
+	o := monitoringOptions{enabled: true}
+	o.fill(site)
+	if o.address != "192.0.2.10:30443" || !o.keepSiteS3 || !o.site() {
+		t.Errorf("a re-run without options forgets the earlier ones: %+v", o)
+	}
+	o = monitoringOptions{enabled: true, address: "198.51.100.1"}
+	o.fill(previous{url: "https://192.0.2.10:30443", s3: map[string][]byte{"MIMIR_S3_ENDPOINT": []byte(bundledEndpoint)}})
+	if o.address != "198.51.100.1" || o.keepSiteS3 || o.site() {
+		t.Errorf("options given must win; bundled stays bundled: %+v", o)
+	}
+	if hashEnv(map[string]string{"a": "1"}) == hashEnv(map[string]string{"a": "2"}) {
+		t.Error("the object store hash does not change with the settings")
+	}
+}
+
+func TestImageRef(t *testing.T) {
+	for in, want := range map[string]string{
+		"ghcr.io/x/op:v1": "ghcr.io/x/op v1", "reg:5000/op:v1": "reg:5000/op v1", "reg:5000/op": "reg:5000/op latest",
+	} {
+		n, tg := imageRef(in)
+		if n+" "+tg != want {
+			t.Errorf("%s: %s %s", in, n, tg)
+		}
 	}
 }
 

@@ -51,6 +51,8 @@ const (
 	bundledBucket   = "mimir"
 	gatewayName     = "kurnik-monitoring-gateway"
 	keyKind         = "kind"
+	keyTarget       = "target"
+	keyPatch        = "patch"
 )
 
 // object is a namespaced object of the monitoring namespace in YAML.
@@ -64,6 +66,9 @@ func object(kind, name string, fields map[string]any) []byte {
 
 type monitoringOptions struct {
 	enabled bool
+	// keepSiteS3: an earlier run configured the site's object store, and
+	// this one names none.
+	keepSiteS3 bool
 	// address is host[:port] at which tenant networks reach the gateway.
 	address     string
 	storageSize string
@@ -157,46 +162,58 @@ func monitoringKind() []byte {
 		gatewayNodePort, gatewayNodePort)
 }
 
-// monitoringOverlay is the kustomization kurnik init applies: the
-// manifests, the gateway's image, the certificate's address and the object
-// store's size. dir holds the unpacked manifests.
-func (o monitoringOptions) monitoringOverlay(image string) ([]byte, error) {
-	repo, tag, _ := strings.Cut(image, ":")
+// imageRef splits an image reference into name and tag; a registry port is
+// part of the name.
+func imageRef(ref string) (name, tag string) {
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		return ref[:i], ref[i+1:]
+	}
+	return ref, "latest"
+}
+
+// objectStoreOverlay is the bundled object store with its volume's size.
+func (o monitoringOptions) objectStoreOverlay() []byte {
+	b, _ := yaml.Marshal(map[string]any{
+		"resources": []any{"../config/monitoring/object-store"},
+		"patches": []any{map[string]any{
+			keyTarget: map[string]any{keyKind: "PersistentVolumeClaim", keyName: "seaweedfs-data"},
+			keyPatch: fmt.Sprintf(`[{"op":"replace","path":"/spec/resources/requests/storage","value":%q}]`,
+				o.storageSize),
+		}},
+	})
+	return b
+}
+
+// monitoringOverlay is the kustomization of Mimir and the gateway: the
+// gateway's image, the certificate's address, and the hash of Mimir's
+// object store settings.
+func (o monitoringOptions) monitoringOverlay(image, s3Hash string) ([]byte, error) {
+	repo, tag := imageRef(image)
 	k := map[string]any{
 		"resources": []any{"../config/monitoring"},
 		"images":    []any{map[string]any{keyName: "controller", "newName": repo, "newTag": tag}},
 	}
-	var patches []any
-	if o.s3.endpoint == "" {
-		k["resources"] = []any{"../config/monitoring", "../config/monitoring/object-store"}
-		patches = append(patches, map[string]any{
-			"target": map[string]any{keyKind: "PersistentVolumeClaim", keyName: "seaweedfs-data"},
-			"patch": fmt.Sprintf(`[{"op":"replace","path":"/spec/resources/requests/storage","value":%q}]`,
-				o.storageSize),
-		})
-	}
+	patches := []any{map[string]any{
+		keyTarget: map[string]any{keyKind: "Deployment", keyName: bundledBucket},
+		keyPatch: fmt.Sprintf(`[{"op":"add","path":"/spec/template/metadata/annotations",`+
+			`"value":{"kurnik.run/object-store":%q}}]`, s3Hash),
+	}}
 	if o.address != "" {
 		host, _, err := gatewayAddress(o.address)
 		if err != nil {
 			return nil, err
 		}
-		field := "dnsNames"
+		op := map[string]any{"op": "add", "path": "/spec/dnsNames/-", "value": host}
 		if net.ParseIP(host) != nil {
-			field = "ipAddresses"
-		}
-		op := map[string]any{"op": "add", "path": "/spec/" + field, "value": []any{host}}
-		if field == "dnsNames" {
-			op = map[string]any{"op": "add", "path": "/spec/dnsNames/-", "value": host}
+			op = map[string]any{"op": "add", "path": "/spec/ipAddresses", "value": []any{host}}
 		}
 		b, _ := json.Marshal([]any{op})
 		patches = append(patches, map[string]any{
-			"target": map[string]any{keyKind: "Certificate", keyName: gatewayName},
-			"patch":  string(b),
+			keyTarget: map[string]any{keyKind: "Certificate", keyName: gatewayName},
+			keyPatch:  string(b),
 		})
 	}
-	if len(patches) > 0 {
-		k["patches"] = patches
-	}
+	k["patches"] = patches
 	return yaml.Marshal(k)
 }
 
@@ -250,6 +267,53 @@ func runMonitoring(args []string) error {
 	return o.install(kubeContext, dir, image)
 }
 
+// previous is what an earlier run left: the gateway's URL and Mimir's
+// object store settings.
+type previous struct {
+	url string
+	s3  map[string][]byte
+}
+
+func readPrevious(ctx string) (previous, error) {
+	var p previous
+	url, err := output("kubectl", flagContext, ctx, "-n", monitoringNS, "get", "configmap", gatewayName,
+		"--ignore-not-found", "-o", "jsonpath={.data.url}")
+	if err != nil {
+		return p, fmt.Errorf("reading ConfigMap %s/%s: %w", monitoringNS, gatewayName, err)
+	}
+	p.url = strings.TrimSpace(url)
+	data, err := output("kubectl", flagContext, ctx, "-n", monitoringNS, "get", "secret", "mimir-s3",
+		"--ignore-not-found", "-o", "jsonpath={.data}")
+	if err != nil {
+		return p, fmt.Errorf("reading Secret %s/mimir-s3: %w", monitoringNS, err)
+	}
+	if strings.TrimSpace(data) != "" {
+		if err := json.Unmarshal([]byte(data), &p.s3); err != nil {
+			return p, err
+		}
+	}
+	return p, nil
+}
+
+// endpoint is the object store an earlier run configured, if any.
+func (p previous) endpoint() string { return string(p.s3["MIMIR_S3_ENDPOINT"]) }
+
+// fill takes what the options leave out from an earlier run, so running
+// kurnik init again without the --monitoring-* options changes nothing.
+func (o *monitoringOptions) fill(p previous) {
+	if o.address == "" && p.url != "" {
+		o.address = strings.TrimPrefix(p.url, "https://")
+		fmt.Printf("  Keeping the gateway address %s\n", o.address)
+	}
+	if o.s3.endpoint == "" && p.endpoint() != "" && p.endpoint() != bundledEndpoint {
+		o.keepSiteS3 = true
+		fmt.Printf("  Keeping the object store at %s\n", p.endpoint())
+	}
+}
+
+// site says whether the installation uses its own object store.
+func (o monitoringOptions) site() bool { return o.s3.endpoint != "" || o.keepSiteS3 }
+
 // installMonitoring installs or updates managed monitoring in the cluster
 // of kubectl context ctx, with the manifests unpacked in dir.
 func (o monitoringOptions) install(ctx, dir, image string) error {
@@ -264,35 +328,54 @@ func (o monitoringOptions) install(ctx, dir, image string) error {
 	if err := kubectl("apply", "--server-side", "-f", filepath.Join(dir, "config/monitoring/namespace.yaml")); err != nil {
 		return err
 	}
-	if err := o.objectStoreSecrets(ctx); err != nil {
-		return err
-	}
-	// Mimir reads the limits file at start; the operator fills it.
-	limits := "--from-literal=runtime.yaml=overrides: {}\n"
-	if err := createIfMissing(ctx, "configmap", "kurnik-mimir-limits", limits); err != nil {
-		return err
-	}
-	overlay, err := o.monitoringOverlay(image)
+	prev, err := readPrevious(ctx)
 	if err != nil {
 		return err
 	}
-	overlayDir := filepath.Join(dir, "monitoring-overlay")
-	if err := os.MkdirAll(overlayDir, 0o700); err != nil {
+	o.fill(prev)
+	env, err := o.objectStoreSecrets(ctx, prev)
+	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(overlayDir, "kustomization.yaml"), overlay, 0o600); err != nil {
-		return err
+	applyKustomize := func(name string, k []byte) error {
+		d := filepath.Join(dir, name)
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(d, "kustomization.yaml"), k, 0o600); err != nil {
+			return err
+		}
+		return kubectl("apply", "--server-side", "-k", d)
 	}
-	if err := kubectl("apply", "--server-side", "-k", overlayDir); err != nil {
-		return err
-	}
-	if o.s3.endpoint == "" {
+	if !o.site() {
+		// The bucket before Mimir: Mimir does not create it.
+		if err := applyKustomize("object-store-overlay", o.objectStoreOverlay()); err != nil {
+			return err
+		}
 		if err := kubectl("-n", monitoringNS, "rollout", "status", "deploy/seaweedfs", "--timeout=5m"); err != nil {
 			return err
 		}
 		if err := createBucket(ctx); err != nil {
 			return err
 		}
+	} else if prev.endpoint() == bundledEndpoint {
+		// From the bundled store to the site's: the bundled one stops; its
+		// volume, with the metrics so far, stays until deleted by hand.
+		_ = kubectl("-n", monitoringNS, "delete", "deployment,service,networkpolicy", "seaweedfs", "--ignore-not-found")
+		fmt.Printf("  The bundled object store is stopped. Its volume keeps the metrics stored so far; delete it\n"+
+			"  when they are no longer needed: kubectl -n %s delete pvc seaweedfs-data\n", monitoringNS)
+	}
+	// Mimir reads the limits file at start; the operator fills it.
+	limits := "--from-literal=runtime.yaml=overrides: {}\n"
+	if err := createIfMissing(ctx, "configmap", "kurnik-mimir-limits", limits); err != nil {
+		return err
+	}
+	overlay, err := o.monitoringOverlay(image, hashEnv(env))
+	if err != nil {
+		return err
+	}
+	if err := applyKustomize("monitoring-overlay", overlay); err != nil {
+		return err
 	}
 	for _, d := range []string{bundledBucket, gatewayName} { // the Deployments mimir and the gateway
 		if err := kubectl("-n", monitoringNS, "rollout", "status", "deploy/"+d, "--timeout=5m"); err != nil {
@@ -314,19 +397,37 @@ func (o monitoringOptions) install(ctx, dir, image string) error {
 	return nil
 }
 
+// hashEnv is a short hash of Mimir's object store settings: in Mimir's pod
+// template, a change restarts Mimir, which reads them only at start.
+func hashEnv(env map[string]string) string {
+	if env == nil {
+		return ""
+	}
+	b, _ := json.Marshal(env) // map keys are sorted
+	return sha256Hex(b)[:16]
+}
+
 // objectStoreSecrets writes the S3 settings Mimir reads, and for the
 // bundled store its access key. An existing key is kept: Mimir's data is
-// under it.
-func (o monitoringOptions) objectStoreSecrets(ctx string) error {
+// under it. It returns the settings, or nil when a site store an earlier
+// run configured is kept as it is.
+func (o monitoringOptions) objectStoreSecrets(ctx string, prev previous) (map[string]string, error) {
+	if o.keepSiteS3 {
+		env := map[string]string{}
+		for k, v := range prev.s3 {
+			env[k] = string(v)
+		}
+		return env, nil
+	}
 	env := map[string]string{"MIMIR_S3_INSECURE": "false"}
 	if o.s3.endpoint != "" {
 		access, secret, err := readS3Credentials(o.s3.credentialsFile)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		fmt.Printf("  Checking bucket %s at %s\n", o.s3.bucket, o.s3.endpoint)
 		if err := checkBucket(o.s3, access, secret); err != nil {
-			return err
+			return nil, err
 		}
 		env["MIMIR_S3_ENDPOINT"], env["MIMIR_S3_BUCKET"] = o.s3.endpoint, o.s3.bucket
 		env["MIMIR_S3_REGION"] = o.s3.region
@@ -335,23 +436,12 @@ func (o monitoringOptions) objectStoreSecrets(ctx string) error {
 		_ = run("kubectl", flagContext, ctx, "-n", monitoringNS, "delete", "secret", "seaweedfs-s3", "--ignore-not-found")
 	} else {
 		access, secret := bundledBucket, ""
-		old, err := output("kubectl", flagContext, ctx, "-n", monitoringNS, "get", "secret", "mimir-s3",
-			"--ignore-not-found", "-o", "jsonpath={.data}")
-		if err != nil {
-			return fmt.Errorf("reading Secret %s/mimir-s3: %w", monitoringNS, err)
-		}
-		var data map[string][]byte
-		if strings.TrimSpace(old) != "" {
-			if err := json.Unmarshal([]byte(old), &data); err != nil {
-				return err
-			}
-		}
-		if string(data["MIMIR_S3_ENDPOINT"]) == bundledEndpoint && len(data["MIMIR_S3_SECRET_ACCESS_KEY"]) > 0 {
-			access, secret = string(data["MIMIR_S3_ACCESS_KEY_ID"]), string(data["MIMIR_S3_SECRET_ACCESS_KEY"])
+		if prev.endpoint() == bundledEndpoint && len(prev.s3["MIMIR_S3_SECRET_ACCESS_KEY"]) > 0 {
+			access, secret = string(prev.s3["MIMIR_S3_ACCESS_KEY_ID"]), string(prev.s3["MIMIR_S3_SECRET_ACCESS_KEY"])
 		} else {
 			b := make([]byte, 20)
 			if _, err := rand.Read(b); err != nil {
-				return err
+				return nil, err
 			}
 			secret = hex.EncodeToString(b)
 		}
@@ -359,13 +449,13 @@ func (o monitoringOptions) objectStoreSecrets(ctx string) error {
 		env["MIMIR_S3_ACCESS_KEY_ID"], env["MIMIR_S3_SECRET_ACCESS_KEY"] = access, secret
 		s3, err := seaweedS3Config(access, secret)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := apply(ctx, secretManifest("seaweedfs-s3", map[string]string{"s3.json": string(s3)})); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return apply(ctx, secretManifest("mimir-s3", env))
+	return env, apply(ctx, secretManifest("mimir-s3", env))
 }
 
 // bundledEndpoint is the bundled store's S3 service.

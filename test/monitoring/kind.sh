@@ -27,12 +27,15 @@ echo "== install with kurnik monitoring"
 (cd "$root" && go run ./cmd/kurnik monitoring --kind-cluster "$kind_cluster" --operator-image "$image" \
   --load-images --monitoring-address 127.0.0.1)
 [[ $(k -n $ns get configmap kurnik-monitoring-gateway -o jsonpath='{.data.url}') == https://127.0.0.1:30443 ]]
-echo "== a second run changes nothing it should keep"
+echo "== a second run without the options keeps what the first set"
 key=$(k -n $ns get secret mimir-s3 -o jsonpath='{.data.MIMIR_S3_SECRET_ACCESS_KEY}')
-(cd "$root" && go run ./cmd/kurnik monitoring --kind-cluster "$kind_cluster" --operator-image "$image" \
-  --monitoring-address 127.0.0.1)
+(cd "$root" && go run ./cmd/kurnik monitoring --kind-cluster "$kind_cluster" --operator-image "$image")
 [[ $(k -n $ns get secret mimir-s3 -o jsonpath='{.data.MIMIR_S3_SECRET_ACCESS_KEY}') == "$key" ]] ||
   { echo "FAIL  a second run replaced the object store key" >&2; exit 1; }
+[[ $(k -n $ns get configmap kurnik-monitoring-gateway -o jsonpath='{.data.url}') == https://127.0.0.1:30443 ]] ||
+  { echo "FAIL  a second run lost the gateway address" >&2; exit 1; }
+[[ $(k -n $ns get certificate kurnik-monitoring-gateway -o jsonpath='{.spec.ipAddresses[0]}') == 127.0.0.1 ]] ||
+  { echo "FAIL  a second run took the address out of the certificate" >&2; exit 1; }
 
 echo "== credentials and limits, as the operator writes them"
 ta=tenant-a_0f8fad5b-d9cb-469f-a165-70867728950e
@@ -40,8 +43,9 @@ tb=tenant-b_7c9e6679-7425-40de-944b-e07fc1f90ae7
 token() { openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'; }
 sha() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
 ra=$(token) rb=$(token) wa=$(token)
+creds=kurnik-monitoring-credentials
 cred() { # NAME TOKEN TENANT ROLE
-  k -n $ns create secret generic "$1" --from-literal=sha256="$(sha "$2")" --from-literal=tenantID="$3" \
+  k -n $creds create secret generic "$1" --from-literal=sha256="$(sha "$2")" --from-literal=tenantID="$3" \
     --from-literal=role="$4" --dry-run=client -o yaml |
     k label --local -f - kurnik.run/monitoring-credential=true -o yaml | k apply -f -
 }
@@ -87,7 +91,7 @@ AUTH=bearer TENANT_A=$ta TENANT_B=$tb CURL_OPTS="--cacert $ca $resolve" \
 
 echo
 echo "== a revoked credential is refused at once"
-k -n $ns delete secret cred-writer-a
+k -n $creds delete secret cred-writer-a
 sleep 3
 # shellcheck disable=SC2086
 code=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$ca" $resolve -H "Authorization: Bearer $wa" \
@@ -97,8 +101,13 @@ code=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$ca" $resolve -H "Author
 echo
 echo "== network policies"
 probe() { # URL: the HTTP status from a pod in another namespace, 000 when unreachable
-  k run "probe-$RANDOM" --rm -i --restart=Never -n default --image=curlimages/curl:8.11.1 --quiet -- \
-    curl -sk -o /dev/null -w '%{http_code}' --max-time 5 "$1" 2>/dev/null | head -c 3 || true
+  local pod=probe-$RANDOM
+  k -n default run "$pod" --restart=Never --image=curlimages/curl:8.11.1 -- \
+    curl -sk -o /dev/null -w '%{http_code}' --max-time 5 "$1" >/dev/null
+  k -n default wait "pod/$pod" --for=jsonpath='{.status.phase}'=Succeeded --timeout=120s >/dev/null 2>&1 ||
+    k -n default wait "pod/$pod" --for=jsonpath='{.status.phase}'=Failed --timeout=5s >/dev/null 2>&1 || true
+  k -n default logs "$pod" 2>/dev/null | head -c 3
+  k -n default delete pod "$pod" --wait=false >/dev/null 2>&1 || true
 }
 code=$(probe http://mimir.$ns.svc:9009/ready)
 [[ $code == 000 ]] && echo "PASS  Mimir is unreachable from other namespaces" || { echo "FAIL  Mimir from outside: $code" >&2; exit 1; }

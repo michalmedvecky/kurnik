@@ -170,7 +170,7 @@ func (o initOptions) run() error {
 	step("Local management cluster (kind %q)", o.kindName)
 	out, _ := output("kind", "get", "clusters")
 	if !containsLine(out, o.kindName) {
-		if err := createKind(o.kindName, o.monitoring.enabled); err != nil {
+		if err := createKind(o.kindName); err != nil {
 			return err
 		}
 	}
@@ -319,23 +319,19 @@ func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret 
 	return nil
 }
 
-// createKind creates the kind cluster; with managed monitoring it
-// publishes the monitoring gateway's port on this host.
-func createKind(name string, monitoring bool) error {
-	args := []string{"create", "cluster", "--name", name, "--wait", "2m"}
-	if monitoring {
-		cfg, err := os.CreateTemp("", "kind-*.yaml")
-		if err != nil {
-			return err
-		}
-		defer func() { _ = os.Remove(cfg.Name()) }()
-		if _, err := cfg.Write(monitoringKind()); err != nil {
-			return err
-		}
-		_ = cfg.Close()
-		args = append(args, "--config", cfg.Name())
+// createKind creates the kind cluster. It publishes the monitoring
+// gateway's port on this host, also when monitoring comes later.
+func createKind(name string) error {
+	cfg, err := os.CreateTemp("", "kind-*.yaml")
+	if err != nil {
+		return err
 	}
-	return run("kind", args...)
+	defer func() { _ = os.Remove(cfg.Name()) }()
+	if _, err := cfg.Write(monitoringKind()); err != nil {
+		return err
+	}
+	_ = cfg.Close()
+	return run("kind", "create", "cluster", "--name", name, "--wait", "2m", "--config", cfg.Name())
 }
 
 // applyClasses applies the cluster classes and add-on sets, unpacked in dir.

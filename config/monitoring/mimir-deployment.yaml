@@ -1,6 +1,7 @@
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
+  namespace: kurnik-monitoring
   name: mimir-data
 spec:
   accessModes: [ReadWriteOnce]
@@ -11,6 +12,7 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  namespace: kurnik-monitoring
   name: mimir
   labels: { app.kubernetes.io/name: mimir }
 spec:
@@ -64,6 +66,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
+  namespace: kurnik-monitoring
   name: mimir
   labels: { app.kubernetes.io/name: mimir }
 spec:

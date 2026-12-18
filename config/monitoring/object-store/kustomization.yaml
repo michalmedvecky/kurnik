@@ -3,7 +3,6 @@
 # on a volume of the management cluster's default StorageClass. kurnik init
 # applies it unless the installation names its own S3 store, then creates
 # the bucket.
-namespace: kurnik-monitoring
 resources:
 - seaweedfs.yaml
 labels:

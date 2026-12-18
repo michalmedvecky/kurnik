@@ -108,7 +108,8 @@ tenant's metrics, which their cluster does anyway.
 
 ## 4a. Deployment (`kurnik init`, `kurnik monitoring`)
 
-- `config/monitoring/`: namespace (Pod Security `restricted`), Mimir
+- `config/monitoring/`: namespaces `kurnik-monitoring` and
+  `kurnik-monitoring-credentials` (Pod Security `restricted`), Mimir
   3.2.7 monolithic on a volume, the gateway (two replicas, NodePort 30443),
   its certificate from a CA of its own (cert-manager), network policies:
   nothing in the namespace is reachable except the gateway; Mimir only from
@@ -119,7 +120,11 @@ tenant's metrics, which their cluster does anyway.
   `kurnik init` checks by listing, writing and deleting a test object.
 - `kurnik init` writes Secret `mimir-s3` (the store's endpoint, bucket and
   key, as Mimir's environment) and, for the bundled store, `seaweedfs-s3`;
-  it keeps the bundled store's key on a second run. It creates
+  it keeps the bundled store's key on a second run, and a run without the
+  `--monitoring-*` options keeps the address and the site store of the
+  run before. A change of the store's settings restarts Mimir (a hash in
+  its pod template). The bundled store and its bucket come before Mimir. It
+  creates
   `kurnik-mimir-limits` empty when missing and writes
   `kurnik-monitoring-gateway` from `--monitoring-address`.
 
