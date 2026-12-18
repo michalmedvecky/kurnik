@@ -1,7 +1,6 @@
 # 0030 A delegated platform role instead of Administrator
 
-Status: **proposed; option A chosen by the product owner on 2026-12-17, pending this
-record's review**. Lab test S9 passed with one finding, applied to point 6
+Status: **accepted** by the product owner on 2026-12-18 (option A chosen on 2026-12-17). Lab test S9 passed with one finding, applied to point 6
 ([report](../spikes/reports/s9-2026-12-17.md)). Closes open point 1 of the [privileges contract](../contracts/proxmox-privileges.md)
 once accepted and tested. Owner: team 2.
 
