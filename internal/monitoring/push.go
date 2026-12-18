@@ -61,17 +61,26 @@ func (m *Mimir) PushGauges(ctx context.Context, tenant string, now time.Time, ga
 		return fmt.Errorf("writing platform metrics of %s: %d %s", tenant, code, short(out))
 	}
 	// Mimir answers 200 with a partial success when it dropped samples
-	// (over the tenant's limits, for one).
+	// (over the tenant's limits, for one). Mimir writes the field names in
+	// snake case, the OTLP JSON mapping in camel case: take both.
 	var resp struct {
-		PartialSuccess struct {
-			RejectedDataPoints json.Number `json:"rejectedDataPoints"`
-			ErrorMessage       string      `json:"errorMessage"`
+		Snake struct {
+			Rejected json.Number `json:"rejected_data_points"`
+			Message  string      `json:"error_message"`
+		} `json:"partial_success"`
+		Camel struct {
+			Rejected json.Number `json:"rejectedDataPoints"`
+			Message  string      `json:"errorMessage"`
 		} `json:"partialSuccess"`
 	}
 	if json.Unmarshal(out, &resp) == nil {
-		if n, _ := resp.PartialSuccess.RejectedDataPoints.Int64(); n > 0 {
-			return fmt.Errorf("writing platform metrics of %s: %d of %d dropped: %s", tenant, n, len(gauges),
-				short([]byte(resp.PartialSuccess.ErrorMessage)))
+		n, msg := resp.Snake.Rejected, resp.Snake.Message
+		if n == "" {
+			n, msg = resp.Camel.Rejected, resp.Camel.Message
+		}
+		if rejected, _ := n.Int64(); rejected > 0 {
+			return fmt.Errorf("writing platform metrics of %s: %d of %d dropped: %s", tenant, rejected, len(gauges),
+				short([]byte(msg)))
 		}
 	}
 	return nil

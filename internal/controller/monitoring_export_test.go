@@ -56,6 +56,9 @@ func TestMonitoringExporter(t *testing.T) {
 		u.SetAPIVersion("cluster.x-k8s.io/v1beta2")
 		u.SetKind("MachineDeployment")
 		u.SetNamespace(TenantNamespace("team-a"))
+		if cluster == "other" {
+			u.SetNamespace(TenantNamespace("team-b"))
+		}
 		u.SetName(name)
 		u.SetLabels(map[string]string{LabelClusterName: cluster, labelDeploymentName: pool})
 		if maxSize != "" {
@@ -66,7 +69,8 @@ func TestMonitoringExporter(t *testing.T) {
 	}
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: MonitoringNamespace}}
 	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(on, off, ns,
-		md("web-md-0-x", "web", "md-0", 5, "5"), md("web-md-1-y", "web", "md-1", 2, "")).Build()
+		md("web-md-0-x", "web", "md-0", 5, "5"), md("web-md-1-y", "web", "md-1", 2, ""),
+		md("other-md-0-z", "other", "md-0", 9, "9")).Build()
 	push := fakePusher{}
 	(&MonitoringExporter{Client: cl, Mimir: push}).exportAll(context.Background(), time.Now())
 
@@ -91,12 +95,22 @@ func TestMonitoringExporter(t *testing.T) {
 		}
 	}
 	// A granted cluster has no refusal, a pool without a maximum no
-	// maximum.
+	// maximum, and another tenant's pools are not this tenant's.
 	for _, g := range got {
-		if strings.HasPrefix(g, "kurnik_cluster_refused map[cluster:web") ||
+		if strings.HasPrefix(g, "kurnik_cluster_refused map[cluster:web") || strings.Contains(g, "cluster:other") ||
 			strings.HasPrefix(g, "kurnik_pool_max_replicas map[cluster:web pool:md-1]") {
 			t.Errorf("unexpected %s", g)
 		}
+	}
+
+	// Without managed monitoring installed nothing is written.
+	if err := cl.Delete(context.Background(), ns); err != nil {
+		t.Fatal(err)
+	}
+	none := fakePusher{}
+	(&MonitoringExporter{Client: cl, Mimir: none}).exportAll(context.Background(), time.Now())
+	if len(none) != 0 {
+		t.Errorf("pushed without monitoring installed: %v", keys(none))
 	}
 }
 
@@ -106,4 +120,5 @@ func keys(m fakePusher) []string {
 		out = append(out, k)
 	}
 	return out
+
 }

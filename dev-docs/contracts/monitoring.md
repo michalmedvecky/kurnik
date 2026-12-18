@@ -246,10 +246,12 @@ raised whenever its rules change.
 The alerts use series of the collector of section 5 and keep its
 `cluster` label: a scrape target down, a node not Ready, a node filesystem
 or memory nearly full, a container restarting, a volume claim nearly full.
-With the operator's series of section 7a: 90% or more of a quota resource
-reserved (`KurnikQuotaNearlyUsed`), a cluster with a pending refusal for
-10 minutes (`KurnikClusterRefused`), a node pool at its autoscaling
-maximum for 30 minutes (`KurnikNodePoolAtMaximum`). promtool unit tests in
+With the operator's series of section 7a: 90% or more of vCPUs, memory
+or disk reserved (`KurnikQuotaNearlyUsed`; not the number of clusters), a
+cluster with a pending refusal for 10 minutes (`KurnikClusterRefused`), a
+node pool at its autoscaling maximum (above 0) for 30 minutes
+(`KurnikNodePoolAtMaximum`), and those series missing for 15 minutes
+(`KurnikPlatformMetricsMissing`). promtool unit tests in
 `internal/monitoring/platform-rules-test.yaml` run in CI.
 They reach a receiver only once the tenant configures its Alertmanager
 (`/api/v1/alerts`); until then they show where alerts are read. A tenant
@@ -275,8 +277,11 @@ monitoring is on, directly at Mimir's OTLP endpoint (`job` label
 | `kurnik_pool_replicas` | `cluster`, `pool` | the node pool's replicas |
 | `kurnik_pool_max_replicas` | `cluster`, `pool` | the pool's autoscaling maximum, when it has one |
 
-They are about 15 series per tenant plus two per pool, and count against
-the tenant's series quota; a write Mimir refuses in part is logged. The
+They are 8 series per tenant, one per refused cluster and up to two per
+pool, and count against the tenant's series quota; a write Mimir refuses
+in part is logged. Pushed gauges carry no staleness marker: a value that
+stops (a refusal that clears, a deleted pool) still counts for Mimir's
+lookback of 5 minutes, so its alert resolves that much later. The
 tenant can write series of the same names with another `job`; the
 default alerts read only `job="kurnik-platform"`. A tenant could also
 write under that job (its own metrics are its own), which can only

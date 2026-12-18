@@ -60,6 +60,9 @@ type MonitoringExporter struct {
 
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machinedeployments,verbs=get;list;watch
 
+// NeedLeaderElection: only the elected operator writes.
+func (e *MonitoringExporter) NeedLeaderElection() bool { return true }
+
 // Start runs until ctx ends; it runs only on the elected operator.
 func (e *MonitoringExporter) Start(ctx context.Context) error {
 	interval := e.Interval
@@ -95,10 +98,11 @@ func (e *MonitoringExporter) exportAll(ctx context.Context, now time.Time) {
 			continue
 		}
 		gauges, err := e.gauges(ctx, t)
-		if err == nil {
-			err = e.Mimir.PushGauges(ctx, monitoring.TenantID(t), now, gauges)
-		}
 		if err != nil {
+			// The quota and refusals still go out without the pools.
+			log.Error(err, "node pools of the tenant not read", "tenant", t.Name)
+		}
+		if err := e.Mimir.PushGauges(ctx, monitoring.TenantID(t), now, gauges); err != nil {
 			log.Error(err, "platform metrics not written", "tenant", t.Name)
 		}
 	}
@@ -134,7 +138,7 @@ func (e *MonitoringExporter) gauges(ctx context.Context, t *kurnikv1.Tenant) ([]
 	mds := &unstructured.UnstructuredList{}
 	mds.SetGroupVersionKind(gvkMachineDeploymentList)
 	if err := e.Client.List(ctx, mds, client.InNamespace(TenantNamespace(t.Name))); err != nil {
-		return nil, err
+		return out, err
 	}
 	for _, md := range mds.Items {
 		cluster, pool := md.GetLabels()[LabelClusterName], md.GetLabels()[labelDeploymentName]

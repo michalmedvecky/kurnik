@@ -62,9 +62,20 @@ func TestPushGauges(t *testing.T) {
 		t.Errorf("one metric per name expected: %s", body)
 	}
 
-	answer = `{"partialSuccess":{"rejectedDataPoints":"2","errorMessage":"per-user series limit"}}`
-	if err := m.PushGauges(context.Background(), "team-a_u", now, g); err == nil || !strings.Contains(err.Error(), "2 of 3 dropped") {
-		t.Errorf("partial success not reported: %v", err)
+	// Mimir 3.2's answer when it drops samples (snake case, a number), and
+	// the OTLP JSON mapping's camel case.
+	for _, a := range []string{
+		`{"partial_success":{"rejected_data_points":2,"error_message":"err-mimir-max-series-per-user"}}`,
+		`{"partialSuccess":{"rejectedDataPoints":"2","errorMessage":"per-user series limit"}}`,
+	} {
+		answer = a
+		if err := m.PushGauges(context.Background(), "team-a_u", now, g); err == nil || !strings.Contains(err.Error(), "2 of 3 dropped") {
+			t.Errorf("partial success %s not reported: %v", a, err)
+		}
+	}
+	answer = `{"partial_success":{}}`
+	if err := m.PushGauges(context.Background(), "team-a_u", now, g); err != nil {
+		t.Errorf("an empty partial success is no error: %v", err)
 	}
 	if err := m.PushGauges(context.Background(), "team-a_u", now, []Gauge{{Name: "bad-name"}}); err == nil {
 		t.Error("a bad metric name was sent")

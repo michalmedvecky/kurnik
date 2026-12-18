@@ -122,6 +122,7 @@ func (l *lab) monitoringChecks(cluster string, wl func(string, ...string) (strin
 	tenant := l.tenant + "_" + l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.metadata.uid}")
 	// The operator reports the tenant's quota and its pools into its
 	// metrics (contract section 7a), which the quota and pool alerts use.
+	quota := l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.spec.quota.vcpus}")
 	l.eventually("the platform's figures reach the tenant's metrics", 5*time.Minute, func() string {
 		for _, q := range []string{`kurnik_tenant_quota{job="kurnik-platform",resource="vcpus"}`,
 			`kurnik_tenant_reserved{job="kurnik-platform",resource="vcpus"}`,
@@ -134,8 +135,12 @@ func (l *lab) monitoringChecks(cluster string, wl func(string, ...string) (strin
 					} `json:"result"`
 				} `json:"data"`
 			}
-			if code != 200 || json.Unmarshal([]byte(out), &res) != nil || len(res.Data.Result) == 0 {
+			if code != 200 || json.Unmarshal([]byte(out), &res) != nil || len(res.Data.Result) == 0 ||
+				len(res.Data.Result[0].Value) != 2 {
 				return fmt.Sprintf("%s: %d %.200s", q, code, out)
+			}
+			if strings.HasPrefix(q, "kurnik_tenant_quota") && res.Data.Result[0].Value[1] != quota {
+				return fmt.Sprintf("%s is %v, the Tenant's quota %s", q, res.Data.Result[0].Value[1], quota)
 			}
 		}
 		return ""
