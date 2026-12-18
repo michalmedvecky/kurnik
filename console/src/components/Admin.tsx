@@ -101,7 +101,12 @@ export function QuotaDialog({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const [quota, setQuota] = useState<Quota>(tenant.spec.quota);
+  // Only the Proxmox keys: the metrics part of the quota is not edited
+  // here, and a merge patch without it leaves another administrator's
+  // change to it alone.
+  const proxmoxQuota = (q: Quota): Quota =>
+    Object.fromEntries(quotaKeys.map(k => [k, q[k]])) as unknown as Quota;
+  const [quota, setQuota] = useState<Quota>(proxmoxQuota(tenant.spec.quota));
   const [answer, setAnswer] = useState<AdmissionAnswer | null>(null);
   const [saving, setSaving] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -110,7 +115,7 @@ export function QuotaDialog({
 
   useEffect(() => {
     if (open) {
-      setQuota(tenant.spec.quota);
+      setQuota(proxmoxQuota(tenant.spec.quota));
     }
   }, [open, tenant.spec.quota]);
 

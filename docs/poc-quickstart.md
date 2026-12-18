@@ -195,6 +195,11 @@ spec:
   owners: [group:team-a-admins]
 ```
 
+The quota also has a metrics part for managed monitoring, which defaults to
+`metrics: { activeSeries: 100000, samplesPerSecond: 20000, retentionDays: 30 }`.
+Writes beyond the active series or the rate are refused; `activeSeries: 0`
+gives the tenant no managed monitoring.
+
 `kubectl apply -f tenant.yaml`, then wait for `kubectl get tenant team-a` to
 show `Ready`. The tenant's namespace is `tenant-team-a`; its Proxmox pool is
 `kurnik-<installation>-team-a`, where `<installation>` is a short ID that

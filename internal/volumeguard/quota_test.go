@@ -67,7 +67,7 @@ func quotaFor(t *testing.T, px Lister) *Quota {
 		t.Fatal(err)
 	}
 	tenant := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "a"},
-		Spec:   kurnikv1.TenantSpec{Quota: kurnikv1.Quota{DiskGiB: 100}},
+		Spec:   kurnikv1.TenantSpec{Quota: kurnikv1.TenantQuota{Quota: kurnikv1.Quota{DiskGiB: 100}}},
 		Status: kurnikv1.TenantStatus{Usage: &kurnikv1.TenantUsage{Reserved: kurnikv1.Quota{DiskGiB: 80}}}}
 	return &Quota{Tenant: "a", Controllers: kurnikv1.Range{Start: 7150, End: 7159}, Nodes: []string{"pve1", "pve2"},
 		Storages: []string{"san", "local"}, K8s: fake.NewClientBuilder().WithScheme(s).WithObjects(tenant).Build(), Proxmox: px}
