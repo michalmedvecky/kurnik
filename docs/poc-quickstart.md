@@ -311,7 +311,10 @@ kubectl -n tenant-team-a get cluster web -o jsonpath='{.metadata.annotations.kur
 ```
 
 Each cluster runs metrics-server, so `kubectl top` and the horizontal pod
-autoscaler work. Each cluster sends its metrics (nodes, kubelets, containers, the API server
+autoscaler work. Kubelets serve certificates signed by the cluster's CA,
+which a controller in the cluster approves for its own nodes; if
+`kubectl logs` or `kubectl top` fail on a new node, look for a pending
+request with `kubectl get csr`. Each cluster sends its metrics (nodes, kubelets, containers, the API server
 and its objects) to the tenant's managed monitoring, through a Prometheus
 agent in the namespace `kurnik-monitoring` of the cluster. kurnik issues the
 cluster a token of its own for that, in the Secret

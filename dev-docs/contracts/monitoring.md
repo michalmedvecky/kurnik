@@ -166,17 +166,22 @@ tenant comes from the token, never from the cluster.
   `cluster` beyond the tenant.
 - Series the tenant's quota is better spent without are dropped at the
   agent: request latency histograms of the API server and the kubelet, and
-  per-device or per-filesystem cAdvisor series. The kubelet is scraped
-  without verifying its serving certificate (kubelets serve self-signed
-  ones); verifying it once serving certificates are signed through the API
-  is a follow-up.
+  per-device or per-filesystem cAdvisor series.
+- The kubelets' serving certificates are signed by the cluster CA: the
+  class sets `rotate-server-certificates` on every kubelet, and the add-on
+  kubelet-csr-approver approves a request only from `system:node:<name>`,
+  with a DNS name that is the node's own and starts with the cluster's
+  name, and IP addresses in the cluster's node network (`kurnik.network`
+  gateway and prefix); it never denies. The collector and metrics-server
+  verify kubelets against the cluster CA.
 - metrics-server (spec section 9, for `kubectl top` and autoscaling) is a
   separate add-on of the same set, not part of this collector.
 - Images (pinned): `prom/prometheus:v3.17.0`,
   `prom/node-exporter:v1.13.1`,
   `registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0`, and
   for the metrics-server add-on `registry.k8s.io/metrics-server/metrics-server:v0.9.2`
-  with its chart. The offline bundle must carry them.
+  and for the approver `ghcr.io/postfinance/kubelet-csr-approver:v1.2.16`,
+  with their charts. The offline bundle must carry them.
 
 ## 6. Data of a deleted tenant
 

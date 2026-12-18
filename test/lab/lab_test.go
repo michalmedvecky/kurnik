@@ -284,7 +284,29 @@ spec:
 	// or another tenant's credentials.
 	l.credentialChecks("app")
 
-	// 3d. Resource metrics from metrics-server (spec section 9).
+	// 3d. Kubelet serving certificates signed by the cluster CA, and
+	// resource metrics from metrics-server (spec section 9), which now
+	// verifies them.
+	l.eventually("every kubelet serving certificate approved", 10*time.Minute, func() string {
+		out, err := wl("", "get", "csr", "-o",
+			`jsonpath={range .items[?(@.spec.signerName=="kubernetes.io/kubelet-serving")]}{.spec.username}={.status.certificate}{"\n"}{end}`)
+		nodes, nerr := wl("", "get", "nodes", "-o", "name")
+		if err != nil || nerr != nil {
+			return fmt.Sprintf("%v %v", err, nerr)
+		}
+		signed := map[string]bool{}
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			if user, cert, ok := strings.Cut(line, "="); ok && cert != "" {
+				signed[strings.TrimPrefix(user, "system:node:")] = true
+			}
+		}
+		for _, n := range strings.Fields(nodes) {
+			if n = strings.TrimPrefix(n, "node/"); !signed[n] {
+				return "no signed serving certificate for node " + n
+			}
+		}
+		return ""
+	})
 	l.eventually("kubectl top nodes", 10*time.Minute, func() string {
 		out, err := wl("", "top", "nodes", "--no-headers")
 		measured := 0

@@ -447,11 +447,19 @@ spec:
             kubeletExtraArgs:
             - { name: provider-id, value: "proxmox://'{{ ds.meta_data.instance_id }}'" }
             - { name: cloud-provider, value: external }
+            # Serving certificate signed by the cluster CA through the API
+            # (approved by the kubelet-csr-approver add-on), so metrics-server
+            # and the collector verify the kubelets.
+            - { name: rotate-server-certificates, value: "true" }
         joinConfiguration:
           nodeRegistration:
             kubeletExtraArgs:
             - { name: provider-id, value: "proxmox://'{{ ds.meta_data.instance_id }}'" }
             - { name: cloud-provider, value: external }
+            # Serving certificate signed by the cluster CA through the API
+            # (approved by the kubelet-csr-approver add-on), so metrics-server
+            # and the collector verify the kubelets.
+            - { name: rotate-server-certificates, value: "true" }
         files:
         - path: /etc/kube-vip-prepare.sh
           owner: root:root
@@ -482,6 +490,7 @@ spec:
           kubeletExtraArgs:
           - { name: provider-id, value: "proxmox://'{{ ds.meta_data.instance_id }}'" }
           - { name: cloud-provider, value: external }
+          - { name: rotate-server-certificates, value: "true" }
 ---
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
 kind: ProxmoxClusterTemplate
