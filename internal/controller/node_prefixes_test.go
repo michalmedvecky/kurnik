@@ -99,4 +99,15 @@ func TestRefreshNodePrefixes(t *testing.T) {
 	if got := prefixes(); !reflect.DeepEqual(got, []any{"192.0.2.21/32", "192.0.2.22/31", "192.0.2.201/32"}) {
 		t.Fatalf("prefixes %v after the pool grew", got)
 	}
+	// Nothing to change: no write.
+	before := &unstructured.Unstructured{}
+	before.SetGroupVersionKind(gvkCluster)
+	_ = cl.Get(ctx, client.ObjectKeyFromObject(c), before)
+	refresh()
+	after := &unstructured.Unstructured{}
+	after.SetGroupVersionKind(gvkCluster)
+	_ = cl.Get(ctx, client.ObjectKeyFromObject(c), after)
+	if before.GetResourceVersion() != after.GetResourceVersion() {
+		t.Error("the cluster was written although nothing changed")
+	}
 }

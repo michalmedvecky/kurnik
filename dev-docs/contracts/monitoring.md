@@ -179,7 +179,11 @@ tenant comes from the token, never from the cluster.
   node's address, which metrics-server and the collector's kubelet jobs
   trust; the collector checks the API server by its name
   (`kubernetes.default.svc`), which no node can get. The operator keeps
-  `nodePrefixes` current when the tenant's addresses change. A
+  `nodePrefixes` current when the tenant's addresses change; removing
+  addresses that running nodes still have stops their next certificate
+  renewal, so take nodes off an address range before removing it. A pool
+  that does not parse leaves the old prefixes and a Warning event
+  `InvalidNetwork` on each cluster. A
   new control-plane node waits for its certificate (the control plane
   provider reaches etcd through the kubelet). The collector and metrics-server
   verify kubelets against the cluster CA.

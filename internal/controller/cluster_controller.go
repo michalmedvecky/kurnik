@@ -535,6 +535,11 @@ func (r *ClusterReconciler) refreshNodePrefixes(ctx context.Context, c *unstruct
 	want, err := nodePrefixes(t.Spec.Network.Subnets[0].Addresses, exclude...)
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "node addresses of the tenant", "tenant", t.Name)
+		if r.Recorder != nil {
+			r.Recorder.Eventf(c, corev1.EventTypeWarning, "InvalidNetwork",
+				"node addresses not updated: %v; a platform administrator corrects spec.network.subnets[0].addresses of Tenant %s",
+				err, t.Name)
+		}
 		return nil
 	}
 	if have, _ := network["nodePrefixes"].([]any); equalStrings(have, want) {
