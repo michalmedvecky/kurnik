@@ -146,8 +146,11 @@ When `kurnik init` ends, check:
 kubectl get proxmoxenvironment,clusterclass -A
 ```
 
-The environment shows `READY True` and the Proxmox version; the class
-`standard-v0.1.0` is ready.
+The environment shows `READY True` and the Proxmox version; the classes
+`standard-v0.1.0` and `standard-v0.2.0` are ready. Use the newest for new
+clusters. A cluster keeps the class release it was created with: running
+`kurnik init` of a newer kurnik adds new releases and never changes a
+cluster's, and a running cluster cannot move to another release yet.
 
 `kurnik init` creates the kind cluster `kurnik`, installs Cluster API, the
 Proxmox provider (without credentials of its own: every cluster uses its
@@ -293,7 +296,7 @@ metadata:
   namespace: tenant-team-a
 spec:
   topology:
-    classRef: { name: standard-v0.1.0, namespace: kurnik-system }
+    classRef: { name: standard-v0.2.0, namespace: kurnik-system }
     version: v1.36.7
     controlPlane: { replicas: 1 }
     workers:
@@ -311,8 +314,9 @@ kubectl -n tenant-team-a get cluster web -o jsonpath='{.metadata.annotations.kur
 ```
 
 Each cluster runs metrics-server, so `kubectl top` and the horizontal pod
-autoscaler work. Kubelets serve certificates signed by the cluster's CA,
-which a controller in the cluster approves for its own nodes; if
+autoscaler work. From class release `standard-v0.2.0` on, kubelets serve certificates signed
+by the cluster's CA, which a controller in the cluster approves for its own
+nodes; if
 `kubectl logs` or `kubectl top` fail on a new node, look for a pending
 request with `kubectl get csr`. Each cluster sends its metrics (nodes, kubelets, containers, the API server
 and its objects) to the tenant's managed monitoring, through a Prometheus

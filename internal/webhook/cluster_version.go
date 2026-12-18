@@ -25,6 +25,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/michalmedvecky/kurnik/internal/controller"
 )
 
 // Labels and annotation every ClusterClass of a release carries (console
@@ -36,7 +38,29 @@ const (
 
 	reasonUnsupportedVersion = "[UnsupportedVersion]"
 	reasonClassNotFound      = "[ClassNotFound]"
+	reasonClassChange        = "[ClassChange]"
 )
+
+// checkClassMove refuses to move a granted cluster to another class
+// (decision 0033). Each class release has its own add-on set, selected by a
+// label the operator sets at the grant; handing a running cluster from one
+// set to the other would uninstall its add-ons, Cilium among them, before
+// the new set installs them again. A cluster not granted yet may still pick
+// another class. oldU is nil on create.
+func checkClassMove(oldU, newU *unstructured.Unstructured) string {
+	if oldU == nil || oldU.GetAnnotations()[controller.AnnotationGranted] != annotationTrue {
+		return ""
+	}
+	oldClass, _, _ := unstructured.NestedString(oldU.Object, "spec", "topology", "classRef", "name")
+	newClass, _, _ := unstructured.NestedString(newU.Object, "spec", "topology", "classRef", "name")
+	if oldClass == newClass {
+		return ""
+	}
+	return fmt.Sprintf("%s Cluster %s runs class %s and cannot move to %s yet: moving a running cluster to another "+
+		"class release is not supported in this kurnik release. Keep spec.topology.classRef.name %s, or create a new "+
+		"cluster with class %s and move the workloads to it.", reasonClassChange, newU.GetName(), oldClass, newClass,
+		oldClass, newClass)
+}
 
 // checkVersion refuses a Kubernetes version the cluster's class does not
 // offer. It runs on create, and on update only when the version or the class

@@ -24,6 +24,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -59,10 +60,17 @@ func TestRefreshNodePrefixes(t *testing.T) {
 		"loadBalancerAddresses": []any{"192.0.2.200"},
 		"network":               map[string]any{"gateway": "192.0.2.1", "prefix": int64(24)},
 	}}}, "spec", "topology", "variables")
+	_ = unstructured.SetNestedMap(c.Object, map[string]any{"name": "standard-v0.2.0", "namespace": SystemNamespace},
+		"spec", "topology", "classRef")
+	// The same cluster on a class release without the field.
+	old := c.DeepCopy()
+	old.SetName("old")
+	_ = unstructured.SetNestedField(old.Object, "standard-v0.1.0", "spec", "topology", "classRef", "name")
 	tenant := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}, Spec: kurnikv1.TenantSpec{
 		Network: kurnikv1.TenantNetwork{Subnets: []kurnikv1.Subnet{{CIDR: "192.0.2.0/24", Gateway: "192.0.2.1",
 			Addresses: []string{"192.0.2.20-192.0.2.23"}}}}}}
-	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(c, tenant).Build()
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithObjects(c, old, tenant, testClass("standard-v0.2.0", true), testClass("standard-v0.1.0", false)).Build()
 	r := &ClusterReconciler{Client: cl, APIReader: cl}
 	prefixes := func() []any {
 		got := &unstructured.Unstructured{}
@@ -110,4 +118,33 @@ func TestRefreshNodePrefixes(t *testing.T) {
 	if before.GetResourceVersion() != after.GetResourceVersion() {
 		t.Error("the cluster was written although nothing changed")
 	}
+	// A class that does not declare the field: Cluster API would refuse it.
+	got := &unstructured.Unstructured{}
+	got.SetGroupVersionKind(gvkCluster)
+	_ = cl.Get(ctx, client.ObjectKeyFromObject(old), got)
+	rv := got.GetResourceVersion()
+	if err := r.refreshNodePrefixes(ctx, got, "team-a"); err != nil {
+		t.Fatal(err)
+	}
+	_ = cl.Get(ctx, client.ObjectKeyFromObject(old), got)
+	if got.GetResourceVersion() != rv {
+		t.Error("a cluster of a class without nodePrefixes was given them")
+	}
+}
+
+// testClass is a ClusterClass in kurnik-system whose variable kurnik
+// declares network.nodePrefixes or not.
+func testClass(name string, nodePrefixes bool) *unstructured.Unstructured {
+	network := map[string]any{"gateway": map[string]any{"type": "string"}}
+	if nodePrefixes {
+		network["nodePrefixes"] = map[string]any{"type": "array"}
+	}
+	cc := &unstructured.Unstructured{}
+	cc.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: "ClusterClass"})
+	cc.SetNamespace(SystemNamespace)
+	cc.SetName(name)
+	_ = unstructured.SetNestedSlice(cc.Object, []any{map[string]any{"name": "kurnik", "schema": map[string]any{
+		"openAPIV3Schema": map[string]any{"properties": map[string]any{
+			"network": map[string]any{"properties": network}}}}}}, "spec", "variables")
+	return cc
 }

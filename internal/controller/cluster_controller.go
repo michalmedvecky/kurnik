@@ -182,18 +182,20 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		nodes = env.Status.Nodes
 	}
 	machines := t.Status.Proxmox.MachineVMIDs
-	nodeNet, err := nodePrefixes(sub.Addresses, append([]string{endpoint}, lbs...)...)
-	if err != nil {
-		return r.refuse(ctx, c, "InvalidNetwork", err.Error()+
+	network := map[string]any{"bridge": t.Status.Proxmox.Vnet, "gateway": sub.Gateway, "prefix": int64(prefix),
+		"nodeAddressPool": PoolNodes}
+	if invalid, err := r.addNodePrefixes(ctx, c, network, sub.Addresses, append([]string{endpoint}, lbs...)); err != nil {
+		return ctrl.Result{}, err
+	} else if invalid != nil {
+		return r.refuse(ctx, c, "InvalidNetwork", invalid.Error()+
 			fmt.Sprintf("; a platform administrator corrects spec.network.subnets[0].addresses of Tenant %s", t.Name), time.Minute)
 	}
 	value := map[string]any{
-		"environmentName": env.Name,
-		"proxmoxPool":     t.Status.Proxmox.Pool,
-		"vmidRange":       map[string]any{"start": int64(machines.Start), "end": int64(machines.End)},
-		"controllerVMID":  int64(controllerVMID),
-		"network": map[string]any{"bridge": t.Status.Proxmox.Vnet, "gateway": sub.Gateway, "prefix": int64(prefix),
-			"nodeAddressPool": PoolNodes, "nodePrefixes": toAny(nodeNet)},
+		"environmentName":       env.Name,
+		"proxmoxPool":           t.Status.Proxmox.Pool,
+		"vmidRange":             map[string]any{"start": int64(machines.Start), "end": int64(machines.End)},
+		"controllerVMID":        int64(controllerVMID),
+		"network":               network,
 		"credentialsSecret":     SecretName("capmox"),
 		"controlPlaneEndpoint":  endpoint,
 		"loadBalancerAddresses": toAny(lbs),
@@ -202,7 +204,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		"storage":               toAny(t.Spec.Storage),
 		"tags":                  toAny([]string{installationTag(inst.ID)}),
 	}
-	if err := setVariable(c, "kurnik", value); err != nil {
+	if err := setVariable(c, variableKurnik, value); err != nil {
 		return ctrl.Result{}, err
 	}
 	platformOIDC, err := setPlatformOIDC(c, inst)
@@ -512,11 +514,14 @@ func (r *ClusterReconciler) keepGranted(ctx context.Context, c *unstructured.Uns
 func (r *ClusterReconciler) refreshNodePrefixes(ctx context.Context, c *unstructured.Unstructured, tenantName string) error {
 	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
 	var value map[string]any
-	variable(vars, "kurnik", &value)
+	variable(vars, variableKurnik, &value)
 	network, _ := value["network"].(map[string]any)
 	endpoint, _ := value["controlPlaneEndpoint"].(string)
 	if network == nil || endpoint == "" {
 		return nil
+	}
+	if ok, err := r.classTakesNodePrefixes(ctx, c); err != nil || !ok {
+		return err
 	}
 	var t kurnikv1.Tenant
 	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
@@ -546,11 +551,61 @@ func (r *ClusterReconciler) refreshNodePrefixes(ctx context.Context, c *unstruct
 		return nil
 	}
 	network["nodePrefixes"] = toAny(want)
-	if err := setVariable(c, "kurnik", value); err != nil {
+	if err := setVariable(c, variableKurnik, value); err != nil {
 		return err
 	}
 	return r.Update(ctx, c)
 }
+
+// addNodePrefixes sets network.nodePrefixes, when the cluster's class
+// declares it, to the node pool without the excluded addresses. It returns
+// invalid when the pool does not parse.
+func (r *ClusterReconciler) addNodePrefixes(ctx context.Context, c *unstructured.Unstructured, network map[string]any,
+	pool, exclude []string) (invalid, err error) {
+	ok, err := r.classTakesNodePrefixes(ctx, c)
+	if err != nil || !ok {
+		return nil, err
+	}
+	nodeNet, invalid := nodePrefixes(pool, exclude...)
+	if invalid != nil {
+		return invalid, nil
+	}
+	network["nodePrefixes"] = toAny(nodeNet)
+	return nil, nil
+}
+
+// classTakesNodePrefixes tells whether the cluster's class declares
+// kurnik.network.nodePrefixes. Cluster API refuses a variable value with a
+// field its class does not declare, so clusters of a class release from
+// before the field (standard-v0.1.0) never get it.
+func (r *ClusterReconciler) classTakesNodePrefixes(ctx context.Context, c *unstructured.Unstructured) (bool, error) {
+	name, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "name")
+	ns, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "namespace")
+	if name == "" {
+		return false, nil
+	}
+	if ns == "" {
+		ns = c.GetNamespace()
+	}
+	cc := &unstructured.Unstructured{}
+	cc.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: "ClusterClass"})
+	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, cc); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	vars, _, _ := unstructured.NestedSlice(cc.Object, "spec", "variables")
+	for _, v := range vars {
+		m, _ := v.(map[string]any)
+		if m["name"] != variableKurnik {
+			continue
+		}
+		_, found, _ := unstructured.NestedMap(m, "schema", "openAPIV3Schema", "properties", "network", "properties", "nodePrefixes")
+		return found, nil
+	}
+	return false, nil
+}
+
+// variableKurnik is the class variable only the platform writes.
+const variableKurnik = "kurnik"
 
 func equalStrings(have []any, want []string) bool {
 	if len(have) != len(want) {

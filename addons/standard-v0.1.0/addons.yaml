@@ -273,10 +273,7 @@ spec:
             scheme: https
             kubernetes_sd_configs: [{ role: endpointslice, namespaces: { names: [default] } }]
             authorization: { credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token }
-            # By name, not by the control-plane node's address: a node can get
-            # a serving certificate for another node's address (kubelet
-            # approver below), never for this name.
-            tls_config: { ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt, server_name: kubernetes.default.svc }
+            tls_config: { ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt }
             relabel_configs:
             - { source_labels: [__meta_kubernetes_service_name], regex: kubernetes, action: keep }
             # The request latency histograms alone are tens of thousands of
@@ -289,9 +286,9 @@ spec:
             scheme: https
             kubernetes_sd_configs: [{ role: node }]
             authorization: { credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token }
-            # Kubelet serving certificates are signed by the cluster CA
-            # (class: rotate-server-certificates; kubelet-csr-approver).
-            tls_config: { ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt }
+            # Kubelets serve self-signed certificates unless serving
+            # certificates are rotated through the API.
+            tls_config: { insecure_skip_verify: true }
             relabel_configs:
             - { source_labels: [__meta_kubernetes_node_name], target_label: node }
             metric_relabel_configs:
@@ -303,7 +300,7 @@ spec:
             metrics_path: /metrics/cadvisor
             kubernetes_sd_configs: [{ role: node }]
             authorization: { credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token }
-            tls_config: { ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt }
+            tls_config: { insecure_skip_verify: true }
             relabel_configs:
             - { source_labels: [__meta_kubernetes_node_name], target_label: node }
             metric_relabel_configs:
@@ -388,52 +385,11 @@ spec:
             - name: work
               emptyDir: {}
 ---
-# Kubelet serving certificates (spec section 9): the class makes every
-# kubelet ask for a serving certificate signed by the cluster CA
-# (rotate-server-certificates), and this controller approves the requests
-# that come from a node of this cluster: the requester is system:node:<name>,
-# the DNS name starts with the node's name and the cluster's, and every IP
-# address is one a node may have (kurnik.network.nodePrefixes: the node pool
-# without the API endpoint and LoadBalancer addresses, so no node gets a
-# certificate clients would take for the API server's; the approver does
-# not tie an address to the node that asks). DNS is not asked
-# (tenant networks need not resolve node names). It never denies, so a
-# request it does not approve stays pending for an admin to look at. Until
-# a kubelet's certificate is approved, its logs, exec and metrics do not
-# answer, and neither does its etcd for the control plane provider: a new
-# control-plane node waits for the approver. The approver relies on node
-# addresses coming from the kubelet's --node-ip (the CCM's default mode).
-apiVersion: addons.cluster.x-k8s.io/v1alpha1
-kind: HelmChartProxy
-metadata:
-  name: standard-v0.1.0-kubelet-csr-approver
-  labels: { kurnik.run/addon-set: standard-v0.1.0 }
-spec:
-  clusterSelector:
-    matchLabels: { kurnik.run/addon-set: standard-v0.1.0 }
-  repoURL: https://postfinance.github.io/kubelet-csr-approver
-  chartName: kubelet-csr-approver
-  version: 1.2.16
-  releaseName: kubelet-csr-approver
-  namespace: kube-system
-  valuesTemplate: |
-    {{- $kurnik := dict }}
-    {{- range .Cluster.spec.topology.variables }}{{ if eq .name "kurnik" }}{{ $kurnik = .value }}{{ end }}{{ end }}
-    providerRegex: '^{{ regexQuoteMeta .Cluster.metadata.name }}-[a-z0-9-]+$'
-    providerIpPrefixes:
-    {{- range (get $kurnik.network "nodePrefixes" | default list) }}
-    - '{{ . }}'
-    {{- else }}
-    # No node addresses known: approve no request that names an address.
-    - '0.0.0.0/32'
-    {{- end }}
-    bypassDnsResolution: true
-    skipDenyStep: true
-    metrics: { enable: false }
----
 # Resource metrics for `kubectl top` and the horizontal pod autoscaler
-# (spec section 9). It verifies the kubelets' serving certificates against
-# the cluster CA, which signs them (above). The image tag is newer than
+# (spec section 9). The kubelets serve self-signed certificates, as for the
+# collector's kubelet jobs, so metrics-server does not verify them: a host
+# answering on a node's address could feed it false figures. Verifying
+# kubelet certificates is a follow-up for both. The image tag is newer than
 # the chart's appVersion (0.9.0); revisit it when the chart changes.
 apiVersion: addons.cluster.x-k8s.io/v1alpha1
 kind: HelmChartProxy
@@ -451,3 +407,5 @@ spec:
   valuesTemplate: |
     image:
       tag: v0.9.2
+    args:
+    - --kubelet-insecure-tls

@@ -167,9 +167,11 @@ tenant comes from the token, never from the cluster.
 - Series the tenant's quota is better spent without are dropped at the
   agent: request latency histograms of the API server and the kubelet, and
   per-device or per-filesystem cAdvisor series.
-- The kubelets' serving certificates are signed by the cluster CA: the
-  class sets `rotate-server-certificates` on every kubelet, and the add-on
-  kubelet-csr-approver approves a request only from `system:node:<name>`,
+- From class release `standard-v0.2.0` on, the kubelets' serving
+  certificates are signed by the cluster CA (`standard-v0.1.0` keeps
+  self-signed ones, which its metrics-server and collector do not verify,
+  and gets no `nodePrefixes`): the class sets `rotate-server-certificates`
+  on every kubelet, and the add-on kubelet-csr-approver approves a request only from `system:node:<name>`,
   with a DNS name that starts with the node's name and the cluster's, and
   IP addresses a node may have (`kurnik.network.nodePrefixes`, written by
   the operator: the node pool without the cluster's API endpoint and
