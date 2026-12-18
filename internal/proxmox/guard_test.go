@@ -25,7 +25,7 @@ func testGuard() *Guard {
 	return &Guard{
 		Prefix: "kurnik-x7k2p-", VnetPrefix: "kx7k", Zone: "tenants",
 		VMIDMin: 104000, VMIDMax: 104999,
-		SharedStorage: []string{"san"}, TemplatePool: "kurnik-templates",
+		SharedStorage: []string{"san", "nfs_share", "ceph.pool"}, TemplatePool: "kurnik-templates",
 		Bridges: []string{"localnetwork/vmbr0"},
 	}
 }
@@ -71,6 +71,13 @@ func TestGuard(t *testing.T) {
 		{"own user", "POST", "/access/users", v("userid", "kurnik-x7k2p-team-a@pve"), true},
 		{"own user into own groups", "PUT", "/access/users/kurnik-x7k2p-team-a_csi@pve", v("groups", "kurnik-x7k2p-csi,kurnik-x7k2p-storage-san"), true},
 		{"own user into a foreign group", "PUT", "/access/users/kurnik-x7k2p-team-a_csi@pve", v("groups", "kurnik-x7k2p-csi,admins"), false},
+		{"own user into an unlisted storage's group", "PUT", "/access/users/kurnik-x7k2p-team-a_csi@pve", v("groups", "kurnik-x7k2p-storage-notenv"), false},
+		{"own user into another own group", "PUT", "/access/users/kurnik-x7k2p-team-a_csi@pve", v("groups", "kurnik-x7k2p-team-b"), false},
+		{"storage group on its storage", "PUT", "/access/acl", v("path", "/storage/san", "roles", "kurnik-x7k2p-space", "groups", "kurnik-x7k2p-storage-san"), true},
+		{"storage group, ID with underscore", "PUT", "/access/acl", v("path", "/storage/nfs_share", "roles", "kurnik-x7k2p-space", "groups", "kurnik-x7k2p-storage-nfs_share"), true},
+		{"storage group, ID with dot", "PUT", "/access/acl", v("path", "/storage/ceph.pool", "roles", "kurnik-x7k2p-space", "groups", "kurnik-x7k2p-storage-ceph.pool"), true},
+		{"storage group on another storage", "PUT", "/access/acl", v("path", "/storage/san", "roles", "kurnik-x7k2p-space", "groups", "kurnik-x7k2p-storage-nfs_share"), false},
+		{"own volume on a storage with underscore", "DELETE", "/nodes/pve1/storage/nfs_share/content/nfs_share:vm-104999-pvc-1", nil, true},
 		{"own user, other realm", "POST", "/access/users", v("userid", "kurnik-x7k2p-team-a@pam"), false},
 		{"foreign user", "DELETE", "/access/users/platform-admin@pve", nil, false},
 		{"own token", "POST", "/access/users/kurnik-x7k2p-team-a@pve/token/capmox", v("privsep", "1"), true},

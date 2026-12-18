@@ -107,9 +107,9 @@ func TestEnsureInstallation(t *testing.T) {
 		acls: map[string]string{"kurnik-x7k2p-capmox /nodes kurnik-x7k2p-audit": "0"}}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
-	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Guard: &Guard{Prefix: "kurnik-x7k2p-", SharedStorage: []string{"san"}}}
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Guard: &Guard{Prefix: "kurnik-x7k2p-", SharedStorage: []string{"san", "nfs_share"}}}
 	ctx := context.Background()
-	if err := c.EnsureInstallation(ctx, "kurnik-x7k2p-", []string{"san"}); err != nil {
+	if err := c.EnsureInstallation(ctx, "kurnik-x7k2p-", []string{"san", "nfs_share"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, g := range []string{"kurnik-x7k2p-capmox", "kurnik-x7k2p-csi", "kurnik-x7k2p-ccm"} {
@@ -121,12 +121,14 @@ func TestEnsureInstallation(t *testing.T) {
 		"kurnik-x7k2p-capmox / kurnik-x7k2p-audit":                 "0",
 		"kurnik-x7k2p-capmox /nodes kurnik-x7k2p-audit":            "1", // corrected
 		"kurnik-x7k2p-storage-san /storage/san kurnik-x7k2p-space": "1",
+		// Proxmox storage IDs may hold "_" or ".".
+		"kurnik-x7k2p-storage-nfs_share /storage/nfs_share kurnik-x7k2p-space": "1",
 	} {
 		if f.acls[k] != prop {
 			t.Errorf("group grant %s: propagate %q, want %q", k, f.acls[k], prop)
 		}
 	}
-	if len(f.acls) != 3 || !f.groups["kurnik-x7k2p-storage-san"] {
+	if len(f.acls) != 4 || !f.groups["kurnik-x7k2p-storage-san"] || !f.groups["kurnik-x7k2p-storage-nfs_share"] {
 		t.Errorf("group grants %v", f.acls)
 	}
 	if !f.pools["kurnik-x7k2p"] {
@@ -141,7 +143,7 @@ func TestEnsureInstallation(t *testing.T) {
 		t.Errorf("%d role changes, want 1 (space)", f.roleChanges)
 	}
 	creates, changes := f.creates, f.roleChanges
-	if err := c.EnsureInstallation(ctx, "kurnik-x7k2p-", []string{"san"}); err != nil {
+	if err := c.EnsureInstallation(ctx, "kurnik-x7k2p-", []string{"san", "nfs_share"}); err != nil {
 		t.Fatal(err)
 	}
 	if f.creates != creates || f.roleChanges != changes {

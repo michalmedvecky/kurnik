@@ -271,7 +271,9 @@ or delete them first. After adding a storage to the environment, run
 `kurnik init` again with the same options: it creates the storage's group
 `kurnik-<installation>-storage-<storage>` and grants it the right to
 allocate there, which kurnik's own token cannot do. Until then, a tenant
-given that storage reports which grant is missing.
+given that storage reports which grant is missing, and its tokens are
+neither created nor replaced. Run `kurnik init` again the same way after
+upgrading kurnik from a version without these groups.
 
 The tenant's three Proxmox tokens (for CAPMOX, the CSI controller and the
 cloud controller) are replaced before they are `tokenMaxAgeDays` old (90

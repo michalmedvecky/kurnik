@@ -232,6 +232,9 @@ spec:
 	}) {
 		t.Errorf("group %s has no grant on storage %s (kurnik init grants it)", proxmox.StorageGroup(inst, l.storage), l.storage)
 	}
+	if status.Proxmox.User == "" {
+		l.storageGroupCheck(ctx, px, inst, status.Proxmox.Tokens)
+	}
 
 	// 2. Over quota is refused with a reason (1 control plane + 3 workers of 4 vCPUs > 12).
 	l.must(fmt.Sprintf(clusterYAML, "too-big", l.ns, 3), "apply", "-f", "-")
@@ -1129,4 +1132,56 @@ func (l *lab) foreignGrantCheck(ctx context.Context, px *proxmox.Client, pool, k
 		}
 		return ""
 	})
+}
+
+// storageGroupCheck tells whether each component user of the tenant is in
+// exactly the storage groups it should be: the tenant's storage for the
+// CAPMOX and CSI users, none for the cloud controller's (decision 0030,
+// point 6). A storage group of any other storage would let the tenant
+// allocate where it was not given room.
+func (l *lab) storageGroupCheck(ctx context.Context, px *proxmox.Client, inst string,
+	tokens []struct{ Component, ID string }) {
+	l.t.Helper()
+	for _, tk := range tokens {
+		user, _, _ := strings.Cut(tk.ID, "!")
+		var u struct {
+			Groups any `json:"groups"`
+		}
+		if err := px.Get(ctx, "/access/users/"+user, nil, &u); err != nil {
+			l.t.Errorf("reading user %s: %v", user, err)
+			continue
+		}
+		var storageGroups []string
+		for _, g := range listOf(u.Groups) {
+			if strings.HasPrefix(g, inst+"storage-") {
+				storageGroups = append(storageGroups, g)
+			}
+		}
+		want := []string{proxmox.StorageGroup(inst, l.storage)}
+		if tk.Component == proxmox.ComponentCCM {
+			want = nil
+		}
+		if !slices.Equal(storageGroups, want) {
+			l.t.Errorf("user %s is in storage groups %v, want %v", user, storageGroups, want)
+		}
+	}
+}
+
+// listOf reads a Proxmox list that comes as a JSON array or as a
+// comma-separated string.
+func listOf(v any) []string {
+	switch v := v.(type) {
+	case string:
+		if v == "" {
+			return nil
+		}
+		return strings.Split(v, ",")
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, e := range v {
+			out = append(out, fmt.Sprint(e))
+		}
+		return out
+	}
+	return nil
 }

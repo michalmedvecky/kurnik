@@ -340,6 +340,7 @@ func TestComponentUsersStorageGroups(t *testing.T) {
 	p := cuPlan
 	p.Storage = []string{"san"}
 	f.storageGrants = []string{"san", "fast"}
+	c.Guard.SharedStorage = append(c.Guard.SharedStorage, "fast", "other")
 	f.groups["kurnik-x7k2p-storage-san"], f.groups["kurnik-x7k2p-storage-fast"] = true, true
 	if _, _, err := c.ensureComponentTokens(ctx, p, nil); err != nil {
 		t.Fatal(err)

@@ -92,8 +92,8 @@ var (
 	reAccess  = regexp.MustCompile(`^/access/(users|groups|roles)(?:/([^/]+))?(?:/token/([^/]+))?$`)
 	reStorage = regexp.MustCompile(`^/storage(?:/([^/]+))?$`)
 	reVnet    = regexp.MustCompile(`^/cluster/sdn/vnets(?:/([^/]+))?(?:/(subnets|firewall)(?:/.*)?)?$`)
-	reUpload  = regexp.MustCompile(`^/nodes/[a-z0-9-]+/storage/([a-z0-9-]+)/upload$`)
-	reContent = regexp.MustCompile(`^/nodes/[a-z0-9-]+/storage/([a-z0-9-]+)/content(?:/(.+))?$`)
+	reUpload  = regexp.MustCompile(`^/nodes/[a-z0-9-]+/storage/([a-z0-9._-]+)/upload$`)
+	reContent = regexp.MustCompile(`^/nodes/[a-z0-9-]+/storage/([a-z0-9._-]+)/content(?:/(.+))?$`)
 	reVolVMID = regexp.MustCompile(`(?:^|[:/])(?:vm|base)-(\d+)-|user-data-(\d+)\.iso$`)
 	reFwGroup = regexp.MustCompile(`^/cluster/firewall/(groups|ipset)(?:/([^/]+)(?:/.+)?)?$`)
 	reSubject = regexp.MustCompile(`^([a-z0-9-]+(?:_[a-z0-9-]+)?)(@[a-z0-9]+)?(![a-z0-9-]+)?$`)
@@ -111,6 +111,30 @@ func (g *Guard) Check(method, path string, params url.Values) error {
 }
 
 func (g *Guard) ownName(n string) bool { return g.Prefix != "" && strings.HasPrefix(n, g.Prefix) }
+
+// installGroup tells whether grp is one of the installation's groups: a
+// component group, or the group of a storage the environment lists.
+func (g *Guard) installGroup(grp string) bool {
+	for _, c := range Components {
+		if g.Prefix != "" && grp == ComponentGroup(g.Prefix, c) {
+			return true
+		}
+	}
+	return g.storageOfGroup(grp) != ""
+}
+
+// storageOfGroup returns the listed storage whose group grp is, or "".
+func (g *Guard) storageOfGroup(grp string) string {
+	if g.Prefix == "" {
+		return ""
+	}
+	for _, s := range g.SharedStorage {
+		if grp == StorageGroup(g.Prefix, s) {
+			return s
+		}
+	}
+	return ""
+}
 
 // ownPool tells whether pool is the installation's: its parent pool
 // kurnik-<ID>, a pool nested under it, or a flat pool named with Prefix
@@ -276,8 +300,9 @@ func (g *Guard) why(method, p string, params url.Values) string {
 		}
 		// Group membership carries grants: only the installation's groups.
 		for _, grp := range splitList(params.Get(paramGroups)) {
-			if !g.ownName(grp) {
-				return fmt.Sprintf("group %q is not this installation's", grp)
+			if !g.installGroup(grp) {
+				return fmt.Sprintf("group %q is neither a component group of this installation "+
+					"nor the group of a storage the environment lists", grp)
 			}
 		}
 		return ""
@@ -423,6 +448,17 @@ func (g *Guard) whyACL(params url.Values) string {
 	var owners []string // subject names without realm or token, e.g. kurnik-<ID>-team-a
 	for _, k := range []string{paramUsers, paramTokens, paramGroups} {
 		for _, s := range splitList(params.Get(k)) {
+			if k == paramGroups {
+				// A storage's group (its storage ID may hold "_" or ".")
+				// is granted on that storage only.
+				if storage := g.storageOfGroup(s); storage != "" {
+					if params.Get(paramPath) != "/storage/"+storage {
+						return fmt.Sprintf("group %q is granted only on /storage/%s", s, storage)
+					}
+					owners = append(owners, s)
+					continue
+				}
+			}
 			m := reSubject.FindStringSubmatch(s)
 			if m == nil || !g.ownName(m[1]) {
 				return fmt.Sprintf("ACL subject %q is not this installation's", s)
