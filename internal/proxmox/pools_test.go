@@ -18,6 +18,8 @@ package proxmox
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -57,5 +59,36 @@ func TestEnsureNestedPool(t *testing.T) {
 	}
 	if _, err := c.PoolVMs(ctx, "kurnik-x7k2p/team-a"); !IsNotFound(err) {
 		t.Errorf("listing a gone pool: %v, want not found", err)
+	}
+}
+
+// A tenant whose status lost its pool keeps its flat pool if Proxmox has
+// it; Proxmox listing no pool counts as missing.
+func TestDetectFlatPool(t *testing.T) {
+	ctx := context.Background()
+	f, c := newFakePVE(t)
+	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a"}
+	if err := c.DetectFlatPool(ctx, &p, ""); err != nil || p.FlatPool {
+		t.Fatalf("no flat pool: FlatPool=%v, %v", p.FlatPool, err)
+	}
+	f.pools["kurnik-x7k2p-team-a"] = true
+	if err := c.DetectFlatPool(ctx, &p, "kurnik-x7k2p/team-a"); err != nil || p.FlatPool {
+		t.Fatalf("status names the nested pool: FlatPool=%v, %v", p.FlatPool, err)
+	}
+	if err := c.DetectFlatPool(ctx, &p, ""); err != nil || !p.FlatPool {
+		t.Fatalf("flat pool exists: FlatPool=%v, %v", p.FlatPool, err)
+	}
+}
+
+// Proxmox lists only the pools the caller may audit: an answer without the
+// pool is a missing pool.
+func TestPoolNotListed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Guard: testGuard()}
+	if _, err := c.PoolVMs(context.Background(), "kurnik-x7k2p/team-a"); !IsNotFound(err) {
+		t.Errorf("err = %v, want not found", err)
 	}
 }

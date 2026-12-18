@@ -496,13 +496,9 @@ var ErrPoolNotEmpty = errors.New("the tenant's pool still holds VMs")
 // pool holds a VM. Volumes are not deleted here: they belong to the volume
 // life cycle (API contract, section 8).
 func (c *Client) DeleteTenant(ctx context.Context, p TenantPlan) error {
-	var vms []int
-	for _, pool := range []string{p.Pool(), p.LegacyPool()} {
-		in, err := c.PoolVMs(ctx, pool)
-		if err != nil && !IsNotFound(err) {
-			return err
-		}
-		vms = append(vms, in...)
+	vms, err := c.PoolVMs(ctx, p.Pool())
+	if err != nil && !IsNotFound(err) {
+		return err
 	}
 	if len(vms) > 0 {
 		return fmt.Errorf("%w: %v", ErrPoolNotEmpty, vms)
@@ -521,10 +517,8 @@ func (c *Client) DeleteTenant(ctx context.Context, p TenantPlan) error {
 	if err := c.deleteIfExists(ctx, "/access/users/"+p.User()); err != nil {
 		return err
 	}
-	for _, pool := range []string{p.Pool(), p.LegacyPool()} {
-		if err := c.deletePool(ctx, pool); err != nil {
-			return err
-		}
+	if err := c.deletePool(ctx, p.Pool()); err != nil {
+		return err
 	}
 	if p.ExistingBridge == "" {
 		v := p.Vnet()

@@ -44,6 +44,22 @@ func (p TenantPlan) Pool() string {
 	return ParentPool(p.Prefix) + "/" + p.Tenant
 }
 
+// DetectFlatPool sets p.FlatPool for a tenant whose status names no pool
+// (lost in a restore without status, say) when its flat pool exists on
+// Proxmox: it was made before parent pools and keeps that pool.
+func (c *Client) DetectFlatPool(ctx context.Context, p *TenantPlan, statusPool string) error {
+	if statusPool != "" || p.FlatPool {
+		return nil
+	}
+	switch _, err := c.pool(ctx, p.LegacyPool()); {
+	case err == nil:
+		p.FlatPool = true
+	case !IsNotFound(err):
+		return fmt.Errorf("looking for pool %s: %w", p.LegacyPool(), err)
+	}
+	return nil
+}
+
 // LegacyPool is a tenant's pool before decision 0030, kurnik-<ID>-<tenant>.
 func (p TenantPlan) LegacyPool() string { return p.Prefix + p.Tenant }
 

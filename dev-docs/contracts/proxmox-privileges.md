@@ -171,7 +171,7 @@ tested one by one):
 | tenant firewall groups and ipsets | `Sys.Modify` | `/` (the datacenter firewall) |
 | each tenant VM's network devices, firewall options, rules and ipset | `VM.Config.Network`, `VM.Audit` | `/vms/<id>` |
 | bootstrap storages | `Datastore.Allocate` | `/storage` |
-| placeholder VMs; deleting volumes through them | `Pool.Allocate`; `VM.Allocate`, `VM.Config.Disk`, `VM.Migrate`, `VM.Audit`; `Datastore.Audit` | `/pool/kurnik-<ID>/volume_owners`; `/vms/<controller VMID>`; `/storage/<storage>` |
+| placeholder VMs; deleting volumes through them | `Pool.Allocate`; `VM.Allocate`, `VM.Config.Disk`, `VM.Migrate`, `VM.Audit`; `Datastore.Audit` | `/pool/kurnik-<ID>` (the parent pool, to create the sub-pool), `/pool/kurnik-<ID>/volume_owners`, and `/pool/kurnik-<ID>-volume_owners` while placeholders made before 0030 move out of it; `/vms/<controller VMID>`; `/storage/<storage>` |
 | reading usage, nodes and host addresses | `Sys.Audit`, `VM.Audit`, `Datastore.Audit` | `/`, `/nodes`, `/vms`, `/storage` |
 | node images (`kurnik image`) | `Datastore.AllocateTemplate`, `VM.Allocate`, `VM.Config.*` | the import storage, `/pool/<templates>` |
 

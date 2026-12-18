@@ -190,6 +190,8 @@ func (c *Client) EnsurePlaceholder(ctx context.Context, nodes, storages []string
 		if vm.Pool == p.Pool {
 			return nil
 		}
+		// The emptied flat pool goes with the last placeholder's move, and
+		// with the next cluster deletion if that failed.
 		// Made before parent pools: into the placeholders' pool now.
 		if err := c.ensurePool(ctx, p.Pool, volumeOwnerComment); err != nil {
 			return err

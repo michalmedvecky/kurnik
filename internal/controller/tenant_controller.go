@@ -130,7 +130,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	ns := TenantNamespace(t.Name)
 
 	if !t.DeletionTimestamp.IsZero() {
-		return r.delete(ctx, &t, px, r.plan(inst, &env, &t), ns)
+		return r.deleteWithPlan(ctx, &t, px, inst, &env, ns)
 	}
 	if controllerutil.AddFinalizer(&t, FinalizerProxmox) {
 		if err := r.Update(ctx, &t); err != nil {
@@ -151,7 +151,10 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 	}
 
-	plan := r.plan(inst, &env, &t)
+	plan, err := r.proxmoxPlan(ctx, px, inst, &env, &t)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.ensureNamespace(ctx, &t, ns); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -245,6 +248,23 @@ func tenantRequeue(t *kurnikv1.Tenant, now time.Time) time.Duration {
 		}
 	}
 	return d
+}
+
+func (r *TenantReconciler) deleteWithPlan(ctx context.Context, t *kurnikv1.Tenant, px *proxmox.Client, inst Installation,
+	env *kurnikv1.ProxmoxEnvironment, ns string) (ctrl.Result, error) {
+	plan, err := r.proxmoxPlan(ctx, px, inst, env, t)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	return r.delete(ctx, t, px, plan, ns)
+}
+
+// proxmoxPlan is the tenant's plan, keeping a flat pool that its status
+// lost but Proxmox still has.
+func (r *TenantReconciler) proxmoxPlan(ctx context.Context, px *proxmox.Client, inst Installation,
+	env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) (proxmox.TenantPlan, error) {
+	p := r.plan(inst, env, t)
+	return p, px.DetectFlatPool(ctx, &p, t.Status.Proxmox.Pool)
 }
 
 func (r *TenantReconciler) plan(inst Installation, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) proxmox.TenantPlan {

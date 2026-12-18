@@ -77,6 +77,7 @@ const (
 	paramPath     = "path"
 	paramComment  = "comment"
 	paramPoolID   = "poolid"
+	paramStorage  = "storage"
 	contentImport = "import"
 	paramType     = "type"
 	paramGroups   = "groups"
@@ -119,13 +120,16 @@ func (g *Guard) ownPool(pool string) bool {
 	return g.Prefix != "" && (pool == parent || strings.HasPrefix(pool, parent+"/"))
 }
 
+// reservedTemplates is the sub-pool decision 0030 plans for node images.
+const reservedTemplates = "templates"
+
 // tenantOfPool returns the subject name (kurnik-<ID>-<tenant>) of a
 // tenant's pool, flat or nested one level under the parent pool; ok is
 // false for any other pool, such as the parent pool itself, the template or
 // volume owners pool, or a pool nested deeper.
 func (g *Guard) tenantOfPool(pool string) (tenant string, ok bool) {
 	if rest, nested := strings.CutPrefix(pool, ParentPool(g.Prefix)+"/"); nested {
-		if rest == "" || strings.Contains(rest, "/") || rest == volumeOwners || !reSubject.MatchString(g.Prefix+rest) {
+		if rest == "" || strings.Contains(rest, "/") || rest == volumeOwners || rest == reservedTemplates || !reSubject.MatchString(g.Prefix+rest) {
 			return "", false
 		}
 		return g.Prefix + rest, true
@@ -134,6 +138,26 @@ func (g *Guard) tenantOfPool(pool string) (tenant string, ok bool) {
 		return pool, true
 	}
 	return "", false
+}
+
+// whyPoolMembers refuses adding or moving into a pool any VM outside the
+// installation's VMIDs, and any storage: with allow-move, Proxmox takes a
+// VM out of whatever pool it was in, and the pool's grants then reach it.
+func (g *Guard) whyPoolMembers(params url.Values) string {
+	for _, k := range []string{paramPoolID, "vms", paramStorage} {
+		if len(params[k]) > 1 {
+			return fmt.Sprintf("pool change with %d values of %q", len(params[k]), k)
+		}
+	}
+	if params.Get(paramStorage) != "" {
+		return "kurnik puts no storage into a pool"
+	}
+	for _, id := range splitList(params.Get("vms")) {
+		if !g.ownVMID(id) {
+			return fmt.Sprintf("VM %s is outside VMIDs %d-%d", id, g.VMIDMin, g.VMIDMax)
+		}
+	}
+	return ""
 }
 
 func (g *Guard) ownVMID(s string) bool {
@@ -229,7 +253,7 @@ func (g *Guard) why(method, p string, params url.Values) string {
 		if !g.ownPool(id) {
 			return fmt.Sprintf("pool %q is not this installation's", id)
 		}
-		return ""
+		return g.whyPoolMembers(params)
 	}
 	if m := reAccess.FindStringSubmatch(p); m != nil {
 		name := m[2]
@@ -250,7 +274,7 @@ func (g *Guard) why(method, p string, params url.Values) string {
 	if m := reStorage.FindStringSubmatch(p); m != nil {
 		id := m[1]
 		if id == "" {
-			id = params.Get("storage")
+			id = params.Get(paramStorage)
 		}
 		if !g.ownName(id) {
 			return fmt.Sprintf("storage %q is not this installation's", id)

@@ -643,6 +643,12 @@ func (p *privChecker) n10aPools() {
 		if classify(err, false) != refused && !hidden {
 			p.problem("N10a", "reading a foreign pool: want 403 or no pool, got %v", err)
 		}
+		// The older path form still reads a pool whose ID has no "/".
+		if !strings.Contains(p.fs.Pool, "/") {
+			if err := p.c.Get(p.ctx, "/pools/"+url.PathEscape(p.fs.Pool), nil, nil); classify(err, false) != refused {
+				p.problem("N10a", "reading a foreign pool by its path: want 403, got %v", err)
+			}
+		}
 	}
 
 }
@@ -901,9 +907,17 @@ func (l *lab) foreignObjects(ctx context.Context, px *proxmox.Client, ts tenantS
 		PoolID string `json:"poolid"`
 	}
 	_ = px.Get(ctx, "/pools", nil, &pools)
+	// Another tenant's pool if there is one, else any other pool, such as
+	// the parent pool or the placeholders' pool.
 	for _, p := range pools {
-		if p.PoolID != ts.Pool && p.PoolID != ts.TemplatePool {
+		if p.PoolID == ts.Pool || p.PoolID == ts.TemplatePool {
+			continue
+		}
+		infra := p.PoolID == proxmox.ParentPool(prefix) || p.PoolID == proxmox.VolumeOwnerPool(prefix)
+		if fs.Pool == "" || !infra {
 			fs.Pool = p.PoolID
+		}
+		if !infra {
 			break
 		}
 	}
