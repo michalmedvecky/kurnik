@@ -16,7 +16,14 @@ limitations under the License.
 
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestSplitImage(t *testing.T) {
 	ok := []struct{ ref, repo, name, tag string }{
@@ -60,5 +67,61 @@ func TestOIDCOptions(t *testing.T) {
 		if _, err := bad.data(); err == nil {
 			t.Errorf("%+v was accepted", bad)
 		}
+	}
+}
+
+// fakeKubectl puts a kubectl on PATH that fails with message its first
+// failures calls and then succeeds; it returns the file counting the calls.
+func fakeKubectl(t *testing.T, failures int, message string) string {
+	t.Helper()
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	script := "#!/bin/sh\necho x >> " + calls + "\n" +
+		"if [ $(wc -l < " + calls + ") -le " + strconv.Itoa(failures) + " ]; then echo '" + message + "' >&2; exit 1; fi\n"
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return calls
+}
+
+func countCalls(t *testing.T, calls string) int {
+	t.Helper()
+	b, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(b), "\n")
+}
+
+func TestKubectlUntilWebhooksAnswer(t *testing.T) {
+	wait, retry := webhookWait, webhookRetry
+	t.Cleanup(func() { webhookWait, webhookRetry = wait, retry })
+	webhookWait, webhookRetry = time.Second, time.Millisecond
+
+	calls := fakeKubectl(t, 2, `Internal error occurred: failed calling webhook "credentials-namespace.kurnik.run"`)
+	if err := kubectlUntilWebhooksAnswer("kind-test", "apply", "-f", "x.yaml"); err != nil {
+		t.Fatalf("webhook that answers on the third try: %v", err)
+	}
+	if n := countCalls(t, calls); n != 3 {
+		t.Errorf("kubectl ran %d times, want 3", n)
+	}
+
+	calls = fakeKubectl(t, 2, "error: the server doesn't have a resource type")
+	if err := kubectlUntilWebhooksAnswer("kind-test", "apply", "-f", "x.yaml"); err == nil {
+		t.Fatal("another error was retried into success")
+	}
+	if n := countCalls(t, calls); n != 1 {
+		t.Errorf("kubectl ran %d times on another error, want 1", n)
+	}
+
+	webhookWait = 50 * time.Millisecond
+	calls = fakeKubectl(t, 1000000, `failed calling webhook "x"`)
+	if err := kubectlUntilWebhooksAnswer("kind-test", "apply", "-f", "x.yaml"); err == nil ||
+		!strings.Contains(err.Error(), "run kurnik init again") {
+		t.Fatalf("a webhook that never answers: %v, want an error that says what to do", err)
+	}
+	if n := countCalls(t, calls); n < 2 {
+		t.Errorf("kubectl ran %d times for a webhook that never answers, want retries", n)
 	}
 }

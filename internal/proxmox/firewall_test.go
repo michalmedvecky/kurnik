@@ -39,6 +39,7 @@ type fwFake struct {
 	comments map[string]string // group -> comment
 	changes  int
 	failOnce string // a DELETE of this path fails once
+	pending  bool   // device changes stay pending, as on a running VM
 }
 
 func newFwFake() *fwFake {
@@ -71,6 +72,26 @@ func (f *fwFake) rulesKey(p string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// config answers a VM's configuration: its network devices. net0 is kept
+// under the VMID, other devices under "<vmid>/<device>".
+func (f *fwFake) config(r *http.Request, id string) map[string]string {
+	if r.Method == http.MethodPut && !f.pending {
+		for k := range r.Form {
+			f.net0[id+"/"+k] = r.Form.Get(k)
+		}
+		if r.Form.Has("net0") {
+			f.net0[id] = r.Form.Get("net0")
+		}
+	}
+	cfg := map[string]string{"net0": f.net0[id]}
+	for k, v := range f.net0 {
+		if key, ok := strings.CutPrefix(k, id+"/"); ok && key != "net0" {
+			cfg[key] = v
+		}
+	}
+	return cfg
 }
 
 func (f *fwFake) serve(w http.ResponseWriter, r *http.Request) {
@@ -107,11 +128,7 @@ func (f *fwFake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(out)
 	case strings.HasSuffix(p, "/config"):
-		id := strings.Split(p, "/")[4]
-		if r.Method == http.MethodPut {
-			f.net0[id] = r.Form.Get("net0")
-		}
-		reply(map[string]string{"net0": f.net0[id]})
+		reply(f.config(r, strings.Split(p, "/")[4]))
 	case isIPSet:
 		f.serveIPSet(w, r, pre, rest, reply, notFound)
 	case strings.HasSuffix(p, "/firewall/options"):
@@ -393,6 +410,74 @@ func TestVMFirewall(t *testing.T) {
 	v.VMID = 2001
 	if _, _, err := c.EnsureVMFirewall(ctx, v); err == nil {
 		t.Error("a VM outside the range was changed")
+	}
+}
+
+// The platform writes the VM's network devices, so the CAPMOX token needs no
+// VM.Config.Network; the MAC address of a device it keeps.
+func TestVMFirewallWritesNICs(t *testing.T) {
+	f := newFwFake()
+	c := fwClient(t, f)
+	ctx := context.Background()
+	mtu := 1450
+	v := VMFirewall{Node: "pve1", VMID: 104002, Group: fwPlan("team-a", "192.0.2.0/24").FirewallGroup(),
+		NICs: []NIC{{Name: "net0", Bridge: "kx7k0001"}, {Name: "net1", Model: "e1000", Bridge: "kx7k0001", MTU: &mtu}}}
+	f.options["/nodes/pve1/qemu/104002/firewall/options"] = url.Values{"enable": {"1"}, "policy_in": {"DROP"}}
+	// A fresh clone: the template's net0 on another bridge, no net1.
+	f.net0["104002"] = "virtio=BC:24:11:00:00:02,bridge=vmbr0"
+	changed, nicFlag, err := c.EnsureVMFirewall(ctx, v)
+	if err != nil || nicFlag || !slices.Contains(changed, "net0") || !slices.Contains(changed, "net1") {
+		t.Fatalf("changed=%v nicFlag=%v err=%v", changed, nicFlag, err)
+	}
+	if n := f.net0["104002"]; n != "virtio=BC:24:11:00:00:02,bridge=kx7k0001,firewall=1" {
+		t.Errorf("net0 = %s", n)
+	}
+	if n := f.net0["104002/net1"]; n != "e1000,bridge=kx7k0001,mtu=1450,firewall=1" {
+		t.Errorf("net1 = %s", n)
+	}
+	changed, _, err = c.EnsureVMFirewall(ctx, v)
+	if err != nil || len(changed) != 0 {
+		t.Errorf("second run: changed=%v err=%v", changed, err)
+	}
+	// The flag taken off, by anyone: put back, the VM closed meanwhile.
+	f.net0["104002"] = "virtio=BC:24:11:00:00:02,bridge=kx7k0001,firewall=0"
+	if changed, _, err = c.EnsureVMFirewall(ctx, v); err != nil || !slices.Contains(changed, "net0") {
+		t.Errorf("flag off: changed=%v err=%v", changed, err)
+	}
+	// On a running VM the change stays pending: the VM stays closed.
+	f.pending = true
+	f.net0["104002"] = "virtio=BC:24:11:00:00:02,bridge=kx7k0001,firewall=0"
+	if _, _, err := c.EnsureVMFirewall(ctx, v); err == nil || !strings.Contains(err.Error(), "pending") {
+		t.Errorf("pending device: err=%v", err)
+	}
+	if o := f.options["/nodes/pve1/qemu/104002/firewall/options"]; o.Get("policy_in") != "DROP" {
+		t.Errorf("VM options while the device is pending = %v", o)
+	}
+	f.pending = false
+	v.NICs = []NIC{{Name: "eth0", Bridge: "kx7k0001"}}
+	if _, _, err := c.EnsureVMFirewall(ctx, v); err == nil {
+		t.Error("a device name Proxmox does not know was written")
+	}
+}
+
+func TestNICMatchesWhatCAPMOXCompares(t *testing.T) {
+	vlan, q := 100, 4
+	n := NIC{Name: "net0", Bridge: "vmbr1", VLAN: &vlan, Queues: &q}
+	for cur, want := range map[string]bool{
+		"virtio=A6:23:64:4D:84:CB,bridge=vmbr1,tag=100,queues=4,firewall=1": true,
+		"virtio=A6:23:64:4D:84:CB,bridge=vmbr1,firewall=1,queues=4,tag=100": true,
+		"virtio=A6:23:64:4D:84:CB,bridge=vmbr1,tag=100,queues=4":            false,
+		"virtio=A6:23:64:4D:84:CB,bridge=vmbr2,tag=100,queues=4,firewall=1": false,
+		"e1000=A6:23:64:4D:84:CB,bridge=vmbr1,tag=100,queues=4,firewall=1":  false,
+		"virtio=A6:23:64:4D:84:CB,bridge=vmbr1,queues=4,firewall=1":         false,
+		"": false,
+	} {
+		if got := n.matches(cur); got != want {
+			t.Errorf("matches(%q) = %v, want %v", cur, got, want)
+		}
+	}
+	if got := n.value("virtio=A6:23:64:4D:84:CB,bridge=vmbr0"); got != "virtio=A6:23:64:4D:84:CB,bridge=vmbr1,tag=100,queues=4,firewall=1" {
+		t.Errorf("value = %s", got)
 	}
 }
 

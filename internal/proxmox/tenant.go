@@ -101,12 +101,29 @@ func AuditRole(prefix string) string { return prefix + "audit" }
 // Roles the installation defines; the rest are built-in roles.
 func installationRoles(prefix string) map[string]string {
 	return map[string]string{
-		AuditRole(prefix): "Sys.Audit",
-		prefix + "space":  "Datastore.AllocateSpace,Datastore.Audit",
-		prefix + "csi-vm": "VM.Audit,VM.Config.Disk",
-		prefix + "ccm-vm": "VM.Audit,VM.GuestAgent.Audit",
+		AuditRole(prefix):    "Sys.Audit",
+		prefix + "space":     "Datastore.AllocateSpace,Datastore.Audit",
+		prefix + "csi-vm":    "VM.Audit,VM.Config.Disk",
+		prefix + "ccm-vm":    "VM.Audit,VM.GuestAgent.Audit",
+		CAPMOXVMRole(prefix): capmoxVMPrivs,
 	}
 }
+
+// CAPMOXVMRole is the CAPMOX token's role on the tenant's pool.
+func CAPMOXVMRole(prefix string) string { return prefix + "capmox-vm" }
+
+// capmoxVMPrivs are the privileges of the built-in role PVEVMAdmin
+// (pve-access-control, AccessControl.pm) without VM.Config.Network,
+// VM.Snapshot, VM.Snapshot.Rollback and VM.Backup (decision 0032).
+// Proxmox guards a VM's firewall options, rules and ipsets with
+// VM.Config.Network, so with it the token could switch off its VMs'
+// firewall; the platform writes the VMs' network devices instead
+// (EnsureVMFirewall). A rollback or a restore over a VM would bring back
+// a network device without the platform, and CAPMOX uses neither.
+const capmoxVMPrivs = "VM.Allocate,VM.Audit,VM.Clone,VM.Config.CDROM,VM.Config.CPU," +
+	"VM.Config.Cloudinit,VM.Config.Disk,VM.Config.HWType,VM.Config.Memory,VM.Config.Options,VM.Console," +
+	"VM.GuestAgent.Audit,VM.GuestAgent.FileRead,VM.GuestAgent.FileSystemMgmt,VM.GuestAgent.FileWrite," +
+	"VM.GuestAgent.Unrestricted,VM.Migrate,VM.PowerMgmt,VM.Replicate"
 
 type acl struct {
 	path, role string
@@ -122,7 +139,7 @@ func (p TenantPlan) acls() map[string][]acl {
 	capmox = append(capmox, []acl{
 		{"/", AuditRole(pre), false},
 		{pathNodes, AuditRole(pre), true},
-		{"/pool/" + p.Pool(), "PVEVMAdmin", true},
+		{"/pool/" + p.Pool(), CAPMOXVMRole(pre), true},
 		{"/pool/" + p.TemplatePool, "PVETemplateUser", true},
 		{sdnPath, "PVESDNUser", true},
 		{"/storage/" + p.BootstrapStorage(), "PVEDatastoreAdmin", true},

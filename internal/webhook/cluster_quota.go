@@ -82,9 +82,15 @@ func (p ClusterPause) reservedByOthers(ctx context.Context, ns, self string) (ku
 // fits, or a refusal when it does not. Shrinks and other changes pass; the
 // operator lowers the reservation once a shrink is done.
 func (p ClusterPause) checkGrowth(ctx context.Context, ns string, oldU, newU *unstructured.Unstructured) (string, string, error) {
-	reserved, granted := controller.Reservation(oldU)
-	if !granted {
+	if oldU.GetAnnotations()[controller.AnnotationGranted] != annotationTrue {
 		return "", "", nil
+	}
+	reserved, ok := controller.Reservation(oldU)
+	if !ok {
+		// Only the platform writes the reservation, so it is always
+		// readable; if not, fail closed: the cluster keeps what it has, and
+		// anything larger is checked against the quota.
+		reserved, _ = controller.WorstCase(oldU)
 	}
 	want, err := controller.WorstCase(newU)
 	if err != nil {
@@ -161,7 +167,7 @@ func (p ClusterPause) createWarnings(ctx context.Context, ns string, u *unstruct
 func overQuota(others, want, quota kurnikv1.Quota) string {
 	var over []string
 	check := func(unit string, o, w, q int) {
-		if o+w > q {
+		if exceeds(o, w, q) {
 			over = append(over, fmt.Sprintf("%d %s left of %d", max(q-o, 0), unit, q))
 		}
 	}
@@ -177,7 +183,7 @@ func overQuota(others, want, quota kurnikv1.Quota) string {
 func atMost(others, want, quota kurnikv1.Quota) string {
 	var out []string
 	check := func(unit string, o, w, q int) {
-		if o+w > q {
+		if exceeds(o, w, q) {
 			out = append(out, fmt.Sprintf("%d %s (quota %d, other clusters %d)", max(q-o, 0), unit, q, o))
 		}
 	}
@@ -186,6 +192,10 @@ func atMost(others, want, quota kurnikv1.Quota) string {
 	check("GiB of disk", others.DiskGiB, want.DiskGiB, quota.DiskGiB)
 	return strings.Join(out, ", ")
 }
+
+// exceeds reports whether others plus want is more than the quota, without
+// adding them: a sum could overflow and wrap to an amount that fits.
+func exceeds(others, want, quota int) bool { return controller.OverQuota(others, want, quota) }
 
 // remaining is what the quota has left after others.
 func remaining(others, quota kurnikv1.Quota) kurnikv1.Quota {

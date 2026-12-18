@@ -390,10 +390,15 @@ while the datacenter firewall is off, and before the environment has checked
 it (reason `FirewallUnknown`; see the environment's condition `FirewallOn`).
 
 A node starts closed (its template's firewall drops inbound traffic) and opens
-when kurnik has written its rules, a few seconds after the clone. The event
-`FirewallWritten` on the node's ProxmoxMachine records it; `FirewallFailed`
-says why not, and `FirewallFlagMissing` that the provider did not set the
-firewall flag on the network device (kurnik then sets it):
+when kurnik has written its rules, a few seconds after the clone. kurnik also
+writes the node's network device, on the tenant's network with the firewall
+flag on: the Proxmox provider's token may not, because the same privilege
+would let it switch off the node's firewall. Until kurnik has written it, the
+provider's first attempt to configure a new node fails with
+`Permission check failed (/vms/<id>, VM.Config.Network)` and is retried; this
+is expected. The event `FirewallWritten` on the node's ProxmoxMachine records
+it; `FirewallFailed` says why not, for instance a device on a bridge that is
+not the tenant's:
 
 ```shell
 kubectl -n tenant-team-a get events --field-selector reason=FirewallFailed

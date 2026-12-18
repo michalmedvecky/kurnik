@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -360,15 +361,87 @@ type VMFirewall struct {
 	Group string // the tenant's security group
 	// Sources the VM may send from; empty leaves the IP filter off.
 	Sources []string
+	// NICs are the VM's network devices, written by the platform with the
+	// firewall flag on. The CAPMOX token lacks VM.Config.Network, which is
+	// also the privilege of a VM's firewall, so it cannot write them
+	// (contract "Proxmox privileges per component", section 3.1). Empty
+	// leaves the devices as they are and only sets the flag on net0.
+	NICs []NIC
+}
+
+// NIC is one network device of a tenant VM, as the ProxmoxMachine asks for
+// it. The platform writes it in the form CAPMOX compares, so CAPMOX finds
+// it in place and writes no device itself.
+type NIC struct {
+	Name   string // net0, net1, ...
+	Model  string // virtio when empty
+	Bridge string
+	MTU    *int
+	VLAN   *int
+	Queues *int
+}
+
+var reNIC = regexp.MustCompile(`^net[0-9]+$`)
+
+// value returns the device as Proxmox stores it, with the firewall flag on,
+// keeping the MAC address of cur when cur has the same model.
+func (n NIC) value(cur string) string {
+	model := n.model()
+	first := model
+	if m, mac, ok := strings.Cut(strings.Split(cur, ",")[0], "="); ok && m == model {
+		first = model + "=" + mac
+	}
+	parts := []string{first, "bridge=" + n.Bridge}
+	if n.MTU != nil {
+		parts = append(parts, "mtu="+strconv.Itoa(*n.MTU))
+	}
+	if n.VLAN != nil {
+		parts = append(parts, "tag="+strconv.Itoa(*n.VLAN))
+	}
+	if n.Queues != nil {
+		parts = append(parts, "queues="+strconv.Itoa(*n.Queues))
+	}
+	return strings.Join(append(parts, "firewall=1"), ",")
+}
+
+func (n NIC) model() string {
+	if n.Model == "" {
+		return "virtio"
+	}
+	return n.Model
+}
+
+// matches reports whether cur is the device n asks for, with the firewall
+// flag on, by the fields CAPMOX compares.
+func (n NIC) matches(cur string) bool {
+	if cur == "" {
+		return false
+	}
+	opts := map[string]string{}
+	fields := strings.Split(cur, ",")
+	model, _, _ := strings.Cut(fields[0], "=")
+	for _, f := range fields[1:] {
+		k, v, _ := strings.Cut(f, "=")
+		opts[k] = v
+	}
+	same := func(key string, want *int) bool {
+		if want == nil {
+			return opts[key] == ""
+		}
+		return opts[key] == strconv.Itoa(*want)
+	}
+	return model == n.model() && opts["bridge"] == n.Bridge && opts["firewall"] == "1" &&
+		same("mtu", n.MTU) && same("tag", n.VLAN) && same("queues", n.Queues)
 }
 
 // EnsureVMFirewall puts a tenant VM behind its tenant's security group, with
 // the IP filter on: the group as the VM's only rule, ipset ipfilter-net0
-// holding the tenant subnet, the firewall flag on net0, then the VM
-// firewall on, with inbound traffic accepted unless the group drops it.
-// While anything is being corrected, inbound traffic is dropped. It reports
-// what it changed; nicFlag is true when net0 lacked the firewall flag,
-// which the class asks CAPMOX to set (patch 0002).
+// holding the tenant subnet, its network devices (v.NICs) with the firewall
+// flag on, then the VM firewall on, with inbound traffic accepted unless
+// the group drops it. While anything is being corrected, inbound traffic is
+// dropped. It reports what it changed; nicFlag is true when, without
+// v.NICs, net0 lacked the firewall flag, which the class asks CAPMOX to set
+// (patch 0002).
 func (c *Client) EnsureVMFirewall(ctx context.Context, v VMFirewall) (changed []string, nicFlag bool, err error) {
 	vm := "/nodes/" + url.PathEscape(v.Node) + "/qemu/" + strconv.Itoa(v.VMID)
 	base := vm + "/firewall"
@@ -423,15 +496,19 @@ func (c *Client) EnsureVMFirewall(ctx context.Context, v VMFirewall) (changed []
 			changed = append(changed, "ipfilter-net0")
 		}
 	}
-	var cfg struct {
-		Net0 string `json:"net0"`
-	}
+	var cfg map[string]any
 	if err := c.Get(ctx, vm+"/config", nil, &cfg); err != nil {
 		return changed, false, err
 	}
-	if cfg.Net0 != "" && !slices.Contains(strings.Split(cfg.Net0, ","), "firewall=1") {
+	net0, _ := cfg["net0"].(string)
+	nics, err := c.ensureNICs(ctx, vm, cfg, v.NICs, closeFirst)
+	changed = append(changed, nics...)
+	if err != nil {
+		return changed, false, err
+	}
+	if len(v.NICs) == 0 && net0 != "" && !slices.Contains(strings.Split(net0, ","), "firewall=1") {
 		nicFlag = true
-		net0 := strings.TrimSuffix(strings.ReplaceAll(cfg.Net0, ",firewall=0", "")+",firewall=1", ",")
+		net0 := strings.TrimSuffix(strings.ReplaceAll(net0, ",firewall=0", "")+",firewall=1", ",")
 		if err := c.Put(ctx, vm+"/config", url.Values{"net0": {net0}}, nil); err != nil {
 			return changed, true, fmt.Errorf("firewall flag on net0: %w", err)
 		}
@@ -445,6 +522,43 @@ func (c *Client) EnsureVMFirewall(ctx context.Context, v VMFirewall) (changed []
 		return changed, nicFlag, fmt.Errorf("options: %w", err)
 	}
 	return append(changed, "options"), nicFlag, nil
+}
+
+// ensureNICs writes each device of nics that cfg does not hold as asked,
+// closing the VM first, and checks that the change applied.
+func (c *Client) ensureNICs(ctx context.Context, vm string, cfg map[string]any, nics []NIC,
+	closeFirst func() error) (changed []string, err error) {
+	for _, n := range nics {
+		if !reNIC.MatchString(n.Name) || n.Bridge == "" {
+			return changed, fmt.Errorf("network device %q on bridge %q is not valid", n.Name, n.Bridge)
+		}
+		cur, _ := cfg[n.Name].(string)
+		if n.matches(cur) {
+			continue
+		}
+		if err := closeFirst(); err != nil {
+			return changed, err
+		}
+		if err := c.Put(ctx, vm+"/config", url.Values{n.Name: {n.value(cur)}}, nil); err != nil {
+			return changed, fmt.Errorf("network device %s: %w", n.Name, err)
+		}
+		changed = append(changed, n.Name)
+	}
+	if len(changed) > 0 {
+		// On a running VM a device that cannot be hot-plugged stays
+		// pending: the VM stays closed until it applies.
+		var now map[string]any
+		if err := c.Get(ctx, vm+"/config", nil, &now); err != nil {
+			return changed, err
+		}
+		for _, n := range nics {
+			if cur, _ := now[n.Name].(string); !n.matches(cur) {
+				return changed, fmt.Errorf("network device %s is pending until the VM restarts; "+
+					"the VM stays closed to inbound traffic until then", n.Name)
+			}
+		}
+	}
+	return changed, nil
 }
 
 // ensureVMIPFilter makes the VM's ipset ipfilter-net0 hold exactly sources.
