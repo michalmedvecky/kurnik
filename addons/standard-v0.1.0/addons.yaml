@@ -161,26 +161,54 @@ spec:
       metadata: { name: "kurnik:metrics" }
       rules:
       - apiGroups: [""]
-        resources: [nodes, nodes/metrics, services, endpoints, pods]
+        resources: [nodes, nodes/metrics, pods]
         verbs: [get, list, watch]
       - apiGroups: [discovery.k8s.io]
         resources: [endpointslices]
         verbs: [get, list, watch]
-      - nonResourceURLs: [/metrics, /metrics/cadvisor]
+      - nonResourceURLs: [/metrics]
         verbs: [get]
     - apiVersion: rbac.authorization.k8s.io/v1
       kind: ClusterRoleBinding
       metadata: { name: "kurnik:metrics" }
       roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "kurnik:metrics" }
       subjects: [{ kind: ServiceAccount, name: kurnik-metrics, namespace: kurnik-monitoring }]
-    # kube-state-metrics reads, never writes, every object it reports on.
+    # kube-state-metrics lists the objects it reports on, and nothing else:
+    # no Secrets or ConfigMaps, whose contents a list returns.
     - apiVersion: rbac.authorization.k8s.io/v1
       kind: ClusterRole
       metadata: { name: "kurnik:kube-state-metrics" }
       rules:
-      - apiGroups: ["", apps, batch, autoscaling, policy, networking.k8s.io, storage.k8s.io,
-                    certificates.k8s.io, coordination.k8s.io, admissionregistration.k8s.io, discovery.k8s.io]
-        resources: ["*"]
+      - apiGroups: [""]
+        resources: [nodes, pods, services, namespaces, persistentvolumeclaims, persistentvolumes,
+                    resourcequotas, limitranges, replicationcontrollers]
+        verbs: [list, watch]
+      - apiGroups: [apps]
+        resources: [deployments, daemonsets, statefulsets, replicasets]
+        verbs: [list, watch]
+      - apiGroups: [batch]
+        resources: [jobs, cronjobs]
+        verbs: [list, watch]
+      - apiGroups: [autoscaling]
+        resources: [horizontalpodautoscalers]
+        verbs: [list, watch]
+      - apiGroups: [policy]
+        resources: [poddisruptionbudgets]
+        verbs: [list, watch]
+      - apiGroups: [networking.k8s.io]
+        resources: [networkpolicies, ingresses]
+        verbs: [list, watch]
+      - apiGroups: [storage.k8s.io]
+        resources: [storageclasses, volumeattachments]
+        verbs: [list, watch]
+      - apiGroups: [certificates.k8s.io]
+        resources: [certificatesigningrequests]
+        verbs: [list, watch]
+      - apiGroups: [coordination.k8s.io]
+        resources: [leases]
+        verbs: [list, watch]
+      - apiGroups: [discovery.k8s.io]
+        resources: [endpointslices]
         verbs: [list, watch]
     - apiVersion: rbac.authorization.k8s.io/v1
       kind: ClusterRoleBinding
@@ -201,7 +229,10 @@ spec:
             containers:
             - name: kube-state-metrics
               image: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0
-              args: [--port=8080, --telemetry-port=8081]
+              args:
+              - --port=8080
+              - --telemetry-port=8081
+              - --resources=nodes,pods,services,namespaces,persistentvolumeclaims,persistentvolumes,resourcequotas,limitranges,replicationcontrollers,deployments,daemonsets,statefulsets,replicasets,jobs,cronjobs,horizontalpodautoscalers,poddisruptionbudgets,networkpolicies,ingresses,storageclasses,volumeattachments,certificatesigningrequests,leases,endpointslices
               ports: [{ name: metrics, containerPort: 8080 }]
               readinessProbe: { tcpSocket: { port: metrics } }
               resources: { requests: { cpu: 10m, memory: 64Mi }, limits: { memory: 256Mi } }
@@ -222,7 +253,7 @@ spec:
             containers:
             - name: node-exporter
               image: prom/node-exporter:v1.13.1
-              args: [--path.rootfs=/host, --web.listen-address=:9100]
+              args: [--path.rootfs=/host, --path.procfs=/host/proc, --path.sysfs=/host/sys, --web.listen-address=:9100]
               ports: [{ name: metrics, containerPort: 9100 }]
               resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi } }
               securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
@@ -239,11 +270,17 @@ spec:
           scrape_configs:
           - job_name: apiserver
             scheme: https
-            kubernetes_sd_configs: [{ role: endpoints, namespaces: { names: [default] } }]
+            kubernetes_sd_configs: [{ role: endpointslice, namespaces: { names: [default] } }]
             authorization: { credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token }
             tls_config: { ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt }
             relabel_configs:
             - { source_labels: [__meta_kubernetes_service_name], regex: kubernetes, action: keep }
+            # The request latency histograms alone are tens of thousands of
+            # series per cluster; the tenant's quota is better spent elsewhere.
+            metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: (apiserver_request_duration_seconds|apiserver_request_sli_duration_seconds|apiserver_response_sizes|apiserver_watch_events_sizes|etcd_request_duration_seconds|rest_client_request_duration_seconds|rest_client_rate_limiter_duration_seconds|apiserver_admission_.*_duration_seconds|workqueue_.*_duration_seconds)_bucket
+              action: drop
           - job_name: kubelet
             scheme: https
             kubernetes_sd_configs: [{ role: node }]
@@ -253,6 +290,10 @@ spec:
             tls_config: { insecure_skip_verify: true }
             relabel_configs:
             - { source_labels: [__meta_kubernetes_node_name], target_label: node }
+            metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: (rest_client_.*|kubelet_runtime_operations_duration_seconds|storage_operation_duration_seconds|kubelet_http_requests_duration_seconds)_bucket
+              action: drop
           - job_name: cadvisor
             scheme: https
             metrics_path: /metrics/cadvisor
@@ -261,6 +302,10 @@ spec:
             tls_config: { insecure_skip_verify: true }
             relabel_configs:
             - { source_labels: [__meta_kubernetes_node_name], target_label: node }
+            metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: container_(blkio_device_usage_total|tasks_state|memory_failures_total|fs_.*|network_tcp_usage_total|network_udp_usage_total)
+              action: drop
           - job_name: node-exporter
             kubernetes_sd_configs: [{ role: pod, namespaces: { names: [kurnik-monitoring] } }]
             relabel_configs:

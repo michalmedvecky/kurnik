@@ -314,6 +314,10 @@ change it:
       value: { url: "https://metrics.example.com/api/v1/push" }
 ```
 
+Your own endpoint must accept Prometheus remote write without credentials
+and be reachable from the tenant's network. A withdrawn token's Secret stays
+in the cluster but no longer works.
+
 With an identity provider, the tenant's owners are `cluster-admin` in the
 cluster under their provider names with the prefix `oidc:`: the owner
 `group:team-a-admins` is the group `oidc:team-a-admins`. What a kubeconfig

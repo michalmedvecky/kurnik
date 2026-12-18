@@ -147,7 +147,25 @@ tenant comes from the token, never from the cluster.
   before the credential exists), remote-writes to `<url>/api/v1/push` with
   `token` as a bearer credential and `ca.crt` as the only trusted CA. The
   token and CA are read on every request; a new or changed `url` restarts
-  the agent through its liveness probe (within about two minutes).
+  the agent through its liveness probe (within a few minutes, after the
+  kubelet syncs the Secret).
+- A ClusterResourceSet never deletes what it applied, so a revoked
+  credential's Secret stays in the workload cluster with a token the gateway
+  refuses (401). With `managedMonitoring: false` the agent no longer writes
+  to the gateway; when the tenant's monitoring is off (`activeSeries: 0`)
+  it keeps trying and each batch is refused and dropped.
+- The `cluster` label is set by the agent, which the cluster's owner
+  controls: any holder of a tenant's token can write series under another
+  cluster name of the same tenant. Platform rules and alerts must not trust
+  `cluster` beyond the tenant.
+- Series the tenant's quota is better spent without are dropped at the
+  agent: request latency histograms of the API server and the kubelet, and
+  per-device or per-filesystem cAdvisor series. The kubelet is scraped
+  without verifying its serving certificate (kubelets serve self-signed
+  ones); verifying it once serving certificates are signed through the API
+  is a follow-up.
+- metrics-server (spec section 9, for `kubectl top` and autoscaling) is not
+  part of this collector; it is issue #83.
 - Images (pinned): `prom/prometheus:v3.17.0`,
   `prom/node-exporter:v1.13.1`,
   `registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0`. The offline
