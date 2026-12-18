@@ -131,10 +131,12 @@ func TestLegacyTenants(t *testing.T) {
 	list := `{"items":[
 	 {"metadata":{"name":"old-pool"},"status":{"proxmox":{"pool":"kurnik-x-old-pool"}}},
 	 {"metadata":{"name":"old-user"},"status":{"proxmox":{"pool":"kurnik-x/old-user","user":"kurnik-x-old-user@pve"}}},
-	 {"metadata":{"name":"new"},"status":{"proxmox":{"pool":"kurnik-x/new"}}},
+	 {"metadata":{"name":"own-bs"},"status":{"proxmox":{"pool":"kurnik-x/own-bs",
+	   "bootstrapStorage":"kurnik-x-own-bs-bs"}}},
+	 {"metadata":{"name":"new"},"status":{"proxmox":{"pool":"kurnik-x/new","bootstrapStorage":"kurnik-x-bs-3"}}},
 	 {"metadata":{"name":"fresh"},"status":{}}]}`
 	got := legacyTenants([]byte(list))
-	if len(got) != 2 || got[0] != "old-pool" || got[1] != "old-user" {
+	if len(got) != 3 || got[0] != "old-pool" || got[1] != "old-user" || got[2] != "own-bs" {
 		t.Errorf("legacy tenants %v", got)
 	}
 }

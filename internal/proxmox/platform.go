@@ -172,8 +172,10 @@ func adminBridgeGrant(g userGrant, zone string) bool {
 	if !ok || g.role != "PVESDNAdmin" {
 		return false
 	}
-	z, _, _ := strings.Cut(rest, "/")
-	return z != zone
+	// Only a vnet or bridge, never a whole zone: an earlier zone of the
+	// environment loses its grant.
+	z, vnet, _ := strings.Cut(rest, "/")
+	return z != zone && vnet != "" && !strings.Contains(vnet, "/")
 }
 
 // PlatformToken makes a new token for the platform user, without
@@ -199,8 +201,9 @@ func (c *Client) PlatformToken(ctx context.Context, prefix string) (id, secret s
 
 // LegacyObjects names what an installation still has on Proxmox from before
 // decision 0030, which the narrow platform token cannot reach: tenants'
-// flat pools kurnik-<ID>-<tenant> and the flat placeholder pool, and users
-// that kurnik made as a tenant's one user. kurnik init asks it with the
+// flat pools kurnik-<ID>-<tenant> and the flat placeholder pool, users
+// that kurnik made as a tenant's one user, and tenants' own bootstrap
+// storages kurnik-<ID>-<tenant>-bs (before point 7). kurnik init asks it with the
 // administrator's token, so that a tenant whose Kubernetes status was lost
 // still keeps the installation on that token.
 func (c *Client) LegacyObjects(ctx context.Context, prefix string) ([]string, error) {
@@ -222,6 +225,15 @@ func (c *Client) LegacyObjects(ctx context.Context, prefix string) ([]string, er
 	}
 	if err := c.Get(ctx, "/access/users", nil, &users); err != nil {
 		return nil, fmt.Errorf("listing users: %w", err)
+	}
+	ids, err := c.StorageIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		if strings.HasPrefix(id, prefix) && strings.HasSuffix(id, "-bs") {
+			out = append(out, "storage "+id)
+		}
 	}
 	tenantOf := "kurnik " + ParentPool(prefix) + " tenant "
 	for _, u := range users {

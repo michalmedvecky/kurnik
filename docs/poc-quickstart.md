@@ -15,7 +15,8 @@ On Proxmox VE 9.2 or later:
   0030) and that user's token, which is what the operator gets; the
   administrator token is not stored. `--platform-token given` gives the
   operator the administrator token instead, and an installation that still
-  has tenants made before this change keeps it until they are made again.
+  has tenants made before this change keeps it until they are made again;
+  then run `kurnik init` again to switch to the narrow token.
   The narrow token needs `libpve-access-control` 9.2.3 or later on every
   node; the environment's condition `PackagesSupported` says whether your
   nodes have it. kurnik's guard also refuses calls on objects outside what

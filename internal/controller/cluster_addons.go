@@ -416,6 +416,11 @@ func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *uns
 	// placeholder's configuration, then the placeholder. What was deleted
 	// before a failure is reported too.
 	deleted, err := px.DeletePlaceholder(ctx, placeholderOf(inst, t.Name, c.GetName(), vmid), nodes, storages)
+	if err == nil {
+		// A next cluster on this VMID gets a new placeholder, whose
+		// grant the tenant must make again: wake it then too.
+		r.woken.Delete(vmid)
+	}
 	if len(deleted) > 0 {
 		logf.FromContext(ctx).Info("deleted the cluster's volumes", "cluster", c.GetName(), "volumes", deleted)
 	}

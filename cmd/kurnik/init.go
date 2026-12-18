@@ -368,12 +368,16 @@ func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret 
 		}
 		if len(legacy) > 0 {
 			fmt.Printf("  Proxmox holds %s from before the narrow platform token, which cannot reach them; the "+
-				"operator keeps the token from --token-file until those tenants are made again (decision 0030)\n",
+				"operator keeps the token from --token-file until those tenants are made again, or, if no tenant "+
+				"uses them any more, until you delete them on Proxmox; then run kurnik init again (decision 0030)\n",
 				strings.Join(legacy, ", "))
 			mode = platformGiven
 		}
 	}
 	if mode != platformNarrow {
+		if newToken {
+			fmt.Println("  --new-platform-token does nothing: the operator does not use the platform token")
+		}
 		fmt.Println("  the operator uses the token from --token-file")
 		return tokenID, secret, nil
 	}
@@ -524,13 +528,15 @@ func platformMode(ctx, asked string) (string, error) {
 }
 
 // legacyTenants names the tenants of a tenant list (JSON) made before
-// decision 0030: a flat pool or one user.
+// decision 0030: a flat pool, one user, or a bootstrap storage of its own
+// (kurnik-<ID>-<tenant>-bs, before 0030 point 7), which the narrow token
+// may not grant.
 func legacyTenants(list []byte) []string {
 	var l struct {
 		Items []struct {
 			Metadata struct{ Name string } `json:"metadata"`
 			Status   struct {
-				Proxmox struct{ Pool, User string } `json:"proxmox"`
+				Proxmox struct{ Pool, User, BootstrapStorage string } `json:"proxmox"`
 			} `json:"status"`
 		} `json:"items"`
 	}
@@ -540,7 +546,8 @@ func legacyTenants(list []byte) []string {
 	var out []string
 	for _, t := range l.Items {
 		px := t.Status.Proxmox
-		if px.User != "" || px.Pool != "" && !strings.Contains(px.Pool, "/") {
+		flat := px.Pool != "" && !strings.Contains(px.Pool, "/")
+		if px.User != "" || flat || strings.HasSuffix(px.BootstrapStorage, "-bs") {
 			out = append(out, t.Metadata.Name)
 		}
 	}

@@ -99,6 +99,8 @@ func TestEnsurePlatformUser(t *testing.T) {
 		{"/", "Administrator", true}: true, // more than it should hold
 		// The administrator's, for a tenant with existingVnet: it stays.
 		{"/sdn/zones/tenants/vlan20", "PVESDNAdmin", true}: true,
+		// A whole zone the environment no longer names: it goes.
+		{"/sdn/zones/old", "PVESDNAdmin", true}: true,
 	}, tokens: map[string]url.Values{}}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
@@ -208,6 +210,9 @@ func TestLegacyObjectsAndEarlyGrants(t *testing.T) {
 		case p == "/pools":
 			_, _ = w.Write([]byte(`{"data":[{"poolid":"kurnik-x7k2p"},{"poolid":"kurnik-x7k2p/team-b"},` +
 				`{"poolid":"kurnik-x7k2p-team-a"},{"poolid":"dev"},{"poolid":"kurnik-y9-team-c"}]}`))
+		case p == "/storage":
+			_, _ = w.Write([]byte(`{"data":[{"storage":"san"},{"storage":"kurnik-x7k2p-bs-1"},` +
+				`{"storage":"kurnik-x7k2p-team-d-bs"}]}`))
 		case p == "/access/users":
 			_, _ = w.Write([]byte(`{"data":[` +
 				`{"userid":"kurnik-x7k2p-team-a@pve","comment":"kurnik kurnik-x7k2p tenant team-a"},` +
@@ -235,7 +240,8 @@ func TestLegacyObjectsAndEarlyGrants(t *testing.T) {
 	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Guard: g}
 	ctx := context.Background()
 	legacy, err := c.LegacyObjects(ctx, "kurnik-x7k2p-")
-	if err != nil || !slices.Equal(legacy, []string{"pool kurnik-x7k2p-team-a", "user kurnik-x7k2p-team-a@pve"}) {
+	if err != nil || !slices.Equal(legacy, []string{"pool kurnik-x7k2p-team-a", "storage kurnik-x7k2p-team-d-bs",
+		"user kurnik-x7k2p-team-a@pve"}) {
 		t.Errorf("legacy %v, %v", legacy, err)
 	}
 	n, err := c.RemoveEarlyComponentGrants(ctx, "kurnik-x7k2p-")

@@ -170,7 +170,7 @@ grant is missing. **assumed** (lab run pending)
 | Path | Role | Propagate | Needed for | Mark |
 | --- | --- | --- | --- | --- |
 | `/pool/<pool>` | `kurnik-<ID>-csi-vm` | yes | attaching and detaching volumes on the tenant's VMs | verified ([S3](../spikes/reports/s3-2026-12-15.md)) |
-| `/vms/<controller VMID>` | `kurnik-<ID>-csi-vm` | no | reading volumes named after the controller VMID, which is their owner | verified (S3) |
+| `/vms/<controller VMID>` | `kurnik-<ID>-csi-vm` | no | reading volumes named after the controller VMID, which is their owner; granted once the VMID holds its placeholder VM (decision 0030) | verified (S3) |
 | `/storage/<storage>` | `kurnik-<ID>-space` | yes | creating and growing volumes | verified (S3) |
 
 - The token cannot delete a volume through the storage: that needs

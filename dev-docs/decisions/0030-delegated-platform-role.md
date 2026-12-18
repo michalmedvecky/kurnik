@@ -220,19 +220,21 @@ its role on the parent pool.
 | `/access/groups/kurnik-<ID>-capmox`, `-csi`, `-ccm`, and `kurnik-<ID>-storage-<storage>` for each storage | `kurnik-<ID>-group` (`User.Modify`) | no | creating, changing and removing tenant users, and their storage groups |
 | `/pool/kurnik-<ID>` | `kurnik-<ID>-platform` (`Pool.Allocate`, `Pool.Audit`, every privilege of `PVEVMAdmin`, `VM.GuestAgent.Audit`) | yes | sub-pools, placeholder VMs, VM firewalls, node images, delegating pool grants |
 | `/sdn` | `kurnik-<ID>-sdn` (`SDN.Allocate`, `SDN.Audit`) | no | applying SDN |
+| `/sdn` | `kurnik-<ID>-sdn-audit` (`SDN.Audit`) | yes | every zone's subnet gateways, for the host-address ipset (added in implementation) |
 | `/sdn/zones/<zone>` | `PVESDNAdmin` | yes | tenant vnets and their grants |
+| `/pool/<templates>`, when not under `kurnik-<ID>` | `kurnik-<ID>-templates` (`Pool.Allocate`, `Pool.Audit`, `VM.Audit`, `VM.Clone`) | yes | granting tenants `PVETemplateUser` (added in implementation) |
 | `/storage/kurnik-<ID>-bs-<n>` | `PVEDatastoreAdmin` | yes (a propagated grant needs a propagated superset, fact 1) | bootstrap storages and their grants |
 | `/storage/<storage>`, each of the environment | `kurnik-<ID>-space` (`Datastore.AllocateSpace`, `Datastore.Audit`) | no | placeholder VM volumes (point 3) |
 | the import storage | `PVEDatastoreUser` plus `Datastore.AllocateTemplate` | no | `kurnik image` |
 
 *Status:* `kurnik init` makes the user, the roles `kurnik-<ID>-platform`, `-users`, `-group`,
 `-sdn` and `-sdn-audit`, exactly these ACLs (others it holds are taken away) and a token without
-privilege separation for the operator (`--platform-token narrow`, the default). Added to the
-table: `kurnik-<ID>-sdn-audit` (`SDN.Audit`) propagated on `/sdn`, because the host-address ipset
-needs every zone's subnet gateways; the platform role on the template pool when it is not under
-the parent pool, a role `kurnik-<ID>-templates` (`Pool.Allocate`, `Pool.Audit`, `VM.Audit`,
-`VM.Clone`) on the template pool when it is not under the parent pool, to grant `PVETemplateUser`
-there without rights on other VMs a shared template pool may hold. The import storage row is left
+privilege separation for the operator (`--platform-token narrow`, the default). The two rows
+marked "added in implementation" were not in the first table: the host-address ipset needs every
+zone's subnet gateways, and a template pool outside the parent pool may hold VMs that are not
+kurnik's, so the platform gets only enough there to clone and to grant `PVETemplateUser`.
+`Pool.Allocate` there still lets a leaked platform token change that pool and move into it VMs it
+already administers. The import storage row is left
 out: `kurnik image` runs with the person's own token. The operator finds groups in the group list
 and reports a missing role or group as "run kurnik init again". The CSI grant on a controller VMID
 is made once the VMID holds its placeholder (the platform has `VM.Allocate` there only through the

@@ -176,12 +176,17 @@ func TestClusterDeletionDeletesPlaceholder(t *testing.T) {
 	ph := &fakePlaceholders{}
 	r := &ClusterControllersReconciler{Client: cl, Recorder: record.NewFakeRecorder(10),
 		Placeholders: func(context.Context, *kurnikv1.ProxmoxEnvironment) (PlaceholderAPI, error) { return ph, nil }}
+	r.woken.Store(7390, struct{}{})
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(c)}); err != nil {
 		t.Fatal(err)
 	}
 	want := "7390 kurnik-x7k2p-team-a-web-volumes kurnik-x7k2p/volume_owners kurnik-x7k2p [pve1 pve2] [san]"
 	if !slices.Equal(ph.deleted, []string{want}) {
 		t.Errorf("deleted %v", ph.deleted)
+	}
+	// The next cluster on this VMID wakes the tenant again.
+	if _, seen := r.woken.Load(7390); seen {
+		t.Error("the deleted placeholder's VMID is still marked as woken")
 	}
 }
 
