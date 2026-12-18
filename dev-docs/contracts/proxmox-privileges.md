@@ -25,12 +25,29 @@ Every row carries a mark:
 | Tenant token `csi` | the CSI controller and the volume guard | Secret `proxmox-csi` in the tenant namespace, copied to `<cluster>-proxmox-csi` per cluster | one per tenant |
 | Tenant token `ccm` | the cloud controller | Secret `proxmox-ccm` in the tenant namespace, copied to `<cluster>-proxmox-ccm` per cluster | one per tenant |
 
-- The three tenant tokens belong to one user per tenant,
-  `kurnik-<installation ID>-<tenant>@pve`, and are named after the
-  component. They are created with privilege separation on, and every ACL
-  is set for the user and for the token, so a token's rights are exactly
-  its own ACLs. **verified** ([S3a](../spikes/reports/s3a-2026-12-15.md),
-  lab end-to-end test)
+- A tenant made after [0030](../decisions/0030-delegated-platform-role.md)
+  has one user per token, `kurnik-<installation ID>-<tenant>_<token>@pve`
+  (the token named after the component, `capmox`, then `capmox-2` and so
+  on as it is replaced), in the group `kurnik-<installation ID>-<component>`.
+  The operator makes the user with a random password, signs in as it to
+  have it create its one token, named like it, without privilege
+  separation, and forgets the password. The token's rights are exactly
+  its user's: the ACLs set for the user and those of its groups (section
+  3). A new token is a new user; the
+  old user goes with its token and grants. The user's comment marks it as
+  kurnik's for that tenant. A realm that requires a second factor cannot
+  hold these users. The tenant's status names no user; its tokens name
+  their users. The `_` is in no Kubernetes name, so no tenant's user can
+  have the name of another tenant's component user. Grants go only to the
+  users, never to their tokens. **assumed** (Proxmox rules read from
+  source, access-control 9.2.1: a token without privilege separation may
+  be made by its own user; lab run pending)
+- A tenant made before 0030 keeps its one user,
+  `kurnik-<installation ID>-<tenant>@pve`, whose three tokens are named
+  after the component and have privilege separation on; every ACL is set
+  for the user and for the token, so a token's rights are exactly its own
+  ACLs. **verified** ([S3a](../spikes/reports/s3a-2026-12-15.md), lab
+  end-to-end test)
 - The tenant's owners cannot read these Secrets: the owner role grants no
   access to Secrets. Only the controllers that use them read them.
 - CAPMOX has no credential of its own: every cluster names its tenant's
@@ -42,7 +59,8 @@ Every row carries a mark:
 
 ## 2. Rules
 
-1. **Privilege separation on** for every tenant token (section 1).
+1. **Each tenant token's rights are its own**: a user per token for tenants
+   made after 0030, privilege separation for older ones (section 1).
 2. **Installation roles.** Where no built-in role fits, kurnik defines a
    role named `kurnik-<installation ID>-<name>`. `kurnik init` creates it,
    with the groups `kurnik-<installation ID>-capmox`, `-csi` and `-ccm` (no
@@ -59,7 +77,7 @@ Every row carries a mark:
 5. **Every boundary has a test.** Section 4 lists what each token must not
    be able to do, and where that is shown.
 6. **Nothing is granted by hand.** The operator sets every tenant ACL on
-   each reconcile and removes every grant of the tenant's user and tokens
+   each reconcile and removes every grant of the tenant's users and tokens
    that this section does not give them: a storage taken from the tenant, a
    changed template pool or bridge, a storage the environment no longer
    lists, a grant of an earlier version. It finds them in `/access/acl`,
@@ -98,6 +116,20 @@ Installation roles:
 | `kurnik-<ID>-csi-vm` | `VM.Audit`, `VM.Config.Disk` |
 | `kurnik-<ID>-ccm-vm` | `VM.Audit`, `VM.GuestAgent.Audit` |
 | `kurnik-<ID>-capmox-vm` | every privilege of `PVEVMAdmin` except `VM.Config.Network`, `VM.Snapshot`, `VM.Snapshot.Rollback` and `VM.Backup` ([0032](../decisions/0032-platform-writes-vm-network-devices.md)) |
+
+For a tenant with a user per token (section 1), the grants on `/`, `/nodes`
+and `/storage/<storage>` below are not set on the tenant's users, since
+they need `Permissions.Modify`, which the platform does not hold. `kurnik
+init` grants them once to groups: the audit role on `/` and `/nodes` to
+`kurnik-<ID>-capmox`, and the space role on each storage of the environment
+to that storage's group `kurnik-<ID>-storage-<storage>`. The operator puts
+a tenant's `capmox` and `csi` users into the groups of the storages the
+tenant was given, and takes them out when a storage is taken from the
+tenant, so a tenant still reaches only its own storages. For a storage
+added to the environment later, the person runs `kurnik init` again (or
+creates the group and its grant by hand); until then the operator makes or
+changes no component user of a tenant given that storage, and says which
+grant is missing. **assumed** (lab run pending)
 
 ### 3.1 Tenant token `capmox`
 
@@ -253,7 +285,8 @@ Proxmox wrongly allows it.
 - When a later step fails after tokens were created, their secrets are
   still written, except a rotation's new token: the old one still works,
   and the new one is replaced once a reconcile succeeds.
-- The tokens, the user and its ACLs are removed with the tenant.
+- The tokens, the user or users and their ACLs are removed with the
+  tenant.
 - The installation roles of section 3, the component groups and the parent
   pool stay when the last tenant goes, and `kurnik uninstall` leaves them: the person removes them by hand, as the
   uninstall output says.

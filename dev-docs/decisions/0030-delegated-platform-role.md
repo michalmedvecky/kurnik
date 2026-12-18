@@ -109,23 +109,37 @@ kurnik's groups.
    roles; the operator reads them and reports a condition when one differs, but does not change
    them (fact 2; contract rule 2 changes).
    *Status:* `kurnik init` creates the installation roles, the component groups of point 6
-   (still without their ACLs) and the parent pool. Until the platform token is the narrow one, the operator still creates and
+   with their ACLs, a group per storage (point 6) and the parent pool. Until the platform token is the narrow one, the operator still creates and
    corrects the roles too.
-6. **One Proxmox user per tenant component.** `kurnik-<ID>-<tenant>-capmox@pve`, `-csi@pve`,
-   `-ccm@pve`, each in the group `kurnik-<ID>-capmox`, `-csi` or `-ccm`. The operator creates each
+6. **One Proxmox user per tenant component.** `kurnik-<ID>-<tenant>_capmox@pve`, `_csi@pve`,
+   `_ccm@pve` (an underscore, which no Kubernetes name has, so no name can clash with another
+   tenant's), each in the group `kurnik-<ID>-capmox`, `-csi` or `-ccm`. The operator creates each
    user with a random password, signs in as that user and has it create its own token *without*
    privilege separation (allowed for oneself, fact 6), and forgets the password: it is never
    stored. (Proxmox refuses a password change made with an API token, S9 finding 1.) Each token then has its user's rights, and the user gets rights from two places:
-   - its group, for what is the same for every tenant: `Sys.Audit` on `/` and `/nodes` for
-     `capmox`; `kurnik-<ID>-space` on each storage of the environment for `capmox` and `csi`.
-     These group ACLs are set at install, and by the person when the environment's storages
-     change; the operator reports a missing one as a condition;
+   - its groups, for what does not depend on the tenant's own objects: `Sys.Audit` on `/` and
+     `/nodes` through `kurnik-<ID>-capmox`; `kurnik-<ID>-space` on a storage through that
+     storage's group `kurnik-<ID>-storage-<storage>`, which only the `capmox` and `csi` users of
+     tenants given the storage join. These group ACLs need `Permissions.Modify`, so `kurnik init`
+     sets them, at install and again when the environment's storages change; the operator only
+     changes who is in a group, and stops a tenant's component work (token rotation included)
+     with an error naming the missing grant until it exists;
    - its own ACLs on the tenant's sub-pool, vnet and bootstrap storage, granted by the operator.
    This replaces privilege separation as the way the three components are kept apart (fact 7).
    Since the password is gone, a new token for a user (a lost Secret, rotation by age) is made by
    replacing the user: delete it, create it again with a new random password, sign in, create the
    token, grant again. The user's name carries a generation suffix when two must exist at once
    (contract, open point 4).
+   *Status:* tenants made from now on get a user per token as described, and `kurnik init`
+   grants the groups. The space role is not given to the component groups for every storage,
+   which would let every tenant allocate on every storage of the environment: each storage has
+   a group `kurnik-<ID>-storage-<storage>` holding it, and a tenant's `capmox` and `csi` users are
+   members of its own storages' groups only. Older tenants keep their one user.
+   Component users made before the storage groups existed held direct grants on `/`, `/nodes`
+   and the storages; the operator removes them as stale. Removing a grant on `/` or `/nodes`
+   needs `Permissions.Modify`, so this cleanup must run while the platform token is still the
+   Administrator one, before the token narrows. A storage group stays after its storage leaves
+   the environment, with no members; uninstall removes it with the other `kurnik-<ID>-*` groups.
 7. **Bootstrap storages are made at install.** `kurnik init` creates a set of bootstrap storages
    `kurnik-<ID>-bs-<n>` (default 16) and gives the platform `PVEDatastoreAdmin` on each. The
    operator assigns a free one to each tenant, empties it when the tenant goes, and reports a
@@ -188,7 +202,7 @@ its role on the parent pool.
 | `/nodes` | `kurnik-<ID>-audit` | yes | node status, host addresses, package versions |
 | `/access` | `kurnik-<ID>-audit` | no | listing every ACL (contract rule 6) |
 | `/access/realm/pve` | `kurnik-<ID>-users` (`Realm.AllocateUser`) | no | creating tenant users |
-| `/access/groups/kurnik-<ID>-capmox`, `-csi`, `-ccm` | `kurnik-<ID>-group` (`User.Modify`) | no | creating, changing and removing tenant users |
+| `/access/groups/kurnik-<ID>-capmox`, `-csi`, `-ccm`, and `kurnik-<ID>-storage-<storage>` for each storage | `kurnik-<ID>-group` (`User.Modify`) | no | creating, changing and removing tenant users, and their storage groups |
 | `/pool/kurnik-<ID>` | `kurnik-<ID>-platform` (`Pool.Allocate`, `Pool.Audit`, every privilege of `PVEVMAdmin`, `VM.GuestAgent.Audit`) | yes | sub-pools, placeholder VMs, VM firewalls, node images, delegating pool grants |
 | `/sdn` | `kurnik-<ID>-sdn` (`SDN.Allocate`, `SDN.Audit`) | no | applying SDN |
 | `/sdn/zones/<zone>` | `PVESDNAdmin` | yes | tenant vnets and their grants |

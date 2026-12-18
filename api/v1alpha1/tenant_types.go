@@ -127,7 +127,12 @@ type TenantSpec struct {
 
 // TenantProxmoxStatus names what the tenant has on Proxmox.
 type TenantProxmoxStatus struct {
-	Pool             string `json:"pool,omitempty"`
+	Pool string `json:"pool,omitempty"`
+	// User is the tenant's one Proxmox user, which holds all its tokens,
+	// for a tenant made before decision 0030. A newer tenant has a user per
+	// token instead (decision 0030, point 6), named in tokens, and no user
+	// here.
+	// +optional
 	User             string `json:"user,omitempty"`
 	Vnet             string `json:"vnet,omitempty"`
 	BootstrapStorage string `json:"bootstrapStorage,omitempty"`

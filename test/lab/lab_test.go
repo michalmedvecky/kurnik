@@ -180,9 +180,27 @@ spec:
 	var status struct {
 		Proxmox struct {
 			Pool, User, Vnet, BootstrapStorage string
+			Tokens                             []struct{ Component, ID string }
 		} `json:"proxmox"`
 	}
 	_ = json.Unmarshal([]byte(l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.status}")), &status)
+	// The tenant's users: its one user (tenants made before decision 0030)
+	// or a user per token (point 6).
+	tenantUsers := []string{status.Proxmox.User}
+	csiToken := status.Proxmox.User + "!csi"
+	if status.Proxmox.User == "" {
+		tenantUsers = nil
+		for _, tk := range status.Proxmox.Tokens {
+			u, _, _ := strings.Cut(tk.ID, "!")
+			tenantUsers = append(tenantUsers, u)
+			if tk.Component == proxmox.ComponentCSI {
+				csiToken = tk.ID
+			}
+		}
+		if len(tenantUsers) != len(proxmox.Components) {
+			t.Fatalf("tenant status names neither a user nor a token per component: %+v", status.Proxmox)
+		}
+	}
 	if status.Proxmox.Pool == "" || status.Proxmox.Vnet == "" {
 		t.Fatalf("tenant status lacks its Proxmox objects: %+v", status)
 	}
@@ -198,6 +216,24 @@ spec:
 		if err := px.Get(ctx, "/access/groups/"+proxmox.ComponentGroup(inst, comp), nil, nil); err != nil {
 			t.Errorf("group %s is not on Proxmox: %v", proxmox.ComponentGroup(inst, comp), err)
 		}
+	}
+	var groupACLs []struct{ Path, RoleID, Type, UGID string }
+	if err := px.Get(ctx, "/access/acl", nil, &groupACLs); err != nil {
+		t.Errorf("reading ACLs: %v", err)
+	}
+	if !slices.ContainsFunc(groupACLs, func(a struct{ Path, RoleID, Type, UGID string }) bool {
+		return a.Type == "group" && a.UGID == proxmox.ComponentGroup(inst, proxmox.ComponentCAPMOX) && a.Path == "/" &&
+			a.RoleID == proxmox.AuditRole(inst)
+	}) {
+		t.Errorf("group %s has no %s on / (kurnik init grants it)", proxmox.ComponentGroup(inst, proxmox.ComponentCAPMOX), proxmox.AuditRole(inst))
+	}
+	if !slices.ContainsFunc(groupACLs, func(a struct{ Path, RoleID, Type, UGID string }) bool {
+		return a.Type == "group" && a.UGID == proxmox.StorageGroup(inst, l.storage) && a.Path == "/storage/"+l.storage
+	}) {
+		t.Errorf("group %s has no grant on storage %s (kurnik init grants it)", proxmox.StorageGroup(inst, l.storage), l.storage)
+	}
+	if status.Proxmox.User == "" {
+		l.storageGroupCheck(ctx, px, inst, status.Proxmox.Tokens)
 	}
 
 	// 2. Over quota is refused with a reason (1 control plane + 3 workers of 4 vCPUs > 12).
@@ -292,13 +328,19 @@ spec:
 	// reported (decision 0030).
 	l.firewallTamperCheck(ctx, px, status.Proxmox.Pool)
 	// 4b. The CSI and cloud controller tokens see only the tenant's own tasks.
-	l.taskLogCheck(ctx, px, status.Proxmox.User)
+	l.taskLogCheck(ctx, px, installPrefix(status.Proxmox.Pool, l.tenant)+l.tenant)
 	// 4c. Each tenant token is refused outside its scope (privileges
 	// contract, section 4).
 	l.privilegeChecks(ctx, px)
 	// 4d. A grant the CAPMOX token makes on its own VM is taken back
 	// (contract, section 7, point 10).
-	l.foreignGrantCheck(ctx, px, status.Proxmox.Pool, status.Proxmox.User)
+	l.foreignGrantCheck(ctx, px, status.Proxmox.Pool, paramTokens, csiToken)
+	if status.Proxmox.User == "" {
+		// A component user's token has its user's rights: a grant to the
+		// CSI user is the one that matters.
+		csiUser, _, _ := strings.Cut(csiToken, "!")
+		l.foreignGrantCheck(ctx, px, status.Proxmox.Pool, paramUsers, csiUser)
+	}
 	// 4e. The metrics collector writes to managed monitoring, and a change
 	// of its class variables reaches it (contract monitoring.md, section 5).
 	l.monitoringChecks("app", wl)
@@ -358,9 +400,13 @@ spec:
 		t.Errorf("pool %s is still on Proxmox after the tenant was deleted (%v)", status.Proxmox.Pool, err)
 	}
 	ipset := proxmox.TenantPlan{Prefix: prefix, Tenant: l.tenant}.IPSet()
-	for _, p := range []string{"/access/users/" + status.Proxmox.User,
-		"/storage/" + status.Proxmox.BootstrapStorage, "/cluster/sdn/vnets/" + status.Proxmox.Vnet,
-		"/cluster/firewall/ipset/" + ipset} {
+	gone := []string{}
+	for _, u := range tenantUsers {
+		gone = append(gone, "/access/users/"+u)
+	}
+	for _, p := range append(gone,
+		"/storage/"+status.Proxmox.BootstrapStorage, "/cluster/sdn/vnets/"+status.Proxmox.Vnet,
+		"/cluster/firewall/ipset/"+ipset) {
 		if err := px.Get(ctx, p, nil, nil); !proxmox.IsNotFound(err) {
 			t.Errorf("%s is still on Proxmox after the tenant was deleted (%v)", p, err)
 		}
@@ -925,7 +971,7 @@ spec:
 // taskLogCheck reads the task log with the tenant's CSI and cloud controller
 // tokens, after the cluster has run, and expects only the tenant's own tasks
 // (decision 0023, item 3). CAPMOX keeps Sys.Audit, which shows all.
-func (l *lab) taskLogCheck(ctx context.Context, px *proxmox.Client, user string) {
+func (l *lab) taskLogCheck(ctx context.Context, px *proxmox.Client, base string) {
 	var nodes []struct{ Node string }
 	if err := px.Get(ctx, "/nodes", nil, &nodes); err != nil || len(nodes) == 0 {
 		l.t.Fatalf("listing Proxmox nodes: %v", err)
@@ -943,7 +989,9 @@ func (l *lab) taskLogCheck(ctx context.Context, px *proxmox.Client, user string)
 				continue
 			}
 			for _, tk := range tasks {
-				if !strings.HasPrefix(tk.User, user) {
+				// The tenant's one user and its tokens, or its component
+				// users (decision 0030, point 6), and no other tenant's.
+				if !strings.HasPrefix(tk.User, base+"@") && !strings.HasPrefix(tk.User, base+"_") {
 					l.t.Errorf("the %s token sees a task of %s in %s", comp, tk.User, p)
 					break
 				}
@@ -1016,6 +1064,12 @@ func installPrefix(pool, tenant string) string {
 	return strings.TrimSuffix(pool, tenant)
 }
 
+// ACL subject parameters of /access/acl.
+const (
+	paramTokens = "tokens"
+	paramUsers  = "users"
+)
+
 // labPoolMember is one member of a pool.
 type labPoolMember struct {
 	VMID int    `json:"vmid"`
@@ -1048,14 +1102,14 @@ func poolMembers(ctx context.Context, px *proxmox.Client, pool string) ([]labPoo
 // which is harmless: that token has the role on the whole pool already.
 // kurnik did not make the grant, so it must take it back within two minutes
 // and record the event ForeignGrantRemoved on the Tenant.
-func (l *lab) foreignGrantCheck(ctx context.Context, px *proxmox.Client, pool, user string) {
+func (l *lab) foreignGrantCheck(ctx context.Context, px *proxmox.Client, pool, kind, subject string) {
 	vms, err := px.PoolVMs(ctx, pool)
 	if err != nil || len(vms) == 0 {
 		l.t.Fatalf("pool %s: %v, %d VMs", pool, err, len(vms))
 	}
 	path := fmt.Sprintf("/vms/%d", vms[0])
 	role := installPrefix(pool, l.tenant) + "csi-vm"
-	form := url.Values{"path": {path}, "roles": {role}, "tokens": {user + "!csi"}, "propagate": {"0"}}
+	form := url.Values{"path": {path}, "roles": {role}, kind: {subject}, "propagate": {"0"}}
 	if err := send(ctx, l.tenantClient("capmox"), http.MethodPut, "/access/acl", form); err != nil {
 		if classify(err, false) != refused {
 			l.t.Fatalf("capmox granting %s on %s: %v; the check proves nothing", role, path, err)
@@ -1071,7 +1125,7 @@ func (l *lab) foreignGrantCheck(ctx context.Context, px *proxmox.Client, pool, u
 			return err.Error()
 		}
 		for _, e := range entries {
-			if e.Path == path && e.RoleID == role && e.UGID == user+"!csi" {
+			if e.Path == path && e.RoleID == role && e.UGID == subject {
 				return "still there"
 			}
 		}
@@ -1085,4 +1139,56 @@ func (l *lab) foreignGrantCheck(ctx context.Context, px *proxmox.Client, pool, u
 		}
 		return ""
 	})
+}
+
+// storageGroupCheck tells whether each component user of the tenant is in
+// exactly the storage groups it should be: the tenant's storage for the
+// CAPMOX and CSI users, none for the cloud controller's (decision 0030,
+// point 6). A storage group of any other storage would let the tenant
+// allocate where it was not given room.
+func (l *lab) storageGroupCheck(ctx context.Context, px *proxmox.Client, inst string,
+	tokens []struct{ Component, ID string }) {
+	l.t.Helper()
+	for _, tk := range tokens {
+		user, _, _ := strings.Cut(tk.ID, "!")
+		var u struct {
+			Groups any `json:"groups"`
+		}
+		if err := px.Get(ctx, "/access/users/"+user, nil, &u); err != nil {
+			l.t.Errorf("reading user %s: %v", user, err)
+			continue
+		}
+		var storageGroups []string
+		for _, g := range listOf(u.Groups) {
+			if strings.HasPrefix(g, inst+"storage-") {
+				storageGroups = append(storageGroups, g)
+			}
+		}
+		want := []string{proxmox.StorageGroup(inst, l.storage)}
+		if tk.Component == proxmox.ComponentCCM {
+			want = nil
+		}
+		if !slices.Equal(storageGroups, want) {
+			l.t.Errorf("user %s is in storage groups %v, want %v", user, storageGroups, want)
+		}
+	}
+}
+
+// listOf reads a Proxmox list that comes as a JSON array or as a
+// comma-separated string.
+func listOf(v any) []string {
+	switch v := v.(type) {
+	case string:
+		if v == "" {
+			return nil
+		}
+		return strings.Split(v, ",")
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, e := range v {
+			out = append(out, fmt.Sprint(e))
+		}
+		return out
+	}
+	return nil
 }

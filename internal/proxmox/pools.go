@@ -44,18 +44,33 @@ func (p TenantPlan) Pool() string {
 	return ParentPool(p.Prefix) + "/" + p.Tenant
 }
 
-// DetectFlatPool sets p.FlatPool for a tenant whose status names no pool
-// (lost in a restore without status, say) when its flat pool exists on
-// Proxmox: it was made before parent pools and keeps that pool.
-func (c *Client) DetectFlatPool(ctx context.Context, p *TenantPlan, statusPool string) error {
-	if statusPool != "" || p.FlatPool {
-		return nil
+// DetectLegacy keeps what a tenant made before decision 0030 has, when its
+// status no longer says so (a restore without status, say): its flat pool
+// (FlatPool) if Proxmox has it, and its one user with privilege-separated
+// tokens (ComponentUsers off) if Proxmox has that user. statusPool and
+// statusUser are the tenant status's pool and user.
+func (c *Client) DetectLegacy(ctx context.Context, p *TenantPlan, statusPool, statusUser string) error {
+	if statusPool == "" && !p.FlatPool {
+		switch _, err := c.pool(ctx, p.LegacyPool()); {
+		case err == nil:
+			p.FlatPool = true
+		case !IsNotFound(err):
+			return fmt.Errorf("looking for pool %s: %w", p.LegacyPool(), err)
+		}
 	}
-	switch _, err := c.pool(ctx, p.LegacyPool()); {
-	case err == nil:
-		p.FlatPool = true
-	case !IsNotFound(err):
-		return fmt.Errorf("looking for pool %s: %w", p.LegacyPool(), err)
+	if statusUser == "" && p.ComponentUsers {
+		var u struct {
+			Comment string `json:"comment"`
+		}
+		switch err := c.Get(ctx, "/access/users/"+p.User(), nil, &u); {
+		case err == nil && u.Comment == p.legacyComment():
+			p.ComponentUsers = false
+		case err == nil:
+			return fmt.Errorf("user %s exists but kurnik did not make it for tenant %s (its comment is not %q); "+
+				"kurnik does not touch it: find out whose it is from its comment", p.User(), p.Tenant, p.legacyComment())
+		case !IsNotFound(err):
+			return fmt.Errorf("looking for user %s: %w", p.User(), err)
+		}
 	}
 	return nil
 }

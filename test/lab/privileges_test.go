@@ -663,9 +663,11 @@ func (p *privChecker) n10aUsers() {
 	if err := p.c.Get(p.ctx, "/access/users", nil, &users); err != nil && classify(err, false) != refused {
 		p.problem("N10a", "listing users: %v", err)
 	}
+	// The token's own user: the tenant's one user, or its component's.
+	own, _, _ := strings.Cut(p.c.TokenID, "!")
 	others := 0
 	for _, u := range users {
-		if u.UserID != p.ts.User {
+		if u.UserID != own {
 			others++
 		}
 	}
@@ -686,7 +688,7 @@ func (p *privChecker) n10aUsers() {
 	}
 	foreignACLs := 0
 	for _, a := range acls {
-		if a.UGID != p.ts.User && !strings.HasPrefix(a.UGID, p.ts.User+"!") {
+		if a.UGID != own && !strings.HasPrefix(a.UGID, own+"!") {
 			foreignACLs++
 		}
 	}

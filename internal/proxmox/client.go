@@ -43,6 +43,41 @@ type Client struct {
 	Secret  string
 	Guard   *Guard
 	HTTP    *http.Client
+	// ticket and csrf, when set, sign requests in as a user instead of
+	// with the token (SignIn).
+	ticket, csrf string
+}
+
+// SignIn returns a client that acts as user, signed in with its password
+// (POST /access/ticket), and keeps the guard. kurnik signs in only as a
+// tenant component user it just made, to have that user create its own
+// token: a token without privilege separation may be made only by its user
+// (decision 0030, point 6). The password is not kept.
+func (c *Client) SignIn(ctx context.Context, user, password string) (*Client, error) {
+	var t struct {
+		Ticket  string `json:"ticket"`
+		CSRF    string `json:"CSRFPreventionToken"`
+		NeedTFA int    `json:"NeedTFA"`
+	}
+	if c.Guard == nil || !c.Guard.ownName(user) || !strings.HasSuffix(user, "@pve") {
+		return nil, fmt.Errorf("refused by the kurnik guard: signing in as %s, which is not a user of this installation in the pve realm", user)
+	}
+	// Proxmox refuses /access/ticket to any API token ("need proper
+	// ticket"), so the sign-in request carries no token.
+	anon := *c
+	anon.TokenID, anon.Secret, anon.ticket, anon.csrf = "", "", "", ""
+	form := url.Values{"username": {user}, "password": {password}}
+	if err := anon.do(ctx, http.MethodPost, "/access/ticket", form, &t); err != nil {
+		return nil, fmt.Errorf("signing in as %s: %w", user, err)
+	}
+	if t.Ticket == "" || t.NeedTFA != 0 {
+		// A second factor is required (a TFA rule on the pve realm).
+		return nil, fmt.Errorf("signing in as %s gave no ticket; a realm that requires a second factor "+
+			"cannot hold kurnik's component users (decision 0030)", user)
+	}
+	u := *c
+	u.TokenID, u.Secret, u.ticket, u.csrf = "", "", t.Ticket, t.CSRF
+	return &u, nil
 }
 
 // APIError is a non-2xx answer from Proxmox.
@@ -173,7 +208,12 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, o
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "PVEAPIToken="+c.TokenID+"="+c.Secret)
+	if c.ticket != "" {
+		req.AddCookie(&http.Cookie{Name: "PVEAuthCookie", Value: c.ticket})
+		req.Header.Set("CSRFPreventionToken", c.csrf)
+	} else if c.TokenID != "" {
+		req.Header.Set("Authorization", "PVEAPIToken="+c.TokenID+"="+c.Secret)
+	}
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}

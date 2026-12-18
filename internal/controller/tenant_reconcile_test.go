@@ -231,3 +231,23 @@ func TestTenantPlanKeepsFlatPool(t *testing.T) {
 		}
 	}
 }
+
+// A tenant whose status names its one user keeps it with its tokens; a new
+// one gets a user per token (decision 0030, point 6), and its status names
+// no user.
+func TestTenantPlanKeepsOneUser(t *testing.T) {
+	inst := Installation{ID: "x7k2p"}
+	env := &kurnikv1.ProxmoxEnvironment{}
+	for status, want := range map[string]bool{"": true, "kurnik-x7k2p-team-a@pve": false} {
+		tenant := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}
+		tenant.Spec.Network.Subnets = []kurnikv1.Subnet{{CIDR: "198.51.100.0/24"}}
+		tenant.Status.Proxmox.User = status
+		p := (&TenantReconciler{}).plan(inst, env, tenant)
+		if p.ComponentUsers != want {
+			t.Errorf("status user %q: ComponentUsers=%v", status, p.ComponentUsers)
+		}
+		if got := statusUser(p); got != status {
+			t.Errorf("status user %q written back as %q", status, got)
+		}
+	}
+}
