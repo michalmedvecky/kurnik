@@ -145,6 +145,22 @@ kurnik's groups.
    operator assigns a free one to each tenant, empties it when the tenant goes, and reports a
    condition when none is free; `kurnik storage add` makes more with an administrator credential.
    The platform gets no `Datastore.Allocate` on `/storage` (fact 5).
+   *Status:* done for new tenants. `kurnik init --bootstrap-storages <n>` (default 16) makes
+   them and a later run adds more (no separate `kurnik storage add`). The operator picks the
+   lowest-numbered one that no tenant of the environment holds (its status names it, read past the
+   cache), empties it on every node first and skips one whose node is offline (a bootstrap ISO holds
+   a join secret). The guard lets a storage be granted only to the tenant whose status holds it, and
+   lets kurnik delete any file on it. Because the tenant's `PVEDatastoreAdmin` there lets its token
+   grant that role to anyone (lab probe N10b), kurnik takes away every grant on the storage but the
+   platform user's when it empties the storage for a new tenant and when the tenant is deleted, so a
+   grant made by one tenant never shows the next tenant's join secrets. Tenants made before keep `kurnik-<ID>-<tenant>-bs`; an
+   installation whose init made none keeps the old behaviour. The grant of `PVEDatastoreAdmin` on
+   each to the platform user comes with the platform user (step 6); the foreign-grant sweep must
+   then leave that grant alone. Known limits: the tenant's status is the only record of who holds
+   a storage (as for VMID ranges; two statuses naming one storage stop both tenants); owners are
+   counted per environment, so two environments on one Proxmox cluster would share names; and
+   the tenant's `PVEDatastoreAdmin` on its storage lets its token disable or delete the storage
+   entry, which only `kurnik init` can make again.
 8. **SDN.** `SDN.Allocate` on the installation's zone (propagated) and on `/sdn` (not propagated,
    for applying). Grants on a vnet use `SDN.Allocate` there (fact 1). A bridge given with
    `existingVnet` needs the person to grant the platform `PVESDNAdmin` on that bridge's path.

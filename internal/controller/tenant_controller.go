@@ -127,11 +127,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return r.fail(ctx, &t, "ProxmoxReady", "EnvironmentNotFound",
 			fmt.Errorf("ProxmoxEnvironment %q: %w; create it or correct spec.environmentName", t.Spec.EnvironmentName, err))
 	}
-	var bridges []string
-	if t.Spec.Network.ExistingVnet != "" {
-		bridges = []string{t.Spec.Network.ExistingVnet}
-	}
-	px, err := platformClient(ctx, r.Client, inst, &env, bridges)
+	px, err := platformClient(ctx, r.Client, inst, &env, tenantBridges(&t))
 	if err != nil {
 		return r.fail(ctx, &t, "ProxmoxReady", "PlatformTokenMissing", err)
 	}
@@ -159,6 +155,9 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 	}
 
+	if err := r.bootstrapStorage(ctx, px, inst, &env, &t); err != nil {
+		return r.fail(ctx, &t, "ProxmoxReady", "NoBootstrapStorage", err)
+	}
 	plan, err := r.proxmoxPlan(ctx, px, inst, &env, &t)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -309,6 +308,9 @@ func tenantPlan(inst Installation, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1
 	// A tenant whose status names its one user keeps it; a new one gets a
 	// user per token (decision 0030, point 6).
 	p.ComponentUsers = t.Status.Proxmox.User == ""
+	if bs := t.Status.Proxmox.BootstrapStorage; proxmox.IsSharedBootstrap(p.Prefix, bs) {
+		p.SharedBootstrap = bs
+	}
 	if cr := t.Status.Proxmox.ControllerVMIDs; cr != nil {
 		for id := cr.Start; id <= cr.End; id++ {
 			p.ControllerVMIDs = append(p.ControllerVMIDs, id)
@@ -971,6 +973,98 @@ func endpointAddresses(ctx context.Context, r ipResolver, urls []string) ([]stri
 		}
 	}
 	return out, nil
+}
+
+// bootstrapStorage tells the guard which tenant holds which of the
+// installation's bootstrap storages, and gives the tenant one if it has
+// none yet.
+func (r *TenantReconciler) bootstrapStorage(ctx context.Context, px *proxmox.Client, inst Installation,
+	env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) error {
+	owners, err := r.bootstrapOwners(ctx, env)
+	if err != nil {
+		return err
+	}
+	px.Guard.BootstrapOwners = owners
+	if t.Status.Proxmox.BootstrapStorage != "" {
+		return nil
+	}
+	return r.assignBootstrap(ctx, px, inst, env, t, owners)
+}
+
+// bootstrapOwners maps the installation's bootstrap storages that tenants of
+// env hold to their tenants, read past the cache so that no storage is
+// given twice.
+func (r *TenantReconciler) bootstrapOwners(ctx context.Context, env *kurnikv1.ProxmoxEnvironment) (map[string]string, error) {
+	var tenants kurnikv1.TenantList
+	reader := client.Reader(r.Client)
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	if err := reader.List(ctx, &tenants); err != nil {
+		return nil, err
+	}
+	owners := map[string]string{}
+	for _, o := range tenants.Items {
+		bs := o.Status.Proxmox.BootstrapStorage
+		if o.Spec.EnvironmentName != env.Name || bs == "" {
+			continue
+		}
+		if prev, ok := owners[bs]; ok {
+			// Never give one storage to both: neither gets grants on it.
+			return nil, fmt.Errorf("tenants %s and %s both name bootstrap storage %s in their status; "+
+				"correct the status of the one that did not get it", prev, o.Name, bs)
+		}
+		owners[bs] = o.Name
+	}
+	return owners, nil
+}
+
+// assignBootstrap gives a tenant that has no bootstrap storage yet a free
+// one of the installation's (decision 0030, point 7), emptied first, and
+// records it in the status at once. A tenant made before that keeps the
+// storage of its own; so does any tenant of an installation whose kurnik
+// init made none.
+func (r *TenantReconciler) assignBootstrap(ctx context.Context, px *proxmox.Client, inst Installation,
+	env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant, owners map[string]string) error {
+	p := tenantPlan(inst, env, t)
+	ids, err := px.StorageIDs(ctx)
+	if err != nil {
+		return err
+	}
+	shared := proxmox.SharedBootstrapStorages(inst.Prefix(), ids)
+	if len(shared) == 0 || slices.Contains(ids, p.LegacyBootstrapStorage()) {
+		return nil
+	}
+	var why []string
+	for _, bs := range shared {
+		if _, held := owners[bs]; held {
+			continue
+		}
+		p.SharedBootstrap = bs
+		if err := px.EmptyBootstrapStorage(ctx, p); err != nil {
+			why = append(why, err.Error())
+			continue
+		}
+		t.Status.Proxmox.BootstrapStorage = bs
+		owners[bs] = t.Name
+		return r.Status().Update(ctx, t)
+	}
+	msg := fmt.Sprintf("all %d bootstrap storages of the installation are held by tenants", len(shared))
+	if len(why) > 0 {
+		msg = fmt.Sprintf("no free bootstrap storage of the installation's %d could be emptied: %s",
+			len(shared), strings.Join(why, "; "))
+	}
+	return fmt.Errorf("%s; make more with kurnik init --bootstrap-storages <number> (it keeps the existing ones), "+
+		"or delete a tenant that is no longer used", msg)
+}
+
+// tenantBridges are the bridges the guard lets the tenant's grants name:
+// the existing vnet the tenant was given, if any.
+func tenantBridges(t *kurnikv1.Tenant) []string {
+	if t.Spec.Network.ExistingVnet == "" {
+		return nil
+	}
+	return []string{t.Spec.Network.ExistingVnet}
 }
 
 // firewallsCover fails while a VM of another tenant does not yet drop the

@@ -206,7 +206,7 @@ tested one by one):
 | tenant vnets and subnets; applying SDN | `SDN.Allocate`, `SDN.Audit` | `/sdn/zones/<zone>`; `/sdn` for the apply |
 | removing the datacenter firewall group and ipsets of a tenant made before 0030, point 4 | `Sys.Modify` | `/` (the datacenter firewall); only until such tenants are gone |
 | each tenant VM's network devices, firewall options, rules and ipsets (the tenant's isolation rules, 0030 point 4) | `VM.Config.Network`, `VM.Audit` | `/vms/<id>` |
-| bootstrap storages | `Datastore.Allocate` | `/storage` |
+| bootstrap storages: emptying, granting to their tenant (0030 point 7) | `Datastore.Allocate`, `Datastore.Audit` | `/storage/kurnik-<ID>-bs-<n>` (made by `kurnik init`); `Datastore.Allocate` on `/storage` only while tenants made before 0030 point 7 have storages of their own |
 | placeholder VMs; deleting volumes through them | `Pool.Allocate`; `VM.Allocate`, `VM.Config.Disk`, `VM.Migrate`, `VM.Audit`; `Datastore.Audit` | `/pool/kurnik-<ID>` (the parent pool, to create the sub-pool), `/pool/kurnik-<ID>/volume_owners`, and `/pool/kurnik-<ID>-volume_owners` while placeholders made before 0030 move out of it; `/vms/<controller VMID>`; `/storage/<storage>` |
 | reading usage, nodes and host addresses | `Sys.Audit`, `VM.Audit`, `Datastore.Audit` | `/`, `/nodes`, `/vms`, `/storage` |
 | node images (`kurnik image`) | `Datastore.AllocateTemplate`, `VM.Allocate`, `VM.Config.*` | the import storage, `/pool/<templates>` |

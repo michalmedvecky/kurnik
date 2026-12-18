@@ -156,9 +156,17 @@ cluster's, and a running cluster cannot move to another release yet.
 Proxmox provider (without credentials of its own: every cluster uses its
 tenant's token), the IPAM and Helm add-on providers and the tenant operator,
 stores the token, creates the installation's roles, the groups
-`kurnik-<installation ID>-capmox`, `-csi` and `-ccm` and the parent pool
-`kurnik-<installation ID>` on Proxmox, creates the environment and applies the
-cluster classes. It
+`kurnik-<installation ID>-capmox`, `-csi` and `-ccm`, the parent pool
+`kurnik-<installation ID>` and the bootstrap storages
+`kurnik-<installation ID>-bs-1` to `-bs-16` on Proxmox, creates the
+environment and applies the cluster classes. Each tenant gets one bootstrap
+storage, a directory under the environment's `bootstrapStorageRoot` where
+its nodes' first-boot images go, so 16 tenants fit; `--bootstrap-storages 40`
+on a later run adds more, since kurnik's own token may not create storages.
+A tenant that finds none free reports `NoBootstrapStorage`. A storage goes
+back, emptied, when its tenant is deleted; one that cannot be emptied (a
+node is offline) is skipped until it can. Tenants made by an earlier kurnik
+keep the storage of their own, `kurnik-<installation ID>-<tenant>-bs`. It
 ends when the environment has reached Proxmox. If it cannot reach Proxmox, or
 the token may not create those objects, it prints why; running it again is
 safe and keeps the installation ID.
@@ -661,10 +669,11 @@ cluster or tenant cannot go, it stops and says which command shows why; run
 it again once that is fixed.
 
 On Proxmox, the node templates and the template pool stay, and so do the
-installation's roles and groups, `kurnik-<installation ID>-*` (the ID is in
-the `kurnik init` output, and `kurnik uninstall` prints it at the end). Delete
-them in Datacenter, Permissions, Roles and Groups if you will not install
-kurnik again. The pool of placeholder VMs, `kurnik-<installation ID>/volume_owners`,
+installation's roles, groups and bootstrap storages,
+`kurnik-<installation ID>-*` (the ID is in the `kurnik init` output, and
+`kurnik uninstall` prints it at the end). Delete them in Datacenter,
+Permissions, Roles and Groups, and Datacenter, Storage, if you will not
+install kurnik again. The pool of placeholder VMs, `kurnik-<installation ID>/volume_owners`,
 goes with the last cluster's placeholder; the parent pool
 `kurnik-<installation ID>` stays. If they are still there and empty, delete
 them in Datacenter, Permissions, Pools, the sub-pool first.
