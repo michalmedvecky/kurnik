@@ -34,7 +34,7 @@ spec:
             - -master.volumeSizeLimitMB=100
             - -s3
             - -s3.port=8333
-            - -s3.config=/etc/seaweedfs/s3.json
+            - -s3.config=/etc/seaweedfs-s3/s3.json
           ports:
             - { name: s3, containerPort: 8333 }
           readinessProbe:
@@ -44,7 +44,7 @@ spec:
             allowPrivilegeEscalation: false
             capabilities: { drop: [ALL] }
           volumeMounts:
-            - { name: config, mountPath: /etc/seaweedfs }
+            - { name: config, mountPath: /etc/seaweedfs-s3 }
             - { name: data, mountPath: /data }
       volumes:
         - name: config

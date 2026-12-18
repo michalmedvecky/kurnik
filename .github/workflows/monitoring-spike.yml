@@ -46,3 +46,4 @@ jobs:
           kubectl -n kurnik-monitoring-spike logs deployment/mimir --tail=100
           kubectl -n kurnik-monitoring-spike logs deployment/mimir --tail=100 --previous || true
           kubectl -n kurnik-monitoring-spike logs deployment/gateway --tail=100
+          kubectl -n kurnik-monitoring-spike logs deployment/seaweedfs --tail=100

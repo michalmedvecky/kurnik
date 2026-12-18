@@ -2,7 +2,8 @@
 # Deploys the monitoring spike (Mimir in monolithic mode on SeaweedFS behind a
 # gateway) to
 # the current kubectl context, for example a fresh kind cluster, and runs
-# check.sh against it. Then, as a negative control, it starts Mimir afresh,
+# check.sh against it. Then, as a negative control, it restarts Mimir (fresh
+# local state; the bucket is kept),
 # swaps in a gateway that trusts the caller's tenant header and passes every
 # path, and requires each of its mistakes to fail a named check.
 # Passwords are made per run and stored only in a Secret in the cluster.
@@ -67,7 +68,7 @@ wait_for http://127.0.0.1:18333/ SeaweedFS
 # The S3 port opens before the filer behind it is ready, so retry.
 for _ in $(seq 30); do
   code=$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 "aws:amz:us-east-1:s3" \
-    --user "$s3_key:$s3_secret" -X PUT http://127.0.0.1:18333/mimir)
+    --user "$s3_key:$s3_secret" -X PUT http://127.0.0.1:18333/mimir || true)
   [[ $code =~ ^(200|409)$ ]] && break
   sleep 2
 done
@@ -88,12 +89,13 @@ wait_for http://127.0.0.1:19009/ready Mimir
 echo
 echo "== the store holds each tenant's blocks under its own prefix"
 # Cut and upload the blocks now instead of after two hours.
-curl -s -o /dev/null -X POST http://127.0.0.1:19009/ingester/flush
+curl -s -o /dev/null -X POST 'http://127.0.0.1:19009/ingester/flush?wait=true' || true
 for tenant in tenant-a tenant-b; do
   found=""
   for _ in $(seq 60); do
-    found=$(curl -s --aws-sigv4 "aws:amz:us-east-1:s3" --user "$s3_key:$s3_secret" \
-      "http://127.0.0.1:18333/mimir?list-type=2&prefix=blocks/$tenant/" | grep -o '<Key>[^<]*meta.json</Key>' | head -1)
+    # grep finds nothing until the block is uploaded; that is not an error.
+    found=$({ curl -s --aws-sigv4 "aws:amz:us-east-1:s3" --user "$s3_key:$s3_secret" \
+      "http://127.0.0.1:18333/mimir?list-type=2&prefix=blocks/$tenant/" | grep -o '<Key>[^<]*meta.json</Key>' || true; } | head -1)
     [[ -n $found ]] && break
     sleep 2
   done
@@ -107,8 +109,10 @@ done
 
 echo
 echo "== negative control: a gateway that trusts the caller's tenant header and passes every path"
-# A fresh store (new pod, new emptyDir), so that only the gateway differs from
-# the run above, then the pass-through gateway.
+# Mimir restarts with fresh local state (new pod, new emptyDir: the series
+# limit counts only in-memory series), while the bucket keeps the first run's
+# rules and blocks; none of the named checks below depends on the bucket.
+# Then the pass-through gateway.
 kill "${pf[@]}" 2>/dev/null || true
 pf=()
 restart() {

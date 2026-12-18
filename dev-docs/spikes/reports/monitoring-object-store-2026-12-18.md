@@ -9,8 +9,8 @@ Versions: Grafana Mimir 3.2.7, SeaweedFS 4.58.
 
 ## The question
 
-The product owner decided on 2026-12-18 (decision 0031, item 2) that Mimir's object store is
-either one the site already runs, or one kurnik deploys for labs and small installations. Which
+The product owner asked on 2026-12-18 (decision 0031, item 2) for both: Mimir's object store is
+either one the site already runs, or one kurnik deploys. Which is the default is still open. Which
 store kurnik deploys is a team choice, as long as its licence needs no new decision: kurnik is
 Apache-2.0, and AGPL-3.0 was accepted for Mimir only.
 
@@ -30,7 +30,7 @@ What the bundled store needs:
 | MinIO (community edition) | AGPL-3.0 | repository archived in 2026, no images or binaries since late 2025; the maintained product is commercial | out |
 | Garage | AGPL-3.0 | in production since 2020, small-cluster design with replication | would be a second AGPL decision for the product owner; no bucket policies or versioning, which Mimir does not need |
 | RustFS | Apache-2.0 | 1.0 released September 2026 | close to MinIO in use; three months old |
-| SeaweedFS | Apache-2.0 | maintained since 2015, release 4.58 | one binary runs master, volume server, filer and S3 gateway; scoped access keys; an Enterprise edition exists for self-healing and erasure-coding repair |
+| SeaweedFS | Apache-2.0 | maintained for over a decade (as weed-fs before), release 4.58 | one binary runs master, volume server, filer and S3 gateway; scoped access keys; an Enterprise edition exists for self-healing and erasure-coding repair |
 | Ceph RGW | LGPL (Ceph) | mature | far too heavy to deploy just for this; it is the natural *site* store where Ceph already runs |
 
 Sources: project repositories and licence files (SeaweedFS and RustFS `LICENSE`: Apache-2.0);
@@ -39,7 +39,9 @@ site, which this spike's network could not reach.
 
 ## Choice: SeaweedFS
 
-- Apache-2.0, maintained for a decade, one binary and one image; fits the offline bundle.
+- Apache-2.0, maintained for over a decade, one image. The image is large (about 800 MB, several
+  binaries) for the offline bundle, and carries no licence or notice file, so the bundle supplies
+  the attribution.
 - Replication across volume servers is in the open source edition, which is what a small
   installation needs. What its Enterprise edition adds (self-healing, erasure-coding repair) is
   for large stores; kurnik does not rely on it. The data are metrics: losing the bundled store
