@@ -9,7 +9,7 @@
 # is Mimir itself, as only the platform reaches it; with it the script also
 # checks that tenants cannot change the platform's default rules.
 #
-# Run it once against a fresh store: the series limit check counts the series
+# Run it once against a freshly started Mimir: the series limit check counts the series
 # that earlier runs left in tenant-b. It runs every check, prints PASS or FAIL
 # for each and exits non-zero if any failed.
 set -euo pipefail

@@ -359,10 +359,10 @@ management cluster itself. The quota charges a hosted cluster a fixed amount for
 - **One network per tenant, from 0.1** (decided 2026-12-09). The `ProxmoxEnvironment` names an SDN zone (VLAN or VXLAN)
   and a tag range; for each tenant the operator creates a vnet and subnet in it, applies the SDN configuration, and
   grants the tenant token use of that vnet and no other. Default firewall policy: tenants cannot reach each other or the
-  Proxmox hosts; allowed are the tenant's gateway, the management cluster's API and hosted control plane addresses, and
-  what the tenant spec opens. Nothing in a tenant network needs the Proxmox API, because every component that calls it
-  runs in the management cluster (section 6). A network prepared by the administrator can be named instead
-  (`existingVnet`).
+  Proxmox hosts; allowed are the tenant's gateway, the management cluster's API and hosted control plane addresses,
+  the monitoring gateway's address and port (0.2, decision 0031), and what the tenant spec opens. Nothing in a
+  tenant network needs the Proxmox API, because every component that calls it runs in the management cluster
+  (section 6). A network prepared by the administrator can be named instead (`existingVnet`).
 - Paths the platform needs: management cluster to the Proxmox API; management cluster to the API server of every
   workload cluster; tenant nodes to the hosted control plane addresses.
 - Not kurnik's job: routing between tenant networks, the management network and the outside. The site provides the
@@ -491,10 +491,12 @@ candidates named are **(unverified)**.
   the cluster class, storage and alerting run in or beside the management cluster, isolated per tenant.
 - Default alerts for what the platform is responsible for (nodes, control plane, storage, autoscaling at its limit,
   quota nearly used); tenants add their own and choose where notifications go.
-- Logs are optional in 0.2 and decided with the design.
+- Logs are not in 0.2; they come in a later release (decided 2026-12-18, decision 0031).
 - Retention and volume count against a tenant quota, like everything else.
 - Still possible: send metrics elsewhere (the remote-write variable of 0.1) and use no managed monitoring at all.
-- The storage backend with tenant isolation is chosen by a spike (candidates: Mimir, Thanos, VictoriaMetrics).
+- The storage backend is Grafana Mimir behind a gateway that sets the tenant from the caller's credential (decided
+  2026-12-17/18, decision 0031). Its S3-compatible object store is the site's own or one kurnik deploys (which is
+  the default: open). The Tenant quota gets a metrics part set by the administrator.
 
 **What 0.1 must already do for this**
 - Everything the console needs is in object status and conditions, never only in logs or metrics.
