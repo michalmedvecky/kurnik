@@ -112,6 +112,12 @@ func SharedBootstrapStorages(prefix string, ids []string) []string {
 // part of the storage cannot be read, since what is there cannot be
 // checked; a node that does not hold the storage counts as empty.
 func (c *Client) EmptyBootstrapStorage(ctx context.Context, p TenantPlan) error {
+	if p.SharedBootstrap != "" {
+		// Before anything is written there for the new tenant.
+		if err := c.resetBootstrapACLs(ctx, p.Prefix, p.SharedBootstrap); err != nil {
+			return err
+		}
+	}
 	res, err := c.Resources(ctx)
 	if err != nil {
 		return err
@@ -142,6 +148,39 @@ func (c *Client) EmptyBootstrapStorage(ctx context.Context, p TenantPlan) error 
 			if err := c.deleteIfExists(ctx, path+"/"+url.PathEscape(v.VolID)); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// resetBootstrapACLs takes away every grant on a shared bootstrap storage
+// but the platform user's own: a grant an earlier tenant's token made there
+// (it holds PVEDatastoreAdmin on its storage, which lets it grant that role
+// to anyone, decision 0030) would let that subject read the bootstrap ISOs,
+// and so the join secrets, of the next tenant that gets the storage.
+func (c *Client) resetBootstrapACLs(ctx context.Context, prefix, bs string) error {
+	var entries []aclEntry
+	if err := c.Get(ctx, "/access/acl", nil, &entries); err != nil {
+		return err
+	}
+	path := "/storage/" + bs
+	for _, e := range entries {
+		// The platform user, kurnik-<ID>-platform@pve, holds it to manage
+		// the storage (decision 0030).
+		if e.Path != path || e.Type == aclUser && e.UGID == prefix+"platform@pve" && e.RoleID == roleDatastoreAdmin {
+			continue
+		}
+		subject, ok := map[string]string{aclUser: paramUsers, aclToken: paramTokens, ruleGroup: paramGroups}[e.Type]
+		if !ok {
+			continue
+		}
+		if err := c.Put(ctx, "/access/acl", url.Values{paramPath: {path}, paramRoles: {e.RoleID},
+			subject: {e.UGID}, paramDelete: {"1"}}, nil); err != nil {
+			why := ""
+			if IsForbidden(err) {
+				why = "; the platform token may not remove this role, so a Proxmox administrator must remove the grant"
+			}
+			return fmt.Errorf("taking %s on %s away from %s: %w%s", e.RoleID, path, e.UGID, err, why)
 		}
 	}
 	return nil

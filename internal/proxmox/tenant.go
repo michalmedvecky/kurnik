@@ -187,7 +187,10 @@ func (p TenantPlan) acls() map[string][]acl {
 }
 
 // aclToken is the type of an /access/acl entry for an API token.
-const aclToken = "token"
+const (
+	aclToken = "token"
+	aclUser  = "user"
+)
 
 // aclEntry is one entry of /access/acl.
 type aclEntry struct {
@@ -654,6 +657,13 @@ func (c *Client) DeleteTenant(ctx context.Context, p TenantPlan) error {
 	}
 	if err := c.deleteTenantUsers(ctx, p); err != nil {
 		return err
+	}
+	if p.SharedBootstrap != "" {
+		// A grant the tenant's token made there for someone else would
+		// show the next tenant's join secrets.
+		if err := c.resetBootstrapACLs(ctx, p.Prefix, p.SharedBootstrap); err != nil {
+			return err
+		}
 	}
 	if err := c.deletePool(ctx, p.Pool()); err != nil {
 		return err

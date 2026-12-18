@@ -32,6 +32,8 @@ type bsPVE struct {
 	storages map[string]url.Values
 	content  map[string][]string // "<node>/<storage>" -> volids
 	nodes    map[string]string   // node -> status
+	acls     []aclEntry
+	removed  []string // "<subject> <path> <role>"
 }
 
 func (f *bsPVE) serve(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +57,12 @@ func (f *bsPVE) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(map[string]string{"storage": parts[1]})
+	case p == "/access/acl" && r.Method == http.MethodGet:
+		reply(f.acls)
+	case p == "/access/acl" && r.Form.Get("delete") == "1":
+		subj := r.Form.Get("users") + r.Form.Get("tokens") + r.Form.Get("groups")
+		f.removed = append(f.removed, subj+" "+r.Form.Get("path")+" "+r.Form.Get("roles"))
+		reply(nil)
 	case p == "/cluster/resources":
 		out := []map[string]string{}
 		for n, st := range f.nodes {
@@ -159,8 +167,22 @@ func TestEmptyBootstrapStorage(t *testing.T) {
 		t.Errorf("an offline node: %v", err)
 	}
 	f.nodes["pve2"] = "online"
+	// A grant an earlier tenant's token made for someone goes; the
+	// platform's own stays, and so do grants on other paths.
+	f.acls = []aclEntry{
+		{"/storage/kurnik-x7k2p-bs-2", "PVEDatastoreAdmin", "user", "kurnik-x7k2p-platform@pve"},
+		{"/storage/kurnik-x7k2p-bs-2", "PVEDatastoreAdmin", "user", "someone@pve"},
+		{"/storage/kurnik-x7k2p-bs-2", "PVEDatastoreUser", "token", "someone@pve!t"},
+		{"/storage/kurnik-x7k2p-bs-2", "PVEDatastoreAdmin", "group", "friends"},
+		{"/storage/kurnik-x7k2p-bs-3", "PVEDatastoreAdmin", "user", "someone@pve"},
+	}
 	if err := c.EmptyBootstrapStorage(ctx, p); err != nil {
 		t.Fatal(err)
+	}
+	if want := []string{"someone@pve /storage/kurnik-x7k2p-bs-2 PVEDatastoreAdmin",
+		"someone@pve!t /storage/kurnik-x7k2p-bs-2 PVEDatastoreUser",
+		"friends /storage/kurnik-x7k2p-bs-2 PVEDatastoreAdmin"}; !slices.Equal(f.removed, want) {
+		t.Errorf("removed %v, want %v", f.removed, want)
 	}
 	if len(f.content["pve1/kurnik-x7k2p-bs-2"])+len(f.content["pve2/kurnik-x7k2p-bs-2"]) != 0 {
 		t.Errorf("left: %v", f.content)
