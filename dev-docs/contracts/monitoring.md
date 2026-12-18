@@ -207,3 +207,21 @@ before the operator added the finalizer (a finalizer cannot be added to an
 object being deleted) keeps its data in Mimir; the operator adds it on the
 Tenant's first reconcile, so this needs a deletion within moments of the
 creation or of installing monitoring.
+
+## 7. Default alerts
+
+The operator keeps one rule group of default alerts,
+[`internal/monitoring/platform-rules.yaml`](../../internal/monitoring/platform-rules.yaml),
+in the rule namespace `kurnik-platform` of every tenant whose monitoring is
+on. Mimir protects that namespace (`ruler_protected_namespaces`): tenants
+read it but cannot change it, and the gateway drops the override header.
+The operator writes it directly at Mimir, again every hour (a Mimir moved
+to another object store gets it back), and deletes the groups of earlier
+versions there: the group's name carries a version (`kurnik-default-v1`),
+raised whenever its rules change.
+
+The alerts use only series of the collector of section 5 and keep its
+`cluster` label: a scrape target down, a node not Ready, a node filesystem
+or memory nearly full, a container restarting, a volume claim nearly full.
+They reach a receiver only once the tenant configures its Alertmanager
+(`/api/v1/alerts`); until then they show where alerts are read.

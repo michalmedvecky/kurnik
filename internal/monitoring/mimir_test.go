@@ -18,6 +18,7 @@ package monitoring
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -80,5 +81,43 @@ func TestMimirDeleteTenantFails(t *testing.T) {
 	}
 	if err := (&Mimir{URL: srv.URL}).DeleteTenant(context.Background(), ""); err == nil {
 		t.Error("no error for an empty tenant")
+	}
+}
+
+func TestMimirSetPlatformRules(t *testing.T) {
+	const tenant = "team-a_0f8fad5b-d9cb-469f-a165-70867728950e"
+	var calls []string
+	var posted string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(HeaderTenant) != tenant || r.Header.Get(headerProtection) != PlatformRuleNamespace {
+			http.Error(w, "headers", http.StatusBadRequest)
+			return
+		}
+		calls = append(calls, r.Method+" "+r.URL.EscapedPath())
+		switch r.Method {
+		case http.MethodPost:
+			b, _ := io.ReadAll(r.Body)
+			posted = string(b)
+			w.WriteHeader(http.StatusAccepted)
+		case http.MethodGet:
+			_, _ = w.Write([]byte("kurnik-platform:\n- name: kurnik-default-v0\n- name: " + PlatformRuleGroup + "\n"))
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer srv.Close()
+	if err := (&Mimir{URL: srv.URL}).SetPlatformRules(context.Background(), tenant); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"POST /prometheus/config/v1/rules/kurnik-platform",
+		"GET /prometheus/config/v1/rules/kurnik-platform",
+		"DELETE /prometheus/config/v1/rules/kurnik-platform/kurnik-default-v0",
+	}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls\n%v\nwant\n%v", calls, want)
+	}
+	if !strings.Contains(posted, "alert: KurnikNodeNotReady") || !strings.HasPrefix(PlatformRuleGroup, "kurnik-default-v") {
+		t.Errorf("posted group %q (%s)", PlatformRuleGroup, posted[:min(len(posted), 80)])
 	}
 }

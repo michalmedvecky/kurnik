@@ -315,7 +315,10 @@ change it:
 ```
 
 Your own endpoint must accept Prometheus remote write without credentials
-and be reachable from the tenant's network. A withdrawn token's Secret stays
+and be reachable from the tenant's network. kurnik also keeps default alerts
+for every cluster of the tenant (a node not Ready, a disk or volume nearly
+full, a container restarting, a target down) in the tenant's rule
+namespace `kurnik-platform`, which the tenant can read but not change. A withdrawn token's Secret stays
 in the cluster but no longer works.
 
 With an identity provider, the tenant's owners are `cluster-admin` in the

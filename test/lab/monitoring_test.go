@@ -25,6 +25,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/michalmedvecky/kurnik/internal/monitoring"
 )
 
 // otherRemoteWrite is the owner's own endpoint the check sets; nothing
@@ -155,6 +157,11 @@ func (l *lab) monitoringData() func() {
 		return func() {}
 	}
 	tenant := l.tenant + "_" + l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.metadata.uid}")
+	// The platform's default alerts are there (contract section 7).
+	if code, out := l.mimirCall("GET", "/prometheus/config/v1/rules/kurnik-platform", tenant, ""); code != 200 ||
+		!strings.Contains(out, monitoring.PlatformRuleGroup) {
+		l.t.Errorf("the tenant's platform rules lack %s: %d %s", monitoring.PlatformRuleGroup, code, out)
+	}
 	group := "name: e2e\nrules:\n- record: e2e:up\n  expr: vector(1)\n"
 	for _, ns := range []string{"team", "kurnik-platform"} {
 		if code, out := l.mimirCall("POST", "/prometheus/config/v1/rules/"+ns, tenant, group); code != 202 {

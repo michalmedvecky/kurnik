@@ -38,13 +38,22 @@ import (
 // rules and Alertmanager configuration (contract monitoring.md, section 6).
 const FinalizerMonitoring = "kurnik.run/monitoring-data"
 
-// MimirTenants deletes what Mimir keeps for a tenant.
+// MimirTenants keeps the platform's part of a tenant in Mimir.
 type MimirTenants interface {
+	// SetPlatformRules writes the platform's default alerts.
+	SetPlatformRules(ctx context.Context, tenant string) error
+	// DeleteTenant deletes everything Mimir keeps for a tenant.
 	DeleteTenant(ctx context.Context, tenant string) error
 }
 
-// MonitoringDataReconciler deletes a removed Tenant's data in managed
-// monitoring. While monitoring is installed every Tenant carries
+// platformRulesResync is how often the platform's rules are written
+// again, for a Mimir whose rule store was replaced (another object store).
+const platformRulesResync = time.Hour
+
+// MonitoringDataReconciler keeps the platform's part of each Tenant in
+// managed monitoring: its default alerts (contract monitoring.md, section
+// 7) and, when the Tenant is removed, the deletion of its data (section
+// 6). While monitoring is installed every Tenant carries
 // FinalizerMonitoring.
 type MonitoringDataReconciler struct {
 	client.Client
@@ -70,10 +79,23 @@ func (r *MonitoringDataReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 	if t.DeletionTimestamp.IsZero() {
-		if !installed || !controllerutil.AddFinalizer(&t, FinalizerMonitoring) {
+		if !installed {
 			return ctrl.Result{}, nil
 		}
-		return ctrl.Result{}, r.Update(ctx, &t)
+		if controllerutil.AddFinalizer(&t, FinalizerMonitoring) {
+			// The update brings the Tenant back here.
+			return ctrl.Result{}, r.Update(ctx, &t)
+		}
+		if !MonitoringEnabled(&t) {
+			return ctrl.Result{}, nil
+		}
+		if err := r.Mimir.SetPlatformRules(ctx, MonitoringTenantID(&t)); err != nil {
+			r.Recorder.Eventf(&t, corev1.EventTypeWarning, "PlatformRulesNotSet",
+				"Mimir did not take the platform's default alerts: %v. Retrying; check that Mimir in namespace %s runs.",
+				err, MonitoringNamespace)
+			return ctrl.Result{RequeueAfter: time.Minute}, nil
+		}
+		return ctrl.Result{RequeueAfter: platformRulesResync}, nil
 	}
 	if !controllerutil.ContainsFinalizer(&t, FinalizerMonitoring) {
 		return ctrl.Result{}, nil
