@@ -85,15 +85,17 @@ written today. Each entry gets:
 
 ```yaml
 - name: prod
-  granted: true
-  reserved: { vcpus: 68, memoryGiB: 136, diskGiB: 1000 }
-  reason: OverQuota                     # the last refusal, whether or not the cluster is granted; empty when none is pending
+  granted: false                        # reserved is absent until the grant
+  reason: OverQuota                     # why the cluster still waits for its grant; empty once granted
   message: Cluster "prod" needs ...     # conventions section 7
 ```
 
-A granted cluster can carry a refusal, for example a growth refused after
-it was admitted (section 5). Owners read this only with C4; without it they
-have the annotation `kurnik.run/refused` and the Warning event, which stay.
+`reason` and `message` describe only a cluster that waits for its grant. A
+granted cluster carries none: a growth over the quota is refused at
+admission (C6, section 5), so the refusal goes to whoever applied it and
+nothing is stored. Owners read this only with C4; without it they have the
+annotation `kurnik.run/refused`, removed at the grant, and the Warning
+event.
 
 **C3 `ProxmoxEnvironment.status.nodeResources`.** A new list next to
 `status.nodes` (which stays a list of names, read by the controllers):
