@@ -202,8 +202,18 @@ show `Ready`. The tenant's namespace is `tenant-team-a`; its Proxmox pool is
 storage counts only while the environment lists it too. Taking a storage
 out of `storage` (or out of the environment) takes the tenant's right to
 allocate on it away, and its volumes there can no longer be attached: move
-or delete them first. A
-cluster:
+or delete them first.
+
+The tenant's three Proxmox tokens (for CAPMOX, the CSI controller and the
+cloud controller) are replaced before they are `tokenMaxAgeDays` old (90
+when not set; the operator starts at nine tenths of it). The new token gets
+the next name (`csi-2`, `csi-3`, ...); the old one is removed once every
+cluster's controller runs with the new one, at least 15 minutes after the
+switch. `status.proxmox.tokens` shows each token and its age, and the
+condition `TokensRotated` says what a rotation waits for, or that a token
+went past its age because a controller did not move to the new one.
+
+A cluster:
 
 ```yaml
 apiVersion: cluster.x-k8s.io/v1beta2
