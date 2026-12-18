@@ -112,20 +112,23 @@ func SharedBootstrapStorages(prefix string, ids []string) []string {
 // part of the storage cannot be read, since what is there cannot be
 // checked; a node that does not hold the storage counts as empty.
 func (c *Client) EmptyBootstrapStorage(ctx context.Context, p TenantPlan) error {
-	var nodes []struct {
-		Node   string `json:"node"`
-		Status string `json:"status"`
-	}
-	if err := c.Get(ctx, pathNodes, nil, &nodes); err != nil {
+	res, err := c.Resources(ctx)
+	if err != nil {
 		return err
 	}
 	bs := p.BootstrapStorage()
+	// Only the nodes the storage is configured on: on any other, Proxmox
+	// answers that the storage is not available there.
+	nodes := res.StorageNodes[bs]
+	if len(nodes) == 0 {
+		return fmt.Errorf("bootstrap storage %s is on no node the platform can see; run kurnik init again", bs)
+	}
 	for _, n := range nodes {
-		if n.Status != nodeOnline {
-			return fmt.Errorf("node %s is %s, so what bootstrap storage %s holds there cannot be checked",
-				n.Node, n.Status, bs)
+		if !online(res, n) {
+			return fmt.Errorf("node %s is not online, so what bootstrap storage %s holds there cannot be checked",
+				n, bs)
 		}
-		path := "/nodes/" + n.Node + "/storage/" + bs + "/content"
+		path := "/nodes/" + n + "/storage/" + bs + "/content"
 		var content []struct {
 			VolID string `json:"volid"`
 		}
@@ -133,7 +136,7 @@ func (c *Client) EmptyBootstrapStorage(ctx context.Context, p TenantPlan) error 
 			if IsNotFound(err) {
 				continue
 			}
-			return fmt.Errorf("reading bootstrap storage %s on node %s: %w", bs, n.Node, err)
+			return fmt.Errorf("reading bootstrap storage %s on node %s: %w", bs, n, err)
 		}
 		for _, v := range content {
 			if err := c.deleteIfExists(ctx, path+"/"+url.PathEscape(v.VolID)); err != nil {

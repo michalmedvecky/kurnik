@@ -55,6 +55,19 @@ func (f *bsPVE) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(map[string]string{"storage": parts[1]})
+	case p == "/cluster/resources":
+		out := []map[string]string{}
+		for n, st := range f.nodes {
+			out = append(out, map[string]string{"type": "node", "node": n, "status": st})
+		}
+		for id, s := range f.storages {
+			for n := range f.nodes {
+				if on := s.Get("nodes"); on == "" || slices.Contains(strings.Split(on, ","), n) {
+					out = append(out, map[string]string{"type": "storage", "storage": id, "node": n})
+				}
+			}
+		}
+		reply(out)
 	case p == "/nodes":
 		out := []map[string]string{}
 		for n, st := range f.nodes {
@@ -63,6 +76,11 @@ func (f *bsPVE) serve(w http.ResponseWriter, r *http.Request) {
 		reply(out)
 	case len(parts) >= 5 && parts[0] == "nodes" && parts[4] == "content":
 		key := parts[1] + "/" + parts[3]
+		if on := f.storages[parts[3]].Get("nodes"); on != "" && !slices.Contains(strings.Split(on, ","), parts[1]) {
+			http.Error(w, `{"message":"storage '`+parts[3]+`' is not available on node '`+parts[1]+`'"}`,
+				http.StatusInternalServerError)
+			return
+		}
 		if r.Method == http.MethodDelete {
 			f.content[key] = slices.DeleteFunc(f.content[key], func(v string) bool { return v == strings.Join(parts[5:], "/") })
 			reply(nil)
@@ -124,13 +142,16 @@ func TestEnsureBootstrapStorages(t *testing.T) {
 	}
 }
 
-// A bootstrap storage is emptied on every node before a tenant gets it,
-// and not given while a node that may hold a join secret cannot be read.
+// A bootstrap storage is emptied on every node it is on before a tenant
+// gets it, and not given while such a node, which may hold a join secret,
+// cannot be read. Nodes without the storage are not asked (lab run of
+// PR 97: Proxmox answers 500 there).
 func TestEmptyBootstrapStorage(t *testing.T) {
 	f, c := newBSPVE(t)
 	ctx := context.Background()
 	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", SharedBootstrap: "kurnik-x7k2p-bs-2"}
-	f.storages[p.SharedBootstrap] = url.Values{}
+	f.storages[p.SharedBootstrap] = url.Values{"nodes": {"pve1,pve2"}}
+	f.nodes["pve3"] = "offline" // the storage is not there
 	f.content["pve1/kurnik-x7k2p-bs-2"] = []string{"kurnik-x7k2p-bs-2:iso/user-data-104001.iso"}
 	f.content["pve2/kurnik-x7k2p-bs-2"] = []string{"kurnik-x7k2p-bs-2:iso/left-by-a-tenant.iso"}
 	f.nodes["pve2"] = "offline"

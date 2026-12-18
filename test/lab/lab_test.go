@@ -1203,27 +1203,32 @@ func listOf(v any) []string {
 	return nil
 }
 
-// emptyStorageCheck tells whether storage holds nothing on any online node.
+// emptyStorageCheck tells whether storage holds nothing on any online node
+// it is configured on.
 func (l *lab) emptyStorageCheck(ctx context.Context, px *proxmox.Client, storage string) {
 	l.t.Helper()
-	var nodes []struct{ Node, Status string }
-	if err := px.Get(ctx, "/nodes", nil, &nodes); err != nil {
-		l.t.Errorf("listing nodes: %v", err)
+	res, err := px.Resources(ctx)
+	if err != nil {
+		l.t.Errorf("listing resources: %v", err)
 		return
 	}
-	for _, n := range nodes {
-		if n.Status != "online" {
+	online := map[string]bool{}
+	for _, n := range res.Nodes {
+		online[n.Name] = n.Online
+	}
+	for _, n := range res.StorageNodes[storage] {
+		if !online[n] {
 			continue
 		}
 		var content []struct{ VolID string }
-		if err := px.Get(ctx, "/nodes/"+n.Node+"/storage/"+storage+"/content", nil, &content); err != nil {
+		if err := px.Get(ctx, "/nodes/"+n+"/storage/"+storage+"/content", nil, &content); err != nil {
 			if !proxmox.IsNotFound(err) {
-				l.t.Errorf("listing %s on %s: %v", storage, n.Node, err)
+				l.t.Errorf("listing %s on %s: %v", storage, n, err)
 			}
 			continue
 		}
 		if len(content) > 0 {
-			l.t.Errorf("bootstrap storage %s still holds %+v on %s after the tenant was deleted", storage, content, n.Node)
+			l.t.Errorf("bootstrap storage %s still holds %+v on %s after the tenant was deleted", storage, content, n)
 		}
 	}
 }
