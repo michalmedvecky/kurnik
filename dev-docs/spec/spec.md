@@ -175,7 +175,7 @@ metadata:
   namespace: tenant-team-a
 spec:
   topology:
-    classRef: { name: standard-ha, namespace: kurnik-system }
+    classRef: { name: standard-ha-v0.1.0, namespace: kurnik-system }
     version: v1.36.8
     controlPlane: { replicas: 3 }
     variables:
@@ -193,6 +193,10 @@ spec:
             overrides:
               - { name: workerSize, value: { vcpus: 8, memoryGiB: 16, diskGiB: 80 } }
 ```
+
+Class names carry the kurnik release in which the class last changed, and a released class never changes (decision
+0018): a platform upgrade does not roll existing clusters; a cluster moves to a newer class when its owner changes
+`classRef`.
 
 The class fills in everything else: image template, pool, VMID range and addresses from the tenant, kube-vip, hardening
 settings, the add-on set, the capacity annotations the autoscaler needs for scale-from-zero, and a `MachineHealthCheck`.
@@ -231,7 +235,7 @@ Tenant status shows used and reserved amounts; the same numbers are Prometheus m
 | Scale by hand | change `replicas` | machines are added or drained and removed |
 | Autoscale | set min/max annotations | section 5 |
 | Upgrade Kubernetes | change `topology.version` | rolling replacement: new machine from the new image joins, old one is drained and deleted; control plane first, then pools; one minor version per step |
-| Upgrade the node OS or add-ons | move the cluster to a new release of the class | same rolling replacement; add-ons by Helm upgrade |
+| Upgrade the node OS or add-ons | change `classRef` to the class of a newer release | same rolling replacement; add-ons by Helm upgrade |
 | Repair | automatic | `MachineHealthCheck` replaces a node that stays unhealthy; Proxmox HA restarts VMs of a failed host first |
 | Delete | delete the `Cluster` | volumes are deleted or retained according to their reclaim policy; the webhook refuses while retained volumes exist unless an explicit annotation is set |
 
