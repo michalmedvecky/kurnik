@@ -165,8 +165,9 @@ func readAPIServer(ctx context.Context, cs kubernetes.Interface, cfg *rest.Confi
 		return nil, err
 	}
 	return &http.Server{
-		Addr:    addr,
-		Handler: monitoring.NewAPI(up, front, ids, accessReviews(cs)),
+		Addr: addr,
+		Handler: monitoring.NewAPI(up, front, ids,
+			monitoring.CachedAuthorizer(accessReviews(cs), 10*time.Second, 10*time.Second, time.Now)),
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certs.get,
 			ClientAuth: tls.RequestClientCert},
 		ReadHeaderTimeout: 10 * time.Second,
