@@ -54,6 +54,11 @@ func (c *Client) DetectLegacy(ctx context.Context, p *TenantPlan, statusPool, st
 		switch _, err := c.pool(ctx, p.LegacyPool()); {
 		case err == nil:
 			p.FlatPool = true
+		case IsForbidden(err):
+			// The narrow platform token audits only pools under the parent
+			// pool; an installation with flat pools keeps the
+			// administrator token (decision 0030), so this pool is absent
+			// (lab run of PR 100 on a fresh installation).
 		case !IsNotFound(err):
 			return fmt.Errorf("looking for pool %s: %w", p.LegacyPool(), err)
 		}
