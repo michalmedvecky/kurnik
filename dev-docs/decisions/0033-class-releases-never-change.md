@@ -1,6 +1,7 @@
 # 0033 Class releases never change; a running cluster keeps its release
 
-Status: accepted by team 2 for the 0.2 milestone (standing mandate of the product owner); to be
+Status: accepted. The product owner chose on 2026-12-19 to refuse moving a running cluster to
+another class release until an add-on hand-over exists (follow-up: issue 101). The rest is to be
 approved by the leads of teams 1 and 4.
 
 ## Context
