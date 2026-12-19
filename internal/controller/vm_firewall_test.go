@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -231,6 +232,23 @@ func TestVMFirewallLockedByClone(t *testing.T) {
 	res, events, err := w.run(t, px, fwMachine("web-md-1", 7301, "pve1", "web"), fwCluster(nil))
 	if err != nil || res.RequeueAfter != 10*time.Second || len(events) != 0 {
 		t.Errorf("res %v, err %v, events %v", res, err, events)
+	}
+}
+
+// A new VM not yet in its tenant's pool is refused to the narrow platform
+// token: tried again soon, quietly. An old VM's refusal is an error.
+func TestVMFirewallRefusedBeforePoolJoin(t *testing.T) {
+	refused := &proxmox.APIError{Status: http.StatusForbidden, Message: "Permission check failed (/vms/7301, VM.Audit)"}
+	m := fwMachine("web-md-1", 7301, "pve1", "web")
+	m.SetCreationTimestamp(metav1.Now())
+	res, events, err := newFwWorld().run(t, &fakeVMFirewall{err: refused}, m, fwCluster(nil))
+	if err != nil || res.RequeueAfter != 10*time.Second || len(events) != 0 {
+		t.Errorf("new VM: res %v, err %v, events %v", res, err, events)
+	}
+	old := fwMachine("web-md-1", 7301, "pve1", "web")
+	old.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-time.Hour)))
+	if _, _, err := newFwWorld().run(t, &fakeVMFirewall{err: refused}, old, fwCluster(nil)); err == nil {
+		t.Error("an old VM's refusal is not reported")
 	}
 }
 

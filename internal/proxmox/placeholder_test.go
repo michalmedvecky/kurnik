@@ -92,6 +92,14 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"message":"pool does not exist"}`, http.StatusInternalServerError)
 			return
 		}
+		if r.Form.Has("tags") {
+			// Proxmox checks a new VM's tags on /vms/<id>, which the
+			// narrow platform role does not reach before the VM is in
+			// its pool.
+			http.Error(w, `{"message":"Permission check failed (/vms/`+r.Form.Get("vmid")+`, VM.Config.Options)"}`,
+				http.StatusForbidden)
+			return
+		}
 		f.vms[id] = &fakeVM{name: r.Form.Get("name"), cfgName: r.Form.Get("name"), node: parts[1], pool: r.Form.Get("pool"),
 			tags: r.Form.Get("tags"), cfg: map[string]string{}}
 		reply(nil)
@@ -187,6 +195,9 @@ func (f *fakePVE) qemu(r *http.Request, parts []string, reply func(any), fail fu
 		if d := r.Form.Get("delete"); d != "" {
 			delete(f.volumes, vol(vm.node, vm.cfg[d]))
 			delete(vm.cfg, d)
+		}
+		if tags, ok := r.Form["tags"]; ok {
+			vm.tags = tags[0]
 		}
 		for k := range r.Form {
 			if strings.HasPrefix(k, "unused") {
@@ -437,6 +448,13 @@ func TestPlaceholderRefusesForeignVM(t *testing.T) {
 		cfgName: testPH.Name, cfg: map[string]string{}}
 	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); err != nil {
 		t.Errorf("listing without the name yet: %v", err)
+	}
+	// Made, but its tagging failed: tagged now.
+	f.vms[104900] = &fakeVM{name: testPH.Name, node: "pve1", pool: testPH.Pool, cfgName: testPH.Name,
+		cfg: map[string]string{}}
+	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); err != nil ||
+		f.vms[104900].tags != "kurnik-x7k2p;kurnik-volumes" {
+		t.Errorf("untagged placeholder: %v, tags %q", err, f.vms[104900].tags)
 	}
 }
 

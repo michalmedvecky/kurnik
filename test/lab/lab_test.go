@@ -212,9 +212,23 @@ spec:
 	if _, err := poolMembers(ctx, px, proxmox.ParentPool(inst)); err != nil {
 		t.Errorf("parent pool %s is not on Proxmox: %v", proxmox.ParentPool(inst), err)
 	}
+	// The group list, not a single group: reading one needs Sys.Audit or
+	// Group.Allocate on /access/groups, which the narrow platform token
+	// has not; the list shows the groups it may modify.
+	var groups []struct {
+		GroupID string `json:"groupid"`
+	}
+	if err := px.Get(ctx, "/access/groups", nil, &groups); err != nil {
+		t.Errorf("listing groups: %v", err)
+	}
 	for _, comp := range proxmox.Components {
-		if err := px.Get(ctx, "/access/groups/"+proxmox.ComponentGroup(inst, comp), nil, nil); err != nil {
-			t.Errorf("group %s is not on Proxmox: %v", proxmox.ComponentGroup(inst, comp), err)
+		g := proxmox.ComponentGroup(inst, comp)
+		if !slices.ContainsFunc(groups, func(x struct {
+			GroupID string `json:"groupid"`
+		}) bool {
+			return x.GroupID == g
+		}) {
+			t.Errorf("group %s is not on Proxmox (or not listed to this token)", g)
 		}
 	}
 	var groupACLs []struct{ Path, RoleID, Type, UGID string }

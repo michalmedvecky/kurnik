@@ -226,9 +226,8 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		next.pending = prev.pending
 	}
 	changed, nicFlag, err := px.EnsureVMFirewall(ctx, v)
-	if err != nil && strings.Contains(err.Error(), "is locked") {
-		// The clone still holds the VM's lock: come back soon, without
-		// the growing back-off of an error.
+	if err != nil && cloning(err, pm) {
+		// Come back soon, without the growing back-off of an error.
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 	}
 	if err != nil {
@@ -252,6 +251,19 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Again soon, to put back what someone changed on Proxmox.
 	return ctrl.Result{RequeueAfter: VMFirewallResync}, nil
 }
+
+// cloning tells whether err comes from a VM its clone is not done with: the
+// clone still holds the VM's lock, or the VM, new, has not yet joined the
+// tenant's pool, where the narrow platform role reaches it (lab run of
+// decision 0030). The VM stays closed meanwhile.
+func cloning(err error, pm *unstructured.Unstructured) bool {
+	return strings.Contains(err.Error(), "is locked") ||
+		proxmox.IsForbidden(err) && time.Since(pm.GetCreationTimestamp().Time) < fwJoinWindow
+}
+
+// fwJoinWindow is how long after its machine appears a VM's firewall may be
+// refused quietly, while the clone has not yet joined the tenant's pool.
+const fwJoinWindow = 15 * time.Minute
 
 // record reports what a pass changed and remembers it: a change of the same
 // wanted firewall on the same VM after a complete pass is someone else's.
