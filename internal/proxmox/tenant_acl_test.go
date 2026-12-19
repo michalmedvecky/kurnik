@@ -132,7 +132,7 @@ func TestEnsureTenantKeepsNewTokensOnError(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(p, "/token"):
 			_, _ = w.Write([]byte(`{"data":[]}`))
-		case r.Method == http.MethodGet && (p == "/access/roles" || p == "/storage"):
+		case r.Method == http.MethodGet && (p == "/access/roles" || p == "/storage" || p == "/cluster/resources"):
 			_, _ = w.Write([]byte(`{"data":[]}`))
 		case r.Method == http.MethodGet && p == "/pools":
 			_, _ = w.Write([]byte(`{"data":[{"poolid":"` + r.URL.Query().Get("poolid") + `"}]}`))
@@ -186,6 +186,48 @@ func TestForeignGrants(t *testing.T) {
 	if len(got) != 4 || got[0].UGID != "kurnik-x7k2p-team-b@pve!capmox" || got[1].UGID != "kurnik-x7k2p-team-a@pve!csi" ||
 		got[2].UGID != "someone@pve" || got[3].UGID != "outsiders" {
 		t.Errorf("foreign grants = %+v", got)
+	}
+}
+
+// The platform user's grant on the tenant's shared bootstrap storage is
+// kurnik's (decision 0030); the same grant to anyone else is not.
+func TestForeignGrantsSharedBootstrap(t *testing.T) {
+	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", SharedBootstrap: "kurnik-x7k2p-bs-1"}
+	entries := []aclEntry{
+		{"/storage/kurnik-x7k2p-bs-1", roleDatastoreAdmin, aclUser, PlatformUser("kurnik-x7k2p-")},
+		{"/storage/kurnik-x7k2p-bs-1", roleDatastoreAdmin, aclUser, "someone@pve"},
+		{"/storage/kurnik-x7k2p-bs-1", "PVEVMAdmin", aclUser, PlatformUser("kurnik-x7k2p-")},
+	}
+	got := p.foreignGrants(entries, nil)
+	if len(got) != 2 || got[0].UGID != "someone@pve" || got[1].RoleID != "PVEVMAdmin" {
+		t.Errorf("foreign grants = %+v", got)
+	}
+}
+
+// The CSI user is granted a controller VMID only once it holds a VM: the
+// narrow platform role cannot set an ACL on an empty VMID (decision 0030).
+// A grant made earlier on a VMID that is empty now is kurnik's, not stale.
+func TestControllerGrantOnlyOnHeldVMIDs(t *testing.T) {
+	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a", TemplatePool: "kurnik-templates", Zone: "kurnik",
+		VnetPrefix: "k", ControllerVMIDs: []int{104990, 104991}, ControllerVMs: map[int]bool{104991: true},
+		ComponentUsers: true}
+	var vms []string
+	for _, a := range p.acls()[ComponentCSI] {
+		if strings.HasPrefix(a.path, "/vms/") {
+			vms = append(vms, a.path)
+		}
+	}
+	if !slices.Equal(vms, []string{"/vms/104991"}) {
+		t.Errorf("CSI granted %v, want only /vms/104991", vms)
+	}
+	csi := p.ComponentUser(ComponentCSI)
+	entries := []aclEntry{
+		{"/vms/104990", "kurnik-x7k2p-csi-vm", aclUser, csi}, // VMID empty now
+		{"/vms/104999", "kurnik-x7k2p-csi-vm", aclUser, csi}, // not a controller VMID
+	}
+	got := p.staleGrants(entries, map[string][]string{ComponentCSI: {ComponentCSI}})
+	if len(got) != 1 || got[0].Path != "/vms/104999" {
+		t.Errorf("stale grants = %+v", got)
 	}
 }
 

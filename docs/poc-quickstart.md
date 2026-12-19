@@ -8,14 +8,20 @@ will move it onto Proxmox. Everything here may still change.
 
 On Proxmox VE 9.2 or later:
 
-- An API token for kurnik, `user@realm!name` and its secret. In the PoC it
-  needs `Administrator`. kurnik's guard refuses calls on objects outside
-  what the `ProxmoxEnvironment` below allows (VMIDs, pools, zone, kurnik's
-  own users, roles and storages); it checks object names, not every
-  parameter, so it is a safety net, not a privilege boundary. A narrower
-  platform role is planned; it needs `libpve-access-control` 9.2.3 or later
-  on every node. The environment's condition
-  `PackagesSupported` says whether your nodes have them.
+- An API token with `Administrator` on `/`, `user@realm!name` and its
+  secret, for `kurnik init` and `kurnik image`. `kurnik init` uses it once
+  to make what kurnik needs, including a user `kurnik-<installation
+  ID>-platform@pve` with only the rights kurnik's operator needs (decision
+  0030) and that user's token, which is what the operator gets; the
+  administrator token is not stored. `--platform-token given` gives the
+  operator the administrator token instead, and an installation that still
+  has tenants made before this change keeps it until they are made again;
+  then run `kurnik init` again to switch to the narrow token.
+  The narrow token needs `libpve-access-control` 9.2.3 or later on every
+  node; the environment's condition `PackagesSupported` says whether your
+  nodes have it. kurnik's guard also refuses calls on objects outside what
+  the `ProxmoxEnvironment` below allows; it checks names, not every
+  parameter, so it is a second line, not the boundary.
 - A block of free VMIDs, for example `7000-7999`.
 - An SDN zone of type Simple for the tenant networks, for example `kurnik`.
 - A shared storage for disks, for example `shared`.
@@ -266,6 +272,15 @@ The quota also has a metrics part for managed monitoring, which defaults to
 `metrics: { activeSeries: 100000, samplesPerSecond: 20000, retentionDays: 30 }`.
 Writes beyond the active series or the rate are refused; `activeSeries: 0`
 gives the tenant no managed monitoring.
+
+Instead of a network of its own, a tenant can use a vnet or bridge that the
+Proxmox administrator prepared: `network.existingVnet: <zone>/<vnet>`. With
+the narrow platform token, the administrator first grants the platform user
+`PVESDNAdmin` on it (Datacenter, Permissions, Add, User Permission, path
+`/sdn/zones/<zone>/<vnet>`, user `kurnik-<installation>-platform@pve`);
+without that grant the tenant stays not Ready with an error naming the path.
+`kurnik init` leaves such grants alone. The tenant shares that network with
+whoever else uses it.
 
 `kubectl apply -f tenant.yaml`, then wait for `kubectl get tenant team-a` to
 show `Ready`. The tenant's namespace is `tenant-team-a`; its Proxmox pool is
@@ -561,7 +576,8 @@ had to put back a node's firewall that was changed on Proxmox outside kurnik.
 kurnik checks every node's firewall once a minute. The tenant's own Proxmox
 tokens cannot make such a change; a person with Proxmox rights or the
 platform token can, so if nobody on the platform did, treat the platform
-token as leaked and replace it. The event
+token as leaked and replace it with `kurnik init --new-platform-token` (with
+the same options as the first run). The event
 `FirewallChanged` on the node's ProxmoxMachine names what was put back:
 
 ```shell
@@ -679,3 +695,7 @@ install kurnik again. The pool of placeholder VMs, `kurnik-<installation ID>/vol
 goes with the last cluster's placeholder; the parent pool
 `kurnik-<installation ID>` stays. If they are still there and empty, delete
 them in Datacenter, Permissions, Pools, the sub-pool first.
+
+The platform user `kurnik-<installation ID>-platform@pve` stays too, and its
+token keeps working: delete the user in Datacenter, Permissions, Users right
+away, which deletes its token.

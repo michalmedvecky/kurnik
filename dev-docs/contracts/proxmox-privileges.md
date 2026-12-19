@@ -170,7 +170,7 @@ grant is missing. **assumed** (lab run pending)
 | Path | Role | Propagate | Needed for | Mark |
 | --- | --- | --- | --- | --- |
 | `/pool/<pool>` | `kurnik-<ID>-csi-vm` | yes | attaching and detaching volumes on the tenant's VMs | verified ([S3](../spikes/reports/s3-2026-12-15.md)) |
-| `/vms/<controller VMID>` | `kurnik-<ID>-csi-vm` | no | reading volumes named after the controller VMID, which is their owner | verified (S3) |
+| `/vms/<controller VMID>` | `kurnik-<ID>-csi-vm` | no | reading volumes named after the controller VMID, which is their owner; granted once the VMID holds its placeholder VM (decision 0030) | verified (S3) |
 | `/storage/<storage>` | `kurnik-<ID>-space` | yes | creating and growing volumes | verified (S3) |
 
 - The token cannot delete a volume through the storage: that needs
@@ -194,24 +194,32 @@ grant is missing. **assumed** (lab run pending)
 
 ### 3.4 Platform token
 
-In 0.2 the person who installs kurnik creates the platform token with the
-role `Administrator` on `/`. The calls kurnik makes need, among others (the
-privilege names are our reading of the Proxmox API documentation, not
-tested one by one):
+The person who installs kurnik gives `kurnik init` a token with
+`Administrator` on `/`. With it, `kurnik init` makes the platform user
+`kurnik-<ID>-platform@pve`, in no group, grants it exactly the ACLs of
+[decision 0030](../decisions/0030-delegated-platform-role.md) ("The platform
+user's ACLs", plus `SDN.Audit` propagated on `/sdn` for every zone's subnet
+gateways, and the platform role on the template pool when it is not under
+the parent pool, as the narrower role `kurnik-<ID>-templates`), and makes its
+token without privilege separation, which the operator uses. An installation
+with tenants made before 0030 keeps the administrator token
+(`--platform-token given`). *Assumed (lab run on a fresh installation
+pending).* The calls kurnik makes need, among others (the last column says
+how the narrow user gets each):
 
 | What | Privileges | Where |
 | --- | --- | --- |
-| tenant pools, users, tokens and ACLs | `Pool.Allocate`, `Realm.AllocateUser`, `User.Modify`, `Permissions.Modify` | `/pool`, `/access/realm/pve`, `/access` |
-| installation roles | `Sys.Modify` | `/access` |
-| tenant vnets and subnets; applying SDN | `SDN.Allocate`, `SDN.Audit` | `/sdn/zones/<zone>`; `/sdn` for the apply |
-| removing the datacenter firewall group and ipsets of a tenant made before 0030, point 4 | `Sys.Modify` | `/` (the datacenter firewall); only until such tenants are gone |
-| each tenant VM's network devices, firewall options, rules and ipsets (the tenant's isolation rules, 0030 point 4) | `VM.Config.Network`, `VM.Audit` | `/vms/<id>` |
+| tenant pools, users, tokens and ACLs | `Pool.Allocate`, `Realm.AllocateUser`, `User.Modify`; ACLs without `Permissions.Modify` (the matching `*.Allocate` on `/pool`, `/vms`, `/storage`, `/sdn` paths, and only roles the platform fully holds) | `/pool/kurnik-<ID>`, `/access/realm/pve`, `/access/groups/kurnik-<ID>-*` |
+| installation roles | `Sys.Modify` on `/access`: only `kurnik init`, with the administrator's token | `/access` |
+| tenant vnets and subnets; applying SDN | `SDN.Allocate`, `SDN.Audit` | `/sdn/zones/<zone>`; `/sdn` for the apply; for `existingVnet`, `PVESDNAdmin` on that vnet's path, granted to the platform user by the Proxmox administrator |
+| removing datacenter firewall groups and ipsets of tenants made before 0030 point 4 | `Sys.Modify` | `/`: only the given token; the narrow one leaves them and logs them |
+| each tenant VM's network devices, firewall options, rules and ipset | `VM.Config.Network`, `VM.Audit` | `/vms/<id>` |
 | bootstrap storages: emptying, granting to their tenant (0030 point 7) | `Datastore.Allocate`, `Datastore.Audit` | `/storage/kurnik-<ID>-bs-<n>` (made by `kurnik init`); `Datastore.Allocate` on `/storage` only while tenants made before 0030 point 7 have storages of their own |
 | placeholder VMs; deleting volumes through them | `Pool.Allocate`; `VM.Allocate`, `VM.Config.Disk`, `VM.Migrate`, `VM.Audit`; `Datastore.Audit` | `/pool/kurnik-<ID>` (the parent pool, to create the sub-pool), `/pool/kurnik-<ID>/volume_owners`, and `/pool/kurnik-<ID>-volume_owners` while placeholders made before 0030 move out of it; `/vms/<controller VMID>`; `/storage/<storage>` |
 | reading usage, nodes and host addresses | `Sys.Audit`, `VM.Audit`, `Datastore.Audit` | `/`, `/nodes`, `/vms`, `/storage` |
 | node images (`kurnik image`) | `Datastore.AllocateTemplate`, `VM.Allocate`, `VM.Config.*` | the import storage, `/pool/<templates>` |
 
-- `Permissions.Modify` and `Sys.Modify` on `/` let the token grant itself
+- With `--platform-token given`, `Permissions.Modify` and `Sys.Modify` on `/` let the token grant itself
   anything, so Proxmox does not bound it. kurnik's guard
   (`internal/proxmox/guard.go`) refuses, before the call is sent, any
   change outside the installation's VMID range, pools, zone, users, roles,
@@ -310,8 +318,10 @@ Proxmox wrongly allows it.
 
 - **The platform role.** The specification, section 8, publishes the
   required privileges as role definitions, and section 12 asks for a token
-  with the platform role. In 0.2 the platform token is `Administrator`,
-  bounded only by kurnik's guard (section 3.4, section 7, point 1).
+  with the platform role. kurnik's operator uses the platform user that
+  `kurnik init` makes (section 3.4); an installation with tenants made
+  before decision 0030 keeps an `Administrator` token, bounded only by
+  kurnik's guard.
 - **Who uses the platform token.** Section 8 says only the tenant operator
   uses it. `kurnik init` and `kurnik image` use it too.
 - **One role per tenant token.** Section 8 gives each tenant token its own

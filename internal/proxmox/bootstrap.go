@@ -167,7 +167,7 @@ func (c *Client) resetBootstrapACLs(ctx context.Context, prefix, bs string) erro
 	for _, e := range entries {
 		// The platform user, kurnik-<ID>-platform@pve, holds it to manage
 		// the storage (decision 0030).
-		if e.Path != path || e.Type == aclUser && e.UGID == prefix+"platform@pve" && e.RoleID == roleDatastoreAdmin {
+		if e.Path != path || e.Type == aclUser && e.UGID == PlatformUser(prefix) && e.RoleID == roleDatastoreAdmin {
 			continue
 		}
 		subject, ok := map[string]string{aclUser: paramUsers, aclToken: paramTokens, ruleGroup: paramGroups}[e.Type]

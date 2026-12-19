@@ -145,7 +145,7 @@ func (c *Client) ensureTokens(ctx context.Context, p TenantPlan, comment string,
 				FullTokenID string `json:"full-tokenid"`
 				Value       string `json:"value"`
 			}
-			params := url.Values{"privsep": {"1"}, paramComment: {comment + ": " + comp}}
+			params := url.Values{paramPrivsep: {"1"}, paramComment: {comment + ": " + comp}}
 			if err := c.Post(ctx, "/access/users/"+p.User()+"/token/"+create, params, &tok); err != nil {
 				return live, created, err
 			}

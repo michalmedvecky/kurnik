@@ -164,6 +164,8 @@ kurnik's groups.
 8. **SDN.** `SDN.Allocate` on the installation's zone (propagated) and on `/sdn` (not propagated,
    for applying). Grants on a vnet use `SDN.Allocate` there (fact 1). A bridge given with
    `existingVnet` needs the person to grant the platform `PVESDNAdmin` on that bridge's path.
+   *Status:* `kurnik init` leaves the platform user's `PVESDNAdmin` grants on vnets outside the
+   installation's zone alone, so a re-run keeps them; the quickstart says how to make one.
 
 ### A tenant's own token can switch off its VMs' firewall
 
@@ -221,10 +223,46 @@ its role on the parent pool.
 | `/access/groups/kurnik-<ID>-capmox`, `-csi`, `-ccm`, and `kurnik-<ID>-storage-<storage>` for each storage | `kurnik-<ID>-group` (`User.Modify`) | no | creating, changing and removing tenant users, and their storage groups |
 | `/pool/kurnik-<ID>` | `kurnik-<ID>-platform` (`Pool.Allocate`, `Pool.Audit`, every privilege of `PVEVMAdmin`, `VM.GuestAgent.Audit`) | yes | sub-pools, placeholder VMs, VM firewalls, node images, delegating pool grants |
 | `/sdn` | `kurnik-<ID>-sdn` (`SDN.Allocate`, `SDN.Audit`) | no | applying SDN |
+| `/sdn` | `kurnik-<ID>-sdn-audit` (`SDN.Audit`) | yes | every zone's subnet gateways, for the host-address ipset (added in implementation) |
 | `/sdn/zones/<zone>` | `PVESDNAdmin` | yes | tenant vnets and their grants |
+| `/pool/<templates>`, when not under `kurnik-<ID>` | `kurnik-<ID>-templates` (`Pool.Allocate`, `Pool.Audit`, `VM.Audit`, `VM.Clone`) | yes | granting tenants `PVETemplateUser` (added in implementation) |
 | `/storage/kurnik-<ID>-bs-<n>` | `PVEDatastoreAdmin` | yes (a propagated grant needs a propagated superset, fact 1) | bootstrap storages and their grants |
 | `/storage/<storage>`, each of the environment | `kurnik-<ID>-space` (`Datastore.AllocateSpace`, `Datastore.Audit`) | no | placeholder VM volumes (point 3) |
 | the import storage | `PVEDatastoreUser` plus `Datastore.AllocateTemplate` | no | `kurnik image` |
+
+*Status:* `kurnik init` makes the user, the roles `kurnik-<ID>-platform`, `-users`, `-group`,
+`-sdn` and `-sdn-audit`, exactly these ACLs (others it holds are taken away) and a token without
+privilege separation for the operator (`--platform-token narrow`, the default). The two rows
+marked "added in implementation" were not in the first table: the host-address ipset needs every
+zone's subnet gateways, and a template pool outside the parent pool may hold VMs that are not
+kurnik's, so the platform gets only enough there to clone and to grant `PVETemplateUser`.
+`Pool.Allocate` there still lets a leaked platform token change that pool and move into it VMs it
+already administers. The import storage row is left
+out: `kurnik image` runs with the person's own token. The operator finds groups in the group list
+and reports a missing role or group as "run kurnik init again". The CSI grant on a controller VMID
+is made once the VMID holds its placeholder (the platform has `VM.Allocate` there only through the
+placeholders' pool); the cluster controller wakes the tenant when it makes one. An installation
+with tenants made before 0030, found from tenants' status or, with the administrator's token, from
+flat pools and tenant users on Proxmox, keeps the given token. Before switching, `kurnik init`
+removes the direct grants that component users got before group ACLs (point 6).
+`--new-platform-token` replaces a working token, for example after a leak. Known limits: the
+platform token stays when the installation is uninstalled or switched to `given` (delete the user
+on Proxmox); a tenant's `capmox` user can remove the platform's grant on its bootstrap storage,
+which stops that storage's emptying until `kurnik init` runs again; and a foreign grant of a role
+the platform does not fully hold (for example `Administrator`) can only be removed by a Proxmox
+administrator, as the operator's error says.
+
+*Lab, 2026-12-19:* a fresh installation with the narrow token ran the whole suite: tenant, a
+cluster with its placeholder and a CSI volume, load balancer, isolation and firewall restore,
+foreign-grant removal, every privilege probe, and deletion, with no refusal left in the
+operator's log. The run found four Proxmox behaviours the narrow token has to live with:
+- A new VM's tags are checked on `/vms/<id>` only, not on the pool it is created into, so
+  placeholders are created untagged and tagged once they are in their pool.
+- A cloned VM joins its pool only when the clone ends; until then its firewall cannot be read.
+  The operator retries quietly for ten minutes from first seeing the VMID; the VM stays closed.
+- Looking up a pool outside the parent pool (a tenant's flat pool from before 0030) is refused,
+  and counts as absent: an installation with such pools keeps the given token.
+- The token can list its groups but not read a single group.
 
 ### What the platform token can still do that a tenant token cannot
 

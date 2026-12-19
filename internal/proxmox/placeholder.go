@@ -162,6 +162,11 @@ func (c *Client) mine(ctx context.Context, vm *VMResource, p Placeholder) error 
 	if err := c.Get(ctx, configPath(vm.Node, p.VMID), nil, &cfg); err != nil {
 		return fmt.Errorf("reading VM %d: %w", p.VMID, err)
 	}
+	if cfg.Name == p.Name && cfg.Tags == "" {
+		// Created, but tagging failed (createPlaceholder): only the
+		// platform puts a VM in this pool.
+		return c.tagPlaceholder(ctx, vm.Node, p)
+	}
 	listed := *vm
 	listed.Name, listed.Tags = cfg.Name, strings.Split(cfg.Tags, ";")
 	if !p.is(listed) {
@@ -231,7 +236,7 @@ func (c *Client) createPlaceholder(ctx context.Context, res *ClusterResources, n
 	}
 	params := url.Values{
 		"vmid": {strconv.Itoa(p.VMID)}, "name": {p.Name}, "pool": {p.Pool},
-		"tags": {p.Tag + ";" + TagPlaceholder}, "memory": {"16"}, "cores": {"1"}, "onboot": {"0"},
+		"memory": {"16"}, "cores": {"1"}, "onboot": {"0"},
 		"description": {"kurnik: owner of the volumes of a cluster. Never started; kurnik deletes it with the cluster."},
 	}
 	var upid string
@@ -242,6 +247,17 @@ func (c *Client) createPlaceholder(ctx context.Context, res *ClusterResources, n
 		if err := c.WaitTask(ctx, upid); err != nil {
 			return fmt.Errorf("creating placeholder VM %d: %w", p.VMID, err)
 		}
+	}
+	return c.tagPlaceholder(ctx, nodes[i], p)
+}
+
+// tagPlaceholder sets the placeholder's tags. They are not given at
+// creation: Proxmox checks a new VM's tags against /vms/<id> only, not
+// against the pool the VM goes into, where the narrow platform role is (lab
+// run of decision 0030). Once the VM is in the pool, its rights there apply.
+func (c *Client) tagPlaceholder(ctx context.Context, node string, p Placeholder) error {
+	if err := c.Put(ctx, configPath(node, p.VMID), url.Values{"tags": {p.Tag + ";" + TagPlaceholder}}, nil); err != nil {
+		return fmt.Errorf("tagging placeholder VM %d: %w", p.VMID, err)
 	}
 	return nil
 }

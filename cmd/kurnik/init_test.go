@@ -129,6 +129,21 @@ func TestKubectlUntilWebhooksAnswer(t *testing.T) {
 	}
 }
 
+// Tenants made before decision 0030 keep the installation on the given token.
+func TestLegacyTenants(t *testing.T) {
+	list := `{"items":[
+	 {"metadata":{"name":"old-pool"},"status":{"proxmox":{"pool":"kurnik-x-old-pool"}}},
+	 {"metadata":{"name":"old-user"},"status":{"proxmox":{"pool":"kurnik-x/old-user","user":"kurnik-x-old-user@pve"}}},
+	 {"metadata":{"name":"own-bs"},"status":{"proxmox":{"pool":"kurnik-x/own-bs",
+	   "bootstrapStorage":"kurnik-x-own-bs-bs"}}},
+	 {"metadata":{"name":"new"},"status":{"proxmox":{"pool":"kurnik-x/new","bootstrapStorage":"kurnik-x-bs-3"}}},
+	 {"metadata":{"name":"fresh"},"status":{}}]}`
+	got := legacyTenants([]byte(list))
+	if len(got) != 3 || got[0] != "old-pool" || got[1] != "old-user" || got[2] != "own-bs" {
+		t.Errorf("legacy tenants %v", got)
+	}
+}
+
 // Add-on sets are applied before the classes, and a failing file does not
 // stop the rest: the lab once ended with a half-applied release because a
 // class template was refused first.

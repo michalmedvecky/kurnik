@@ -221,7 +221,7 @@ func (c *Client) createComponentToken(ctx context.Context, p TenantPlan, comp, n
 		Value       string `json:"value"`
 	}
 	if err := as.Post(ctx, "/access/users/"+user+"/token/"+name, url.Values{
-		"privsep": {"0"}, paramComment: {p.userComment(comp)},
+		paramPrivsep: {"0"}, paramComment: {p.userComment(comp)},
 	}, &tok); err != nil {
 		return Token{}, fmt.Errorf("user %s creating its token: %w", user, err)
 	}

@@ -42,9 +42,19 @@ const otherRemoteWrite = "http://192.0.2.1:9/api/v1/write"
 func (l *lab) monitoringChecks(cluster string, wl func(string, ...string) (string, error)) {
 	l.t.Helper()
 	gw := l.jsonpath("-n", "kurnik-monitoring", "get", "configmap", "kurnik-monitoring-gateway",
-		"-o", "jsonpath={.data.url}")
+		"--ignore-not-found", "-o", "jsonpath={.data.url}")
 	if gw == "" {
-		l.t.Log("managed monitoring is not installed with an address; collector checks skipped")
+		// Without --ignore-not-found, kubectl's NotFound message once
+		// passed for an address (installation with --monitoring=false).
+		l.t.Log("managed monitoring is not installed; collector checks skipped")
+		return
+	}
+	// kurnik init writes both (contract monitoring.md); the operator
+	// writes no credential without them.
+	tls := l.jsonpath("-n", "kurnik-monitoring", "get", "secret", "kurnik-monitoring-gateway-tls",
+		"--ignore-not-found", "-o", "jsonpath={.metadata.name}")
+	if !strings.HasPrefix(gw, "https://") || tls == "" {
+		l.t.Errorf("managed monitoring is incomplete: gateway address %q, TLS secret %q", gw, tls)
 		return
 	}
 	agent := func(path string) string {

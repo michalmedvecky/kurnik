@@ -25,6 +25,7 @@ import (
 	"math/big"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -63,6 +64,13 @@ type TenantPlan struct {
 	// ("vm-<id>-pvc-..."); no VM has them. Proxmox checks access to such a
 	// volume on /vms/<id>, so the CSI token gets its role there.
 	ControllerVMIDs []int
+	// ControllerVMs, when not nil, tells which of ControllerVMIDs hold a
+	// VM (a placeholder). The CSI grant on /vms/<id> goes only to those:
+	// without Permissions.Modify, Proxmox lets the platform set an ACL on
+	// a VM path only where it holds VM.Allocate, which it has through the
+	// placeholders' pool and not on a VMID that holds nothing (decision
+	// 0030). EnsureTenant fills it.
+	ControllerVMs map[int]bool
 	// FlatPool keeps a tenant made before decision 0030 in its flat pool
 	// (Pool).
 	FlatPool bool
@@ -170,7 +178,9 @@ func (p TenantPlan) acls() map[string][]acl {
 	csi := make([]acl, 0, 1+len(p.ControllerVMIDs)+len(p.Storage))
 	csi = append(csi, acl{"/pool/" + p.Pool(), pre + "csi-vm", true})
 	for _, id := range p.ControllerVMIDs {
-		csi = append(csi, acl{fmt.Sprintf("/vms/%d", id), pre + "csi-vm", false})
+		if p.ControllerVMs == nil || p.ControllerVMs[id] {
+			csi = append(csi, acl{fmt.Sprintf("/vms/%d", id), pre + "csi-vm", false})
+		}
 	}
 	if !p.ComponentUsers { // component users: through their storage groups
 		for _, s := range p.Storage {
@@ -215,7 +225,7 @@ func (p TenantPlan) subjectComponent(typ, ugid string) string {
 func (p TenantPlan) componentUserOf(typ, ugid string) string {
 	rest, ok := strings.CutPrefix(ugid, p.componentUserPrefix())
 	name, isUser := strings.CutSuffix(rest, "@pve")
-	if !ok || !isUser || typ != "user" {
+	if !ok || !isUser || typ != aclUser {
 		return ""
 	}
 	return componentOf(name)
@@ -225,7 +235,7 @@ func (p TenantPlan) componentUserOf(typ, ugid string) string {
 // tokens.
 func (p TenantPlan) legacySubjectOf(typ, ugid string) string {
 	switch typ {
-	case "user":
+	case aclUser:
 		if ugid == p.User() {
 			return "*"
 		}
@@ -290,11 +300,26 @@ func (p TenantPlan) staleGrants(entries []aclEntry, tokens map[string][]string) 
 		// Every token of the tenant's one user is kurnik's; one not live
 		// keeps nothing.
 		oldToken := !p.ComponentUsers && e.Type == aclToken && strings.HasPrefix(e.UGID, p.User()+"!")
+		if live && p.controllerGrant(e) {
+			// Made while the VMID held a VM, or by an earlier operator:
+			// kurnik's, and Proxmox drops it with the VM.
+			continue
+		}
 		if (oldToken && !live) || (live && !p.planned(p.subjectComponent(e.Type, e.UGID), e.Path, e.RoleID)) {
 			out = append(out, e)
 		}
 	}
 	return out
+}
+
+// controllerGrant tells whether e is the CSI grant on one of the tenant's
+// controller VMIDs, whether or not that VMID holds a VM now.
+func (p TenantPlan) controllerGrant(e aclEntry) bool {
+	if e.RoleID != p.Prefix+"csi-vm" || !strings.HasPrefix(e.Path, "/vms/") {
+		return false
+	}
+	id, err := strconv.Atoi(strings.TrimPrefix(e.Path, "/vms/"))
+	return err == nil && slices.Contains(p.ControllerVMIDs, id)
 }
 
 // TenantState is what EnsureTenant found or created.
@@ -336,7 +361,11 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, want map[string
 	}
 	st.Vnet = p.Vnet()
 	_, st.Bridge = p.BridgePath()
-	var err error
+	held, err := c.heldVMIDs(ctx, p.ControllerVMIDs)
+	if err != nil {
+		return nil, err
+	}
+	p.ControllerVMs = held
 	if p.ComponentUsers {
 		st.Tokens, st.NewTokens, err = c.ensureComponentTokens(ctx, p, want)
 	} else {
@@ -354,7 +383,7 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, want map[string
 			continue
 		}
 		for _, a := range list {
-			params := url.Values{paramPath: {a.path}, paramRoles: {a.role}, "propagate": {b2s(a.propagate)}}
+			params := url.Values{paramPath: {a.path}, paramRoles: {a.role}, paramPropagate: {b2s(a.propagate)}}
 			maps.Copy(params, subjects)
 			if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
 				return st, fmt.Errorf("granting %s on %s to %s: %w", a.role, a.path, comp, err)
@@ -367,6 +396,22 @@ func (c *Client) EnsureTenant(ctx context.Context, p TenantPlan, want map[string
 		return st, err
 	}
 	return st, nil
+}
+
+// heldVMIDs tells which of ids hold a VM.
+func (c *Client) heldVMIDs(ctx context.Context, ids []int) (map[int]bool, error) {
+	held := map[int]bool{}
+	if len(ids) == 0 {
+		return held, nil
+	}
+	res, err := c.Resources(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing VMs: %w", err)
+	}
+	for _, id := range ids {
+		held[id] = vmOf(res, id) != nil
+	}
+	return held, nil
 }
 
 // grantSubjects are the ACL subject parameters for a component's live
@@ -434,6 +479,14 @@ func (c *Client) ensure(ctx context.Context, getPath, createPath string, params 
 }
 
 func (c *Client) ensureRoles(ctx context.Context, prefix string) error {
+	return c.ensureRoleSet(ctx, installationRoles(prefix))
+}
+
+// ensureRoleSet makes each role of want exist with exactly its privileges.
+// The narrow platform token may not change roles (decision 0030, point 5):
+// then a missing or different role is an error that says to run kurnik
+// init again.
+func (c *Client) ensureRoleSet(ctx context.Context, want map[string]string) error {
 	var roles []struct {
 		RoleID string `json:"roleid"`
 		Privs  string `json:"privs"`
@@ -445,26 +498,26 @@ func (c *Client) ensureRoles(ctx context.Context, prefix string) error {
 	for _, r := range roles {
 		have[r.RoleID] = r.Privs
 	}
-	names := make([]string, 0)
-	want := installationRoles(prefix)
-	for n := range want {
-		names = append(names, n)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(want))
 	for _, n := range names {
 		privs, ok := have[n]
+		var err error
 		switch {
 		case !ok:
 			// Made meanwhile by kurnik init or the operator: corrected next time.
-			if err := c.Post(ctx, "/access/roles", url.Values{"roleid": {n}, "privs": {want[n]}}, nil); err != nil &&
-				!isAlreadyExists(err) {
-				return err
+			if err = c.Post(ctx, "/access/roles", url.Values{"roleid": {n}, "privs": {want[n]}}, nil); isAlreadyExists(err) {
+				err = nil
 			}
 		case samePrivs(privs, want[n]):
 		default:
-			if err := c.Put(ctx, "/access/roles/"+n, url.Values{"privs": {want[n]}}, nil); err != nil {
-				return err
-			}
+			err = c.Put(ctx, "/access/roles/"+n, url.Values{"privs": {want[n]}}, nil)
+		}
+		if IsForbidden(err) {
+			return fmt.Errorf("role %s is missing or differs from what kurnik needs (%s), and the platform token "+
+				"may not change roles: run kurnik init again: %w", n, want[n], err)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -786,6 +839,12 @@ func (p TenantPlan) foreignGrants(entries []aclEntry, vms []int) []aclEntry {
 		// Both schemes' subjects count, whichever the plan has: the names
 		// cannot be another tenant's, and a plan built from a status that
 		// lost the tenant's user must not take its grants away.
+		// The platform user's own grant on a bootstrap storage, which
+		// kurnik init made (decision 0030), is kurnik's too.
+		if e.Type == aclUser && e.UGID == PlatformUser(p.Prefix) && e.Path == "/storage/"+p.SharedBootstrap &&
+			e.RoleID == roleDatastoreAdmin {
+			continue
+		}
 		comp := p.componentUserOf(e.Type, e.UGID)
 		if comp == "" {
 			comp = p.legacySubjectOf(e.Type, e.UGID)
@@ -824,6 +883,12 @@ func (c *Client) RemoveForeignGrants(ctx context.Context, p TenantPlan) ([]Grant
 		}
 		params := url.Values{paramPath: {e.Path}, paramRoles: {e.RoleID}, paramDelete: {"1"}, subject: {e.UGID}}
 		if err := c.Put(ctx, "/access/acl", params, nil); err != nil {
+			if IsForbidden(err) {
+				// The narrow platform token removes only roles whose every
+				// privilege it holds (decision 0030).
+				err = fmt.Errorf("%w; the platform token may not remove this role, so a Proxmox administrator "+
+					"must remove the grant", err)
+			}
 			errs = append(errs, fmt.Errorf("%s on %s for %s: %w", e.RoleID, e.Path, e.UGID, err))
 			continue
 		}

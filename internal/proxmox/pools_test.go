@@ -116,3 +116,18 @@ func TestDetectLegacyUser(t *testing.T) {
 		t.Fatalf("status names the user: the plan decides, not the lookup: %v, %v", p.ComponentUsers, err)
 	}
 }
+
+// The narrow platform token may not audit a pool outside the parent pool:
+// Proxmox refuses the lookup of the flat pool, which then counts as absent
+// (lab run of PR 100 on a fresh installation).
+func TestDetectLegacyPoolForbidden(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"message":"Permission check failed (/pool/kurnik-x7k2p-team-a, Pool.Audit)"}`, http.StatusForbidden)
+	}))
+	t.Cleanup(srv.Close)
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Guard: testGuard()}
+	p := TenantPlan{Prefix: "kurnik-x7k2p-", Tenant: "team-a"}
+	if err := c.DetectLegacy(context.Background(), &p, "", ""); err != nil || p.FlatPool {
+		t.Errorf("FlatPool=%v, %v", p.FlatPool, err)
+	}
+}

@@ -83,6 +83,9 @@ type VMFirewallReconciler struct {
 	// firewall last dropped after a complete pass, or skip for a machine
 	// kurnik leaves alone (Uncovered).
 	covered sync.Map // types.NamespacedName -> fwCover
+	// firstSeen holds when this process first saw each VMID to write a
+	// firewall for: the clone joins the tenant's pool after that.
+	firstSeen sync.Map // int64 VMID -> time.Time
 }
 
 // fwCover is what one VM's firewall is known to drop.
@@ -226,9 +229,9 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		next.pending = prev.pending
 	}
 	changed, nicFlag, err := px.EnsureVMFirewall(ctx, v)
-	if err != nil && strings.Contains(err.Error(), "is locked") {
-		// The clone still holds the VM's lock: come back soon, without
-		// the growing back-off of an error.
+	seen, _ := r.firstSeen.LoadOrStore(vmid, time.Now())
+	if err != nil && cloning(err, seen.(time.Time)) {
+		// Come back soon, without the growing back-off of an error.
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 	}
 	if err != nil {
@@ -252,6 +255,19 @@ func (r *VMFirewallReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Again soon, to put back what someone changed on Proxmox.
 	return ctrl.Result{RequeueAfter: VMFirewallResync}, nil
 }
+
+// cloning tells whether err comes from a VM its clone is not done with: the
+// clone still holds the VM's lock, or the VM, new, has not yet joined the
+// tenant's pool, where the narrow platform role reaches it (lab run of
+// decision 0030). The VM stays closed meanwhile.
+func cloning(err error, seen time.Time) bool {
+	return strings.Contains(err.Error(), "is locked") ||
+		proxmox.IsForbidden(err) && time.Since(seen) < fwJoinWindow
+}
+
+// fwJoinWindow is how long after its VMID appears a VM's firewall may be
+// refused quietly, while the clone has not yet joined the tenant's pool.
+const fwJoinWindow = 10 * time.Minute
 
 // record reports what a pass changed and remembers it: a change of the same
 // wanted firewall on the same VM after a complete pass is someone else's.

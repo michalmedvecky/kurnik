@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -75,6 +76,12 @@ type ClusterControllersReconciler struct {
 	// placeholder VMs; nil means the platform client of env (tests
 	// replace it).
 	Placeholders func(ctx context.Context, env *kurnikv1.ProxmoxEnvironment) (PlaceholderAPI, error)
+	// WakeTenant, when set, reconciles a Tenant at once. It is called the
+	// first time this process sees a cluster's placeholder, so that the
+	// tenant controller grants the CSI user that VMID, which it does only
+	// once the VMID holds a VM (decision 0030).
+	WakeTenant func(tenant string)
+	woken      sync.Map // controller VMID -> struct{}
 }
 
 // PlaceholderAPI is the part of the Proxmox client that keeps a cluster's
@@ -261,6 +268,9 @@ func (r *ClusterControllersReconciler) placeholder(ctx context.Context, c *unstr
 	csi := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + "-proxmox-csi"}}
 	switch {
 	case phErr == nil:
+		if _, seen := r.woken.LoadOrStore(vmid, struct{}{}); !seen && r.WakeTenant != nil {
+			r.WakeTenant(t.Name)
+		}
 		return nil, nil, nil
 	case errors.Is(phErr, proxmox.ErrForeignVM):
 		// The VMID is not, or no longer, the cluster's own: no CSI
@@ -406,6 +416,11 @@ func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *uns
 	// placeholder's configuration, then the placeholder. What was deleted
 	// before a failure is reported too.
 	deleted, err := px.DeletePlaceholder(ctx, placeholderOf(inst, t.Name, c.GetName(), vmid), nodes, storages)
+	if err == nil {
+		// A next cluster on this VMID gets a new placeholder, whose
+		// grant the tenant must make again: wake it then too.
+		r.woken.Delete(vmid)
+	}
 	if len(deleted) > 0 {
 		logf.FromContext(ctx).Info("deleted the cluster's volumes", "cluster", c.GetName(), "volumes", deleted)
 	}

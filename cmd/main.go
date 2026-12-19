@@ -203,6 +203,7 @@ func main() {
 		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as below
 	}
 	tenants := &controller.TenantReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Firewalls: vmFirewalls}
+	wakeTenant := tenants.Waker()
 	if err := tenants.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "tenant")
 		os.Exit(1)
@@ -217,7 +218,8 @@ func main() {
 	}
 	if err := (&controller.ClusterControllersReconciler{
 		Client: mgr.GetClient(), VolumeGuardImage: volumeGuardImage,
-		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
+		Recorder:   mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
+		WakeTenant: wakeTenant,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "cluster-controllers")
 		os.Exit(1)
