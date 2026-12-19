@@ -103,6 +103,7 @@ type fwWorld struct {
 	tenant  *kurnikv1.Tenant
 	ns      *corev1.Namespace
 	objects []client.Object
+	seen    map[int64]time.Time // VMIDs the reconciler saw before, and when
 }
 
 func newFwWorld() *fwWorld {
@@ -129,6 +130,9 @@ func (w *fwWorld) run(t *testing.T, px *fakeVMFirewall, pm *unstructured.Unstruc
 		Firewall: func(context.Context, Installation, *kurnikv1.ProxmoxEnvironment) (VMFirewallAPI, error) {
 			return px, nil
 		}}
+	for id, at := range w.seen {
+		r.firstSeen.Store(id, at)
+	}
 	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pm)})
 	close(rec.Events)
 	var events []string
@@ -239,15 +243,16 @@ func TestVMFirewallLockedByClone(t *testing.T) {
 // token: tried again soon, quietly. An old VM's refusal is an error.
 func TestVMFirewallRefusedBeforePoolJoin(t *testing.T) {
 	refused := &proxmox.APIError{Status: http.StatusForbidden, Message: "Permission check failed (/vms/7301, VM.Audit)"}
+	// The machine may be old: the clone starts when bootstrap data exists.
 	m := fwMachine("web-md-1", 7301, "pve1", "web")
-	m.SetCreationTimestamp(metav1.Now())
+	m.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-time.Hour)))
 	res, events, err := newFwWorld().run(t, &fakeVMFirewall{err: refused}, m, fwCluster(nil))
 	if err != nil || res.RequeueAfter != 10*time.Second || len(events) != 0 {
 		t.Errorf("new VM: res %v, err %v, events %v", res, err, events)
 	}
-	old := fwMachine("web-md-1", 7301, "pve1", "web")
-	old.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-time.Hour)))
-	if _, _, err := newFwWorld().run(t, &fakeVMFirewall{err: refused}, old, fwCluster(nil)); err == nil {
+	w := newFwWorld()
+	w.seen = map[int64]time.Time{7301: time.Now().Add(-time.Hour)}
+	if _, _, err := w.run(t, &fakeVMFirewall{err: refused}, m, fwCluster(nil)); err == nil {
 		t.Error("an old VM's refusal is not reported")
 	}
 }

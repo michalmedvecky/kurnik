@@ -250,9 +250,19 @@ platform token stays when the installation is uninstalled or switched to `given`
 on Proxmox); a tenant's `capmox` user can remove the platform's grant on its bootstrap storage,
 which stops that storage's emptying until `kurnik init` runs again; and a foreign grant of a role
 the platform does not fully hold (for example `Administrator`) can only be removed by a Proxmox
-administrator, as the operator's error says. Not yet proven end to end: the lab's installation has
-tenants from before 0030, so it runs in `given` mode; the narrow token needs a lab run on a fresh
-installation.
+administrator, as the operator's error says.
+
+*Lab, 2026-12-19:* a fresh installation with the narrow token ran the whole suite: tenant, a
+cluster with its placeholder and a CSI volume, load balancer, isolation and firewall restore,
+foreign-grant removal, every privilege probe, and deletion, with no refusal left in the
+operator's log. The run found four Proxmox behaviours the narrow token has to live with:
+- A new VM's tags are checked on `/vms/<id>` only, not on the pool it is created into, so
+  placeholders are created untagged and tagged once they are in their pool.
+- A cloned VM joins its pool only when the clone ends; until then its firewall cannot be read.
+  The operator retries quietly for ten minutes from first seeing the VMID; the VM stays closed.
+- Looking up a pool outside the parent pool (a tenant's flat pool from before 0030) is refused,
+  and counts as absent: an installation with such pools keeps the given token.
+- The token can list its groups but not read a single group.
 
 ### What the platform token can still do that a tenant token cannot
 
