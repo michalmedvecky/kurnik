@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -30,6 +31,7 @@ import (
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 	"github.com/michalmedvecky/kurnik/internal/monitoring"
+	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
 
 // Labels and annotations of Cluster API machine deployments.
@@ -38,9 +40,18 @@ const (
 	annotationMaxSize   = "cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"
 	// resourceClusters is the quota resource "clusters" in metric labels.
 	resourceClusters = "clusters"
+	// labelCluster is the metric label that names a cluster, as the
+	// collector in the class sets it.
+	labelCluster = "cluster"
+	// States of kurnik_cluster_machines_stuck.
+	stuckStarting = "starting"
+	stuckDeleting = "deleting"
 )
 
-var gvkMachineDeploymentList = schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: "MachineDeploymentList"}
+var (
+	gvkMachineDeploymentList = schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: "MachineDeploymentList"}
+	gvkMachineList           = schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: "MachineList"}
+)
 
 // GaugePusher writes platform gauges into a tenant's metrics.
 type GaugePusher interface {
@@ -50,7 +61,9 @@ type GaugePusher interface {
 // MonitoringExporter reports, every Interval, what only the management
 // cluster knows into each tenant's metrics (contract section 7a): the
 // quota and what the tenant's clusters reserve, clusters with a pending
-// refusal, and each node pool's size against its autoscaling maximum. The
+// refusal, each node pool's size against its autoscaling maximum, the
+// machines of each cluster by phase, and whether the cloud and CSI
+// controllers the operator runs for each cluster are available. The
 // default alerts use them.
 type MonitoringExporter struct {
 	Client   client.Client
@@ -58,7 +71,7 @@ type MonitoringExporter struct {
 	Interval time.Duration
 }
 
-// +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machinedeployments,verbs=get;list;watch
+// +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machinedeployments;machines,verbs=get;list;watch
 
 // NeedLeaderElection: only the elected operator writes.
 func (e *MonitoringExporter) NeedLeaderElection() bool { return true }
@@ -97,10 +110,10 @@ func (e *MonitoringExporter) exportAll(ctx context.Context, now time.Time) {
 		if !monitoring.Enabled(t) {
 			continue
 		}
-		gauges, err := e.gauges(ctx, t)
+		gauges, err := e.gauges(ctx, t, now)
 		if err != nil {
-			// The quota and refusals still go out without the pools.
-			log.Error(err, "node pools of the tenant not read", "tenant", t.Name)
+			// The quota and refusals still go out without the rest.
+			log.Error(err, "clusters of the tenant not read in full", "tenant", t.Name)
 		}
 		if err := e.Mimir.PushGauges(ctx, monitoring.TenantID(t), now, gauges); err != nil {
 			log.Error(err, "platform metrics not written", "tenant", t.Name)
@@ -109,7 +122,7 @@ func (e *MonitoringExporter) exportAll(ctx context.Context, now time.Time) {
 }
 
 // gauges are a tenant's platform metrics.
-func (e *MonitoringExporter) gauges(ctx context.Context, t *kurnikv1.Tenant) ([]monitoring.Gauge, error) {
+func (e *MonitoringExporter) gauges(ctx context.Context, t *kurnikv1.Tenant, now time.Time) ([]monitoring.Gauge, error) {
 	var out []monitoring.Gauge
 	var reserved kurnikv1.Quota
 	if t.Status.Usage != nil {
@@ -132,12 +145,79 @@ func (e *MonitoringExporter) gauges(ctx context.Context, t *kurnikv1.Tenant) ([]
 	for _, c := range t.Status.Clusters {
 		if c.Reason != "" {
 			out = append(out, monitoring.Gauge{Name: "kurnik_cluster_refused",
-				Labels: map[string]string{"cluster": c.Name, "reason": c.Reason}, Value: 1})
+				Labels: map[string]string{labelCluster: c.Name, "reason": c.Reason}, Value: 1})
 		}
+	}
+	ns := TenantNamespace(t.Name)
+	// The Proxmox controllers the operator runs per cluster (spec section 5).
+	var deps appsv1.DeploymentList
+	if err := e.Client.List(ctx, &deps, client.InNamespace(ns), client.HasLabels{LabelClusterName}); err != nil {
+		return out, err
+	}
+	for _, d := range deps.Items {
+		comp := ""
+		for _, c := range []string{proxmox.ComponentCCM, proxmox.ComponentCSI} {
+			if d.Name == d.Labels[LabelClusterName]+"-proxmox-"+c {
+				comp = c
+			}
+		}
+		if comp == "" || !d.DeletionTimestamp.IsZero() {
+			continue
+		}
+		available := 0.0
+		if d.Status.AvailableReplicas > 0 {
+			available = 1
+		}
+		out = append(out, monitoring.Gauge{Name: "kurnik_cluster_controller_available",
+			Labels: map[string]string{labelCluster: d.Labels[LabelClusterName], "component": comp}, Value: available})
+	}
+	// Machines per cluster and phase.
+	machines := &unstructured.UnstructuredList{}
+	machines.SetGroupVersionKind(gvkMachineList)
+	if err := e.Client.List(ctx, machines, client.InNamespace(ns)); err != nil {
+		return out, err
+	}
+	type key struct{ cluster, phase string }
+	phases := map[key]int{}
+	// stuck counts machines that should have finished by now: not running
+	// 30 minutes after they were created, or still there an hour after
+	// their deletion began. A rolling update has machines in other phases
+	// for longer than that, but each one only briefly. (An older machine
+	// out of Running counts at once: the classes replace machines rather
+	// than update them in place, so that is a failure.)
+	stuck := map[key]int{}
+	for _, m := range machines.Items {
+		cluster := m.GetLabels()[LabelClusterName]
+		if cluster == "" {
+			continue
+		}
+		phase, _, _ := unstructured.NestedString(m.Object, "status", "phase")
+		if phase == "" {
+			phase = "Pending"
+		}
+		phases[key{cluster, phase}]++
+		stuck[key{cluster, stuckStarting}] += 0
+		stuck[key{cluster, stuckDeleting}] += 0
+		switch {
+		case m.GetDeletionTimestamp() != nil:
+			if now.Sub(m.GetDeletionTimestamp().Time) > time.Hour {
+				stuck[key{cluster, stuckDeleting}]++
+			}
+		case phase != "Running" && now.Sub(m.GetCreationTimestamp().Time) > 30*time.Minute:
+			stuck[key{cluster, stuckStarting}]++
+		}
+	}
+	for k, n := range phases {
+		out = append(out, monitoring.Gauge{Name: "kurnik_cluster_machines",
+			Labels: map[string]string{labelCluster: k.cluster, "phase": k.phase}, Value: float64(n)})
+	}
+	for k, n := range stuck {
+		out = append(out, monitoring.Gauge{Name: "kurnik_cluster_machines_stuck",
+			Labels: map[string]string{labelCluster: k.cluster, "state": k.phase}, Value: float64(n)})
 	}
 	mds := &unstructured.UnstructuredList{}
 	mds.SetGroupVersionKind(gvkMachineDeploymentList)
-	if err := e.Client.List(ctx, mds, client.InNamespace(TenantNamespace(t.Name))); err != nil {
+	if err := e.Client.List(ctx, mds, client.InNamespace(ns)); err != nil {
 		return out, err
 	}
 	for _, md := range mds.Items {
@@ -145,7 +225,7 @@ func (e *MonitoringExporter) gauges(ctx context.Context, t *kurnikv1.Tenant) ([]
 		if cluster == "" || pool == "" || !md.GetDeletionTimestamp().IsZero() {
 			continue
 		}
-		l := map[string]string{"cluster": cluster, "pool": pool}
+		l := map[string]string{labelCluster: cluster, "pool": pool}
 		replicas, found, _ := unstructured.NestedInt64(md.Object, "spec", "replicas")
 		if !found {
 			replicas = 1

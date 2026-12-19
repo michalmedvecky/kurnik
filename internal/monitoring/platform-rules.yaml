@@ -5,7 +5,7 @@
 # alerts keep; the kurnik_* series come from the operator (job
 # kurnik-platform, contract section 7a). Keep this a single group; its name carries a version so a
 # change replaces it.
-name: kurnik-default-v2
+name: kurnik-default-v3
 interval: 1m
 rules:
 - alert: KurnikTargetDown
@@ -75,11 +75,36 @@ rules:
   labels: { severity: warning }
   annotations:
     summary: "Node pool {{ $labels.pool }} of cluster {{ $labels.cluster }} has been at its maximum of {{ $value }} nodes for 30 minutes; raise the pool's max-size if workloads wait for room"
+- alert: KurnikClusterControllerDown
+  # The Proxmox cloud controller (ccm) and CSI controller (csi) of each
+  # cluster run in the management cluster, run by the platform.
+  expr: kurnik_cluster_controller_available{job="kurnik-platform"} == 0
+  for: 10m
+  labels: { severity: critical }
+  annotations:
+    summary: "The Proxmox {{ $labels.component }} controller of cluster {{ $labels.cluster }} has not been available for 10 minutes (ccm: new nodes do not become ready; csi: volumes cannot be created, attached or resized); the platform admin looks at its Deployment in the management cluster"
+- alert: KurnikMachinesNotRunning
+  # Machines not running 30 minutes after they were created (a VM that
+  # does not clone or boot, a node that does not join) or older machines
+  # out of Running (failed); the exporter applies the 30 minutes.
+  expr: kurnik_cluster_machines_stuck{job="kurnik-platform", state="starting"} > 0
+  for: 5m
+  labels: { severity: warning }
+  annotations:
+    summary: "{{ $value }} machine(s) of cluster {{ $labels.cluster }} not running; kubectl get machines -n <the tenant's namespace> -l cluster.x-k8s.io/cluster-name={{ $labels.cluster }} shows their phase and conditions"
+- alert: KurnikMachinesNotDeleted
+  # Machines whose deletion began more than an hour ago (a drain that
+  # blocks, a VM Proxmox does not delete); the cluster's deletion waits.
+  expr: kurnik_cluster_machines_stuck{job="kurnik-platform", state="deleting"} > 0
+  for: 5m
+  labels: { severity: warning }
+  annotations:
+    summary: "{{ $value }} machine(s) of cluster {{ $labels.cluster }} deleting for over an hour; their conditions say what holds them (a pod disruption budget, a volume, Proxmox)"
 - alert: KurnikPlatformMetricsMissing
   # The operator writes the kurnik_* series every minute; without them the
-  # three alerts above cannot fire.
+  # quota, refusal, node pool, controller and machine alerts cannot fire.
   expr: absent(kurnik_tenant_quota{job="kurnik-platform"})
   for: 15m
   labels: { severity: warning }
   annotations:
-    summary: "The platform has not reported this tenant's quota for 15 minutes, so quota, refusal and node pool alerts cannot fire; tell the platform admin (operator logs: platform metrics not written)"
+    summary: "The platform has not reported this tenant's quota for 15 minutes, so quota, refusal, node pool, controller and machine alerts cannot fire; tell the platform admin (operator logs: platform metrics not written)"
