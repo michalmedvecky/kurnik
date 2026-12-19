@@ -42,8 +42,13 @@ func (l *lab) monitoringChecks(cluster string, wl func(string, ...string) (strin
 	l.t.Helper()
 	gw := l.jsonpath("-n", "kurnik-monitoring", "get", "configmap", "kurnik-monitoring-gateway",
 		"-o", "jsonpath={.data.url}")
-	if gw == "" {
-		l.t.Log("managed monitoring is not installed with an address; collector checks skipped")
+	// The operator writes a cluster's credential only with both the
+	// gateway's https address and its TLS secret (monitoring_credentials.go).
+	tls := l.jsonpath("-n", "kurnik-monitoring", "get", "secret", "kurnik-monitoring-gateway-tls",
+		"--ignore-not-found", "-o", "jsonpath={.metadata.name}")
+	if !strings.HasPrefix(gw, "https://") || tls == "" {
+		l.t.Logf("managed monitoring is not installed (gateway address %q, TLS secret %q); collector checks skipped",
+			gw, tls)
 		return
 	}
 	agent := func(path string) string {
