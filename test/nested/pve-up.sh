@@ -111,6 +111,7 @@ start_vm() {
     -monitor "unix:$WORK/monitor.sock,server,nowait" \
     -netdev tap,id=n0,ifname=tap-pve,script=no,downscript=no \
     -device virtio-net-pci,netdev=n0,mac="$MAC" \
+    -device virtio-balloon-pci,free-page-reporting=on \
     -display none -serial "file:$WORK/console.log" -daemonize -pidfile "$WORK/qemu.pid"
 }
 start_vm

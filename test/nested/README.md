@@ -8,7 +8,10 @@ shows regressions without the real lab. Workflow:
 Three levels of virtual machines: the runner, Proxmox in it, the cluster
 nodes in Proxmox. GitHub's standard Linux runners have `/dev/kvm` with nested
 virtualization. A public repository's runner has 4 vCPUs and 16 GB: Proxmox
-gets 4 vCPUs and 11 GiB, and every node 4 GiB (`KURNIK_LAB_NODE_MEMORY_GIB`).
+gets 4 vCPUs and 9 GiB, and every node 3 GiB (`KURNIK_LAB_NODE_MEMORY_GIB`).
+The rest stays for the management cluster in kind: with less, the runner
+swaps and nodes boot too slowly for kubeadm. Proxmox returns memory its VMs
+freed to the runner (free page reporting).
 
 | Script | Does |
 | --- | --- |
