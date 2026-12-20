@@ -31,3 +31,6 @@ safe if Proxmox wrongly allows it (see the file's header). Its logic has
 unit checks against a fake Proxmox that need no lab:
 `go test -tags=lab -run 'TestPrivilege|TestClassify|TestForeign|TestChangeForm' ./test/lab/`, run by
 `scripts/check`.
+
+`nested/` runs `lab/` in CI against a Proxmox VE that runs in a virtual
+machine on the runner; see its README.

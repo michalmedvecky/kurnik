@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Collects what explains a failed run into $1: the management cluster's
+# objects and controller logs, and the Proxmox node's tasks, firewall, SDN
+# and journal. Never fails; secrets are not collected.
+set -uo pipefail
+OUT="${1:?usage: collect.sh DIR}"
+WORK="${WORK:-/mnt/kurnik-ci}"
+CONTEXT="${CONTEXT:-kind-kurnik}"
+mkdir -p "$OUT"
+k() { kubectl --context "$CONTEXT" "$@"; }
+pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
+  -i "$WORK/id_ed25519" root@192.0.2.10 "$@"; }
+
+{ free -m; uptime; top -bn1 -o %CPU | sed -n 7,20p; } > "$OUT/runner-load.txt" 2>&1
+# Why a node VM never answered: stop the first running node VM
+# and read its disk. Safe here because the suite has ended and
+# the run keeps nothing. First, before the test's cleanup removes the VM.
+pve 'id=$(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1; exit}")
+  [ -n "$id" ] || exit 0
+  echo "== VM $id: $(qm status $id --verbose | grep -E "^(uptime|qmpstatus)" | tr "\n" " ")"; qm stop "$id" --timeout 30 >/dev/null 2>&1
+  disk=$(qm config "$id" | sed -n "s/^scsi0: \([^,]*\).*/\1/p"); path=$(pvesm path "$disk")
+  lvchange -ay -K "$path" 2>/dev/null; loop=$(losetup -fPr --show "$path"); sleep 2
+  mkdir -p /mnt/guest; mount -o ro,noload "${loop}p1" /mnt/guest || { lsblk "$loop"; exit 0; }
+  echo "== pauses of 15s or more in the boot"
+  journalctl -D /mnt/guest/var/log/journal -b 0 -o short-unix --no-pager 2>/dev/null |
+    awk "{t=int(\$1); if (p && t-p >= 15) print t-p \"s before: \" substr(\$0, 1, 160); p=t}" | head -12
+  echo "== journal tail"; journalctl -D /mnt/guest/var/log/journal --no-pager 2>&1 | tail -5 | cut -c1-200
+  echo "== cloud-init-output.log"; tail -8 /mnt/guest/var/log/cloud-init-output.log 2>&1
+  echo "== failed or erroring"; journalctl -D /mnt/guest/var/log/journal --no-pager -p err 2>&1 | tail -8
+  echo "== boots"; journalctl -D /mnt/guest/var/log/journal --list-boots --no-pager 2>&1 | tail -3
+  echo "== qemu-guest-agent"; journalctl -D /mnt/guest/var/log/journal --no-pager -u qemu-guest-agent 2>&1 | tail -5
+  umount /mnt/guest; losetup -d "$loop"' > "$OUT/guest.txt" 2>&1
+sudo cat "$WORK/console.log" > "$OUT/pve-console.log" 2>/dev/null
+k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines,kubeadmcontrolplanes,machinedeployments \
+  -A -o wide > "$OUT/objects.txt" 2>&1
+k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines -A -o yaml > "$OUT/objects.yaml" 2>&1
+k get events -A --sort-by=.lastTimestamp > "$OUT/events.txt" 2>&1
+k get pods -A -o wide > "$OUT/pods.txt" 2>&1
+for ns in kurnik-system capi-system capmox-system capi-kubeadm-bootstrap-system capi-kubeadm-control-plane-system \
+  caaph-system capi-ipam-in-cluster-system; do
+  for d in $(k -n "$ns" get deploy -o name 2>/dev/null); do
+    k -n "$ns" logs "$d" --all-containers --tail=3000 > "$OUT/log-$ns-${d#*/}.txt" 2>&1
+  done
+done
+pve 'pvesh get /cluster/tasks --output-format json-pretty' > "$OUT/pve-tasks.json" 2>&1
+pve 'qm list; pvesm status; pvesh get /cluster/resources --output-format json-pretty' > "$OUT/pve-resources.txt" 2>&1
+pve 'cat /etc/pve/firewall/cluster.fw /etc/pve/firewall/*.fw; cat /etc/pve/sdn/*.cfg; ip -br a; ip r' \
+  > "$OUT/pve-network.txt" 2>&1
+pve 'free -m; journalctl -b --no-pager -n 3000' > "$OUT/pve-journal.txt" 2>&1
+# A short summary, for readers who see only the run's annotations.
+{
+  k get clusters,machines,proxmoxmachines -A --no-headers 2>&1 | cut -c1-150
+  k get machines -A -o jsonpath='{range .items[*]}{.metadata.name}: {range .status.conditions[?(@.status!="True")]}{.type} {.reason} {.message}; {end}{"\n"}{end}' 2>&1 | cut -c1-300
+  k get events -A --field-selector type=Warning --sort-by=.lastTimestamp 2>&1 | tail -8 | cut -c1-250
+  k get events -A --field-selector reason=FirewallFailed -o jsonpath='{range .items[*]}{.message}{"\n"}{end}' 2>&1 | tail -3 | cut -c1-600
+  k -n kurnik-system logs deploy/kurnik-controller-manager --tail=3000 2>&1 | grep -i "firewall" | tail -4 | cut -c1-400
+  pve 'qm list; free -m | head -2
+    for id in $(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1}"); do
+      echo "VM $id: $(qm status $id --verbose | grep -E "^(cpu|uptime|qmpstatus|agent)" | tr "\n" " ")"
+      echo "  $(qm config $id | grep -E "^(cpu|cores|agent|boot|ide[02]|scsi0|net0|args):" | tr "\n" " " | cut -c1-300)"
+    done' 2>&1
+  sed -n 2,7p "$OUT/runner-load.txt" | cut -c1-120
+  pve 'uptime; top -bn1 -o %CPU | sed -n 8,12p' 2>&1 | cut -c1-120
+  grep -hiE "error|fail" "$OUT"/log-capmox-system-*.txt 2>/dev/null | tail -5 | cut -c1-250
+} > "$OUT/summary.txt"
+exit 0

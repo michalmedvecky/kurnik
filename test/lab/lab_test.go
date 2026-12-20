@@ -26,6 +26,10 @@ limitations under the License.
 //	                        load balancers .200-.219
 //	KURNIK_LAB_STORAGE      storage for disks, e.g. san
 //
+// Optional: KURNIK_LAB_NODE_MEMORY_GIB gives every node that much memory
+// instead of the class defaults (4 and 8 GiB), for small test machines; the
+// vCPUs and disks, which the quota checks count, stay the class defaults.
+//
 // Run: go test -tags=lab ./test/lab/ -timeout 60m -v
 package lab
 
@@ -255,7 +259,7 @@ spec:
 	}
 
 	// 2. Over quota is refused with a reason (1 control plane + 3 workers of 4 vCPUs > 12).
-	l.must(fmt.Sprintf(clusterYAML, "too-big", l.ns, 3), "apply", "-f", "-")
+	l.must(l.clusterFile("too-big", 3), "apply", "-f", "-")
 	l.eventually("over-quota refusal", 2*time.Minute, func() string {
 		r := l.jsonpath("-n", l.ns, "get", "cluster", "too-big",
 			"-o", `jsonpath={.metadata.annotations.kurnik\.run/refused}`)
@@ -270,7 +274,7 @@ spec:
 	l.must("", "-n", l.ns, "delete", "cluster", "too-big", "--wait=true")
 
 	// 3. A cluster that fits.
-	l.must(fmt.Sprintf(clusterYAML, "app", l.ns, 1), "apply", "-f", "-")
+	l.must(l.clusterFile("app", 1), "apply", "-f", "-")
 	dir := t.TempDir()
 	kubeconfig := filepath.Join(dir, "app.kubeconfig")
 	l.eventually("workload kubeconfig", 20*time.Minute, func() string {
@@ -500,7 +504,10 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, prefix, p
 	// within 5 s. Anything else that fails (no pod, no image) is fatal: it
 	// would prove nothing.
 	probeOn := func(name, node, url string) string {
-		args := []string{"run", name, "--image=nginx:1.29", "--restart=Never", "--rm", "-i", "--quiet"}
+		// The first pull of the image on a node can take minutes on a slow
+		// (nested) Proxmox.
+		args := []string{"run", name, "--image=nginx:1.29", "--restart=Never", "--rm", "-i", "--quiet",
+			"--pod-running-timeout=5m"}
 		if node != "" {
 			args = append(args, `--overrides={"spec":{"nodeName":"`+node+`","tolerations":[{"operator":"Exists"}]}}`)
 		}
@@ -729,7 +736,7 @@ func (l *lab) oidcChecks(cluster string, wl func(string, ...string) (string, err
 		t.Errorf("access ConfigMap names issuer %q, want %q", got, issuer)
 	}
 	// Applying the owner's file again, which has no oidc, keeps the platform's.
-	out, err := l.kubectl(fmt.Sprintf(clusterYAML, cluster, l.ns, 1), "apply", "--dry-run=server", "-f", "-",
+	out, err := l.kubectl(l.clusterFile(cluster, 1), "apply", "--dry-run=server", "-f", "-",
 		"-o", "jsonpath={.spec.topology.variables[*].name}")
 	if err != nil || !strings.Contains(out, "oidc") {
 		t.Errorf("re-applying the cluster's file drops oidc: %v %s", err, out)
@@ -756,6 +763,25 @@ spec:
       machineDeployments:
       - {class: worker, name: pool-1, replicas: %d}
 `
+
+// clusterFile is the test's cluster with the given workers, with
+// KURNIK_LAB_NODE_MEMORY_GIB applied. The override repeats the class's
+// default vCPUs and disks, which the quota checks count on: keep them equal
+// to the class's defaults.
+func (l *lab) clusterFile(name string, workers int) string {
+	f := fmt.Sprintf(clusterYAML, name, l.ns, workers)
+	if m := os.Getenv("KURNIK_LAB_NODE_MEMORY_GIB"); m != "" {
+		// The class's minimum is 2 GiB.
+		if n, err := strconv.Atoi(m); err != nil || n < 2 {
+			l.t.Fatalf("KURNIK_LAB_NODE_MEMORY_GIB %q: want a whole number of GiB, at least 2", m)
+		}
+		f += fmt.Sprintf(`    variables:
+    - {name: controlPlaneSize, value: {vcpus: 2, memoryGiB: %[1]s, diskGiB: 40}}
+    - {name: workerSize, value: {vcpus: 4, memoryGiB: %[1]s, diskGiB: 60}}
+`, m)
+	}
+	return f
+}
 
 const smokeYAML = `apiVersion: v1
 kind: PersistentVolumeClaim
