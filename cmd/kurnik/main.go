@@ -64,7 +64,8 @@ Commands:
             Install or update managed monitoring (Mimir, its object
             store and the monitoring gateway) in an installation.
   uninstall Delete every cluster and tenant, their objects on Proxmox and
-            the management cluster.
+            the management cluster; with --all, also what the
+            installation keeps on Proxmox.
   version   Print the version.
 
 Run "kurnik <command> -h" for the options of a command.`

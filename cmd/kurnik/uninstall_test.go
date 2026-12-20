@@ -17,10 +17,15 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
 
 // fakeUninstall stands in for kind and kubectl and records what was run.
@@ -109,5 +114,178 @@ func TestUninstallNoKindCluster(t *testing.T) {
 	fakeUninstall(t, "other\n", nil, "")
 	if err := (uninstallOptions{kindName: "kurnik", yes: true}).run(); err == nil {
 		t.Fatal("uninstalled a missing cluster")
+	}
+}
+
+// fakeCleaner stands in for the Proxmox client of --all.
+type fakeCleaner struct {
+	ran       *[]string
+	objects   proxmox.InstallationObjects
+	failCheck bool
+}
+
+func (f fakeCleaner) ListInstallation(_ context.Context, prefix string) (proxmox.InstallationObjects, error) {
+	*f.ran = append(*f.ran, "list "+prefix)
+	return f.objects, nil
+}
+
+func (f fakeCleaner) CheckInstallation(_ context.Context, _ proxmox.InstallationObjects) error {
+	*f.ran = append(*f.ran, "check")
+	if f.failCheck {
+		return errors.New("deleted nothing on Proxmox: pool kurnik-abcde has 1 members")
+	}
+	return nil
+}
+
+func (f fakeCleaner) DeleteInstallation(_ context.Context, o proxmox.InstallationObjects) error {
+	*f.ran = append(*f.ran, "delete-installation "+strings.Join(o.List(), ","))
+	return nil
+}
+
+const twoEnvironments = `{"items":[
+ {"metadata":{"name":"a"},"spec":{"endpoint":{"urls":["https://192.0.2.10:8006/"]}}},
+ {"metadata":{"name":"b"},"spec":{"endpoint":{"urls":["https://192.0.2.10:8006"]}}}]}`
+
+type allCase struct {
+	environments string // the kubectl JSON of the environments
+	failCheck    bool   // the Proxmox check refuses
+	failRun      string // a command that fails
+	token        string // the token file's content
+}
+
+func fakeAll(t *testing.T, c allCase) (*[]string, *[]string, uninstallOptions) {
+	t.Helper()
+	if c.environments == "" {
+		c.environments = twoEnvironments
+	}
+	if c.token == "" {
+		c.token = "root@pam!kurnik=secret\n"
+	}
+	ran := fakeUninstall(t, "kurnik\n", map[string]string{
+		"clusters.cluster.x-k8s.io": "tenant-a/web\n", "tenants.kurnik.run": "/a\n", "configmap": "abcde",
+		"proxmoxenvironments": c.environments, "get deploy": "deployment.apps/kurnik-controller-manager",
+		"get pod": "pod/kurnik-controller-manager-x"}, c.failRun)
+	var urls []string
+	orig := uninstallProxmox
+	uninstallProxmox = func(ep imageEnv, _, _, prefix string) (installationCleaner, error) {
+		urls = append(urls, ep.url+" "+prefix)
+		return fakeCleaner{ran: ran, failCheck: c.failCheck,
+			objects: proxmox.InstallationObjects{Users: []string{"kurnik-abcde-platform@pve"}}}, nil
+	}
+	t.Cleanup(func() { uninstallProxmox = orig })
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte(c.token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return ran, &urls, uninstallOptions{kindName: "kurnik", yes: true, all: true, tokenFile: token}
+}
+
+func keptKind(t *testing.T, ran []string) {
+	t.Helper()
+	for _, r := range ran {
+		if strings.HasPrefix(r, "kind delete") {
+			t.Fatalf("deleted the kind cluster after a failure: %q", ran)
+		}
+	}
+}
+
+func TestUninstallAllOrder(t *testing.T) {
+	ran, urls, o := fakeAll(t, allCase{})
+	if err := o.run(); err != nil {
+		t.Fatal(err)
+	}
+	if len(*urls) != 1 || (*urls)[0] != "https://192.0.2.10:8006 kurnik-abcde-" {
+		t.Errorf("clients made for %v, want one for the one endpoint", *urls)
+	}
+	want := []string{"list kurnik-abcde-", "delete clusters.cluster.x-k8s.io", "delete tenants.kurnik.run",
+		"scale deploy/kurnik-controller-manager --replicas=0", "wait --for=delete pod",
+		"list kurnik-abcde-", "check", "delete-installation user kurnik-abcde-platform@pve",
+		"kind delete cluster --name kurnik"}
+	if len(*ran) != len(want) {
+		t.Fatalf("ran %q", *ran)
+	}
+	for i, w := range want {
+		if !strings.Contains((*ran)[i], w) {
+			t.Errorf("step %d: %q, want %q", i, (*ran)[i], w)
+		}
+	}
+}
+
+func TestUninstallAllChecksEveryEndpointFirst(t *testing.T) {
+	ran, _, o := fakeAll(t, allCase{environments: `{"items":[
+ {"metadata":{"name":"a"},"spec":{"endpoint":{"urls":["https://192.0.2.10:8006"]}}},
+ {"metadata":{"name":"b"},"spec":{"endpoint":{"urls":["https://192.0.2.20:8006"]}}}]}`})
+	if err := o.run(); err != nil {
+		t.Fatal(err)
+	}
+	var steps []string
+	for _, r := range *ran {
+		if r == "check" || strings.HasPrefix(r, "delete-installation") {
+			steps = append(steps, strings.Fields(r)[0])
+		}
+	}
+	if strings.Join(steps, " ") != "check check delete-installation delete-installation" {
+		t.Fatalf("steps %v, want both checks before any delete", steps)
+	}
+}
+
+func TestUninstallAllWithoutYesOnlyLists(t *testing.T) {
+	ran, _, o := fakeAll(t, allCase{})
+	o.yes = false
+	if err := o.run(); err != nil {
+		t.Fatal(err)
+	}
+	if len(*ran) != 1 || (*ran)[0] != "list kurnik-abcde-" {
+		t.Fatalf("ran %q", *ran)
+	}
+}
+
+func TestUninstallAllKeepsKindWhenProxmoxRefuses(t *testing.T) {
+	ran, _, o := fakeAll(t, allCase{failCheck: true})
+	err := o.run()
+	if err == nil || !strings.Contains(err.Error(), "run kurnik uninstall --all again") {
+		t.Fatalf("err = %v", err)
+	}
+	keptKind(t, *ran)
+	for _, r := range *ran {
+		if strings.HasPrefix(r, "delete-installation") {
+			t.Fatalf("deleted after a refused check: %q", *ran)
+		}
+	}
+}
+
+func TestUninstallAllKeepsKindWhenOperatorDoesNotStop(t *testing.T) {
+	for _, step := range []string{"scale", "wait --for=delete"} {
+		ran, _, o := fakeAll(t, allCase{failRun: step})
+		err := o.run()
+		if err == nil || !strings.Contains(err.Error(), "stopping the operator") {
+			t.Fatalf("%s: err = %v", step, err)
+		}
+		keptKind(t, *ran)
+	}
+}
+
+func TestUninstallAllRefuses(t *testing.T) {
+	for name, c := range map[string]allCase{
+		"no environment": {environments: `{"items":[]}`},
+		"own token":      {token: "kurnik-abcde-platform@pve!operator=secret\n"},
+	} {
+		ran, _, o := fakeAll(t, c)
+		if err := o.run(); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+		if len(*ran) != 0 {
+			t.Errorf("%s: ran %q", name, *ran)
+		}
+	}
+}
+
+func TestUninstallAllNeedsTokenFile(t *testing.T) {
+	if err := runUninstall([]string{"--all", "--yes"}); err == nil || !strings.Contains(err.Error(), "--token-file") {
+		t.Fatalf("err = %v", err)
+	}
+	err := runUninstall([]string{"--token-file", "x"})
+	if err == nil || !strings.Contains(err.Error(), "only with --all") {
+		t.Fatalf("err = %v", err)
 	}
 }

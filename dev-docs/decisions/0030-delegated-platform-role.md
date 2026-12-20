@@ -246,8 +246,8 @@ with tenants made before 0030, found from tenants' status or, with the administr
 flat pools and tenant users on Proxmox, keeps the given token. Before switching, `kurnik init`
 removes the direct grants that component users got before group ACLs (point 6).
 `--new-platform-token` replaces a working token, for example after a leak. Known limits: the
-platform token stays when the installation is uninstalled or switched to `given` (delete the user
-on Proxmox); a tenant's `capmox` user can remove the platform's grant on its bootstrap storage,
+platform token stays when the installation is switched to `given`, or uninstalled without
+`--all` (delete the user on Proxmox); a tenant's `capmox` user can remove the platform's grant on its bootstrap storage,
 which stops that storage's emptying until `kurnik init` runs again; and a foreign grant of a role
 the platform does not fully hold (for example `Administrator`) can only be removed by a Proxmox
 administrator, as the operator's error says.
