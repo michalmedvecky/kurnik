@@ -11,7 +11,7 @@ k() { kubectl --context "$CONTEXT" "$@"; }
 pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
   -i "$WORK/id_ed25519" root@192.0.2.10 "$@"; }
 
-free -m > "$OUT/runner-memory.txt"
+{ free -m; uptime; top -bn1 -o %CPU | sed -n 7,20p; } > "$OUT/runner-load.txt" 2>&1
 sudo cat "$WORK/console.log" > "$OUT/pve-console.log" 2>/dev/null
 k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines,kubeadmcontrolplanes,machinedeployments \
   -A -o wide > "$OUT/objects.txt" 2>&1
@@ -41,6 +41,8 @@ pve 'free -m; journalctl -b --no-pager -n 3000' > "$OUT/pve-journal.txt" 2>&1
       echo "VM $id: $(qm status $id --verbose | grep -E "^(cpu|uptime|qmpstatus|agent)" | tr "\n" " ")"
       echo "  $(qm config $id | grep -E "^(cpu|cores|agent|boot|ide[02]|scsi0|net0|args):" | tr "\n" " " | cut -c1-300)"
     done' 2>&1
+  sed -n 2,7p "$OUT/runner-load.txt" | cut -c1-120
+  pve 'uptime; top -bn1 -o %CPU | sed -n 8,12p' 2>&1 | cut -c1-120
   grep -hiE "error|fail" "$OUT"/log-capmox-system-*.txt 2>/dev/null | tail -5 | cut -c1-250
 } > "$OUT/summary.txt"
 # Why a node VM never answered: stop the first running node VM
@@ -52,7 +54,10 @@ pve 'id=$(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1; exit}")
   disk=$(qm config "$id" | sed -n "s/^scsi0: \([^,]*\).*/\1/p"); path=$(pvesm path "$disk")
   lvchange -ay -K "$path" 2>/dev/null; loop=$(losetup -fPr --show "$path"); sleep 2
   mkdir -p /mnt/guest; mount -o ro,noload "${loop}p1" /mnt/guest || { lsblk "$loop"; exit 0; }
-  echo "== journal tail"; journalctl -D /mnt/guest/var/log/journal --no-pager 2>&1 | tail -10
+  echo "== pauses of 15s or more in the boot"
+  journalctl -D /mnt/guest/var/log/journal -b 0 -o short-unix --no-pager 2>/dev/null |
+    awk "{t=int(\$1); if (p && t-p >= 15) print t-p \"s before: \" substr(\$0, 1, 160); p=t}" | head -12
+  echo "== journal tail"; journalctl -D /mnt/guest/var/log/journal --no-pager 2>&1 | tail -5 | cut -c1-200
   echo "== cloud-init-output.log"; tail -8 /mnt/guest/var/log/cloud-init-output.log 2>&1
   echo "== failed or erroring"; journalctl -D /mnt/guest/var/log/journal --no-pager -p err 2>&1 | tail -8
   echo "== boots"; journalctl -D /mnt/guest/var/log/journal --list-boots --no-pager 2>&1 | tail -3
