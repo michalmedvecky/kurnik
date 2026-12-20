@@ -161,6 +161,9 @@ jobs:
           echo "KURNIK_LAB_FOREIGN_ADDRESS=$addr" >> "$GITHUB_ENV"
 
       - name: Lab suite
+        # go test stops at 100 minutes; this ends the step, not the job, so
+        # the diagnostics below still run.
+        timeout-minutes: 105
         env:
           KURNIK_LAB_CONTEXT: kind-kurnik
           KURNIK_LAB_ENVIRONMENT: ci

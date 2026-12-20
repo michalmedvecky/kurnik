@@ -765,12 +765,15 @@ spec:
 `
 
 // clusterFile is the test's cluster with the given workers, with
-// KURNIK_LAB_NODE_MEMORY_GIB applied.
+// KURNIK_LAB_NODE_MEMORY_GIB applied. The override repeats the class's
+// default vCPUs and disks, which the quota checks count on: keep them equal
+// to the class's defaults.
 func (l *lab) clusterFile(name string, workers int) string {
 	f := fmt.Sprintf(clusterYAML, name, l.ns, workers)
 	if m := os.Getenv("KURNIK_LAB_NODE_MEMORY_GIB"); m != "" {
-		if _, err := strconv.Atoi(m); err != nil {
-			l.t.Fatalf("KURNIK_LAB_NODE_MEMORY_GIB %q is not a number", m)
+		// The class's minimum is 2 GiB.
+		if n, err := strconv.Atoi(m); err != nil || n < 2 {
+			l.t.Fatalf("KURNIK_LAB_NODE_MEMORY_GIB %q: want a whole number of GiB, at least 2", m)
 		}
 		f += fmt.Sprintf(`    variables:
     - {name: controlPlaneSize, value: {vcpus: 2, memoryGiB: %[1]s, diskGiB: 40}}

@@ -16,7 +16,13 @@ freed to the runner (free page reporting).
 CPU is the scarce part: nodes at the third level boot slowly. So CI installs
 without managed monitoring (`--monitoring=false`); its collector checks were
 skipped anyway, because no gateway address reachable from tenant networks is
-given (`--monitoring-address`). Covering monitoring here is a follow-up.
+given (`--monitoring-address`).
+
+Not covered here yet (follow-ups): managed monitoring; OIDC, as no identity
+provider is installed; the narrow platform token, as the setup token is
+Administrator on `/`, like the quick start's. The workflow skips pull
+requests that change only documentation, so do not make its check required
+as it is.
 
 | Script | Does |
 | --- | --- |
