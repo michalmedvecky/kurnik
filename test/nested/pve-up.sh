@@ -148,7 +148,7 @@ ExecStart=/bin/sh -c "(ip -br link; ip -br addr; ip route; systemctl --failed --
 WantedBy=multi-user.target
 EOT
   systemctl enable kurnik-netinfo.service
-  printf "auto lo\niface lo inet loopback\n\nsource /etc/network/interfaces.d/*\n" > /etc/network/interfaces
+  printf "auto lo\niface lo inet loopback\n\nsource /etc/network/interfaces.d/sdn\n" > /etc/network/interfaces
   printf "nameserver 1.1.1.1\nnameserver 9.9.9.9\n" > /etc/resolv.conf.kurnik
   echo "net.ipv4.ip_forward = 1" > /etc/sysctl.d/90-kurnik.conf
   pveversion'
