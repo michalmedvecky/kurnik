@@ -43,7 +43,7 @@ if ! pve "ip link show $vnet" >/dev/null 2>&1; then
   echo "vnet $vnet has no bridge on the node. Tenant conditions, SDN, tasks:" >&2
   k get tenant ci-foreign -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}' >&2
   pve "pvesh get /cluster/sdn/vnets --pending 1 --output-format json; echo
-    cat /etc/network/interfaces.d/sdn 2>&1 | head -20
+    cat /etc/network/interfaces; ls /etc/network/interfaces.d
     pvesh get /cluster/tasks --output-format json | python3 -c 'import json,sys
 for t in json.load(sys.stdin)[:8]: print(t.get(\"type\"), t.get(\"user\"), t.get(\"status\"))'
     journalctl -n 15 --no-pager -u pvedaemon" >&2

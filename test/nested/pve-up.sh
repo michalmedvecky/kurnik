@@ -159,7 +159,12 @@ sleep 10
 wait_ssh
 pve 'set -eu
   rm -f /etc/resolv.conf && cp /etc/resolv.conf.kurnik /etc/resolv.conf
-  pveversion; uname -r; test -e /dev/kvm'
+  pveversion; uname -r; test -e /dev/kvm
+  echo "--- /etc/network/interfaces after the reboot:"; cat /etc/network/interfaces
+  ls -la /etc/network/interfaces.d/
+  # The SDN looks for this line in this file; keep it whatever wrote the file.
+  grep -qx "source /etc/network/interfaces.d/sdn" /etc/network/interfaces ||
+    printf "\nsource /etc/network/interfaces.d/sdn\n" >> /etc/network/interfaces'
 
 step "storage, SDN zone, firewall, API token"
 pve 'set -eu
