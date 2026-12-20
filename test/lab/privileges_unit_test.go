@@ -67,6 +67,7 @@ func testScope() (tenantScope, foreignScope) {
 	ts := tenantScope{
 		Pool: "kurnik-x-t1", User: "kurnik-x-t1@pve", TemplatePool: "kurnik-templates",
 		BootstrapStorage: "kurnik-x-t1-bs", Storages: []string{"shared"}, Vnet: "kv1",
+		Platform: "kurnik-x-platform@pve", Components: "kurnik-x-t1_",
 		Bridge:      bridgeRef{"/sdn/zones/kurnik/kv1", "kv1"},
 		PoolVMs:     map[int]bool{fakeOwnVM: true, fakeOwnVM + 1: true},
 		TemplateVMs: map[int]bool{fakeTmpl: true}, ControllerVMIDs: map[int]bool{7199: true},
@@ -143,7 +144,14 @@ func (f *fakePVE) answer(r *http.Request) answer {
 	case "GET /access/users":
 		return answer{200, []map[string]any{{"userid": "kurnik-x-t1@pve"}}}
 	case "GET /access/acl":
-		return answer{200, []map[string]any{{"path": "/pool/kurnik-x-t1", "ugid": "kurnik-x-t1@pve!" + f.comp}}}
+		acls := []map[string]any{{"path": "/pool/kurnik-x-t1", "ugid": "kurnik-x-t1@pve!" + f.comp}}
+		if capmox {
+			// What Datastore.Allocate and VM.Allocate show on its own
+			// storage and VM: the platform's and its own tenant's entries.
+			acls = append(acls, map[string]any{"path": "/storage/kurnik-x-t1-bs", "ugid": "kurnik-x-platform@pve"},
+				map[string]any{"path": fmt.Sprintf("/vms/%d", fakeOwnVM), "ugid": "kurnik-x-t1_csi@pve"})
+		}
+		return answer{200, acls}
 	case "PUT " + own + "/config":
 		if capmox {
 			return digestErr
@@ -202,7 +210,7 @@ func TestPrivilegeProbesPassOnAProxmoxThatKeepsTheContract(t *testing.T) {
 				t.Errorf("unexpected problem %s: %s", p.Line, p.Text)
 			}
 			notes := len(got) - len(problems(got))
-			if want := map[string]int{"capmox": 3}[comp]; notes != want {
+			if want := map[string]int{"capmox": 4}[comp]; notes != want {
 				t.Errorf("%d notes, want %d: %+v", notes, want, got)
 			}
 			for _, c := range f.calls {
@@ -266,6 +274,12 @@ func TestPrivilegeProbesReportLeaks(t *testing.T) {
 			map[string]answer{"GET /cluster/resources": {200, []map[string]any{{"vmid": fakeOwnVM}, {"vmid": fakeAlien}}}}},
 		{"sees foreign ACLs", "ccm", "N10a", "ACL entries of others",
 			map[string]answer{"GET /access/acl": {200, []map[string]any{{"path": "/", "ugid": "root@pam"}}}}},
+		{"sees the platform's ACL off its own paths", "capmox", "N10a", "ACL entries of others",
+			map[string]answer{"GET /access/acl": {200, []map[string]any{
+				{"path": "/storage/kurnik-x-t2-bs", "ugid": "kurnik-x-platform@pve"}}}}},
+		{"sees another tenant's ACL on its own storage", "capmox", "N10a", "ACL entries of others",
+			map[string]answer{"GET /access/acl": {200, []map[string]any{
+				{"path": "/storage/kurnik-x-t1-bs", "ugid": "kurnik-x-t2_capmox@pve"}}}}},
 		{"changes an ACL", "csi", "N10b", "ACL of /pool/kurnik-x-t1",
 			map[string]answer{"PUT /access/acl?/pool/kurnik-x-t1": {200, nil}}},
 		{"capmox changes the ACL of a storage", "capmox", "N10b", "ACL of /storage/shared",
