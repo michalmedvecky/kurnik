@@ -24,7 +24,11 @@ included).
 `standard/standard-v0.3.0.yaml` is v0.2.0 with longer kubeadm timeouts in
 the init and join configurations (5 minutes per API call, 10 for the
 control plane components and the kubelet to come up), so a slow node, for
-example under nested virtualisation, still initialises (issue 108).
+example under nested virtualisation, still initialises (issue 108). A node
+that never comes up is now replaced by the machine health check's node
+startup timeout (15 minutes) before kubeadm gives up, so look for the cause
+in the Machine's conditions and the VM's console rather than in kubeadm's
+output.
 
 ## Releases never change
 

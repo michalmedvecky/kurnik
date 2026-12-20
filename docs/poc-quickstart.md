@@ -153,10 +153,11 @@ kubectl get proxmoxenvironment,clusterclass -A
 ```
 
 The environment shows `READY True` and the Proxmox version; the classes
-`standard-v0.1.0`, `standard-v0.2.0` and `standard-v0.3.0` are ready. Use the newest for new
-clusters. A cluster keeps the class release it was created with: running
-`kurnik init` of a newer kurnik adds new releases and never changes a
-cluster's, and a running cluster cannot move to another release yet.
+`standard-v0.1.0`, `standard-v0.2.0` and `standard-v0.3.0` are ready. Use
+the newest for new clusters. A cluster keeps the class release it was
+created with: running `kurnik init` of a newer kurnik adds new releases and
+never changes a cluster's, and a running cluster cannot move to another
+release yet.
 
 `kurnik init` creates the kind cluster `kurnik`, installs Cluster API, the
 Proxmox provider (without credentials of its own: every cluster uses its
