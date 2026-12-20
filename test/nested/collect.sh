@@ -39,8 +39,23 @@ pve 'free -m; journalctl -b --no-pager -n 3000' > "$OUT/pve-journal.txt" 2>&1
   pve 'qm list; free -m | head -2
     for id in $(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1}"); do
       echo "VM $id: $(qm status $id --verbose | grep -E "^(cpu|uptime|qmpstatus|agent)" | tr "\n" " ")"
-      echo "  $(qm config $id | grep -E "^(cpu|cores|agent|boot|ide2|scsi0|net0|args):" | tr "\n" " " | cut -c1-300)"
+      echo "  $(qm config $id | grep -E "^(cpu|cores|agent|boot|ide[02]|scsi0|net0|args):" | tr "\n" " " | cut -c1-300)"
     done' 2>&1
   grep -hiE "error|fail" "$OUT"/log-capmox-system-*.txt 2>/dev/null | tail -5 | cut -c1-250
 } > "$OUT/summary.txt"
+# Why a node VM never answered: stop the first running node VM
+# and read its disk. Safe here because the suite has ended and
+# the run keeps nothing.
+pve 'id=$(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1; exit}")
+  [ -n "$id" ] || exit 0
+  echo "== VM $id"; qm stop "$id" --timeout 30 >/dev/null 2>&1
+  disk=$(qm config "$id" | sed -n "s/^scsi0: \([^,]*\).*/\1/p"); path=$(pvesm path "$disk")
+  lvchange -ay -K "$path" 2>/dev/null; loop=$(losetup -fPr --show "$path"); sleep 2
+  mkdir -p /mnt/guest; mount -o ro,noload "${loop}p1" /mnt/guest || { lsblk "$loop"; exit 0; }
+  echo "== journal tail"; journalctl -D /mnt/guest/var/log/journal --no-pager 2>&1 | tail -10
+  echo "== cloud-init-output.log"; tail -8 /mnt/guest/var/log/cloud-init-output.log 2>&1
+  echo "== failed or erroring"; journalctl -D /mnt/guest/var/log/journal --no-pager -p err 2>&1 | tail -8
+  echo "== boots"; journalctl -D /mnt/guest/var/log/journal --list-boots --no-pager 2>&1 | tail -3
+  echo "== qemu-guest-agent"; journalctl -D /mnt/guest/var/log/journal --no-pager -u qemu-guest-agent 2>&1 | tail -5
+  umount /mnt/guest; losetup -d "$loop"' > "$OUT/guest.txt" 2>&1
 exit 0
