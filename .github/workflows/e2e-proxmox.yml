@@ -151,7 +151,7 @@ jobs:
       - name: kurnik init
         run: |
           kurnik init --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
-            --operator-image kurnik-operator:dev --capmox-image "$CAPMOX_IMAGE" --load-images 2>&1 |
+            --operator-image kurnik-operator:dev --capmox-image "$CAPMOX_IMAGE" --load-images --monitoring=false 2>&1 |
             tee "$WORK/logs/60-init.log"
           kubectl get proxmoxenvironment,clusterclass -A
 

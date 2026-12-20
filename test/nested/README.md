@@ -13,6 +13,11 @@ The rest stays for the management cluster in kind: with less, the runner
 swaps and nodes boot too slowly for kubeadm. Proxmox returns memory its VMs
 freed to the runner (free page reporting).
 
+CPU is the scarce part: nodes at the third level boot slowly. So CI installs
+without managed monitoring (`--monitoring=false`); its collector checks were
+skipped anyway, because no gateway address reachable from tenant networks is
+given (`--monitoring-address`). Covering monitoring here is a follow-up.
+
 | Script | Does |
 | --- | --- |
 | `enable-kvm.sh` | Opens `/dev/kvm` to the runner user. |
