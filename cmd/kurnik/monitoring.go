@@ -207,12 +207,16 @@ func (o monitoringOptions) monitoringOverlay(image, s3Hash string) ([]byte, erro
 	}
 	r := sizeMimir(series)
 	mimir, _ := json.Marshal([]any{
-		map[string]any{"op": "add", "path": "/spec/template/metadata/annotations",
-			"value": map[string]any{"kurnik.run/object-store": s3Hash, annotationSeries: strconv.Itoa(series)}},
-		map[string]any{"op": "replace", "path": "/spec/template/spec/containers/0/resources", "value": map[string]any{
-			"requests": map[string]any{"cpu": fmt.Sprintf("%dm", r.cpuMillicores), "memory": fmt.Sprintf("%dMi", r.memRequestMiB)},
-			"limits":   map[string]any{"memory": fmt.Sprintf("%dMi", r.memLimitMiB)},
-		}},
+		map[string]any{patchOp: patchAdd, patchPath: "/spec/template/metadata/annotations",
+			patchValue: map[string]any{"kurnik.run/object-store": s3Hash, annotationSeries: strconv.Itoa(series)}},
+		map[string]any{patchOp: "replace", patchPath: "/spec/template/spec/containers/0/resources",
+			patchValue: map[string]any{
+				"requests": map[string]any{
+					"cpu":     fmt.Sprintf("%dm", r.cpuMillicores),
+					keyMemory: fmt.Sprintf("%dMi", r.memRequestMiB),
+				},
+				"limits": map[string]any{keyMemory: fmt.Sprintf("%dMi", r.memLimitMiB)},
+			}},
 	})
 	patches := []any{map[string]any{
 		keyTarget: map[string]any{keyKind: "Deployment", keyName: bundledBucket},
@@ -223,9 +227,9 @@ func (o monitoringOptions) monitoringOverlay(image, s3Hash string) ([]byte, erro
 		if err != nil {
 			return nil, err
 		}
-		op := map[string]any{"op": "add", "path": "/spec/dnsNames/-", "value": host}
+		op := map[string]any{patchOp: patchAdd, patchPath: "/spec/dnsNames/-", patchValue: host}
 		if net.ParseIP(host) != nil {
-			op = map[string]any{"op": "add", "path": "/spec/ipAddresses", "value": []any{host}}
+			op = map[string]any{patchOp: patchAdd, patchPath: "/spec/ipAddresses", patchValue: []any{host}}
 		}
 		b, _ := json.Marshal([]any{op})
 		patches = append(patches, map[string]any{
@@ -559,6 +563,15 @@ func hasBucket(out, bucket string) bool {
 // December 2026: working-set memory was 286 MiB idle and grew by up to
 // 6.6 MiB per thousand active series (between 100,000 and 200,000); it
 // peaks higher while the head is cut into a block every two hours.
+// JSON patch keys.
+const (
+	patchOp    = "op"
+	patchAdd   = "add"
+	patchPath  = "path"
+	patchValue = "value"
+	keyMemory  = "memory"
+)
+
 const (
 	annotationSeries = "kurnik.run/monitoring-series"
 	defaultSeries    = 200000
