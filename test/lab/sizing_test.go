@@ -266,9 +266,9 @@ func (l *lab) recordManagement(record func(...any), load int) {
 		volume := "-"
 		switch {
 		case strings.HasPrefix(name, "mimir-"):
-			volume = l.volumeMiB("mimir-data", name)
+			volume = l.volumeMiB("mimir-data", name, 10001)
 		case strings.HasPrefix(name, "seaweedfs-"):
-			volume = l.volumeMiB("seaweedfs-data", name)
+			volume = l.volumeMiB("seaweedfs-data", name, 10002)
 		}
 		record("management", load, name, r.cpuMillicores, r.memMiB, volume)
 	}
@@ -355,20 +355,23 @@ func parseSample(line string) (name string, labels map[string]string, value floa
 }
 
 // volumeMiB measures a PersistentVolumeClaim of kurnik-monitoring with du,
-// from a pod on the node of the pod that uses it.
-func (l *lab) volumeMiB(claim, user string) string {
+// from a pod on the node of the pod that uses it, as the user that owns
+// the files (the namespace enforces the restricted pod security level).
+func (l *lab) volumeMiB(claim, user string, uid int) string {
 	node := l.jsonpath("-n", "kurnik-monitoring", "get", "pod", user, "-o", "jsonpath={.spec.nodeName}")
 	pod := fmt.Sprintf("kurnik-sizing-du-%d", time.Now().UnixNano()%1000000)
 	spec, _ := json.Marshal(map[string]any{"spec": map[string]any{
 		"nodeName": node, "restartPolicy": "Never",
-		"securityContext": map[string]any{"runAsUser": 0, "seccompProfile": map[string]any{"type": "RuntimeDefault"}},
+		"securityContext": map[string]any{"runAsNonRoot": true, "runAsUser": uid, "runAsGroup": uid,
+			"seccompProfile": map[string]any{"type": "RuntimeDefault"}},
 		"containers": []any{map[string]any{"name": "du", "image": "busybox:1.37", "command": []string{"du", "-sm", "/v"},
 			"volumeMounts":    []any{map[string]any{"name": "v", "mountPath": "/v", "readOnly": true}},
-			"securityContext": map[string]any{"allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []string{"ALL"}, "add": []string{"DAC_READ_SEARCH"}}}}},
+			"securityContext": map[string]any{"allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []string{"ALL"}}}}},
 		"volumes": []any{map[string]any{"name": "v", "persistentVolumeClaim": map[string]any{"claimName": claim, "readOnly": true}}},
 	}})
-	if _, err := l.kubectl("", "-n", "kurnik-monitoring", "run", pod, "--restart=Never", "--image=busybox:1.37",
+	if out, err := l.kubectl("", "-n", "kurnik-monitoring", "run", pod, "--restart=Never", "--image=busybox:1.37",
 		"--overrides="+string(spec)); err != nil {
+		l.t.Logf("measuring %s: %v %s", claim, err, out)
 		return "-"
 	}
 	defer func() { _, _ = l.kubectl("", "-n", "kurnik-monitoring", "delete", "pod", pod, "--wait=false") }()
@@ -379,8 +382,11 @@ func (l *lab) volumeMiB(claim, user string) string {
 		}
 		time.Sleep(3 * time.Second)
 	}
-	f := strings.Fields(l.jsonpath("-n", "kurnik-monitoring", "logs", pod))
-	if len(f) == 0 {
+	// du's total is the last line; errors about single files come before it.
+	logs := l.jsonpath("-n", "kurnik-monitoring", "logs", pod)
+	f := strings.Fields(logs[strings.LastIndex(logs, "\n")+1:])
+	if len(f) != 2 || f[1] != "/v" {
+		l.t.Logf("measuring %s: du printed %q", claim, logs)
 		return "-"
 	}
 	return f[0]
