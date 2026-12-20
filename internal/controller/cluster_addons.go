@@ -380,6 +380,15 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 			return ctrl.Result{}, err
 		}
 	}
+	// Cluster API checks the whole cluster against its class on this
+	// update too: a field the class no longer declares would keep the
+	// cluster from going.
+	if ok, err := classTakesNodePrefixes(ctx, r.Client, c); err != nil {
+		return ctrl.Result{}, err
+	} else if !ok {
+		// A failure here shows as Cluster API's refusal of the Update.
+		dropUndeclaredNodePrefixes(c)
+	}
 	controllerutil.RemoveFinalizer(c, FinalizerVolumes)
 	return ctrl.Result{}, r.Update(ctx, c)
 }
