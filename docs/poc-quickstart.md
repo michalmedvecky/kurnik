@@ -232,8 +232,12 @@ with it.
   and starts Mimir on the empty bucket; the metrics so far stay on the
   bundled store's volume (`kubectl -n kurnik-monitoring delete pvc
   seaweedfs-data` deletes them).
-- **Size.** `--monitoring-storage-size 50Gi` for the bundled store. What a
-  tenant may keep is its metrics quota (see the tenant below).
+- **Size.** `--monitoring-series 400000` sizes Mimir for that many active
+  series of all tenants together (200,000 by default: Mimir then requests
+  1.7 GiB of memory), and `--monitoring-storage-size 50Gi` the bundled
+  store. What a tenant may keep is its metrics quota (see the tenant
+  below). [Sizing managed monitoring](monitoring-sizing.md) says how to
+  choose both.
 - **Without it.** `--monitoring=false` installs no monitoring;
   `kurnik monitoring` installs it later, with the same `--monitoring-*`
   options.
@@ -677,25 +681,40 @@ Each version needs its node image on Proxmox: this guide builds v1.36.7.
 ## Uninstall
 
 ```shell
-kurnik uninstall          # shows what it would delete
-kurnik uninstall --yes
+kurnik uninstall --all --token-file token        # shows what it would delete
+kurnik uninstall --all --token-file token --yes
 ```
 
 It deletes every cluster (their VMs and volumes), then every tenant (their
-Proxmox pools, users, tokens and networks), then the kind cluster. If a
-cluster or tenant cannot go, it stops and says which command shows why; run
-it again once that is fixed.
+Proxmox pools, users, tokens and networks). With `--all` it then stops the
+operator and deletes what the installation itself keeps on Proxmox, every
+object named `kurnik-<installation ID>-*`: the platform user and its token,
+the roles, the groups, the bootstrap storages, the firewall groups and IP
+sets, and the parent pool `kurnik-<installation ID>` with its sub-pools.
+Last, it deletes the kind cluster. `--token-file` is the token you gave
+`kurnik init`: the operator's own token cannot delete its user or roles.
 
-On Proxmox, the node templates and the template pool stay, and so do the
-installation's roles, groups and bootstrap storages,
-`kurnik-<installation ID>-*` (the ID is in the `kurnik init` output, and
-`kurnik uninstall` prints it at the end). Delete them in Datacenter,
-Permissions, Roles and Groups, and Datacenter, Storage, if you will not
-install kurnik again. The pool of placeholder VMs, `kurnik-<installation ID>/volume_owners`,
-goes with the last cluster's placeholder; the parent pool
-`kurnik-<installation ID>` stays. If they are still there and empty, delete
-them in Datacenter, Permissions, Pools, the sub-pool first.
+If a cluster or tenant cannot go, it stops and says which command shows
+why; run it again once that is fixed. On Proxmox it deletes nothing while a
+pool of the installation still has a member or a bootstrap storage still
+holds a volume, and names them: find out whose they are first. It never
+touches an object without the installation's prefix.
 
-The platform user `kurnik-<installation ID>-platform@pve` stays too, and its
-token keeps working: delete the user in Datacenter, Permissions, Users right
-away, which deletes its token.
+The node templates and the template pool stay, and so do the bootstrap
+storages' directories on the nodes, empty.
+
+Without `--all`, only the clusters, the tenants and the kind cluster go.
+The installation's own objects stay, and the platform user's token keeps
+working. `--all` works only while the kind cluster exists, so after a plain
+uninstall delete them by hand (`kurnik uninstall` prints the installation
+ID), in this order:
+
+1. Datacenter, Permissions, Users: `kurnik-<ID>-platform@pve`, at once,
+   which also deletes its token.
+2. Datacenter, Permissions, Groups: every `kurnik-<ID>-*` group.
+3. Datacenter, Storage: the bootstrap storages `kurnik-<ID>-bs-*`.
+4. Datacenter, Firewall, Security Group and IPSet: any `kurnik-<ID>-*`
+   (a security group's rules first).
+5. Datacenter, Permissions, Pools: the empty sub-pools of
+   `kurnik-<ID>`, then `kurnik-<ID>` itself.
+6. Datacenter, Permissions, Roles: every `kurnik-<ID>-*` role.

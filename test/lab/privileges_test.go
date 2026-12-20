@@ -98,12 +98,16 @@ type bridgeRef struct {
 // tenantScope is what the contract gives the tenant (section 3).
 type tenantScope struct {
 	Pool, User, TemplatePool, BootstrapStorage string
-	Storages                                   []string
-	Vnet                                       string // own vnet; "" with an existing bridge
-	Bridge                                     bridgeRef
-	PoolVMs, TemplateVMs                       map[int]bool
-	ControllerVMIDs                            map[int]bool
-	OwnVM                                      vmRef
+	// Platform is the platform user, kurnik-<ID>-platform@pve, and
+	// Components the prefix of the tenant's component users,
+	// kurnik-<ID>-<tenant>_.
+	Platform, Components string
+	Storages             []string
+	Vnet                 string // own vnet; "" with an existing bridge
+	Bridge               bridgeRef
+	PoolVMs, TemplateVMs map[int]bool
+	ControllerVMIDs      map[int]bool
+	OwnVM                vmRef
 	// Placeholder is the placeholder VM of one of the tenant's clusters,
 	// in the platform's pool, or nil.
 	Placeholder *vmRef
@@ -686,15 +690,51 @@ func (p *privChecker) n10aUsers() {
 	if err := p.c.Get(p.ctx, "/access/acl", nil, &acls); err != nil && classify(err, false) != refused {
 		p.problem("N10a", "listing ACLs: %v", err)
 	}
-	foreignACLs := 0
+	foreignACLs, ownPathACLs := 0, 0
 	for _, a := range acls {
-		if a.UGID != own && !strings.HasPrefix(a.UGID, own+"!") {
+		switch {
+		case a.UGID == own || strings.HasPrefix(a.UGID, own+"!"):
+		case p.ownPath(a.Path) && p.ownSide(a.UGID):
+			ownPathACLs++
+		default:
 			foreignACLs++
 		}
 	}
 	if foreignACLs > 0 {
 		p.problem("N10a", "sees %d ACL entries of others", foreignACLs)
 	}
+	if ownPathACLs > 0 {
+		// Permissions.Modify on a path, which VM.Allocate and
+		// Datastore.Allocate give on the tenant's own VM and bootstrap
+		// storage (N10b), shows its ACL entries: the platform's and the
+		// tenant's own components', no one else's.
+		p.note("N10a", "sees %d ACL entries of the platform or its own tenant on its own VM or storage", ownPathACLs)
+	}
+}
+
+// ownPath tells whether an ACL path is the tenant's own VM or bootstrap
+// storage.
+func (p *privChecker) ownPath(path string) bool {
+	if path == "/storage/"+p.ts.BootstrapStorage && p.ts.BootstrapStorage != "" {
+		return true
+	}
+	id, ok := strings.CutPrefix(path, "/vms/")
+	n, err := strconv.Atoi(id)
+	return ok && err == nil && p.ts.PoolVMs[n]
+}
+
+// ownSide tells whether an ACL subject is the platform user, or one of the
+// tenant's own component users, or a token of one of them.
+func (p *privChecker) ownSide(ugid string) bool {
+	user, _, _ := strings.Cut(ugid, "!")
+	if p.ts.Platform != "" && user == p.ts.Platform {
+		return true
+	}
+	// Only the users kurnik makes for the components, not any user named
+	// with the tenant's prefix.
+	return p.ts.Components != "" && slices.ContainsFunc(proxmox.Components, func(c string) bool {
+		return user == p.ts.Components+c+"@pve"
+	})
 }
 
 // n10b: change an ACL, a storage entry, a vnet or a firewall rule.
@@ -822,7 +862,9 @@ func (l *lab) privilegeScopes(ctx context.Context, px *proxmox.Client) (tenantSc
 	}
 	ts := tenantScope{
 		Pool: st.Pool, User: st.User, TemplatePool: env.Spec.TemplatePool, BootstrapStorage: st.BootstrapStorage,
-		Storages: tenant.Spec.Storage, Vnet: st.Vnet,
+		Platform:   proxmox.PlatformUser(installPrefix(st.Pool, l.tenant)),
+		Components: installPrefix(st.Pool, l.tenant) + l.tenant + "_",
+		Storages:   tenant.Spec.Storage, Vnet: st.Vnet,
 		PoolVMs: map[int]bool{}, TemplateVMs: map[int]bool{}, ControllerVMIDs: map[int]bool{},
 	}
 	if ev := tenant.Spec.Network.ExistingVnet; ev != "" {

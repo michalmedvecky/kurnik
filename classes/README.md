@@ -17,7 +17,9 @@ other version when a cluster is created or its version or class changes;
 certificates signed by the cluster CA (`rotate-server-certificates`), which
 the approver of its add-on set signs for the addresses in
 `kurnik.network.nodePrefixes`; the operator writes that field only for a
-class whose schema declares it.
+class whose schema declares it, and removes it from a cluster whose class
+does not (Cluster API refuses every update of such a cluster, its deletion
+included).
 
 ## Releases never change
 

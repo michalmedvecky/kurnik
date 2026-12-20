@@ -520,8 +520,20 @@ func (r *ClusterReconciler) refreshNodePrefixes(ctx context.Context, c *unstruct
 	if network == nil || endpoint == "" {
 		return nil
 	}
-	if ok, err := r.classTakesNodePrefixes(ctx, c); err != nil || !ok {
+	if ok, err := classTakesNodePrefixes(ctx, r.Client, c); err != nil {
 		return err
+	} else if !ok {
+		if found, err := classExists(ctx, r.Client, c); err != nil || !found {
+			// A class being re-applied is not a class without the field.
+			return err
+		}
+		// A class release that no longer declares the field (an earlier
+		// build wrote it): Cluster API refuses every update of the cluster,
+		// deletion included, until it is gone.
+		if dropUndeclaredNodePrefixes(c) {
+			return r.Update(ctx, c)
+		}
+		return nil
 	}
 	var t kurnikv1.Tenant
 	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
@@ -562,7 +574,7 @@ func (r *ClusterReconciler) refreshNodePrefixes(ctx context.Context, c *unstruct
 // invalid when the pool does not parse.
 func (r *ClusterReconciler) addNodePrefixes(ctx context.Context, c *unstructured.Unstructured, network map[string]any,
 	pool, exclude []string) (invalid, err error) {
-	ok, err := r.classTakesNodePrefixes(ctx, c)
+	ok, err := classTakesNodePrefixes(ctx, r.Client, c)
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -581,7 +593,7 @@ func (r *ClusterReconciler) addNodePrefixes(ctx context.Context, c *unstructured
 // that does not parse is not a reason to refuse, as before the field. The
 // read is a live GET unless the manager caches unstructured objects; cheap
 // at today's reconcile rate.
-func (r *ClusterReconciler) classTakesNodePrefixes(ctx context.Context, c *unstructured.Unstructured) (bool, error) {
+func classTakesNodePrefixes(ctx context.Context, r client.Reader, c *unstructured.Unstructured) (bool, error) {
 	name, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "name")
 	ns, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "namespace")
 	if name == "" {
@@ -605,6 +617,42 @@ func (r *ClusterReconciler) classTakesNodePrefixes(ctx context.Context, c *unstr
 		return found, nil
 	}
 	return false, nil
+}
+
+// classExists tells whether the cluster's class is there.
+func classExists(ctx context.Context, r client.Reader, c *unstructured.Unstructured) (bool, error) {
+	name, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "name")
+	ns, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "namespace")
+	if name == "" {
+		return false, nil
+	}
+	if ns == "" {
+		ns = c.GetNamespace()
+	}
+	cc := &unstructured.Unstructured{}
+	cc.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: "ClusterClass"})
+	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, cc); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// dropUndeclaredNodePrefixes removes kurnik.network.nodePrefixes from the
+// cluster; call it only when the cluster's class does not declare the
+// field. It tells whether there was one to remove.
+func dropUndeclaredNodePrefixes(c *unstructured.Unstructured) bool {
+	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+	var value map[string]any
+	variable(vars, variableKurnik, &value)
+	network, _ := value["network"].(map[string]any)
+	if _, ok := network["nodePrefixes"]; !ok {
+		return false
+	}
+	delete(network, "nodePrefixes")
+	return setVariable(c, variableKurnik, value) == nil
 }
 
 // variableKurnik is the class variable only the platform writes.
