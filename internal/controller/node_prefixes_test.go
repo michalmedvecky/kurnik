@@ -130,6 +130,34 @@ func TestRefreshNodePrefixes(t *testing.T) {
 	if got.GetResourceVersion() != rv {
 		t.Error("a cluster of a class without nodePrefixes was given them")
 	}
+	// An earlier build gave it the field anyway: Cluster API would refuse
+	// every update of the cluster, its deletion included, so it goes.
+	vars, _, _ := unstructured.NestedSlice(got.Object, "spec", "topology", "variables")
+	var v map[string]any
+	variable(vars, "kurnik", &v)
+	v["network"].(map[string]any)["nodePrefixes"] = []any{"192.0.2.21/32"}
+	if err := setVariable(got, "kurnik", v); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Update(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.refreshNodePrefixes(ctx, got, "team-a"); err != nil {
+		t.Fatal(err)
+	}
+	_ = cl.Get(ctx, client.ObjectKeyFromObject(old), got)
+	vars, _, _ = unstructured.NestedSlice(got.Object, "spec", "topology", "variables")
+	v = nil
+	variable(vars, "kurnik", &v)
+	if _, ok := v["network"].(map[string]any)["nodePrefixes"]; ok {
+		t.Error("nodePrefixes kept on a cluster whose class does not declare them")
+	}
+	if v["controlPlaneEndpoint"] != "192.0.2.20" {
+		t.Errorf("the rest of the variable changed: %v", v)
+	}
+	if dropUndeclaredNodePrefixes(got) {
+		t.Error("dropped nodePrefixes from a cluster that has none")
+	}
 }
 
 // testClass is a ClusterClass in kurnik-system whose variable kurnik
