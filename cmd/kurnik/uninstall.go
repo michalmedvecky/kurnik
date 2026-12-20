@@ -314,7 +314,8 @@ func (o uninstallOptions) stopOperator(ctx string) error {
 	if strings.TrimSpace(out) == "" {
 		return nil
 	}
-	if err := uninstallRun("kubectl", append(ns, "scale", "deploy/kurnik-controller-manager", "--replicas=0")...); err != nil {
+	scale := append(ns, "scale", "deploy/kurnik-controller-manager", "--replicas=0")
+	if err := uninstallRun("kubectl", scale...); err != nil {
 		return err
 	}
 	const selector = "app.kubernetes.io/name=kurnik,control-plane=controller-manager"
@@ -328,9 +329,13 @@ func (o uninstallOptions) stopOperator(ctx string) error {
 	return uninstallRun("kubectl", append(ns, "wait", "--for=delete", "pod", "-l", selector, "--timeout=3m")...)
 }
 
+// imageID is no installation's ID: kurnik-image- is the prefix of kurnik
+// image import's uploads.
+const imageID = "image"
+
 // validInstallationID is the rule kurnik init makes IDs by.
 func validInstallationID(id string) bool {
-	if len(id) != 5 || id == "image" {
+	if len(id) != 5 || id == imageID {
 		return false
 	}
 	for _, r := range id {

@@ -628,7 +628,7 @@ func installationID(ctx string) (string, error) {
 			b[i] = alphabet[n.Int64()]
 		}
 		// "image": kurnik-image- is the prefix of kurnik image import's uploads.
-		if string(b) != "image" {
+		if string(b) != imageID {
 			return string(b), nil
 		}
 	}
