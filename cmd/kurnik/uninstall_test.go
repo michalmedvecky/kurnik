@@ -213,7 +213,8 @@ func TestUninstallAllNeedsTokenFile(t *testing.T) {
 	if err := runUninstall([]string{"--all", "--yes"}); err == nil || !strings.Contains(err.Error(), "--token-file") {
 		t.Fatalf("err = %v", err)
 	}
-	if err := runUninstall([]string{"--token-file", "x"}); err == nil || !strings.Contains(err.Error(), "only with --all") {
+	err := runUninstall([]string{"--token-file", "x"})
+	if err == nil || !strings.Contains(err.Error(), "only with --all") {
 		t.Fatalf("err = %v", err)
 	}
 }

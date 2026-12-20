@@ -118,6 +118,21 @@ func (c *Client) ListInstallation(ctx context.Context, prefix string) (Installat
 // objects, pools (deepest first) and the roles last, so that no grant is
 // left pointing at a role that is gone.
 func (c *Client) DeleteInstallation(ctx context.Context, o InstallationObjects) error {
+	busy, err := c.installationInUse(ctx, o)
+	if err != nil {
+		return err
+	}
+	if len(busy) > 0 {
+		return fmt.Errorf("deleted nothing on Proxmox: %s. They are no tenant's of this installation any more; "+
+			"find out whose they are before you delete them, then run kurnik uninstall --all again",
+			strings.Join(busy, "; "))
+	}
+	return c.deleteInstallation(ctx, o)
+}
+
+// installationInUse names the members of the installation's pools and the
+// volumes on its storages.
+func (c *Client) installationInUse(ctx context.Context, o InstallationObjects) ([]string, error) {
 	var busy []string
 	for _, p := range o.Pools {
 		members, err := c.pool(ctx, p)
@@ -125,7 +140,7 @@ func (c *Client) DeleteInstallation(ctx context.Context, o InstallationObjects) 
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("reading pool %s: %w", p, err)
+			return nil, fmt.Errorf("reading pool %s: %w", p, err)
 		}
 		if len(members) > 0 {
 			busy = append(busy, fmt.Sprintf("pool %s has %d members", p, len(members)))
@@ -134,12 +149,12 @@ func (c *Client) DeleteInstallation(ctx context.Context, o InstallationObjects) 
 	if len(o.Storages) > 0 {
 		res, err := c.Resources(ctx)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, s := range o.Storages {
 			for _, n := range res.StorageNodes[s] {
 				if !online(res, n) {
-					return fmt.Errorf("node %s is not online, so what storage %s holds there cannot be checked; "+
+					return nil, fmt.Errorf("node %s is not online, so what storage %s holds there cannot be checked; "+
 						"run kurnik uninstall --all again when it is", n, s)
 				}
 				var content []struct {
@@ -149,7 +164,7 @@ func (c *Client) DeleteInstallation(ctx context.Context, o InstallationObjects) 
 					if IsNotFound(err) {
 						continue
 					}
-					return fmt.Errorf("reading storage %s on node %s: %w", s, n, err)
+					return nil, fmt.Errorf("reading storage %s on node %s: %w", s, n, err)
 				}
 				for _, v := range content {
 					busy = append(busy, fmt.Sprintf("storage %s holds %s on node %s", s, v.VolID, n))
@@ -157,11 +172,10 @@ func (c *Client) DeleteInstallation(ctx context.Context, o InstallationObjects) 
 			}
 		}
 	}
-	if len(busy) > 0 {
-		return fmt.Errorf("deleted nothing on Proxmox: %s. They are no tenant's of this installation any more; "+
-			"find out whose they are before you delete them, then run kurnik uninstall --all again",
-			strings.Join(busy, "; "))
-	}
+	return busy, nil
+}
+
+func (c *Client) deleteInstallation(ctx context.Context, o InstallationObjects) error {
 	del := func(kind, path string) error {
 		if err := c.deleteIfExists(ctx, path); err != nil {
 			return fmt.Errorf("deleting %s: %w", kind, err)
@@ -184,18 +198,7 @@ func (c *Client) DeleteInstallation(ctx context.Context, o InstallationObjects) 
 		}
 	}
 	for _, g := range o.FirewallGroups {
-		// Proxmox deletes a security group only once it has no rules.
-		group := pathFwGroups + url.PathEscape(g)
-		var rules []fwRule
-		if err := c.Get(ctx, group, nil, &rules); err != nil && !IsNotFound(err) {
-			return fmt.Errorf("reading firewall group %s: %w", g, err)
-		}
-		for _, r := range slices.Backward(rules) {
-			if err := del("a rule of firewall group "+g, group+"/"+strconv.Itoa(r.Pos)); err != nil {
-				return err
-			}
-		}
-		if err := del("firewall group "+g, group); err != nil {
+		if err := c.deleteFwGroup(ctx, g); err != nil {
 			return err
 		}
 	}
@@ -216,6 +219,25 @@ func (c *Client) DeleteInstallation(ctx context.Context, o InstallationObjects) 
 		if err := del("role "+r, "/access/roles/"+url.PathEscape(r)); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// deleteFwGroup deletes a datacenter security group: its rules first, from
+// the last, since Proxmox deletes only a group with none.
+func (c *Client) deleteFwGroup(ctx context.Context, g string) error {
+	group := pathFwGroups + url.PathEscape(g)
+	var rules []fwRule
+	if err := c.Get(ctx, group, nil, &rules); err != nil && !IsNotFound(err) {
+		return fmt.Errorf("reading firewall group %s: %w", g, err)
+	}
+	for _, r := range slices.Backward(rules) {
+		if err := c.deleteIfExists(ctx, group+"/"+strconv.Itoa(r.Pos)); err != nil {
+			return fmt.Errorf("deleting a rule of firewall group %s: %w", g, err)
+		}
+	}
+	if err := c.deleteIfExists(ctx, group); err != nil {
+		return fmt.Errorf("deleting firewall group %s: %w", g, err)
 	}
 	return nil
 }

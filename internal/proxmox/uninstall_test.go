@@ -58,13 +58,13 @@ func (f *uninstallPVE) serve(w http.ResponseWriter, r *http.Request) {
 		reply([]map[string]any{{"type": "node", "node": "pve1", "status": "online"},
 			{"type": "storage", "storage": "kurnik-x7k2p-bs-1", "node": "pve1"}})
 	case p == "/nodes/pve1/storage/kurnik-x7k2p-bs-1/content":
-		out := []map[string]any{}
+		out := make([]map[string]any, 0, len(f.content))
 		for _, v := range f.content {
 			out = append(out, map[string]any{"volid": v})
 		}
 		reply(out)
 	case p == "/cluster/firewall/groups/kurnik-x7k2p-4lrni":
-		out := []map[string]any{}
+		out := make([]map[string]any, 0, f.rules)
 		for i := range f.rules {
 			out = append(out, map[string]any{"pos": i})
 		}
@@ -79,7 +79,7 @@ func (f *uninstallPVE) serve(w http.ResponseWriter, r *http.Request) {
 func newUninstallPVE(t *testing.T) (*uninstallPVE, *Client) {
 	t.Helper()
 	names := func(field string, ns ...string) []map[string]any {
-		out := []map[string]any{}
+		out := make([]map[string]any, 0, len(ns))
 		for _, n := range ns {
 			out = append(out, map[string]any{field: n})
 		}
