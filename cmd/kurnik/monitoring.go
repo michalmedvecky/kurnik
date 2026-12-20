@@ -72,7 +72,10 @@ type monitoringOptions struct {
 	// address is host[:port] at which tenant networks reach the gateway.
 	address     string
 	storageSize string
-	s3          siteS3
+	// series is how many active series of all tenants together Mimir is
+	// sized for, and the most it accepts; 0 until fill.
+	series int
+	s3     siteS3
 }
 
 // siteS3 is the installation's own object store; empty endpoint means the
@@ -89,6 +92,9 @@ func (o *monitoringOptions) flags(f *flag.FlagSet) {
 		fmt.Sprintf("host[:port] at which tenant networks reach the monitoring gateway, the management cluster's "+
 			"address (port %d by default); without it clusters get no managed monitoring yet", gatewayNodePort))
 	f.StringVar(&o.storageSize, "monitoring-storage-size", "20Gi", "size of the bundled object store's volume")
+	f.IntVar(&o.series, "monitoring-series", 0, fmt.Sprintf("active series of all tenants together that Mimir is "+
+		"sized for and accepts at most (docs/monitoring-sizing.md); default %d, or what an earlier run set",
+		defaultSeries))
 	f.StringVar(&o.s3.endpoint, "monitoring-s3-endpoint", "",
 		"host[:port] of the installation's own S3 store, instead of the bundled one")
 	f.StringVar(&o.s3.bucket, "monitoring-s3-bucket", "", "bucket in that store, for kurnik's metrics only")
@@ -102,6 +108,9 @@ func (o *monitoringOptions) flags(f *flag.FlagSet) {
 func (o monitoringOptions) validate() error {
 	if !o.enabled {
 		return nil
+	}
+	if o.series != 0 && (o.series < minSeries || o.series > maxSeries) {
+		return fmt.Errorf("--monitoring-series %d: give between %d and %d", o.series, minSeries, maxSeries)
 	}
 	if o.address != "" {
 		if _, _, err := gatewayAddress(o.address); err != nil {
@@ -193,10 +202,24 @@ func (o monitoringOptions) monitoringOverlay(image, s3Hash string) ([]byte, erro
 		"resources": []any{"../config/monitoring"},
 		"images":    []any{map[string]any{keyName: "controller", "newName": repo, "newTag": tag}},
 	}
+	series := o.series
+	if series == 0 {
+		series = defaultSeries
+	}
+	r := sizeMimir(series)
+	mimir, _ := json.Marshal([]any{
+		map[string]any{"op": "add", "path": "/spec/template/metadata/annotations",
+			"value": map[string]any{"kurnik.run/object-store": s3Hash, annotationSeries: strconv.Itoa(series)}},
+		map[string]any{"op": "replace", "path": "/spec/template/spec/containers/0/resources", "value": map[string]any{
+			"requests": map[string]any{"cpu": fmt.Sprintf("%dm", r.cpuMillicores), "memory": fmt.Sprintf("%dMi", r.memRequestMiB)},
+			"limits":   map[string]any{"memory": fmt.Sprintf("%dMi", r.memLimitMiB)},
+		}},
+		map[string]any{"op": "add", "path": "/spec/template/spec/containers/0/args/-",
+			"value": fmt.Sprintf("-ingester.instance-limits.max-series=%d", series)},
+	})
 	patches := []any{map[string]any{
 		keyTarget: map[string]any{keyKind: "Deployment", keyName: bundledBucket},
-		keyPatch: fmt.Sprintf(`[{"op":"add","path":"/spec/template/metadata/annotations",`+
-			`"value":{"kurnik.run/object-store":%q}}]`, s3Hash),
+		keyPatch:  string(mimir),
 	}}
 	if o.address != "" {
 		host, _, err := gatewayAddress(o.address)
@@ -270,8 +293,9 @@ func runMonitoring(args []string) error {
 // previous is what an earlier run left: the gateway's URL and Mimir's
 // object store settings.
 type previous struct {
-	url string
-	s3  map[string][]byte
+	url    string
+	s3     map[string][]byte
+	series int
 }
 
 func readPrevious(ctx string) (previous, error) {
@@ -282,6 +306,12 @@ func readPrevious(ctx string) (previous, error) {
 		return p, fmt.Errorf("reading ConfigMap %s/%s: %w", monitoringNS, gatewayName, err)
 	}
 	p.url = strings.TrimSpace(url)
+	series, err := output("kubectl", flagContext, ctx, "-n", monitoringNS, "get", "deployment", bundledBucket,
+		"--ignore-not-found", "-o", `jsonpath={.spec.template.metadata.annotations.kurnik\.run/monitoring-series}`)
+	if err != nil {
+		return p, fmt.Errorf("reading Deployment %s/%s: %w", monitoringNS, bundledBucket, err)
+	}
+	p.series, _ = strconv.Atoi(strings.TrimSpace(series))
 	data, err := output("kubectl", flagContext, ctx, "-n", monitoringNS, "get", "secret", "mimir-s3",
 		"--ignore-not-found", "-o", "jsonpath={.data}")
 	if err != nil {
@@ -304,6 +334,10 @@ func (o *monitoringOptions) fill(p previous) {
 	if o.address == "" && p.url != "" {
 		o.address = strings.TrimPrefix(p.url, "https://")
 		fmt.Printf("  Keeping the gateway address %s\n", o.address)
+	}
+	if o.series == 0 && p.series != 0 {
+		o.series = p.series
+		fmt.Printf("  Keeping Mimir sized for %d active series\n", o.series)
 	}
 	if o.s3.endpoint == "" && p.endpoint() != "" && p.endpoint() != bundledEndpoint {
 		o.keepSiteS3 = true
@@ -521,4 +555,30 @@ func hasBucket(out, bucket string) bool {
 		}
 	}
 	return false
+}
+
+// Sizing of Mimir (docs/monitoring-sizing.md), from the lab measurements of
+// December 2026: working-set memory grows by about 5.6 MiB per thousand
+// active series over about 300 MiB idle, and peaks higher while the head is
+// cut into a block every two hours.
+const (
+	annotationSeries = "kurnik.run/monitoring-series"
+	defaultSeries    = 200000
+	minSeries        = 10000
+	maxSeries        = 2000000
+)
+
+type mimirSize struct{ memRequestMiB, memLimitMiB, cpuMillicores int }
+
+// sizeMimir gives Mimir's requests and memory limit for a number of active
+// series: the request is what the series take in steady state, the limit
+// leaves room for the block cut and for queries.
+func sizeMimir(series int) mimirSize {
+	k := (series + 999) / 1000
+	req := 320 + k*6
+	return mimirSize{
+		memRequestMiB: req,
+		memLimitMiB:   (req*2 + 255) / 256 * 256,
+		cpuMillicores: 100 + k/2,
+	}
 }

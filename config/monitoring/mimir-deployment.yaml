@@ -43,9 +43,12 @@ spec:
         readinessProbe:
           httpGet: { path: /ready, port: http }
           periodSeconds: 5
+        # Sized for 200000 active series; kurnik init --monitoring-series
+        # replaces these and adds -ingester.instance-limits.max-series
+        # (docs/monitoring-sizing.md).
         resources:
-          requests: { cpu: 100m, memory: 512Mi }
-          limits: { memory: 4Gi }
+          requests: { cpu: 200m, memory: 1520Mi }
+          limits: { memory: 3072Mi }
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
