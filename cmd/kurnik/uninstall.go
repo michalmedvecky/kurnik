@@ -203,7 +203,7 @@ func (o uninstallOptions) run() error {
 	fmt.Printf("kurnik uninstall deletes, in this order:\n  clusters: %s\n  tenants:  %s\n",
 		orNone(clusters), orNone(tenants))
 	for _, t := range targets {
-		fmt.Printf("  on Proxmox %s, what is left of kurnik-%s after the tenants:\n", t.url, id)
+		fmt.Printf("  on Proxmox %s, every kurnik-%s object (the tenants' own go with the tenants):\n", t.url, id)
 		for _, l := range t.objects.List() {
 			fmt.Printf("    %s\n", l)
 		}
