@@ -37,7 +37,7 @@ k wait tenant/ci-foreign --for=condition=Ready --timeout=5m >&2
 pool="$(k get tenant ci-foreign -o jsonpath='{.status.proxmox.pool}')"
 vnet="$(k get tenant ci-foreign -o jsonpath='{.status.proxmox.vnet}')"
 for v in "$pool" "$vnet"; do
-  [[ "$v" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "unexpected pool or vnet name: '$v'" >&2; exit 1; }
+  [[ "$v" =~ ^[A-Za-z0-9_/-]+$ ]] || { echo "unexpected pool or vnet name: '$v'" >&2; exit 1; }
 done
 
 # The operator applies the SDN asynchronously; the vnet's bridge follows.
