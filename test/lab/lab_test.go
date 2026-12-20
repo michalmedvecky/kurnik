@@ -504,7 +504,10 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, prefix, p
 	// within 5 s. Anything else that fails (no pod, no image) is fatal: it
 	// would prove nothing.
 	probeOn := func(name, node, url string) string {
-		args := []string{"run", name, "--image=nginx:1.29", "--restart=Never", "--rm", "-i", "--quiet"}
+		// The first pull of the image on a node can take minutes on a slow
+		// (nested) Proxmox.
+		args := []string{"run", name, "--image=nginx:1.29", "--restart=Never", "--rm", "-i", "--quiet",
+			"--pod-running-timeout=5m"}
 		if node != "" {
 			args = append(args, `--overrides={"spec":{"nodeName":"`+node+`","tolerations":[{"operator":"Exists"}]}}`)
 		}
