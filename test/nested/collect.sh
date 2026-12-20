@@ -29,4 +29,12 @@ pve 'qm list; pvesm status; pvesh get /cluster/resources --output-format json-pr
 pve 'cat /etc/pve/firewall/cluster.fw /etc/pve/firewall/*.fw; cat /etc/pve/sdn/*.cfg; ip -br a; ip r' \
   > "$OUT/pve-network.txt" 2>&1
 pve 'free -m; journalctl -b --no-pager -n 3000' > "$OUT/pve-journal.txt" 2>&1
+# A short summary, for readers who see only the run's annotations.
+{
+  k get clusters,machines,proxmoxmachines -A --no-headers 2>&1 | cut -c1-150
+  k get machines -A -o jsonpath='{range .items[*]}{.metadata.name}: {range .status.conditions[?(@.status!="True")]}{.type} {.reason} {.message}; {end}{"\n"}{end}' 2>&1 | cut -c1-300
+  k get events -A --field-selector type=Warning --sort-by=.lastTimestamp 2>&1 | tail -8 | cut -c1-250
+  pve 'qm list; free -m | head -2' 2>&1
+  grep -hiE "error|fail" "$OUT"/log-capmox-system-*.txt 2>/dev/null | tail -5 | cut -c1-250
+} > "$OUT/summary.txt"
 exit 0
