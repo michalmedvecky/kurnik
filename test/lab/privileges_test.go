@@ -103,11 +103,11 @@ type tenantScope struct {
 	// kurnik-<ID>-<tenant>_.
 	Platform, Components string
 	Storages             []string
-	Vnet                                       string // own vnet; "" with an existing bridge
-	Bridge                                     bridgeRef
-	PoolVMs, TemplateVMs                       map[int]bool
-	ControllerVMIDs                            map[int]bool
-	OwnVM                                      vmRef
+	Vnet                 string // own vnet; "" with an existing bridge
+	Bridge               bridgeRef
+	PoolVMs, TemplateVMs map[int]bool
+	ControllerVMIDs      map[int]bool
+	OwnVM                vmRef
 	// Placeholder is the placeholder VM of one of the tenant's clusters,
 	// in the platform's pool, or nil.
 	Placeholder *vmRef
@@ -723,12 +723,18 @@ func (p *privChecker) ownPath(path string) bool {
 	return ok && err == nil && p.ts.PoolVMs[n]
 }
 
-// ownSide tells whether an ACL subject is the platform user, or a user or
-// token of the tenant's own components.
+// ownSide tells whether an ACL subject is the platform user, or one of the
+// tenant's own component users, or a token of one of them.
 func (p *privChecker) ownSide(ugid string) bool {
 	user, _, _ := strings.Cut(ugid, "!")
-	return (p.ts.Platform != "" && user == p.ts.Platform) ||
-		(p.ts.Components != "" && strings.HasPrefix(user, p.ts.Components) && strings.HasSuffix(user, "@pve"))
+	if p.ts.Platform != "" && user == p.ts.Platform {
+		return true
+	}
+	// Only the users kurnik makes for the components, not any user named
+	// with the tenant's prefix.
+	return p.ts.Components != "" && slices.ContainsFunc(proxmox.Components, func(c string) bool {
+		return user == p.ts.Components+c+"@pve"
+	})
 }
 
 // n10b: change an ACL, a storage entry, a vnet or a firewall rule.
@@ -858,7 +864,7 @@ func (l *lab) privilegeScopes(ctx context.Context, px *proxmox.Client) (tenantSc
 		Pool: st.Pool, User: st.User, TemplatePool: env.Spec.TemplatePool, BootstrapStorage: st.BootstrapStorage,
 		Platform:   proxmox.PlatformUser(installPrefix(st.Pool, l.tenant)),
 		Components: installPrefix(st.Pool, l.tenant) + l.tenant + "_",
-		Storages: tenant.Spec.Storage, Vnet: st.Vnet,
+		Storages:   tenant.Spec.Storage, Vnet: st.Vnet,
 		PoolVMs: map[int]bool{}, TemplateVMs: map[int]bool{}, ControllerVMIDs: map[int]bool{},
 	}
 	if ev := tenant.Spec.Network.ExistingVnet; ev != "" {

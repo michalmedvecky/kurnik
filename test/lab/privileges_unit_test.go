@@ -277,6 +277,15 @@ func TestPrivilegeProbesReportLeaks(t *testing.T) {
 		{"sees the platform's ACL off its own paths", "capmox", "N10a", "ACL entries of others",
 			map[string]answer{"GET /access/acl": {200, []map[string]any{
 				{"path": "/storage/kurnik-x-t2-bs", "ugid": "kurnik-x-platform@pve"}}}}},
+		{"sees a person's ACL on its own storage", "capmox", "N10a", "ACL entries of others",
+			map[string]answer{"GET /access/acl": {200, []map[string]any{
+				{"path": "/storage/kurnik-x-t1-bs", "ugid": "root@pam"}}}}},
+		{"sees a hand-made user's ACL on its own VM", "capmox", "N10a", "ACL entries of others",
+			map[string]answer{"GET /access/acl": {200, []map[string]any{
+				{"path": fmt.Sprintf("/vms/%d", fakeOwnVM), "ugid": "kurnik-x-t1_bob@pve"}}}}},
+		{"sees the platform's ACL on a foreign VM", "capmox", "N10a", "ACL entries of others",
+			map[string]answer{"GET /access/acl": {200, []map[string]any{
+				{"path": fmt.Sprintf("/vms/%d", fakeAlien), "ugid": "kurnik-x-platform@pve"}}}}},
 		{"sees another tenant's ACL on its own storage", "capmox", "N10a", "ACL entries of others",
 			map[string]answer{"GET /access/acl": {200, []map[string]any{
 				{"path": "/storage/kurnik-x-t1-bs", "ugid": "kurnik-x-t2_capmox@pve"}}}}},
