@@ -17,7 +17,7 @@ pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o Co
 # the run keeps nothing. First, before the test's cleanup removes the VM.
 pve 'id=$(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1; exit}")
   [ -n "$id" ] || exit 0
-  echo "== VM $id"; qm stop "$id" --timeout 30 >/dev/null 2>&1
+  echo "== VM $id: $(qm status $id --verbose | grep -E "^(uptime|qmpstatus)" | tr "\n" " ")"; qm stop "$id" --timeout 30 >/dev/null 2>&1
   disk=$(qm config "$id" | sed -n "s/^scsi0: \([^,]*\).*/\1/p"); path=$(pvesm path "$disk")
   lvchange -ay -K "$path" 2>/dev/null; loop=$(losetup -fPr --show "$path"); sleep 2
   mkdir -p /mnt/guest; mount -o ro,noload "${loop}p1" /mnt/guest || { lsblk "$loop"; exit 0; }
