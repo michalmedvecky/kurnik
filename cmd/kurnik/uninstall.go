@@ -17,16 +17,22 @@ limitations under the License.
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
 
 type uninstallOptions struct {
-	kindName string
-	yes      bool
+	kindName  string
+	yes       bool
+	all       bool
+	tokenFile string
 }
 
 func runUninstall(args []string) error {
@@ -34,10 +40,15 @@ func runUninstall(args []string) error {
 	flags := flag.NewFlagSet("uninstall", flag.ContinueOnError)
 	flags.StringVar(&o.kindName, "kind-cluster", "kurnik", "name of the local kind cluster")
 	flags.BoolVar(&o.yes, "yes", false, "delete; without it, only show what would be deleted")
+	flags.BoolVar(&o.all, "all", false, "also delete the installation's own objects on Proxmox: "+
+		"the platform user, roles, groups, bootstrap storages and pools (needs --token-file)")
+	flags.StringVar(&o.tokenFile, "token-file", "", "with --all: file with the Proxmox token kurnik init "+
+		"was given, one line user@realm!tokenname=secret")
 	flags.Usage = func() {
-		_, _ = fmt.Fprint(flags.Output(), "Usage: kurnik uninstall [--yes] [options]\n\n"+
+		_, _ = fmt.Fprint(flags.Output(), "Usage: kurnik uninstall [--yes] [--all --token-file FILE] [options]\n\n"+
 			"Deletes every cluster and tenant, with their VMs, volumes, pools, users, tokens and\n"+
-			"networks on Proxmox, then the management cluster. Node templates stay.\n\n")
+			"networks on Proxmox, then the management cluster. With --all, it also deletes what the\n"+
+			"installation itself keeps on Proxmox. Node templates and their pool stay.\n\n")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -46,7 +57,91 @@ func runUninstall(args []string) error {
 		}
 		return err
 	}
+	if o.all && o.tokenFile == "" {
+		return errors.New("--all needs --token-file with the Proxmox token kurnik init was given: " +
+			"the operator's own token cannot delete its user and roles")
+	}
+	if o.tokenFile != "" && !o.all {
+		return errors.New("--token-file is used only with --all")
+	}
 	return o.run()
+}
+
+// installationCleaner is the part of the Proxmox client that --all uses;
+// tests replace it.
+type installationCleaner interface {
+	ListInstallation(ctx context.Context, prefix string) (proxmox.InstallationObjects, error)
+	DeleteInstallation(ctx context.Context, o proxmox.InstallationObjects) error
+}
+
+var uninstallProxmox = func(ep imageEnv, tokenID, secret, prefix string) (installationCleaner, error) {
+	c, err := proxmox.NewClient(ep.url, tokenID, secret, []byte(ep.ca), ep.insecure, nil)
+	if err != nil {
+		return nil, err
+	}
+	// The guard holds the client to this installation's names, as for
+	// kurnik init, whose administrator token this is.
+	c.Guard = &proxmox.Guard{Prefix: prefix, Install: true}
+	return c, nil
+}
+
+// proxmoxTarget is one Proxmox endpoint of the installation, and what it
+// keeps there.
+type proxmoxTarget struct {
+	url     string
+	cleaner installationCleaner
+	objects proxmox.InstallationObjects
+}
+
+// proxmoxTargets finds the Proxmox endpoints of the installation's
+// environments (one per URL) and lists what the installation keeps on each.
+func (o uninstallOptions) proxmoxTargets(ctx context.Context, kctx, id string) ([]proxmoxTarget, error) {
+	tokenID, secret, err := readToken(o.tokenFile)
+	if err != nil {
+		return nil, err
+	}
+	out, err := uninstallOutput("kubectl", flagContext, kctx, "get", "proxmoxenvironments.kurnik.run",
+		"--ignore-not-found", "-o", "json")
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && strings.Contains(string(ee.Stderr), "doesn't have a resource type") {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("listing the environments: %w", err)
+	}
+	var list struct {
+		Items []map[string]any `json:"items"`
+	}
+	if strings.TrimSpace(out) != "" {
+		if err := json.Unmarshal([]byte(out), &list); err != nil {
+			return nil, fmt.Errorf("reading the environments: %w", err)
+		}
+	}
+	prefix := "kurnik-" + id + "-"
+	var targets []proxmoxTarget
+	seen := map[string]bool{}
+	for _, env := range list.Items {
+		meta, _ := env["metadata"].(map[string]any)
+		name, _ := meta["name"].(string)
+		ep, err := endpointOf(env, "ProxmoxEnvironment "+name)
+		if err != nil {
+			return nil, err
+		}
+		if seen[ep.url] {
+			continue
+		}
+		seen[ep.url] = true
+		c, err := uninstallProxmox(ep, tokenID, secret, prefix)
+		if err != nil {
+			return nil, err
+		}
+		objs, err := c.ListInstallation(ctx, prefix)
+		if err != nil {
+			return nil, fmt.Errorf("on Proxmox %s: %w; --token-file needs the token kurnik init was given", ep.url, err)
+		}
+		targets = append(targets, proxmoxTarget{url: ep.url, cleaner: c, objects: objs})
+	}
+	return targets, nil
 }
 
 // The commands uninstall runs; tests replace them.
@@ -95,8 +190,28 @@ func (o uninstallOptions) run() error {
 	id, _ := uninstallOutput("kubectl", flagContext, ctx, "-n", "kurnik-system", "get", "configmap",
 		"kurnik-installation", "--ignore-not-found", "-o", "jsonpath={.data.id}")
 	id = strings.TrimSpace(id)
-	fmt.Printf("kurnik uninstall deletes, in this order:\n  clusters: %s\n  tenants:  %s\n  the kind cluster %q\n",
-		orNone(clusters), orNone(tenants), o.kindName)
+	var targets []proxmoxTarget
+	if o.all {
+		if id == "" {
+			return fmt.Errorf("there is no installation ID in ConfigMap kurnik-system/kurnik-installation of %s, "+
+				"so --all cannot tell which Proxmox objects are this installation's; run kurnik uninstall without --all", ctx)
+		}
+		if targets, err = o.proxmoxTargets(context.Background(), ctx, id); err != nil {
+			return err
+		}
+	}
+	fmt.Printf("kurnik uninstall deletes, in this order:\n  clusters: %s\n  tenants:  %s\n",
+		orNone(clusters), orNone(tenants))
+	for _, t := range targets {
+		fmt.Printf("  on Proxmox %s, what is left of kurnik-%s after the tenants:\n", t.url, id)
+		for _, l := range t.objects.List() {
+			fmt.Printf("    %s\n", l)
+		}
+	}
+	if o.all && len(targets) == 0 {
+		fmt.Println("  on Proxmox: nothing, there is no environment that says where")
+	}
+	fmt.Printf("  the kind cluster %q\n", o.kindName)
 	if !o.yes {
 		fmt.Println("\nNothing was deleted. Run again with --yes to delete.")
 		return nil
@@ -118,16 +233,56 @@ func (o uninstallOptions) run() error {
 				"run kurnik uninstall again when they are gone", err, flagContext, ctx)
 		}
 	}
+	if len(targets) > 0 {
+		if err := o.deleteOnProxmox(ctx, id, targets); err != nil {
+			return err
+		}
+	}
 	step("Deleting the kind cluster %q", o.kindName)
 	if err := uninstallRun("kind", "delete", "cluster", "--name", o.kindName); err != nil {
 		return err
 	}
 	fmt.Println("\nkurnik is uninstalled. On Proxmox, the node templates and their pool stay.")
-	if id != "" {
-		fmt.Printf("So do the installation's roles and groups, kurnik-%s-*: delete them in Datacenter,\n"+
-			"Permissions, Roles and Groups if you do not install kurnik again. Its parent pool kurnik-%s\n"+
-			"stays too; delete it, and an empty kurnik-%s/volume_owners first, in Datacenter, Permissions, Pools.\n",
-			id, id, id)
+	switch {
+	case o.all:
+		fmt.Println("The directories of the bootstrap storages stay on the nodes' disks, empty.")
+	case id != "":
+		fmt.Printf("So do the installation's own objects, kurnik-%s-*: its platform user and token,\n"+
+			"roles, groups, bootstrap storages and the parent pool kurnik-%s. The platform user's token\n"+
+			"still works. Delete them all with:\n  kurnik uninstall --all --token-file <the token kurnik init was given>\n"+
+			"run before this command next time, or by hand in Datacenter, Permissions and Storage.\n", id, id)
+	}
+	return nil
+}
+
+// deleteOnProxmox stops the operator, so that it does not put back what it
+// keeps, then deletes the installation's own objects on each endpoint.
+func (o uninstallOptions) deleteOnProxmox(ctx, id string, targets []proxmoxTarget) error {
+	again := fmt.Sprintf("; the operator is stopped, run kurnik uninstall --all again once that is fixed "+
+		"(or start it with: kubectl %s %s -n kurnik-system scale deploy/kurnik-controller-manager --replicas=1)",
+		flagContext, ctx)
+	step("Stopping the operator")
+	if out, _ := uninstallOutput("kubectl", flagContext, ctx, "-n", "kurnik-system", "get", "deploy",
+		"kurnik-controller-manager", "--ignore-not-found", "-o", "name"); strings.TrimSpace(out) != "" {
+		if err := uninstallRun("kubectl", flagContext, ctx, "-n", "kurnik-system", "scale",
+			"deploy/kurnik-controller-manager", "--replicas=0"); err != nil {
+			return err
+		}
+		if err := uninstallRun("kubectl", flagContext, ctx, "-n", "kurnik-system", "wait", "--for=delete", "pod",
+			"-l", "app.kubernetes.io/name=kurnik,control-plane=controller-manager", "--timeout=3m"); err != nil {
+			return fmt.Errorf("waiting for the operator to stop: %w%s", err, again)
+		}
+	}
+	for _, t := range targets {
+		step("Deleting what kurnik-%s keeps on Proxmox %s", id, t.url)
+		// List again: the tenants are gone now, and so are their objects.
+		objs, err := t.cleaner.ListInstallation(context.Background(), "kurnik-"+id+"-")
+		if err != nil {
+			return fmt.Errorf("on Proxmox %s: %w%s", t.url, err, again)
+		}
+		if err := t.cleaner.DeleteInstallation(context.Background(), objs); err != nil {
+			return fmt.Errorf("on Proxmox %s: %w%s", t.url, err, again)
+		}
 	}
 	return nil
 }

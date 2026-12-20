@@ -677,25 +677,29 @@ Each version needs its node image on Proxmox: this guide builds v1.36.7.
 ## Uninstall
 
 ```shell
-kurnik uninstall          # shows what it would delete
-kurnik uninstall --yes
+kurnik uninstall --all --token-file token        # shows what it would delete
+kurnik uninstall --all --token-file token --yes
 ```
 
 It deletes every cluster (their VMs and volumes), then every tenant (their
-Proxmox pools, users, tokens and networks), then the kind cluster. If a
-cluster or tenant cannot go, it stops and says which command shows why; run
-it again once that is fixed.
+Proxmox pools, users, tokens and networks). With `--all` it then stops the
+operator and deletes what the installation itself keeps on Proxmox, every
+object named `kurnik-<installation ID>-*`: the platform user and its token,
+the roles, the groups, the bootstrap storages, the firewall groups and IP
+sets, and the parent pool `kurnik-<installation ID>` with its sub-pools.
+Last, it deletes the kind cluster. `--token-file` is the token you gave
+`kurnik init`: the operator's own token cannot delete its user or roles.
 
-On Proxmox, the node templates and the template pool stay, and so do the
-installation's roles, groups and bootstrap storages,
-`kurnik-<installation ID>-*` (the ID is in the `kurnik init` output, and
-`kurnik uninstall` prints it at the end). Delete them in Datacenter,
-Permissions, Roles and Groups, and Datacenter, Storage, if you will not
-install kurnik again. The pool of placeholder VMs, `kurnik-<installation ID>/volume_owners`,
-goes with the last cluster's placeholder; the parent pool
-`kurnik-<installation ID>` stays. If they are still there and empty, delete
-them in Datacenter, Permissions, Pools, the sub-pool first.
+If a cluster or tenant cannot go, it stops and says which command shows
+why; run it again once that is fixed. On Proxmox it deletes nothing while a
+pool of the installation still has a member or a bootstrap storage still
+holds a volume, and names them: find out whose they are first. It never
+touches an object without the installation's prefix.
 
-The platform user `kurnik-<installation ID>-platform@pve` stays too, and its
-token keeps working: delete the user in Datacenter, Permissions, Users right
-away, which deletes its token.
+The node templates and the template pool stay, and so do the bootstrap
+storages' directories on the nodes, empty.
+
+Without `--all`, only the clusters, the tenants and the kind cluster go.
+The installation's own objects stay, and the platform user's token keeps
+working; `kurnik uninstall` prints the installation ID and how to delete
+them.

@@ -296,8 +296,9 @@ Proxmox wrongly allows it.
 - The tokens, the user or users and their ACLs are removed with the
   tenant.
 - The installation roles of section 3, the component groups and the parent
-  pool stay when the last tenant goes, and `kurnik uninstall` leaves them: the person removes them by hand, as the
-  uninstall output says.
+  pool stay when the last tenant goes. `kurnik uninstall --all` deletes them,
+  with the platform user and the bootstrap storages, using the token
+  `kurnik init` was given; plain `kurnik uninstall` leaves them.
 
 ## 7. Open points
 
