@@ -62,14 +62,17 @@ Measured: Mimir used 286 MiB with no load, 510 MiB with 50,000 series,
 request is 300 MiB and 7 MiB per thousand series, a little above the
 steepest measured growth; the limit is twice the request, rounded up to
 256 MiB, for the block Mimir cuts from its memory every two hours
-(PEAK_PLACEHOLDER) and for queries. Mimir counts the series it holds in
+(holding 400,000 series for three hours, through the first block, Mimir peaked at 1.8 GiB, well under the 6.25 GiB limit for that size) and for queries. Mimir counts the series it holds in
 memory, which under churn (pods replaced, series that stop) stays above
 the active series for up to three hours. CPU stayed low: about 50 millicores at
 200,000 series, with short peaks when the minute's samples arrive.
 
 Mimir's volume (`mimir-data`, 10 GiB) holds its write-ahead log and the
 last hours of data before they go to the object store:
-DISK_PLACEHOLDER
+it held about 1.1 GiB with 400,000 series just before the first block
+(write-ahead log and in-memory chunks), and Mimir keeps each block for
+13 hours after it uploaded it. With 400,000 series that is about 2.5 GiB;
+the 10 GiB volume is enough up to about a million series.
 
 The management cluster needs room for this next to everything else it
 runs: with the default, give its nodes at least 4 GiB of memory beyond
@@ -78,7 +81,29 @@ what Cluster API, the providers and the operator take. Mimir stays
 
 ## 3. Size the object store
 
-OBJECT_PLACEHOLDER
+The object store keeps every tenant's metrics for its `retentionDays`
+(30 by default). Plan for about **3 KiB per active series per day**:
+
+- Metrics as clusters send them (counters, gauges that rarely change)
+  compress to 1 to 2 bytes per sample, and a series sends 1,440 samples a
+  day, plus a few hundred bytes of index per block.
+- The synthetic load test, whose values are random and compress badly,
+  took 5.2 bytes per sample: a two-hour block of 400,000 series was
+  218 MiB, about 6.7 KiB per series per day. Treat that as the upper bound.
+
+| Active series | Retention | Object store (typical) | Upper bound |
+| --- | --- | --- | --- |
+| 100,000 | 30 days | 9 GiB | 19 GiB |
+| 200,000 | 30 days | 17 GiB | 38 GiB |
+| 400,000 | 30 days | 34 GiB | 77 GiB |
+
+The bundled store's volume is 20 GiB unless `kurnik init
+--monitoring-storage-size` says otherwise: enough for the default 200,000
+series kept 30 days. Choose the size at the first install: many storage
+classes, the local one of kind among them, cannot grow a volume later, and
+`kurnik init` then fails to apply a larger size. Your own S3 store
+(`--monitoring-s3-*`) has no such limit. The store itself (SeaweedFS)
+stayed under 200 MiB of memory and a few millicores in every test.
 
 ## 4. In each tenant cluster
 
