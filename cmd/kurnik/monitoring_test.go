@@ -114,6 +114,10 @@ func TestMonitoringOverlay(t *testing.T) {
 		!strings.Contains(all, `Deployment/mimir`) || !strings.Contains(all, `"kurnik.run/object-store":"abc"`) {
 		t.Errorf("patches:\n%s", all)
 	}
+	if !strings.Contains(all, `"kurnik.run/monitoring-series":"200000"`) ||
+		!strings.Contains(all, `"limits":{"memory":"3584Mi"}`) || strings.Contains(all, "instance-limits") {
+		t.Errorf("Mimir is not sized for the default series:\n%s", all)
+	}
 	_, all = read(monitoringOptions{enabled: true, address: "metrics.example.org:443"}.monitoringOverlay("op", "x"))
 	if !strings.Contains(all, `"/spec/dnsNames/-","value":"metrics.example.org"`) {
 		t.Errorf("patches:\n%s", all)
@@ -186,5 +190,36 @@ func TestSignV4(t *testing.T) {
 		"Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
 	if got := req.Header.Get("Authorization"); got != want {
 		t.Errorf("Authorization\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Mimir's size follows the series it is sized for; the series given or
+// kept from an earlier run win over the default.
+func TestMonitoringSeries(t *testing.T) {
+	small, large := sizeMimir(50000), sizeMimir(1000000)
+	if small.memRequestMiB >= large.memRequestMiB || small.memLimitMiB < small.memRequestMiB*3/2 ||
+		large.memLimitMiB%256 != 0 || large.cpuMillicores <= small.cpuMillicores {
+		t.Errorf("sizes %+v %+v", small, large)
+	}
+	o := monitoringOptions{enabled: true}
+	o.fill(previous{series: 500000})
+	if o.series != 500000 {
+		t.Errorf("a re-run forgets the series: %d", o.series)
+	}
+	o = monitoringOptions{enabled: true, series: 300000}
+	o.fill(previous{series: 500000})
+	if o.series != 300000 {
+		t.Errorf("the option given must win: %d", o.series)
+	}
+	if err := (monitoringOptions{enabled: true, series: 5}).validate(); err == nil {
+		t.Error("5 series accepted")
+	}
+	o = monitoringOptions{enabled: true}
+	o.fill(previous{series: 5})
+	if o.series != 0 {
+		t.Errorf("an implausible earlier value was kept: %d", o.series)
+	}
+	if got := sumQuotas("100000\n250000\n\n"); got != 350000 {
+		t.Errorf("sumQuotas = %d", got)
 	}
 }

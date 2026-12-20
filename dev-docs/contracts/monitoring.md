@@ -35,6 +35,12 @@ configuration (`runtime_config.file`). The operator owns the file and
 writes over any other change. Mimir's global limits, for ids not in the
 file, are the platform's to keep small; the gateway never sets such an id.
 
+The installation's capacity is not a limit: `kurnik init --monitoring-series`
+(default 200000) sizes Mimir's memory for that many series of all tenants
+together, and `kurnik init` warns when the tenants' `activeSeries` add up to
+more. Nothing refuses a quota beyond it; Mimir past its memory restarts and
+pauses every tenant's metrics ([sizing](../../docs/monitoring-sizing.md)).
+
 ## 3. Credentials per cluster
 
 For each granted Cluster of a tenant with managed monitoring, the operator

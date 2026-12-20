@@ -232,8 +232,12 @@ with it.
   and starts Mimir on the empty bucket; the metrics so far stay on the
   bundled store's volume (`kubectl -n kurnik-monitoring delete pvc
   seaweedfs-data` deletes them).
-- **Size.** `--monitoring-storage-size 50Gi` for the bundled store. What a
-  tenant may keep is its metrics quota (see the tenant below).
+- **Size.** `--monitoring-series 400000` sizes Mimir for that many active
+  series of all tenants together (200,000 by default: Mimir then requests
+  1.7 GiB of memory), and `--monitoring-storage-size 50Gi` the bundled
+  store. What a tenant may keep is its metrics quota (see the tenant
+  below). [Sizing managed monitoring](monitoring-sizing.md) says how to
+  choose both.
 - **Without it.** `--monitoring=false` installs no monitoring;
   `kurnik monitoring` installs it later, with the same `--monitoring-*`
   options.
