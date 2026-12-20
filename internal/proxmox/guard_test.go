@@ -25,8 +25,9 @@ func testGuard() *Guard {
 	return &Guard{
 		Prefix: "kurnik-x7k2p-", VnetPrefix: "kx7k", Zone: "tenants",
 		VMIDMin: 104000, VMIDMax: 104999,
-		SharedStorage: []string{"san"}, TemplatePool: "kurnik-templates",
-		Bridges: []string{"localnetwork/vmbr0"}, AuditRole: "kurnik-x7k2p-audit",
+		SharedStorage: []string{"san", "nfs_share", "ceph.pool"}, TemplatePool: "kurnik-templates",
+		BootstrapOwners: map[string]string{"kurnik-x7k2p-bs-1": "team-a"},
+		Bridges:         []string{"localnetwork/vmbr0"},
 	}
 }
 
@@ -49,18 +50,76 @@ func TestGuard(t *testing.T) {
 		{"own pool", "POST", "/pools", v("poolid", "kurnik-x7k2p-team-a"), true},
 		{"foreign pool", "POST", "/pools", v("poolid", "dev"), false},
 		{"other installation's pool", "DELETE", "/pools/kurnik-aaaaa-team-a", nil, false},
+		{"parent pool", "POST", "/pools", v("poolid", "kurnik-x7k2p"), true},
+		{"own nested pool", "POST", "/pools", v("poolid", "kurnik-x7k2p/team-a"), true},
+		{"nested pool of another installation", "DELETE", "/pools", v("poolid", "kurnik-aaaaa/team-a"), false},
+		{"nested pool under a longer parent", "POST", "/pools", v("poolid", "kurnik-x7k2pz/team-a"), false},
+		{"moving VMs into own nested pool", "PUT", "/pools", v("poolid", "kurnik-x7k2p/volume_owners", "vms", "104990", "allow-move", "1"), true},
+		{"moving a foreign VM into own nested pool", "PUT", "/pools", v("poolid", "kurnik-x7k2p/volume_owners", "vms", "2001", "allow-move", "1"), false},
+		{"moving own and foreign VMs", "PUT", "/pools", v("poolid", "kurnik-x7k2p/team-a", "vms", "104990,2001"), false},
+		{"repeated VM lists", "PUT", "/pools", url.Values{"poolid": {"kurnik-x7k2p/team-a"}, "vms": {"104990", "2001"}}, false},
+		{"repeated pool IDs", "PUT", "/pools", url.Values{"poolid": {"kurnik-x7k2p/team-a", "dev"}, "vms": {"104990"}}, false},
+		{"storage into own pool", "PUT", "/pools", v("poolid", "kurnik-x7k2p/team-a", "storage", "san"), false},
+		{"moving VMs into a foreign pool", "PUT", "/pools", v("poolid", "dev", "vms", "104990", "allow-move", "1"), false},
+		{"VM into own nested pool", "POST", "/nodes/pve1/qemu", v("vmid", "104990", "pool", "kurnik-x7k2p/volume_owners"), true},
+		{"VM into a foreign nested pool", "POST", "/nodes/pve1/qemu", v("vmid", "104990", "pool", "dev/x"), false},
+		{"ACL on own nested pool", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p/team-a", "roles", "kurnik-x7k2p-capmox-vm", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), true},
+		{"ACL on another tenant's nested pool", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p/team-b", "roles", "kurnik-x7k2p-capmox-vm", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), false},
+		{"ACL on the parent pool", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p", "roles", "kurnik-x7k2p-capmox-vm", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), false},
+		{"ACL on the volume owners pool", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p/volume_owners", "roles", "kurnik-x7k2p-csi-vm", "tokens", "kurnik-x7k2p-team-a@pve!csi"), false},
+		{"ACL on the reserved templates sub-pool", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p/templates", "roles", "kurnik-x7k2p-capmox-vm", "tokens", "kurnik-x7k2p-templates@pve!capmox"), false},
+		{"ACL on a pool nested deeper", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p/team-a/x", "roles", "kurnik-x7k2p-capmox-vm", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), false},
 		{"own user", "POST", "/access/users", v("userid", "kurnik-x7k2p-team-a@pve"), true},
+		{"own user into own groups", "PUT", "/access/users/kurnik-x7k2p-team-a_csi@pve", v("groups", "kurnik-x7k2p-csi,kurnik-x7k2p-storage-san"), true},
+		{"own user into a foreign group", "PUT", "/access/users/kurnik-x7k2p-team-a_csi@pve", v("groups", "kurnik-x7k2p-csi,admins"), false},
+		{"own user into an unlisted storage's group", "PUT", "/access/users/kurnik-x7k2p-team-a_csi@pve", v("groups", "kurnik-x7k2p-storage-notenv"), false},
+		{"own user into another own group", "PUT", "/access/users/kurnik-x7k2p-team-a_csi@pve", v("groups", "kurnik-x7k2p-team-b"), false},
+		{"storage group on its storage", "PUT", "/access/acl", v("path", "/storage/san", "roles", "kurnik-x7k2p-space", "groups", "kurnik-x7k2p-storage-san"), true},
+		{"storage group, ID with underscore", "PUT", "/access/acl", v("path", "/storage/nfs_share", "roles", "kurnik-x7k2p-space", "groups", "kurnik-x7k2p-storage-nfs_share"), true},
+		{"storage group, ID with dot", "PUT", "/access/acl", v("path", "/storage/ceph.pool", "roles", "kurnik-x7k2p-space", "groups", "kurnik-x7k2p-storage-ceph.pool"), true},
+		{"storage group on another storage", "PUT", "/access/acl", v("path", "/storage/san", "roles", "kurnik-x7k2p-space", "groups", "kurnik-x7k2p-storage-nfs_share"), false},
+		{"own volume on a storage with underscore", "DELETE", "/nodes/pve1/storage/nfs_share/content/nfs_share:vm-104999-pvc-1", nil, true},
 		{"own user, other realm", "POST", "/access/users", v("userid", "kurnik-x7k2p-team-a@pam"), false},
 		{"foreign user", "DELETE", "/access/users/platform-admin@pve", nil, false},
 		{"own token", "POST", "/access/users/kurnik-x7k2p-team-a@pve/token/capmox", v("privsep", "1"), true},
 		{"foreign token", "DELETE", "/access/users/root@pam/token/x", nil, false},
 		{"own role", "POST", "/access/roles", v("roleid", "kurnik-x7k2p-capmox"), true},
 		{"built-in role", "PUT", "/access/roles/PVEVMAdmin", v("privs", "Sys.Modify"), false},
-		{"ACL on own pool", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p-team-a", "roles", "kurnik-x7k2p-capmox", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), true},
+		{"ACL on own pool", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p-team-a", "roles", "kurnik-x7k2p-capmox-vm", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), true},
+		{"PVEVMAdmin on own pool, which holds the firewall privilege", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p-team-a", "roles", "PVEVMAdmin", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), false},
+		{"taking the old PVEVMAdmin grant away", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p-team-a", "roles", "PVEVMAdmin", "tokens", "kurnik-x7k2p-team-a@pve!capmox", "delete", "1"), true},
+		{"Administrator on own pool", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p-team-a", "roles", "Administrator", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), false},
+		{"VM admin on template pool", "PUT", "/access/acl", v("path", "/pool/kurnik-templates", "roles", "PVEVMAdmin", "users", "kurnik-x7k2p-team-a@pve"), false},
+		{"datastore admin on listed storage", "PUT", "/access/acl", v("path", "/storage/san", "roles", "PVEDatastoreAdmin", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), false},
+		{"wide role among narrow ones", "PUT", "/access/acl", v("path", "/storage/san", "roles", "kurnik-x7k2p-space,PVEDatastoreAdmin", "tokens", "kurnik-x7k2p-team-a@pve!csi"), false},
+		{"space on own bootstrap storage", "PUT", "/access/acl", v("path", "/storage/kurnik-x7k2p-team-a-bs", "roles", "kurnik-x7k2p-space", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), false},
+		{"VM admin on controller VMID", "PUT", "/access/acl", v("path", "/vms/104990", "roles", "PVEVMAdmin", "tokens", "kurnik-x7k2p-team-a@pve!csi"), false},
+		{"SDN admin on own vnet", "PUT", "/access/acl", v("path", "/sdn/zones/tenants/kx7k0001", "roles", "PVESDNAdmin", "users", "kurnik-x7k2p-team-a@pve"), false},
+		{"SDN user on listed bridge", "PUT", "/access/acl", v("path", "/sdn/zones/localnetwork/vmbr0", "roles", "PVESDNUser", "users", "kurnik-x7k2p-team-a@pve"), true},
+		{"pool of another tenant", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p-team-b", "roles", "PVEVMAdmin", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), false},
+		{"shared bootstrap storage the tenant holds", "PUT", "/access/acl", v("path", "/storage/kurnik-x7k2p-bs-1", "roles", "PVEDatastoreAdmin", "users", "kurnik-x7k2p-team-a_capmox@pve"), true},
+		{"shared bootstrap storage another tenant holds", "PUT", "/access/acl", v("path", "/storage/kurnik-x7k2p-bs-1", "roles", "PVEDatastoreAdmin", "users", "kurnik-x7k2p-team-b_capmox@pve"), false},
+		{"shared bootstrap storage nobody holds", "PUT", "/access/acl", v("path", "/storage/kurnik-x7k2p-bs-2", "roles", "PVEDatastoreAdmin", "users", "kurnik-x7k2p-team-a_capmox@pve"), false},
+		{"wider role on a shared bootstrap storage", "PUT", "/access/acl", v("path", "/storage/kurnik-x7k2p-bs-1", "roles", "Administrator", "users", "kurnik-x7k2p-team-a_capmox@pve"), false},
+		{"any file on a shared bootstrap storage", "DELETE", "/nodes/pve1/storage/kurnik-x7k2p-bs-2/content/kurnik-x7k2p-bs-2:iso/evil.iso", nil, true},
+		{"copying any file of a shared bootstrap storage", "POST", "/nodes/pve1/storage/kurnik-x7k2p-bs-2/content/kurnik-x7k2p-bs-2:iso/evil.iso", v("target", "local"), false},
+		{"taking another tenant's grant off a shared bootstrap storage", "PUT", "/access/acl", v("path", "/storage/kurnik-x7k2p-bs-1", "roles", "PVEDatastoreAdmin", "delete", "1", "users", "someone@pve"), true},
+		{"a file of another storage through a bootstrap storage", "DELETE", "/nodes/pve1/storage/kurnik-x7k2p-bs-2/content/local:iso/evil.iso", nil, false},
+		{"bootstrap storage of another tenant", "PUT", "/access/acl", v("path", "/storage/kurnik-x7k2p-team-b-bs", "roles", "PVEDatastoreAdmin", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), false},
+		{"own bootstrap storage", "PUT", "/access/acl", v("path", "/storage/kurnik-x7k2p-team-a-bs", "roles", "PVEDatastoreAdmin", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), true},
+		{"datastore admin on own storage that is no bootstrap storage", "PUT", "/access/acl", v("path", "/storage/kurnik-x7k2p-team-a", "roles", "PVEDatastoreAdmin", "users", "kurnik-x7k2p-team-a@pve"), false},
+		{"repeated roles", "PUT", "/access/acl", url.Values{"path": {"/storage/san"}, "roles": {"kurnik-x7k2p-space", "Administrator"}, "tokens": {"kurnik-x7k2p-team-a@pve!csi"}}, false},
+		{"repeated paths", "PUT", "/access/acl", url.Values{"path": {"/storage/san", "/"}, "roles": {"kurnik-x7k2p-space"}, "tokens": {"kurnik-x7k2p-team-a@pve!csi"}}, false},
+		{"storage path with a trailing part", "PUT", "/access/acl", v("path", "/storage/san/x", "roles", "kurnik-x7k2p-space", "tokens", "kurnik-x7k2p-team-a@pve!csi"), false},
+		{"ACL without role", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p-team-a", "tokens", "kurnik-x7k2p-team-a@pve!capmox"), false},
 		{"ACL for foreign subject", "PUT", "/access/acl", v("path", "/pool/kurnik-x7k2p-team-a", "roles", "PVEVMAdmin", "users", "svc-x@pve"), false},
 		{"ACL on foreign pool", "PUT", "/access/acl", v("path", "/pool/dev", "roles", "PVEVMAdmin", "users", "kurnik-x7k2p-team-a@pve"), false},
 		{"admin on root", "PUT", "/access/acl", v("path", "/", "roles", "Administrator", "users", "kurnik-x7k2p-team-a@pve"), false},
 		{"audit on root", "PUT", "/access/acl", v("path", "/", "roles", "kurnik-x7k2p-audit", "users", "kurnik-x7k2p-team-a@pve"), true},
+		{"revoke on storage no longer listed", "PUT", "/access/acl", v("path", "/storage/old", "roles", "kurnik-x7k2p-space", "delete", "1", "tokens", "kurnik-x7k2p-team-a@pve!csi"), true},
+		{"mixed delete flags", "PUT", "/access/acl", url.Values{"path": {"/storage/old"}, "roles": {"kurnik-x7k2p-space"}, "delete": {"1", "0"}, "tokens": {"kurnik-x7k2p-team-a@pve!csi"}}, false},
+		{"revoke from foreign subject", "PUT", "/access/acl", v("path", "/storage/old", "roles", "kurnik-x7k2p-space", "delete", "1", "users", "svc-x@pve"), false},
+		{"revoke audit on root", "PUT", "/access/acl", v("path", "/", "roles", "kurnik-x7k2p-audit", "delete", "1", "tokens", "kurnik-x7k2p-team-a@pve!csi"), true},
 		{"ACL on own controller VMID", "PUT", "/access/acl", v("path", "/vms/104990", "roles", "kurnik-x7k2p-csi-vm", "tokens", "kurnik-x7k2p-team-a@pve!csi"), true},
 		{"ACL on foreign VMID", "PUT", "/access/acl", v("path", "/vms/4000", "roles", "kurnik-x7k2p-csi-vm", "tokens", "kurnik-x7k2p-team-a@pve!csi"), false},
 		{"ACL on all VMs", "PUT", "/access/acl", v("path", "/vms", "roles", "kurnik-x7k2p-csi-vm", "tokens", "kurnik-x7k2p-team-a@pve!csi"), false},
@@ -94,6 +153,43 @@ func TestGuard(t *testing.T) {
 		err := g.Check(c.method, c.path, c.params)
 		if (err == nil) != c.allow {
 			t.Errorf("%s: %s %s %v: allowed=%v, want %v (%v)", c.name, c.method, c.path, c.params, err == nil, c.allow, err)
+		}
+	}
+}
+
+// Every grant of a tenant plan passes the guard: the guard's allow-list of
+// roles per path kind and the plan (contract "Proxmox privileges per
+// component", section 3) do not drift apart.
+func TestGuardAllowsTenantPlan(t *testing.T) {
+	g := testGuard()
+	for i, bridge := range []string{"", "localnetwork/vmbr0"} {
+		p := TenantPlan{Prefix: g.Prefix, Tenant: "team-a", TemplatePool: g.TemplatePool,
+			Storage: g.SharedStorage, ControllerVMIDs: []int{104990, 104991}, Zone: g.Zone,
+			VnetPrefix: g.VnetPrefix, ExistingBridge: bridge, FlatPool: i == 1}
+		for comp, list := range p.acls() {
+			for _, a := range list {
+				params := v("path", a.path, "roles", a.role, "tokens", p.User()+"!"+comp)
+				if err := g.Check("PUT", "/access/acl", params); err != nil {
+					t.Errorf("%s: grant %s on %s refused: %v", comp, a.role, a.path, err)
+				}
+			}
+		}
+	}
+}
+
+// A shared name that also carries the installation prefix keeps its shared
+// meaning: no tenant role is grantable on it.
+func TestGuardSharedNamesWithPrefix(t *testing.T) {
+	g := testGuard()
+	g.TemplatePool = "kurnik-x7k2p-templates"
+	g.SharedStorage = []string{"kurnik-x7k2p-san-bs"}
+	refused := []url.Values{
+		v("path", "/pool/kurnik-x7k2p-templates", "roles", "PVEVMAdmin", "users", "kurnik-x7k2p-templates@pve"),
+		v("path", "/storage/kurnik-x7k2p-san-bs", "roles", "PVEDatastoreAdmin", "users", "kurnik-x7k2p-san@pve"),
+	}
+	for _, p := range refused {
+		if err := g.Check("PUT", "/access/acl", p); err == nil {
+			t.Errorf("%v: allowed, want refused", p)
 		}
 	}
 }

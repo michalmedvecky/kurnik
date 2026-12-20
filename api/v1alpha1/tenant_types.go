@@ -28,6 +28,44 @@ type Quota struct {
 	Clusters  int `json:"clusters"`
 }
 
+// TenantQuota is what a tenant may take: Proxmox resources, which admission
+// enforces, and managed monitoring (decision 0031).
+type TenantQuota struct {
+	Quota `json:",inline"`
+	// metrics limits the tenant's managed monitoring. The operator writes
+	// these into the metrics backend's limits for the tenant.
+	// +kubebuilder:default={}
+	// +optional
+	Metrics MetricsQuota `json:"metrics,omitempty"`
+}
+
+// MetricsQuota is the metrics part of a tenant's quota (decision 0031).
+// Storage is not limited in bytes: it follows from active series and
+// retention.
+type MetricsQuota struct {
+	// activeSeries is the most series the tenant's clusters may keep active
+	// together; writes of more are refused. 0 turns managed monitoring off
+	// for the tenant: its clusters get no credentials for it.
+	// +kubebuilder:default=100000
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100000000
+	// +optional
+	ActiveSeries *int64 `json:"activeSeries,omitempty"`
+	// samplesPerSecond is the most samples per second the tenant may write
+	// together, averaged; short bursts of twenty times as much pass.
+	// +kubebuilder:default=20000
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100000000
+	// +optional
+	SamplesPerSecond *int64 `json:"samplesPerSecond,omitempty"`
+	// retentionDays is how long the tenant's metrics are kept.
+	// +kubebuilder:default=30
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=3650
+	// +optional
+	RetentionDays *int32 `json:"retentionDays,omitempty"`
+}
+
 // Subnet of a tenant network.
 type Subnet struct {
 	// cidr of the tenant network, e.g. 198.51.100.0/24.
@@ -67,25 +105,57 @@ type TenantNetwork struct {
 type TenantSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="environmentName is immutable"
 	EnvironmentName string        `json:"environmentName"`
-	Quota           Quota         `json:"quota"`
+	Quota           TenantQuota   `json:"quota"`
 	Network         TenantNetwork `json:"network"`
-	// storage IDs this tenant may use; the first is the default.
+	// storage IDs this tenant may use; the first is the default. Only IDs the
+	// environment also lists count. Removing one takes the tenant's right to
+	// allocate on it away: its volumes there can no longer be attached.
 	// +kubebuilder:validation:MinItems=1
 	Storage []string `json:"storage"`
 	// owners: group:<name> or user:<name>.
 	// +optional
 	Owners []string `json:"owners,omitempty"`
+	// tokenMaxAgeDays: the operator replaces each of the tenant's Proxmox
+	// tokens before it reaches this age, and removes the old token once
+	// every consumer uses the new one.
+	// +kubebuilder:default=90
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=3650
+	// +optional
+	TokenMaxAgeDays int `json:"tokenMaxAgeDays,omitempty"`
 }
 
 // TenantProxmoxStatus names what the tenant has on Proxmox.
 type TenantProxmoxStatus struct {
-	Pool             string `json:"pool,omitempty"`
+	Pool string `json:"pool,omitempty"`
+	// User is the tenant's one Proxmox user, which holds all its tokens,
+	// for a tenant made before decision 0030. A newer tenant has a user per
+	// token instead (decision 0030, point 6), named in tokens, and no user
+	// here.
+	// +optional
 	User             string `json:"user,omitempty"`
 	Vnet             string `json:"vnet,omitempty"`
 	BootstrapStorage string `json:"bootstrapStorage,omitempty"`
 	VMIDRange        *Range `json:"vmidRange,omitempty"`
 	MachineVMIDs     *Range `json:"machineVMIDs,omitempty"`
 	ControllerVMIDs  *Range `json:"controllerVMIDs,omitempty"`
+	// Tokens are the tenant's Proxmox tokens, one per component.
+	// +optional
+	Tokens []TenantToken `json:"tokens,omitempty"`
+}
+
+// TenantToken is one component's Proxmox token. The secret is never here.
+type TenantToken struct {
+	// Component: capmox, csi or ccm.
+	Component string `json:"component"`
+	// ID of the token on Proxmox, user@pve!name.
+	ID string `json:"id"`
+	// CreationTime of the token; it is replaced before tokenMaxAgeDays.
+	CreationTime metav1.Time `json:"creationTime"`
+	// Previous names the token this one replaces while consumers still
+	// move to it; empty when no rotation is under way.
+	// +optional
+	Previous string `json:"previous,omitempty"`
 }
 
 // TenantClusterStatus is one cluster of the tenant (console contract, C2).

@@ -123,3 +123,289 @@ spec:
       ssd: false
       annotations:
         storageclass.kubernetes.io/is-default-class: "true"
+---
+# Metrics of the cluster (spec section 9, decision 0031): node-exporter,
+# kube-state-metrics and a Prometheus agent that remote-writes to the
+# managed monitoring gateway (with the token kurnik delivers into Secret
+# kurnik-monitoring/kurnik-monitoring) unless the class variable
+# managedMonitoring is false, and to the user's own endpoint when
+# metricsRemoteWrite is set. Contract dev-docs/contracts/monitoring.md, section 5.
+apiVersion: addons.cluster.x-k8s.io/v1alpha1
+kind: HelmChartProxy
+metadata:
+  name: standard-v0.1.0-metrics
+  labels: { kurnik.run/addon-set: standard-v0.1.0 }
+spec:
+  clusterSelector:
+    matchLabels: { kurnik.run/addon-set: standard-v0.1.0 }
+  repoURL: https://bedag.github.io/helm-charts/
+  chartName: raw
+  version: 2.0.2
+  releaseName: kurnik-metrics
+  namespace: kurnik-monitoring
+  valuesTemplate: |
+    {{- $managed := true }}{{- $remote := "" }}
+    {{- range .Cluster.spec.topology.variables }}
+    {{- if eq .name "managedMonitoring" }}{{ $managed = .value }}{{ end }}
+    {{- if eq .name "metricsRemoteWrite" }}{{ $remote = .value.url }}{{ end }}
+    {{- end }}
+    resources:
+    - apiVersion: v1
+      kind: ServiceAccount
+      metadata: { name: kurnik-metrics, namespace: kurnik-monitoring }
+    - apiVersion: v1
+      kind: ServiceAccount
+      metadata: { name: kurnik-kube-state-metrics, namespace: kurnik-monitoring }
+    - apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata: { name: "kurnik:metrics" }
+      rules:
+      - apiGroups: [""]
+        # services: EndpointSlice discovery reads the Service of each slice.
+        resources: [nodes, nodes/metrics, pods, services]
+        verbs: [get, list, watch]
+      - apiGroups: [discovery.k8s.io]
+        resources: [endpointslices]
+        verbs: [get, list, watch]
+      - nonResourceURLs: [/metrics]
+        verbs: [get]
+    - apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata: { name: "kurnik:metrics" }
+      roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "kurnik:metrics" }
+      subjects: [{ kind: ServiceAccount, name: kurnik-metrics, namespace: kurnik-monitoring }]
+    # kube-state-metrics lists the objects it reports on, and nothing else:
+    # no Secrets or ConfigMaps, whose contents a list returns.
+    - apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata: { name: "kurnik:kube-state-metrics" }
+      rules:
+      - apiGroups: [""]
+        resources: [nodes, pods, services, namespaces, persistentvolumeclaims, persistentvolumes,
+                    resourcequotas, limitranges, replicationcontrollers]
+        verbs: [list, watch]
+      - apiGroups: [apps]
+        resources: [deployments, daemonsets, statefulsets, replicasets]
+        verbs: [list, watch]
+      - apiGroups: [batch]
+        resources: [jobs, cronjobs]
+        verbs: [list, watch]
+      - apiGroups: [autoscaling]
+        resources: [horizontalpodautoscalers]
+        verbs: [list, watch]
+      - apiGroups: [policy]
+        resources: [poddisruptionbudgets]
+        verbs: [list, watch]
+      - apiGroups: [networking.k8s.io]
+        resources: [networkpolicies, ingresses]
+        verbs: [list, watch]
+      - apiGroups: [storage.k8s.io]
+        resources: [storageclasses, volumeattachments]
+        verbs: [list, watch]
+      - apiGroups: [certificates.k8s.io]
+        resources: [certificatesigningrequests]
+        verbs: [list, watch]
+      - apiGroups: [coordination.k8s.io]
+        resources: [leases]
+        verbs: [list, watch]
+      - apiGroups: [discovery.k8s.io]
+        resources: [endpointslices]
+        verbs: [list, watch]
+    - apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata: { name: "kurnik:kube-state-metrics" }
+      roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "kurnik:kube-state-metrics" }
+      subjects: [{ kind: ServiceAccount, name: kurnik-kube-state-metrics, namespace: kurnik-monitoring }]
+    - apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: kube-state-metrics, namespace: kurnik-monitoring, labels: { app.kubernetes.io/name: kube-state-metrics } }
+      spec:
+        replicas: 1
+        selector: { matchLabels: { app.kubernetes.io/name: kube-state-metrics } }
+        template:
+          metadata: { labels: { app.kubernetes.io/name: kube-state-metrics } }
+          spec:
+            serviceAccountName: kurnik-kube-state-metrics
+            securityContext: { runAsNonRoot: true, runAsUser: 65534, seccompProfile: { type: RuntimeDefault } }
+            containers:
+            - name: kube-state-metrics
+              image: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0
+              args:
+              - --port=8080
+              - --telemetry-port=8081
+              - --resources=nodes,pods,services,namespaces,persistentvolumeclaims,persistentvolumes,resourcequotas,limitranges,replicationcontrollers,deployments,daemonsets,statefulsets,replicasets,jobs,cronjobs,horizontalpodautoscalers,poddisruptionbudgets,networkpolicies,ingresses,storageclasses,volumeattachments,certificatesigningrequests,leases,endpointslices
+              ports: [{ name: metrics, containerPort: 8080 }]
+              readinessProbe: { tcpSocket: { port: metrics } }
+              resources: { requests: { cpu: 10m, memory: 64Mi }, limits: { memory: 256Mi } }
+              securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+    - apiVersion: apps/v1
+      kind: DaemonSet
+      metadata: { name: node-exporter, namespace: kurnik-monitoring, labels: { app.kubernetes.io/name: node-exporter } }
+      spec:
+        selector: { matchLabels: { app.kubernetes.io/name: node-exporter } }
+        template:
+          metadata: { labels: { app.kubernetes.io/name: node-exporter } }
+          spec:
+            hostNetwork: true
+            hostPID: true
+            automountServiceAccountToken: false
+            tolerations: [{ operator: Exists }]
+            securityContext: { runAsNonRoot: true, runAsUser: 65534, seccompProfile: { type: RuntimeDefault } }
+            containers:
+            - name: node-exporter
+              image: prom/node-exporter:v1.13.1
+              args: [--path.rootfs=/host, --path.procfs=/host/proc, --path.sysfs=/host/sys, --web.listen-address=:9100]
+              ports: [{ name: metrics, containerPort: 9100 }]
+              resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi } }
+              securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+              volumeMounts: [{ name: root, mountPath: /host, readOnly: true, mountPropagation: HostToContainer }]
+            volumes: [{ name: root, hostPath: { path: / } }]
+    - apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: kurnik-metrics, namespace: kurnik-monitoring }
+      data:
+        prometheus.yml: |
+          global:
+            scrape_interval: 60s
+            external_labels: { cluster: "{{ .Cluster.metadata.name }}" }
+          scrape_configs:
+          - job_name: apiserver
+            scheme: https
+            kubernetes_sd_configs: [{ role: endpointslice, namespaces: { names: [default] } }]
+            authorization: { credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token }
+            tls_config: { ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt }
+            relabel_configs:
+            - { source_labels: [__meta_kubernetes_service_name], regex: kubernetes, action: keep }
+            # The request latency histograms alone are tens of thousands of
+            # series per cluster; the tenant's quota is better spent elsewhere.
+            metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: (apiserver_request_duration_seconds|apiserver_request_sli_duration_seconds|apiserver_response_sizes|apiserver_watch_events_sizes|etcd_request_duration_seconds|rest_client_request_duration_seconds|rest_client_rate_limiter_duration_seconds|apiserver_admission_.*_duration_seconds|workqueue_.*_duration_seconds)_bucket
+              action: drop
+          - job_name: kubelet
+            scheme: https
+            kubernetes_sd_configs: [{ role: node }]
+            authorization: { credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token }
+            # Kubelets serve self-signed certificates unless serving
+            # certificates are rotated through the API.
+            tls_config: { insecure_skip_verify: true }
+            relabel_configs:
+            - { source_labels: [__meta_kubernetes_node_name], target_label: node }
+            metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: (rest_client_.*|kubelet_runtime_operations_duration_seconds|storage_operation_duration_seconds|kubelet_http_requests_duration_seconds)_bucket
+              action: drop
+          - job_name: cadvisor
+            scheme: https
+            metrics_path: /metrics/cadvisor
+            kubernetes_sd_configs: [{ role: node }]
+            authorization: { credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token }
+            tls_config: { insecure_skip_verify: true }
+            relabel_configs:
+            - { source_labels: [__meta_kubernetes_node_name], target_label: node }
+            metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: container_(blkio_device_usage_total|tasks_state|memory_failures_total|fs_.*|network_tcp_usage_total|network_udp_usage_total)
+              action: drop
+          - job_name: node-exporter
+            kubernetes_sd_configs: [{ role: pod, namespaces: { names: [kurnik-monitoring] } }]
+            relabel_configs:
+            - { source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name], regex: node-exporter, action: keep }
+            - { source_labels: [__meta_kubernetes_pod_node_name], target_label: node }
+          - job_name: kube-state-metrics
+            honor_labels: true
+            kubernetes_sd_configs: [{ role: pod, namespaces: { names: [kurnik-monitoring] } }]
+            relabel_configs:
+            - { source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name], regex: kube-state-metrics, action: keep }
+            - { source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics, action: keep }
+          remote_write:
+          {{- if $remote }}
+          - url: "{{ $remote }}"
+          {{- end }}
+    - apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: kurnik-metrics, namespace: kurnik-monitoring, labels: { app.kubernetes.io/name: kurnik-metrics } }
+      spec:
+        replicas: 1
+        strategy: { type: Recreate }
+        selector: { matchLabels: { app.kubernetes.io/name: kurnik-metrics } }
+        template:
+          metadata:
+            labels: { app.kubernetes.io/name: kurnik-metrics }
+            # The agent reads its configuration only at start: a change of
+            # these variables replaces the pod.
+            annotations:
+              kurnik.run/managed-monitoring: "{{ $managed }}"
+              kurnik.run/metrics-remote-write: "{{ $remote }}"
+          spec:
+            serviceAccountName: kurnik-metrics
+            securityContext: { runAsNonRoot: true, runAsUser: 65534, fsGroup: 65534, seccompProfile: { type: RuntimeDefault } }
+            containers:
+            # The managed endpoint comes from the credential kurnik
+            # delivers, which may come after the agent started: its URL is
+            # put into the configuration at start, and the liveness probe
+            # restarts the agent when the URL in the credential differs, or
+            # when the configuration template changed (an add-on update).
+            # The token and the CA are read on every request.
+            - name: prometheus
+              image: prom/prometheus:v3.17.0
+              command: [sh, -c]
+              args:
+              - |
+                cp /etc/kurnik-metrics/prometheus.yml /work/template.yml
+                cp /work/template.yml /work/prometheus.yml
+                cat /etc/kurnik-monitoring/url >/work/url 2>/dev/null || : >/work/url
+                {{- if $managed }}
+                if [ -s /work/url ]; then
+                  printf '%s\n' "- url: $(cat /work/url)/api/v1/push" \
+                    "  authorization: { credentials_file: /etc/kurnik-monitoring/token }" \
+                    "  tls_config: { ca_file: /etc/kurnik-monitoring/ca.crt }" >>/work/prometheus.yml
+                fi
+                {{- end }}
+                exec /bin/prometheus --agent --config.file=/work/prometheus.yml --storage.agent.path=/work/wal \
+                  --web.listen-address=:9090
+              ports: [{ name: http, containerPort: 9090 }]
+              readinessProbe: { httpGet: { path: /-/ready, port: http } }
+              livenessProbe:
+                exec: { command: [sh, -c, "cat /etc/kurnik-monitoring/url 2>/dev/null | cmp -s - /work/url && cmp -s /etc/kurnik-metrics/prometheus.yml /work/template.yml"] }
+                periodSeconds: 60
+                failureThreshold: 2
+              resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 1Gi } }
+              securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+              volumeMounts:
+              - { name: template, mountPath: /etc/kurnik-metrics, readOnly: true }
+              - { name: credential, mountPath: /etc/kurnik-monitoring, readOnly: true }
+              - { name: work, mountPath: /work }
+            volumes:
+            - name: template
+              configMap: { name: kurnik-metrics }
+            # Absent while managed monitoring is off or not yet issued.
+            - name: credential
+              secret: { secretName: kurnik-monitoring, optional: true }
+            - name: work
+              emptyDir: {}
+---
+# Resource metrics for `kubectl top` and the horizontal pod autoscaler
+# (spec section 9). The kubelets serve self-signed certificates, as for the
+# collector's kubelet jobs, so metrics-server does not verify them: a host
+# answering on a node's address could feed it false figures. Verifying
+# kubelet certificates is a follow-up for both. The image tag is newer than
+# the chart's appVersion (0.9.0); revisit it when the chart changes.
+apiVersion: addons.cluster.x-k8s.io/v1alpha1
+kind: HelmChartProxy
+metadata:
+  name: standard-v0.1.0-metrics-server
+  labels: { kurnik.run/addon-set: standard-v0.1.0 }
+spec:
+  clusterSelector:
+    matchLabels: { kurnik.run/addon-set: standard-v0.1.0 }
+  repoURL: https://kubernetes-sigs.github.io/metrics-server/
+  chartName: metrics-server
+  version: 3.14.0
+  releaseName: metrics-server
+  namespace: kube-system
+  valuesTemplate: |
+    image:
+      tag: v0.9.2
+    args:
+    - --kubelet-insecure-tls

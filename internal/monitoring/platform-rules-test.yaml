@@ -1,0 +1,92 @@
+# promtool unit tests of the platform's default alerts (CI: monitoring.yml).
+# The rule file is generated from platform-rules.yaml as /r/rules.yaml.
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+- interval: 1m
+  input_series:
+  - { series: 'kurnik_tenant_quota{job="kurnik-platform",resource="vcpus"}', values: '20x40' }
+  - { series: 'kurnik_tenant_reserved{job="kurnik-platform",resource="vcpus"}', values: '19x40' }
+  - { series: 'kurnik_tenant_quota{job="kurnik-platform",resource="disk_gib"}', values: '100x40' }
+  - { series: 'kurnik_tenant_reserved{job="kurnik-platform",resource="disk_gib"}', values: '50x40' }
+  # All clusters in use is no warning.
+  - { series: 'kurnik_tenant_quota{job="kurnik-platform",resource="clusters"}', values: '2x40' }
+  - { series: 'kurnik_tenant_reserved{job="kurnik-platform",resource="clusters"}', values: '2x40' }
+  - { series: 'kurnik_tenant_quota{job="kurnik-platform",resource="memory_gib"}', values: '0x40' }
+  - { series: 'kurnik_tenant_reserved{job="kurnik-platform",resource="memory_gib"}', values: '0x40' }
+  # A refusal that clears at 20m stops firing once the lookback passes.
+  - { series: 'kurnik_cluster_refused{job="kurnik-platform",cluster="web",reason="OverQuota"}', values: '1x20' }
+  - { series: 'kurnik_pool_replicas{job="kurnik-platform",cluster="web",pool="md-0"}', values: '5x40' }
+  - { series: 'kurnik_pool_max_replicas{job="kurnik-platform",cluster="web",pool="md-0"}', values: '5x40' }
+  - { series: 'kurnik_pool_replicas{job="kurnik-platform",cluster="web",pool="md-1"}', values: '2x40' }
+  - { series: 'kurnik_pool_max_replicas{job="kurnik-platform",cluster="web",pool="md-1"}', values: '5x40' }
+  # A maximum of 0 is no maximum.
+  - { series: 'kurnik_pool_replicas{job="kurnik-platform",cluster="web",pool="md-2"}', values: '1x40' }
+  - { series: 'kurnik_pool_max_replicas{job="kurnik-platform",cluster="web",pool="md-2"}', values: '0x40' }
+  - { series: 'kurnik_cluster_controller_available{job="kurnik-platform",cluster="web",component="csi"}', values: '0x40' }
+  - { series: 'kurnik_cluster_controller_available{job="kurnik-platform",cluster="web",component="ccm"}', values: '1x40' }
+  - { series: 'kurnik_cluster_machines_stuck{job="kurnik-platform",cluster="web",state="starting"}', values: '2x40' }
+  - { series: 'kurnik_cluster_machines_stuck{job="kurnik-platform",cluster="web",state="deleting"}', values: '0x40' }
+  - { series: 'kurnik_cluster_machines_stuck{job="kurnik-platform",cluster="db",state="starting"}', values: '0x40' }
+  - { series: 'kurnik_cluster_machines_stuck{job="kurnik-platform",cluster="db",state="deleting"}', values: '1x40' }
+  # A tenant's own series of the same name do not count.
+  - { series: 'kurnik_cluster_refused{job="spoof",cluster="db",reason="X"}', values: '1x40' }
+  alert_rule_test:
+  - eval_time: 16m
+    alertname: KurnikQuotaNearlyUsed
+    exp_alerts:
+    - exp_labels: { severity: warning, job: kurnik-platform, resource: vcpus }
+      exp_annotations:
+        summary: "vcpus: 95% of the tenant's quota is reserved; a new cluster or a larger pool may be refused. Ask the platform admin for more quota or shrink a cluster."
+  - eval_time: 11m
+    alertname: KurnikClusterRefused
+    exp_alerts:
+    - exp_labels: { severity: warning, job: kurnik-platform, cluster: web, reason: OverQuota }
+      exp_annotations:
+        summary: "Cluster web has a pending refusal (OverQuota); the cluster's events and its annotation kurnik.run/refused say why and what to do"
+  - eval_time: 27m
+    alertname: KurnikClusterRefused
+  - eval_time: 16m
+    alertname: KurnikPlatformMetricsMissing
+  - eval_time: 11m
+    alertname: KurnikClusterControllerDown
+    exp_alerts:
+    - exp_labels: { severity: critical, job: kurnik-platform, cluster: web, component: csi }
+      exp_annotations:
+        summary: "The Proxmox csi controller of cluster web has not been available for 10 minutes (ccm: new nodes do not become ready; csi: volumes cannot be created, attached or resized); the platform admin looks at its Deployment in the management cluster"
+  - eval_time: 4m
+    alertname: KurnikMachinesNotRunning
+  - eval_time: 3m
+    alertname: KurnikMachinesNotDeleted
+  - eval_time: 6m
+    alertname: KurnikMachinesNotRunning
+    exp_alerts:
+    - exp_labels: { severity: warning, job: kurnik-platform, cluster: web, state: starting }
+      exp_annotations:
+        summary: "2 machine(s) of cluster web not running; kubectl get machines -n <the tenant's namespace> -l cluster.x-k8s.io/cluster-name=web shows their phase and conditions"
+  - eval_time: 6m
+    alertname: KurnikMachinesNotDeleted
+    exp_alerts:
+    - exp_labels: { severity: warning, job: kurnik-platform, cluster: db, state: deleting }
+      exp_annotations:
+        summary: "1 machine(s) of cluster db deleting for over an hour; their conditions say what holds them (a pod disruption budget, a volume, Proxmox)"
+  - eval_time: 25m
+    alertname: KurnikNodePoolAtMaximum
+  - eval_time: 31m
+    alertname: KurnikNodePoolAtMaximum
+    exp_alerts:
+    - exp_labels: { severity: warning, job: kurnik-platform, cluster: web, pool: md-0 }
+      exp_annotations:
+        summary: "Node pool md-0 of cluster web has been at its maximum of 5 nodes for 30 minutes; raise the pool's max-size if workloads wait for room"
+# No platform series at all: the alerts that need them cannot fire, which
+# is an alert of its own.
+- interval: 1m
+  input_series:
+  - { series: 'up{job="kubelet",cluster="web"}', values: '1x20' }
+  alert_rule_test:
+  - eval_time: 16m
+    alertname: KurnikPlatformMetricsMissing
+    exp_alerts:
+    - exp_labels: { severity: warning, job: kurnik-platform }
+      exp_annotations:
+        summary: "The platform has not reported this tenant's quota for 15 minutes, so quota, refusal, node pool, controller and machine alerts cannot fire; tell the platform admin (operator logs: platform metrics not written)"

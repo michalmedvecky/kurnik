@@ -11,5 +11,19 @@ the tenant, and checks on Proxmox that nothing is left. It needs a
 management cluster made by `kurnik init`; the environment variables are in
 `lab/lab_test.go`.
 
+`lab/upgrade_test.go` checks that `kurnik init` of a new version leaves a
+running cluster alone (decision 0033): run it with `KURNIK_LAB_UPGRADE=before`
+against the old installation, run `kurnik init` of the new version, then run
+it with `KURNIK_LAB_UPGRADE=after`. The steps are in the test's comment.
+
+`lab/privileges_test.go` probes, with each of the tenant's Proxmox tokens,
+that Proxmox refuses what the contract
+"Proxmox privileges per component" (section 4) says it must: lines N1, N2,
+N4, N5, N9, N10a and N10b, and the controls of N3 and N13. Every probe is
+safe if Proxmox wrongly allows it (see the file's header). Its logic has
+unit checks against a fake Proxmox that need no lab:
+`go test -tags=lab -run 'TestPrivilege|TestClassify|TestForeign|TestChangeForm' ./test/lab/`, run by
+`scripts/check`.
+
 `nested/` runs `lab/` in CI against a Proxmox VE that runs in a virtual
 machine on the runner; see its README.

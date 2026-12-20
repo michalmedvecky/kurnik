@@ -1,7 +1,9 @@
 # 0023 Tenant isolation after the PoC
 
 Status: accepted. Decided by the product owner on 2026-12-15 from the recommendations of the
-[PoC report](../poc-report.md), section "Findings that need a decision".
+[PoC report](../poc-report.md), section "Findings that need a decision". Item 2 is replaced by
+[0029](0029-proxmox-api-closed-to-tenant-vms.md); item 3 is settled by
+[0028](0028-task-log-access.md).
 
 ## Context
 

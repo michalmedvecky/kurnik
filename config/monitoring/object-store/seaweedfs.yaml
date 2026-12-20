@@ -1,0 +1,95 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  namespace: kurnik-monitoring
+  name: seaweedfs-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: kurnik-monitoring
+  name: seaweedfs
+  labels: { app.kubernetes.io/name: seaweedfs }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: seaweedfs }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: seaweedfs }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10002
+        runAsGroup: 10002
+        fsGroup: 10002
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+      - name: seaweedfs
+        image: chrislusf/seaweedfs:4.58
+        args:
+        - server
+        - -dir=/data
+        - -ip=127.0.0.1
+        - -ip.bind=0.0.0.0
+        # As many 1 GiB volumes as the disk holds.
+        - -volume.max=0
+        - -master.volumeSizeLimitMB=1024
+        - -s3
+        - -s3.port=8333
+        - -s3.config=/etc/seaweedfs-s3/s3.json
+        ports:
+        - { name: s3, containerPort: 8333 }
+        readinessProbe:
+          tcpSocket: { port: s3 }
+          periodSeconds: 5
+        resources:
+          requests: { cpu: 50m, memory: 128Mi }
+          limits: { memory: 1Gi }
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: { drop: [ALL] }
+        volumeMounts:
+        - { name: config, mountPath: /etc/seaweedfs-s3, readOnly: true }
+        - { name: data, mountPath: /data }
+      volumes:
+      - name: config
+        secret: { secretName: seaweedfs-s3 }
+      - name: data
+        persistentVolumeClaim: { claimName: seaweedfs-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: kurnik-monitoring
+  name: seaweedfs
+  labels: { app.kubernetes.io/name: seaweedfs }
+spec:
+  selector: { app.kubernetes.io/name: seaweedfs }
+  ports:
+  - { name: s3, port: 8333, targetPort: s3 }
+---
+# Only Mimir reaches the object store.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  namespace: kurnik-monitoring
+  name: seaweedfs
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: seaweedfs }
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels: { app.kubernetes.io/name: mimir }
+    ports:
+    - { port: 8333, protocol: TCP }

@@ -55,9 +55,10 @@ spec:
               bootstrapStorageRoot:
                 default: /var/lib/vz/kurnik
                 description: |-
-                  bootstrapStorageRoot is the directory on every node under which the
-                  operator creates one bootstrap storage per tenant (finding of S3a: CAPMOX
-                  uploads to the first ISO storage its token can see).
+                  bootstrapStorageRoot is the directory on every node under which kurnik
+                  init creates the installation's bootstrap storages, one of which each
+                  tenant is given (finding of S3a: CAPMOX uploads to the first ISO storage
+                  its token can see; decision 0030, point 7).
                 type: string
               credentialsRef:
                 description: |-
@@ -89,6 +90,43 @@ spec:
                 required:
                 - urls
                 type: object
+              hostAccess:
+                description: |-
+                  hostAccess is the traffic that tenant VMs may still send to the Proxmox
+                  hosts. Every other packet from a tenant VM to a host address is dropped
+                  (decision 0029). Empty by default.
+                items:
+                  description: HostAccess lets tenant VMs reach the Proxmox hosts
+                    with one protocol.
+                  properties:
+                    ports:
+                      description: ports on the hosts; empty means every port. Proxmox
+                        takes at most 15.
+                      items:
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      maxItems: 15
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    protocol:
+                      description: 'protocol: icmp is IPv4 only, icmpv6 is IPv6.'
+                      enum:
+                      - tcp
+                      - udp
+                      - icmp
+                      - icmpv6
+                      type: string
+                  required:
+                  - protocol
+                  type: object
+                  x-kubernetes-validations:
+                  - message: icmp and icmpv6 have no ports
+                    rule: '!(self.protocol in [''icmp'', ''icmpv6'']) || !has(self.ports)'
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
               network:
                 description: EnvironmentNetwork is where tenant networks are made.
                 properties:

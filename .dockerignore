@@ -12,3 +12,6 @@
 # Re-include Go module files
 !go.mod
 !go.sum
+
+# Files embedded into the binaries
+!internal/monitoring/platform-rules.yaml

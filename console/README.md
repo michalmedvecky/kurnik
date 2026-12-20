@@ -1,0 +1,133 @@
+# console
+
+The kurnik web console: a [Headlamp](https://headlamp.dev) plugin for tenant
+owners and platform administrators. Owner: team 4.
+[Decision 0024](../dev-docs/decisions/0024-console-built-alongside-0.1.md)
+chose Headlamp; the [console contract](../dev-docs/contracts/console-api.md)
+says what the console reads and writes. It ships in 0.2.
+
+The console is a client of the management cluster's API and nothing else.
+It calls the API with the user's own token and has no privilege the user
+lacks with `kubectl`. It never decides a rule the platform enforces (quota,
+classes, versions): it asks the API server with a dry run.
+
+## Who sees what
+
+The plugin asks the API server about the user's own permissions
+([src/lib/whoami.ts](src/lib/whoami.ts)):
+
+- A `SelfSubjectAccessReview` for listing `tenants`: allowed means a
+  **platform administrator**.
+- A `SelfSubjectRulesReview`: rules that name tenants make the user the
+  **owner** of those tenants. The operator binds owners to the ClusterRole
+  `kurnik:tenant-reader:<tenant>` (contract C4), and a rules review returns
+  the rules of ClusterRoleBindings, so the owned tenants' names are in it.
+  The plugin reads each with `fieldSelector=metadata.name=<tenant>`.
+- Neither: the plugin says the account owns no tenant, or, when the API
+  server marks its answer incomplete, that it cannot tell.
+
+This only chooses screens. Every read uses the user's own token, so the
+console never shows what the user could not read with `kubectl`.
+
+## Screens
+
+| Route | Who | What |
+| --- | --- | --- |
+| `/` (cluster overview) | everyone | tenant owners are sent to `/kurnik`, so the management cluster opens on their tenant (Headlamp's overview lists nodes and events they cannot read); everyone else, and any view of several clusters, gets Headlamp's own overview. Headlamp's **Cluster** sidebar item therefore also leads owners to the console. |
+| `/kurnik` | everyone | owners: their tenant's quota and clusters; administrators: tenants, Proxmox environments, all clusters |
+| `/kurnik/tenants/:tenant` | owners of it, administrators | one tenant's quota and clusters |
+| `/kurnik/tenants/:tenant/new-cluster` | owners, administrators | the create-cluster form with the platform's dry-run answer |
+| `/kurnik/clusters/:namespace/:name` | owners, administrators | one cluster: state, node pools, nodes, access and kubeconfig, conditions, events; **Delete cluster** (dry run first, confirmed by typing the name) and, while Cluster API removes it, the deletion's progress (nodes left, the `Deleting` condition). The page watches the cluster, so it says when the deletion has finished. |
+
+Administrators change a tenant's quota from the tenants table. Every
+write is sent as a dry run first, and the console shows what the API
+server answers.
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `src/index.tsx` | Registers the sidebar entry and routes. |
+| `src/components/` | Screens. |
+| `src/lib/` | Logic with no Headlamp dependency, unit tested: reasons of platform messages, quota display, cluster state, offered classes, who the viewer is. |
+| `src/resources/` | Types of the contract's objects and their Headlamp classes. |
+| `locales/<lang>/translation.json` | Message catalogues. English is the source. |
+| `fixtures/` | Objects with filled statuses for development and CI (contract, section 7). |
+| `scripts/` | Checks CI runs. |
+
+## Develop
+
+Node 22. Built with `@kinvolk/headlamp-plugin` 0.14 and tested with Headlamp
+0.46; older Headlamp releases are not supported. In this directory:
+
+```sh
+npm ci
+npm run lint && npm run tsc && npm test && npm run build
+```
+
+### Against fixtures
+
+Any cluster without kurnik will do, for example kind:
+
+```sh
+kind create cluster --name console
+node fixtures/load.mjs --crds     # CRDs of kurnik and Cluster API, classes, fixtures
+scripts/check-owner-view          # what the console relies on to find an owner's tenant
+```
+
+`--crds` installs the CRDs of this repository and of Cluster API (the
+version is pinned in `fixtures/load.mjs`). Without it, only the objects are
+applied. The fixtures hold:
+
+| Object | What it shows |
+| --- | --- |
+| `ProxmoxEnvironment` `main` | three nodes, one offline, with capacity (C3) |
+| `Tenant` `team-a` | near its quota; owners: group `team-a-owners` |
+| `Cluster` `web` | granted and available |
+| `Cluster` `shop` | granted, autoscaled pool growing, one worker still provisioning |
+| `Cluster` `batch` | waiting for quota, with the refusal and its event |
+| `Tenant` `team-b` | empty |
+
+`fixtures/rbac.yaml` copies (by hand, so keep it in step) what the operator grants the owners of team-a,
+so the owner's view can be tried with impersonation
+(`kubectl --as=alice --as-group=team-a-owners`) or a kubeconfig whose user
+is in group `team-a-owners`.
+
+### In Headlamp
+
+Run Headlamp (the desktop app, or `headlamp-server` from its release) with
+a kubeconfig for that cluster, then:
+
+```sh
+npm start     # builds on every change into Headlamp's plugin directory
+```
+
+The plugin appears as **kurnik** in the sidebar of each cluster.
+
+## Localisation
+
+Every string the console shows goes through `t()` from
+`@kinvolk/headlamp-plugin/lib` and is written in English. After adding
+strings:
+
+```sh
+npm run i18n          # updates locales/*/translation.json
+```
+
+then translate the new keys in every other catalogue. CI fails when the
+catalogue misses a string of the code or a translation is empty. Czech
+(`cs`) is the second catalogue; a new language is `npm run i18n <code>`
+plus its entry under `headlamp.i18n` in `package.json`.
+
+Platform messages (admission warnings and refusals, conditions, events) are
+English and start with a stable reason, like `[OverQuota]`. The console
+shows a translation by reason where it has one and the English text
+otherwise (contract, section 6).
+
+## Deploy
+
+Headlamp signs the user in. For the console contract's rule 1 (a public
+OIDC client with PKCE, the user's own token), run `headlamp-server` with
+`-oidc-idp-issuer-url`, `-oidc-client-id` and `-oidc-use-pkce`, and no
+client secret, and the management cluster's API server trusting the same
+issuer. Packaging and the user docs come with the release of 0.2.

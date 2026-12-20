@@ -131,7 +131,9 @@ spec:
                   type: string
                 type: array
               quota:
-                description: Quota of a tenant.
+                description: |-
+                  TenantQuota is what a tenant may take: Proxmox resources, which admission
+                  enforces, and managed monitoring (decision 0031).
                 properties:
                   clusters:
                     type: integer
@@ -139,6 +141,40 @@ spec:
                     type: integer
                   memoryGiB:
                     type: integer
+                  metrics:
+                    default: {}
+                    description: |-
+                      metrics limits the tenant's managed monitoring. The operator writes
+                      these into the metrics backend's limits for the tenant.
+                    properties:
+                      activeSeries:
+                        default: 100000
+                        description: |-
+                          activeSeries is the most series the tenant's clusters may keep active
+                          together; writes of more are refused. 0 turns managed monitoring off
+                          for the tenant: its clusters get no credentials for it.
+                        format: int64
+                        maximum: 100000000
+                        minimum: 0
+                        type: integer
+                      retentionDays:
+                        default: 30
+                        description: retentionDays is how long the tenant's metrics
+                          are kept.
+                        format: int32
+                        maximum: 3650
+                        minimum: 1
+                        type: integer
+                      samplesPerSecond:
+                        default: 20000
+                        description: |-
+                          samplesPerSecond is the most samples per second the tenant may write
+                          together, averaged; short bursts of twenty times as much pass.
+                        format: int64
+                        maximum: 100000000
+                        minimum: 1
+                        type: integer
+                    type: object
                   vcpus:
                     type: integer
                 required:
@@ -148,11 +184,23 @@ spec:
                 - vcpus
                 type: object
               storage:
-                description: storage IDs this tenant may use; the first is the default.
+                description: |-
+                  storage IDs this tenant may use; the first is the default. Only IDs the
+                  environment also lists count. Removing one takes the tenant's right to
+                  allocate on it away: its volumes there can no longer be attached.
                 items:
                   type: string
                 minItems: 1
                 type: array
+              tokenMaxAgeDays:
+                default: 90
+                description: |-
+                  tokenMaxAgeDays: the operator replaces each of the tenant's Proxmox
+                  tokens before it reaches this age, and removes the old token once
+                  every consumer uses the new one.
+                maximum: 3650
+                minimum: 1
+                type: integer
             required:
             - environmentName
             - network
@@ -293,7 +341,40 @@ spec:
                     type: object
                   pool:
                     type: string
+                  tokens:
+                    description: Tokens are the tenant's Proxmox tokens, one per component.
+                    items:
+                      description: TenantToken is one component's Proxmox token. The
+                        secret is never here.
+                      properties:
+                        component:
+                          description: 'Component: capmox, csi or ccm.'
+                          type: string
+                        creationTime:
+                          description: CreationTime of the token; it is replaced before
+                            tokenMaxAgeDays.
+                          format: date-time
+                          type: string
+                        id:
+                          description: ID of the token on Proxmox, user@pve!name.
+                          type: string
+                        previous:
+                          description: |-
+                            Previous names the token this one replaces while consumers still
+                            move to it; empty when no rotation is under way.
+                          type: string
+                      required:
+                      - component
+                      - creationTime
+                      - id
+                      type: object
+                    type: array
                   user:
+                    description: |-
+                      User is the tenant's one Proxmox user, which holds all its tokens,
+                      for a tenant made before decision 0030. A newer tenant has a user per
+                      token instead (decision 0030, point 6), named in tokens, and no user
+                      here.
                     type: string
                   vmidRange:
                     description: Range is an inclusive range of integers.

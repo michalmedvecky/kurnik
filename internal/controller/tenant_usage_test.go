@@ -115,7 +115,7 @@ func TestWriteUsage(t *testing.T) {
 	s := testScheme(t)
 	tenant := &kurnikv1.Tenant{
 		ObjectMeta: metav1.ObjectMeta{Name: "team-a", Generation: 3},
-		Spec:       kurnikv1.TenantSpec{Quota: kurnikv1.Quota{VCPUs: 10, MemoryGiB: 100, DiskGiB: 1000, Clusters: 5}},
+		Spec:       kurnikv1.TenantSpec{Quota: kurnikv1.TenantQuota{Quota: kurnikv1.Quota{VCPUs: 10, MemoryGiB: 100, DiskGiB: 1000, Clusters: 5}}},
 		Status: kurnikv1.TenantStatus{Conditions: []metav1.Condition{
 			{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready", LastTransitionTime: metav1.Now()},
 		}},

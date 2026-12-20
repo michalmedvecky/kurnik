@@ -1,0 +1,54 @@
+# webhook
+
+The tenant operator's admission webhooks (team 2, work package W8). Every
+refusal and warning starts with a stable reason in brackets, says what was
+refused and why, and what to do (conventions, section 7; console contract,
+sections 5 and 6). One refusal lists every rule the request breaks that can
+be decided from the object alone (names, class, platform fields); the checks
+that read the API (version, routing, quota) follow once those pass.
+
+| Webhook | Objects | Scope | Does |
+| --- | --- | --- | --- |
+| `cluster-pause` (mutating) | `Cluster` | tenant namespaces; platform controllers exempt | Pauses a new cluster until granted, strips the platform's `kurnik` variable, warns what it reserves, refuses growth past the quota and raises the reservation when it fits, refuses changes to what only the platform writes. |
+| `machine-quota` | `MachineDeployment`, `MachinePool`, their `scale` | tenant namespaces; platform controllers exempt | Keeps worker pools within what their Cluster's topology reserves. |
+| `credentials-namespace` | `ProxmoxCluster`, `ProxmoxClusterTemplate`, `ProxmoxMachine`, `ProxmoxMachineTemplate` | every namespace; platform controllers exempt | Refuses a `credentialsRef` that names another namespace, and on a template any namespace: Cluster API copies a template into each cluster's namespace. CAPMOX follows such a reference (spike S3a, learned 3), so it would let one tenant provision with another's token. Every namespace is checked, so a class template in `kurnik-system` is too. |
+| `cluster-parts` | deletion of anything in the Cluster API groups (`cluster`, `infrastructure`, `controlplane`, `bootstrap`, `ipam`) | every namespace; platform and Kubernetes controllers exempt | Refuses deleting a part of a Cluster (by label `cluster.x-k8s.io/cluster-name` or owner reference) while the Cluster is not being deleted: a ProxmoxCluster deleted by hand stays Terminating under a running cluster. Allowed: the Cluster itself, parts of a Cluster that is gone or being deleted, objects marked by `clusterctl move`, and objects an administrator annotated `kurnik.run/allow-part-delete: "true"` (for example a Machine to replace a node). |
+
+For `cluster-parts`, matchConditions also send only parts of a Cluster, so
+deleting a Cluster never waits on the operator, and Kubernetes' own
+controllers in `kube-system` are exempt too. A new provider that deletes
+objects in these groups needs its service account prefix added there (for
+example `kamaji-` with W13).
+
+The platform's controllers (service accounts `capi-*`, `capmox-*`, `caaph-*`
+and those in `kurnik-system`) are exempt by `matchConditions`, so Cluster API
+and CAPMOX never wait on the operator. The scopes are set per webhook name in
+`config/webhook/`.
+
+## Reasons
+
+| Reason | Refused or warned |
+| --- | --- |
+| `[ManagedTopologyOnly]` | A Cluster without `spec.topology.classRef`; a worker pool that is not part of a Cluster's topology; any `MachinePool`. Quota is reserved per Cluster, from its topology. |
+| `[PlatformClassOnly]` | A class from a namespace other than `kurnik-system`. |
+| `[PlatformField]` | Setting or changing what only the platform writes: `kurnik.run/` annotations, the `kurnik` variable and its overrides, `spec.infrastructureRef` and `spec.controlPlaneRef`. A reference or the `kurnik` variable left out by an apply of the user's own file is put back. |
+| `[ReservedName]`, `[NameTooLong]` | Names starting with `kurnik-` or `proxmox-`; names over 32 characters. |
+| `[NotGranted]` | Unpausing a cluster the platform has not granted. |
+| `[Reservation]` (warning) | What a new cluster reserves and what the tenant has left. |
+| `[OverQuota]` | Warning on create when the cluster will wait; refusal of growth past the quota or while the tenant is over it. |
+| `[OverPoolMaximum]` | A worker pool scaled past what its Cluster reserves. |
+| `[InvalidTopology]` | Sizes or replicas that cannot be counted, including amounts so large they would overflow. |
+| `[TenantNotFound]` | Growth of a cluster whose tenant is gone. |
+| `[UnsupportedVersion]`, `[ClassNotFound]`, `[NativeRoutingNotAllowed]` | See `cluster_version.go` and `cluster_routing.go`. |
+| `[PartOfCluster]` | Deleting a part of a running Cluster; delete the Cluster instead. |
+| `[ForeignCredentials]` | A `credentialsRef.namespace` other than the object's own. |
+
+## Fuzz tests
+
+`fuzz_test.go` fuzzes the quota arithmetic (checked against exact,
+arbitrary-precision results) and the decoding of every webhook. `make test`
+runs their seeds; to fuzz one:
+
+```sh
+go test ./internal/webhook -run '^$' -fuzz '^FuzzWorstCase$' -fuzztime 1m
+```

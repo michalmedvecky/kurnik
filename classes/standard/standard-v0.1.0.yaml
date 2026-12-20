@@ -129,6 +129,29 @@ spec:
       openAPIV3Schema:
         type: boolean
         default: false
+  - name: managedMonitoring
+    # The cluster's metrics go to the tenant's managed monitoring (decision
+    # 0031, contract dev-docs/contracts/monitoring.md section 5). false stops
+    # sending them, and kurnik then withdraws the cluster's token.
+    required: false
+    schema:
+      openAPIV3Schema:
+        type: boolean
+        default: true
+  - name: metricsRemoteWrite
+    # A Prometheus remote-write endpoint of the cluster owner's own that also
+    # receives the cluster's metrics, without credentials. Independent of
+    # managedMonitoring.
+    required: false
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [url]
+        properties:
+          url:
+            type: string
+            maxLength: 2048
+            pattern: '^https?://[^\s"''\\{}]+$'
   - name: kurnik
     # Written by the platform (contract section 4). Not required: the
     # admission webhook pauses every new Cluster and strips this variable, and

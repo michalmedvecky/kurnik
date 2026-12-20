@@ -19,7 +19,9 @@ package main
 import (
 	"crypto/tls"
 	"flag"
+	"net/http"
 	"os"
+	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -38,6 +40,7 @@ import (
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 	"github.com/michalmedvecky/kurnik/internal/controller"
+	"github.com/michalmedvecky/kurnik/internal/monitoring"
 	kwebhook "github.com/michalmedvecky/kurnik/internal/webhook"
 	// +kubebuilder:scaffold:imports
 )
@@ -63,6 +66,7 @@ func main() {
 	var enableLeaderElection bool
 	var probeAddr string
 	var volumeGuardImage string
+	var mimirURL string
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var tlsOpts []func(*tls.Config)
@@ -71,6 +75,9 @@ func main() {
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
 	flag.StringVar(&volumeGuardImage, "volume-guard-image", "",
 		"Image of the volume guard put in front of each CSI controller; kurnik init sets it to the operator's image.")
+	flag.StringVar(&mimirURL, "mimir-url", "http://mimir."+controller.MonitoringNamespace+".svc:9009",
+		"Mimir's HTTP address in the management cluster, for each tenant's default alerts and for deleting "+
+			"a removed tenant's metrics.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
@@ -191,7 +198,12 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "environment")
 		os.Exit(1)
 	}
-	tenants := &controller.TenantReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader()}
+	vmFirewalls := &controller.VMFirewallReconciler{
+		Client:   mgr.GetClient(),
+		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as below
+	}
+	tenants := &controller.TenantReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Firewalls: vmFirewalls}
+	wakeTenant := tenants.Waker()
 	if err := tenants.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "tenant")
 		os.Exit(1)
@@ -206,7 +218,8 @@ func main() {
 	}
 	if err := (&controller.ClusterControllersReconciler{
 		Client: mgr.GetClient(), VolumeGuardImage: volumeGuardImage,
-		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
+		Recorder:   mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
+		WakeTenant: wakeTenant,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "cluster-controllers")
 		os.Exit(1)
@@ -217,14 +230,41 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "volume-deletion")
 		os.Exit(1)
 	}
+	if err := (&controller.MonitoringLimitsReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "monitoring-limits")
+		os.Exit(1)
+	}
+	if err := (&controller.MonitoringDataReconciler{
+		Client: mgr.GetClient(), Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
+		Mimir: &monitoring.Mimir{URL: mimirURL, HTTP: &http.Client{Timeout: 30 * time.Second}},
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "monitoring-data")
+		os.Exit(1)
+	}
+	if err := mgr.Add(&controller.MonitoringExporter{
+		Client: mgr.GetClient(), Mimir: &monitoring.Mimir{URL: mimirURL, HTTP: &http.Client{Timeout: 30 * time.Second}},
+	}); err != nil {
+		setupLog.Error(err, "Failed to add the platform metrics exporter")
+		os.Exit(1)
+	}
+	if err := (&controller.MonitoringCredentialsReconciler{
+		Client: mgr.GetClient(), Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "monitoring-credentials")
+		os.Exit(1)
+	}
 	if err := (&controller.ClusterAccessReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "cluster-access")
 		os.Exit(1)
 	}
-	if err := (&controller.VMFirewallReconciler{
+	if err := (&controller.TenantGrantsReconciler{
 		Client:   mgr.GetClient(),
 		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
 	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "tenant-grants")
+		os.Exit(1)
+	}
+	if err := vmFirewalls.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "vm-firewall")
 		os.Exit(1)
 	}
@@ -233,6 +273,10 @@ func main() {
 		mgr.GetWebhookServer().Register("/mutate-cluster-pause", &webhook.Admission{Handler: pause})
 		mgr.GetWebhookServer().Register("/validate-machine-quota",
 			&webhook.Admission{Handler: kwebhook.MachineQuota{Reader: mgr.GetAPIReader()}})
+		mgr.GetWebhookServer().Register("/validate-credentials-namespace",
+			&webhook.Admission{Handler: kwebhook.CredentialsNamespace{}})
+		mgr.GetWebhookServer().Register("/validate-cluster-parts",
+			&webhook.Admission{Handler: kwebhook.ClusterParts{Reader: mgr.GetAPIReader()}})
 	}
 	_ = admission.Allowed
 	// +kubebuilder:scaffold:builder

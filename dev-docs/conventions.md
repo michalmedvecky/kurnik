@@ -107,7 +107,7 @@ with it. Code font only when it means the command.
 | --- | --- |
 | Namespace of kurnik itself | `kurnik-system` |
 | Namespace of a tenant | `tenant-<tenant>` |
-| Labels and annotations | prefix `kurnik.run/`, key in kebab-case: `kurnik.run/tenant`, `kurnik.run/allow-delete-with-retained-volumes` |
+| Labels and annotations | prefix `kurnik.run/`, key in kebab-case: `kurnik.run/tenant`, `kurnik.run/allow-delete-with-retained-volumes`, `kurnik.run/allow-part-delete` |
 | Finalizers | `kurnik.run/<what-is-cleaned-up>` |
 | RBAC objects | `kurnik:<role>[:<object>]`, for example `kurnik:tenant-owner`, `kurnik:kubeconfig:<cluster>` |
 | Secrets with a Proxmox token | `proxmox-<component>`: `proxmox-capmox`, `proxmox-csi`, `proxmox-ccm` |
@@ -126,21 +126,29 @@ platform's: users may set only the keys a contract names.
 
 - What the tenant operator creates on Proxmox itself (pools, users, roles,
   ACLs) is named `kurnik-<installation ID>-...` and repeats the ID in its
-  comment: pool `kurnik-<id>-<tenant>`, user `kurnik-<id>-<tenant>@pve`.
-  Tokens are named after the component that uses them (`capmox`, `csi`,
-  `ccm`); they belong to a user that carries the ID.
+  comment: pool `kurnik-<id>/<tenant>`, and per token a user
+  `kurnik-<id>-<tenant>_<token>@pve` holding that one token
+  ([0030](decisions/0030-delegated-platform-role.md), point 6; a tenant
+  made before keeps pool `kurnik-<id>-<tenant>` and one user
+  `kurnik-<id>-<tenant>@pve` with all its tokens). Tokens are named after
+  the component that uses them (`capmox`, `csi`, `ccm`). A replacement
+  token (rotation by age, or a lost Secret) takes the next number: `capmox-2`, `capmox-3`, and so on, never a
+  number used before by a token that still exists. `capmox` is token 1;
+  there is no `capmox-1`. A token of the tenant's user whose name is none
+  of these is not kurnik's and is left alone.
 - Where Proxmox limits a name too tightly for this (a vnet name has at most
   8 characters), the tenant operator generates the name, records it in the
   object's status and writes the installation ID into the comment.
-- Firewall objects (decision 0023): ipsets `kurnik-<id>-_tenants` (every
-  tenant's subnet, entries commented `tenant <name>`; the underscore keeps it
-  apart from tenant names) and `kurnik-<id>-<tenant>`;
-  security group `kurnik-<id>-<5 characters of a hash of the tenant>`, as
-  group names have at most 18 characters, with the tenant in its comment.
-  Every tenant VM's firewall has that group as its only rule, and its VM
-  ipset `ipfilter-net0` holds the tenant subnet (decision 0026). A cluster
-  with native routing has no `ipfilter-net0`: Proxmox filters on it whenever
-  it exists.
+- Firewall objects (decisions 0023 and 0030, point 4) live on each tenant
+  VM: VM ipsets `kurnik-<id>-own` (the tenant's subnets),
+  `kurnik-<id>-tenants` (every tenant subnet of the installation) and
+  `kurnik-<id>-proxmox` (every address of the Proxmox hosts), and VM rules
+  that name them as `+guest/<ipset>`. The VM ipset `ipfilter-net0` holds
+  the tenant subnet (decision 0026). A cluster with native routing has no
+  `ipfilter-net0`: Proxmox filters on it whenever it exists. Tenants made
+  before 0030, point 4 also have datacenter ipsets `kurnik-<id>-_tenants`
+  and `kurnik-<id>-<tenant>` and a security group `kurnik-<id>-<hash>`;
+  kurnik no longer writes them and removes them with the tenant.
 - What other components create (VMs and their disks by CAPMOX, volumes by
   the CSI plugin, bootstrap images) cannot carry the ID in its name. It
   belongs to the installation because it sits in a pool or a VMID range that

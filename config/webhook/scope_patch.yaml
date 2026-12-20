@@ -1,18 +1,33 @@
-- op: add
-  path: /webhooks/0/namespaceSelector
-  value:
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: mutating-webhook-configuration
+webhooks:
+- name: cluster-pause.kurnik.run
+  namespaceSelector:
     matchExpressions:
     - { key: kurnik.run/tenant, operator: Exists }
-- op: add
-  path: /webhooks/0/matchConditions
-  value:
+  matchConditions:
   - name: not-a-platform-controller
-    expression: >-
+    expression: |-
       !(request.userInfo.username.startsWith('system:serviceaccount:capi-') ||
-        request.userInfo.username.startsWith('system:serviceaccount:capmox-') ||
-        request.userInfo.username.startsWith('system:serviceaccount:caaph-') ||
-        request.userInfo.username.startsWith('system:serviceaccount:kurnik-system:'))
-- op: add
-  path: /metadata/annotations
-  value:
-    cert-manager.io/inject-ca-from: kurnik-system/kurnik-serving-cert
+      request.userInfo.username.startsWith('system:serviceaccount:capmox-') ||
+      request.userInfo.username.startsWith('system:serviceaccount:caaph-') ||
+      request.userInfo.username.startsWith('system:serviceaccount:kurnik-system:'))
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: validating-webhook-configuration
+webhooks:
+- name: machine-quota.kurnik.run
+  namespaceSelector:
+    matchExpressions:
+    - { key: kurnik.run/tenant, operator: Exists }
+  matchConditions:
+  - name: not-a-platform-controller
+    expression: |-
+      !(request.userInfo.username.startsWith('system:serviceaccount:capi-') ||
+      request.userInfo.username.startsWith('system:serviceaccount:capmox-') ||
+      request.userInfo.username.startsWith('system:serviceaccount:caaph-') ||
+      request.userInfo.username.startsWith('system:serviceaccount:kurnik-system:'))

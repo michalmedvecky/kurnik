@@ -1,0 +1,387 @@
+# Fixtures for developing and testing the console without Proxmox (console
+# contract, section 7). Owned by team 4; keep in step with the contract.
+# Load with `node fixtures/load.mjs` (see fixtures/README.md): it applies the
+# objects, then writes each object's `status` through the status subresource.
+# Addresses are documentation ranges; nothing here names a real installation.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kurnik-system
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-team-a
+  labels:
+    kurnik.run/tenant: team-a
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-team-b
+  labels:
+    kurnik.run/tenant: team-b
+---
+apiVersion: kurnik.run/v1alpha1
+kind: ProxmoxEnvironment
+metadata:
+  name: main
+spec:
+  endpoint:
+    urls: [https://pve1.example.com:8006]
+  credentialsRef: { name: proxmox-main }
+  templatePool: kurnik-templates
+  storage: [shared, local-lvm]
+  network:
+    zone: kurnik
+    dnsServers: [192.0.2.53]
+  vmidRange: { start: 100000, end: 199999 }
+  vmidsPerTenant: 100
+status:
+  proxmoxVersion: 9.1.2
+  proxmoxCluster: example
+  nodes: [pve1, pve2, pve3]
+  nodeResources:
+  - { name: pve1, online: true, vcpus: 64, memoryGiB: 256, allocatedVCPUs: 40, allocatedMemoryGiB: 168 }
+  - { name: pve2, online: true, vcpus: 64, memoryGiB: 256, allocatedVCPUs: 22, allocatedMemoryGiB: 96 }
+  - { name: pve3, online: false, vcpus: 32, memoryGiB: 128, allocatedVCPUs: 0, allocatedMemoryGiB: 0 }
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: Ready
+    message: ""
+    lastTransitionTime: "2026-12-16T08:00:00Z"
+---
+# A tenant near its quota: one cluster running, one growing, one waiting
+# for quota. Messages and reasons are the operator's
+# (internal/controller/cluster_controller.go, tenant_controller.go).
+apiVersion: kurnik.run/v1alpha1
+kind: Tenant
+metadata:
+  name: team-a
+spec:
+  environmentName: main
+  quota: { vcpus: 48, memoryGiB: 96, diskGiB: 1200, clusters: 2 }
+  network:
+    subnets:
+    - cidr: 198.51.100.0/24
+      gateway: 198.51.100.1
+      addresses: [198.51.100.100-198.51.100.199]
+      loadBalancerAddresses: [198.51.100.200-198.51.100.219]
+  storage: [shared]
+  owners: [group:team-a-owners]
+status:
+  namespace: tenant-team-a
+  proxmox:
+    pool: kurnik-team-a
+    user: kurnik-team-a@pve
+    vnet: kta
+    vmidRange: { start: 100000, end: 100099 }
+  usage:
+    reserved: { vcpus: 40, memoryGiB: 80, diskGiB: 760, clusters: 2 }
+    measured: { vcpus: 30, memoryGiB: 60, diskGiB: 640 }
+    measuredTime: "2026-12-17T09:55:00Z"
+  clusters:
+  - name: web
+    granted: true
+    reserved: { vcpus: 24, memoryGiB: 48, diskGiB: 460, clusters: 1 }
+  - name: shop
+    granted: true
+    reserved: { vcpus: 16, memoryGiB: 32, diskGiB: 300, clusters: 1 }
+  - name: batch
+    granted: false
+    reason: OverQuota
+    message: >-
+      over the quota of tenant team-a (vcpus: 40 granted + 16 asked > 48; clusters: 2 granted + 1 asked > 2); lower replicas or sizes, or ask for a larger quota
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: Ready
+    message: ""
+    lastTransitionTime: "2026-12-16T08:05:00Z"
+  - type: UsageMeasured
+    status: "True"
+    reason: Measured
+    message: ""
+    lastTransitionTime: "2026-12-17T09:55:00Z"
+  - type: WithinQuota
+    status: "True"
+    reason: WithinQuota
+    message: ""
+    lastTransitionTime: "2026-12-16T08:05:00Z"
+---
+# An empty tenant.
+apiVersion: kurnik.run/v1alpha1
+kind: Tenant
+metadata:
+  name: team-b
+spec:
+  environmentName: main
+  quota: { vcpus: 16, memoryGiB: 32, diskGiB: 400, clusters: 1 }
+  network:
+    subnets:
+    - cidr: 203.0.113.0/24
+      gateway: 203.0.113.1
+      addresses: [203.0.113.100-203.0.113.199]
+  storage: [shared]
+  owners: [user:bob@example.com]
+status:
+  namespace: tenant-team-b
+  proxmox:
+    pool: kurnik-team-b
+    user: kurnik-team-b@pve
+    vnet: ktb
+    vmidRange: { start: 100100, end: 100199 }
+  usage:
+    reserved: { vcpus: 0, memoryGiB: 0, diskGiB: 0, clusters: 0 }
+    measured: { vcpus: 0, memoryGiB: 0, diskGiB: 0 }
+    measuredTime: "2026-12-17T09:55:00Z"
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: Ready
+    message: ""
+    lastTransitionTime: "2026-12-16T08:05:00Z"
+---
+# Running and available.
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: web
+  namespace: tenant-team-a
+  annotations:
+    kurnik.run/granted: "true"
+    kurnik.run/oidc: platform
+    kurnik.run/reserved: '{"vcpus":24,"memoryGiB":48,"diskGiB":460,"clusters":1}'
+spec:
+  controlPlaneEndpoint: { host: 198.51.100.100, port: 6443 }
+  topology:
+    classRef: { name: standard-v0.1.0, namespace: kurnik-system }
+    version: v1.36.7
+    controlPlane: { replicas: 3 }
+    workers:
+      machineDeployments:
+      - class: worker
+        name: default
+        replicas: 2
+status:
+  phase: Provisioned
+  conditions:
+  - { type: Available, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-16T09:00:00Z" }
+  - { type: InfrastructureReady, status: "True", reason: Ready, message: "", lastTransitionTime: "2026-12-16T08:20:00Z" }
+  - { type: ControlPlaneInitialized, status: "True", reason: Initialized, message: "", lastTransitionTime: "2026-12-16T08:40:00Z" }
+  - { type: ControlPlaneAvailable, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-16T08:50:00Z" }
+  - { type: WorkersAvailable, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-16T09:00:00Z" }
+---
+# Granted, with an autoscaled pool that is growing: one worker is still
+# being created.
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: shop
+  namespace: tenant-team-a
+  annotations:
+    kurnik.run/granted: "true"
+    kurnik.run/reserved: '{"vcpus":16,"memoryGiB":32,"diskGiB":300,"clusters":1}'
+spec:
+  controlPlaneEndpoint: { host: 198.51.100.101, port: 6443 }
+  topology:
+    classRef: { name: standard-v0.1.0, namespace: kurnik-system }
+    version: v1.36.7
+    controlPlane: { replicas: 1 }
+    workers:
+      machineDeployments:
+      - class: worker
+        name: default
+        metadata:
+          annotations:
+            cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size: "1"
+            cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size: "5"
+status:
+  phase: Provisioned
+  conditions:
+  - { type: Available, status: "False", reason: NotAvailable, message: "* WorkersAvailable: 1 of 2 workers available", lastTransitionTime: "2026-12-17T09:30:00Z" }
+  - { type: InfrastructureReady, status: "True", reason: Ready, message: "", lastTransitionTime: "2026-12-16T10:20:00Z" }
+  - { type: ControlPlaneInitialized, status: "True", reason: Initialized, message: "", lastTransitionTime: "2026-12-16T10:40:00Z" }
+  - { type: ControlPlaneAvailable, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-16T10:50:00Z" }
+  - { type: WorkersAvailable, status: "False", reason: NotAvailable, message: "1 of 2 workers available", lastTransitionTime: "2026-12-17T09:30:00Z" }
+---
+# Admitted and paused, waiting for quota.
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: batch
+  namespace: tenant-team-a
+  annotations:
+    kurnik.run/paused-by-platform: "true"
+    kurnik.run/refused: >-
+      OverQuota: over the quota of tenant team-a (vcpus: 40 granted + 16 asked > 48; clusters: 2 granted + 1 asked > 2); lower replicas or sizes, or ask for a larger quota
+spec:
+  paused: true
+  topology:
+    classRef: { name: standard-v0.1.0, namespace: kurnik-system }
+    version: v1.36.8
+    controlPlane: { replicas: 1 }
+    workers:
+      machineDeployments:
+      - class: worker
+        name: default
+        replicas: 2
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: MachineDeployment
+metadata:
+  name: web-default-x7k2p
+  namespace: tenant-team-a
+  labels:
+    cluster.x-k8s.io/cluster-name: web
+    topology.cluster.x-k8s.io/owned: ""
+    topology.cluster.x-k8s.io/deployment-name: default
+spec:
+  clusterName: web
+  replicas: 2
+  selector:
+    matchLabels:
+      cluster.x-k8s.io/cluster-name: web
+      topology.cluster.x-k8s.io/deployment-name: default
+  template:
+    metadata:
+      labels:
+        cluster.x-k8s.io/cluster-name: web
+        topology.cluster.x-k8s.io/deployment-name: default
+    spec:
+      clusterName: web
+      version: v1.36.7
+      bootstrap:
+        configRef: { apiGroup: bootstrap.cluster.x-k8s.io, kind: KubeadmConfigTemplate, name: web-default-boot }
+      infrastructureRef: { apiGroup: infrastructure.cluster.x-k8s.io, kind: ProxmoxMachineTemplate, name: web-default-infra }
+status:
+  replicas: 2
+  readyReplicas: 2
+  availableReplicas: 2
+  upToDateReplicas: 2
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: MachineDeployment
+metadata:
+  name: shop-default-q9m4d
+  namespace: tenant-team-a
+  labels:
+    cluster.x-k8s.io/cluster-name: shop
+    topology.cluster.x-k8s.io/owned: ""
+    topology.cluster.x-k8s.io/deployment-name: default
+spec:
+  clusterName: shop
+  replicas: 2
+  selector:
+    matchLabels:
+      cluster.x-k8s.io/cluster-name: shop
+      topology.cluster.x-k8s.io/deployment-name: default
+  template:
+    metadata:
+      labels:
+        cluster.x-k8s.io/cluster-name: shop
+        topology.cluster.x-k8s.io/deployment-name: default
+    spec:
+      clusterName: shop
+      version: v1.36.7
+      bootstrap:
+        configRef: { apiGroup: bootstrap.cluster.x-k8s.io, kind: KubeadmConfigTemplate, name: shop-default-boot }
+      infrastructureRef: { apiGroup: infrastructure.cluster.x-k8s.io, kind: ProxmoxMachineTemplate, name: shop-default-infra }
+status:
+  replicas: 2
+  readyReplicas: 1
+  availableReplicas: 1
+  upToDateReplicas: 2
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Machine
+metadata:
+  name: web-cp-4hx8z
+  namespace: tenant-team-a
+  labels:
+    cluster.x-k8s.io/cluster-name: web
+    cluster.x-k8s.io/control-plane: ""
+spec:
+  clusterName: web
+  version: v1.36.7
+  bootstrap:
+    configRef: { apiGroup: bootstrap.cluster.x-k8s.io, kind: KubeadmConfig, name: web-cp-4hx8z }
+  infrastructureRef: { apiGroup: infrastructure.cluster.x-k8s.io, kind: ProxmoxMachine, name: web-cp-4hx8z }
+status:
+  phase: Running
+  nodeRef: { name: web-cp-4hx8z }
+  conditions:
+  - { type: Ready, status: "True", reason: Ready, message: "", lastTransitionTime: "2026-12-16T08:45:00Z" }
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Machine
+metadata:
+  name: web-default-x7k2p-a1b2c
+  namespace: tenant-team-a
+  labels:
+    cluster.x-k8s.io/cluster-name: web
+    cluster.x-k8s.io/deployment-name: web-default-x7k2p
+spec:
+  clusterName: web
+  version: v1.36.7
+  bootstrap:
+    configRef: { apiGroup: bootstrap.cluster.x-k8s.io, kind: KubeadmConfig, name: web-default-x7k2p-a1b2c }
+  infrastructureRef: { apiGroup: infrastructure.cluster.x-k8s.io, kind: ProxmoxMachine, name: web-default-x7k2p-a1b2c }
+status:
+  phase: Running
+  nodeRef: { name: web-default-x7k2p-a1b2c }
+  conditions:
+  - { type: Ready, status: "True", reason: Ready, message: "", lastTransitionTime: "2026-12-16T09:00:00Z" }
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Machine
+metadata:
+  name: shop-default-q9m4d-z9y8x
+  namespace: tenant-team-a
+  labels:
+    cluster.x-k8s.io/cluster-name: shop
+    cluster.x-k8s.io/deployment-name: shop-default-q9m4d
+spec:
+  clusterName: shop
+  version: v1.36.7
+  bootstrap:
+    configRef: { apiGroup: bootstrap.cluster.x-k8s.io, kind: KubeadmConfig, name: shop-default-q9m4d-z9y8x }
+  infrastructureRef: { apiGroup: infrastructure.cluster.x-k8s.io, kind: ProxmoxMachine, name: shop-default-q9m4d-z9y8x }
+status:
+  phase: Provisioning
+  conditions:
+  - { type: Ready, status: "False", reason: NotReady, message: "Waiting for the VM to boot", lastTransitionTime: "2026-12-17T09:30:00Z" }
+---
+apiVersion: v1
+kind: Event
+metadata:
+  name: batch.refused
+  namespace: tenant-team-a
+type: Warning
+reason: OverQuota
+message: >-
+  over the quota of tenant team-a (vcpus: 40 granted + 16 asked > 48; clusters: 2 granted + 1 asked > 2); lower replicas or sizes, or ask for a larger quota
+involvedObject:
+  apiVersion: cluster.x-k8s.io/v1beta2
+  kind: Cluster
+  name: batch
+  namespace: tenant-team-a
+source: { component: kurnik-operator }
+firstTimestamp: "2026-12-17T09:40:00Z"
+lastTimestamp: "2026-12-17T09:40:00Z"
+count: 1
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web-access
+  namespace: tenant-team-a
+data:
+  server: https://198.51.100.100:6443
+  ca.crt: |
+    -----BEGIN CERTIFICATE-----
+    (fixture: not a real certificate)
+    -----END CERTIFICATE-----
+  oidcIssuerURL: https://login.example.com/realms/kurnik
+  oidcClientID: kurnik

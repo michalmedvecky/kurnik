@@ -36,6 +36,7 @@ type NodeResource struct {
 // VMResource is one VM or template as /cluster/resources reports it.
 type VMResource struct {
 	VMID        int
+	Name        string
 	Node        string
 	Pool        string
 	Template    bool
@@ -64,6 +65,7 @@ func (c *Client) Resources(ctx context.Context) (*ClusterResources, error) {
 		MaxCPU   int    `json:"maxcpu"`
 		MaxMem   int64  `json:"maxmem"`
 		VMID     int    `json:"vmid"`
+		Name     string `json:"name"`
 		Pool     string `json:"pool"`
 		Template int    `json:"template"`
 		Tags     string `json:"tags"`
@@ -79,16 +81,16 @@ func (c *Client) Resources(ctx context.Context) (*ClusterResources, error) {
 	storageNodes := map[string][]string{}
 	for _, r := range all {
 		switch r.Type {
-		case "node":
-			nodes = append(nodes, NodeResource{Name: r.Node, Online: r.Status == "online", CPUs: r.MaxCPU, MemoryBytes: r.MaxMem})
+		case resourceNode:
+			nodes = append(nodes, NodeResource{Name: r.Node, Online: r.Status == nodeOnline, CPUs: r.MaxCPU, MemoryBytes: r.MaxMem})
 		case "qemu":
 			var tags []string
 			if r.Tags != "" {
 				tags = strings.Split(r.Tags, ";")
 			}
-			vms = append(vms, VMResource{VMID: r.VMID, Node: r.Node, Pool: r.Pool, Template: r.Template == 1,
+			vms = append(vms, VMResource{VMID: r.VMID, Name: r.Name, Node: r.Node, Pool: r.Pool, Template: r.Template == 1,
 				CPUs: r.MaxCPU, MemoryBytes: r.MaxMem, Tags: tags})
-		case "storage":
+		case paramStorage:
 			shared[r.Storage] = r.Shared == 1
 			storageNodes[r.Storage] = append(storageNodes[r.Storage], r.Node)
 		}

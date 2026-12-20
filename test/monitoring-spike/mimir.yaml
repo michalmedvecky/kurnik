@@ -1,0 +1,97 @@
+# Grafana Mimir in monolithic mode for the managed-monitoring spike.
+# One process, storing in an S3-compatible bucket (in the spike, SeaweedFS as
+# kurnik would bundle it): enough to show isolation and the object store, not
+# a production layout (see dev-docs/spikes/reports/). Run with
+# -config.expand-env=true; the S3 settings come from the environment.
+target: all,alertmanager
+multitenancy_enabled: true
+
+# No anonymous usage reports to Grafana Labs: nothing leaves the site, and
+# offline installs have no route out anyway.
+usage_stats:
+  enabled: false
+
+server:
+  http_listen_port: 9009
+  log_level: warn
+
+common:
+  storage:
+    backend: s3
+    s3:
+      endpoint: ${MIMIR_S3_ENDPOINT}
+      bucket_name: mimir
+      insecure: true
+      access_key_id: ${MIMIR_S3_ACCESS_KEY_ID}
+      secret_access_key: ${MIMIR_S3_SECRET_ACCESS_KEY}
+
+# Every path Mimir writes is under /data/mimir (an emptyDir in the pod; Mimir
+# does not create it), so it runs as a non-root user from a read-only working
+# directory.
+activity_tracker:
+  filepath: /data/mimir/metrics-activity.log
+
+blocks_storage:
+  storage_prefix: blocks
+  tsdb:
+    dir: /data/mimir/tsdb
+  bucket_store:
+    sync_dir: /data/mimir/tsdb-sync
+
+compactor:
+  data_dir: /data/mimir/compactor
+
+ruler_storage:
+  storage_prefix: rules
+
+alertmanager_storage:
+  storage_prefix: alertmanager
+
+ruler:
+  rule_path: /data/mimir/ruler
+  alertmanager_url: http://localhost:9009/alertmanager
+
+alertmanager:
+  data_dir: /data/mimir/alertmanager
+  fallback_config_file: /etc/mimir/alertmanager-fallback.yaml
+  sharding_ring:
+    replication_factor: 1
+
+ingester:
+  ring:
+    replication_factor: 1
+
+store_gateway:
+  sharding_ring:
+    replication_factor: 1
+
+memberlist:
+  join_members: []
+
+# Tenants may not read across tenants; this is Mimir's default, stated here
+# because the spike depends on it.
+tenant_federation:
+  enabled: false
+
+limits:
+  # Defaults for every tenant. kurnik would write per-tenant values into the
+  # runtime overrides from the Tenant's quota.
+  max_global_series_per_user: 150000
+  ingestion_rate: 10000
+  compactor_blocks_retention_period: 15d
+  # What one tenant may cost the others on the read and alerting paths. Values
+  # are placeholders; the spike does not test them under load.
+  max_fetched_series_per_query: 100000
+  max_query_parallelism: 14
+  ruler_max_rule_groups_per_tenant: 100
+  ruler_max_rules_per_rule_group: 50
+  alertmanager_max_config_size_bytes: 1048576
+  alertmanager_max_alerts_count: 1000
+  # The platform's default alerts live in this rule namespace of every
+  # tenant; tenants can read but not change it. The gateway drops the header
+  # that would override this, so only kurnik's own writer can.
+  ruler_protected_namespaces: kurnik-platform
+
+runtime_config:
+  file: /etc/mimir/overrides.yaml
+  period: 10s

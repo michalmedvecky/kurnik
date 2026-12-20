@@ -1,0 +1,97 @@
+# Grafana Mimir in monolithic mode, managed monitoring (decision 0031,
+# contract dev-docs/contracts/monitoring.md). One process; tenants reach it
+# only through the monitoring gateway, which sets X-Scope-OrgID. Run with
+# -config.expand-env=true: the object store comes from the Secret mimir-s3.
+target: all,alertmanager
+multitenancy_enabled: true
+
+# No anonymous usage reports: nothing leaves the site.
+usage_stats:
+  enabled: false
+
+server:
+  http_listen_port: 9009
+  log_level: warn
+
+common:
+  storage:
+    backend: s3
+    s3:
+      endpoint: ${MIMIR_S3_ENDPOINT}
+      bucket_name: ${MIMIR_S3_BUCKET}
+      region: ${MIMIR_S3_REGION:}
+      insecure: ${MIMIR_S3_INSECURE:false}
+      access_key_id: ${MIMIR_S3_ACCESS_KEY_ID}
+      secret_access_key: ${MIMIR_S3_SECRET_ACCESS_KEY}
+
+# Every path Mimir writes is under /data (a volume), so it runs as a
+# non-root user with a read-only root filesystem.
+activity_tracker:
+  filepath: /data/metrics-activity.log
+
+blocks_storage:
+  storage_prefix: blocks
+  tsdb:
+    dir: /data/tsdb
+  bucket_store:
+    sync_dir: /data/tsdb-sync
+
+compactor:
+  data_dir: /data/compactor
+
+ruler_storage:
+  storage_prefix: rules
+
+alertmanager_storage:
+  storage_prefix: alertmanager
+
+ruler:
+  rule_path: /data/ruler
+  alertmanager_url: http://localhost:9009/alertmanager
+
+alertmanager:
+  data_dir: /data/alertmanager
+  fallback_config_file: /etc/mimir/alertmanager-fallback.yaml
+  sharding_ring:
+    replication_factor: 1
+
+ingester:
+  ring:
+    replication_factor: 1
+
+store_gateway:
+  sharding_ring:
+    replication_factor: 1
+
+memberlist:
+  join_members: []
+
+# Tenants never read across tenants.
+tenant_federation:
+  enabled: false
+
+limits:
+  # For tenant ids the operator has not written (none reach Mimir through
+  # the gateway); each tenant's own limits come from its quota, in the
+  # runtime configuration below.
+  max_global_series_per_user: 1000
+  ingestion_rate: 1000
+  ingestion_burst_size: 10000
+  compactor_blocks_retention_period: 720h
+  # What one tenant may cost the others on the read and alerting paths.
+  max_fetched_series_per_query: 100000
+  max_query_parallelism: 14
+  ruler_max_rule_groups_per_tenant: 100
+  ruler_max_rules_per_rule_group: 50
+  alertmanager_max_config_size_bytes: 1048576
+  alertmanager_max_alerts_count: 1000
+  # The platform's default alerts live in this rule namespace of every
+  # tenant; tenants can read but not change it. The gateway drops the
+  # header that would override this.
+  ruler_protected_namespaces: kurnik-platform
+
+# Per-tenant limits from each Tenant's spec.quota.metrics, written by the
+# operator into the ConfigMap kurnik-mimir-limits.
+runtime_config:
+  file: /etc/mimir-limits/runtime.yaml
+  period: 10s

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -117,7 +118,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		return ctrl.Result{}, r.releaseRefused(ctx, c)
 	}
 	if c.GetAnnotations()[AnnotationGranted] == valueTrue {
-		return ctrl.Result{}, r.lowerReservation(ctx, c)
+		return ctrl.Result{}, r.keepGranted(ctx, c, tenantName)
 	}
 	var t kurnikv1.Tenant
 	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
@@ -155,15 +156,9 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	if err != nil || !ready {
 		return ctrl.Result{RequeueAfter: 3 * time.Second}, err
 	}
-	var lbs []string
-	if len(t.Spec.Network.Subnets[0].LoadBalancerAddresses) > 0 {
-		for i := range defaultLoadBalancerCount {
-			a, ok, err := r.claim(ctx, c, fmt.Sprintf("%s-lb-%d", c.GetName(), i), PoolLoadBalancers)
-			if err != nil || !ok {
-				return ctrl.Result{RequeueAfter: 3 * time.Second}, err
-			}
-			lbs = append(lbs, a)
-		}
+	lbs, ready, err := r.claimLoadBalancers(ctx, c, &t)
+	if err != nil || !ready {
+		return ctrl.Result{RequeueAfter: 3 * time.Second}, err
 	}
 
 	// Decide again: other clusters may have been granted while this one
@@ -187,12 +182,20 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		nodes = env.Status.Nodes
 	}
 	machines := t.Status.Proxmox.MachineVMIDs
+	network := map[string]any{"bridge": t.Status.Proxmox.Vnet, "gateway": sub.Gateway, "prefix": int64(prefix),
+		"nodeAddressPool": PoolNodes}
+	if invalid, err := r.addNodePrefixes(ctx, c, network, sub.Addresses, append([]string{endpoint}, lbs...)); err != nil {
+		return ctrl.Result{}, err
+	} else if invalid != nil {
+		return r.refuse(ctx, c, "InvalidNetwork", invalid.Error()+
+			fmt.Sprintf("; a platform administrator corrects spec.network.subnets[0].addresses of Tenant %s", t.Name), time.Minute)
+	}
 	value := map[string]any{
 		"environmentName":       env.Name,
 		"proxmoxPool":           t.Status.Proxmox.Pool,
 		"vmidRange":             map[string]any{"start": int64(machines.Start), "end": int64(machines.End)},
 		"controllerVMID":        int64(controllerVMID),
-		"network":               map[string]any{"bridge": t.Status.Proxmox.Vnet, "gateway": sub.Gateway, "prefix": int64(prefix), "nodeAddressPool": PoolNodes},
+		"network":               network,
 		"credentialsSecret":     SecretName("capmox"),
 		"controlPlaneEndpoint":  endpoint,
 		"loadBalancerAddresses": toAny(lbs),
@@ -201,7 +204,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		"storage":               toAny(t.Spec.Storage),
 		"tags":                  toAny([]string{installationTag(inst.ID)}),
 	}
-	if err := setVariable(c, "kurnik", value); err != nil {
+	if err := setVariable(c, variableKurnik, value); err != nil {
 		return ctrl.Result{}, err
 	}
 	platformOIDC, err := setPlatformOIDC(c, inst)
@@ -344,10 +347,10 @@ func (r *ClusterReconciler) decide(ctx context.Context, c *unstructured.Unstruct
 		return 0, "", "", err
 	}
 	granted, usedVMIDs := grantedSoFar(all.Items, c.GetName())
-	hard := t.Spec.Quota
+	hard := t.Spec.Quota.Quota
 	var over []string
 	check := func(what string, g, w, h int) {
-		if g+w > h {
+		if OverQuota(g, w, h) {
 			over = append(over, fmt.Sprintf("%s: %d granted + %d asked > %d", what, g, w, h))
 		}
 	}
@@ -378,10 +381,10 @@ func grantedSoFar(clusters []unstructured.Unstructured, self string) (kurnikv1.Q
 		}
 		var q kurnikv1.Quota
 		_ = json.Unmarshal([]byte(o.GetAnnotations()[AnnotationReserved]), &q)
-		granted.VCPUs += q.VCPUs
-		granted.MemoryGiB += q.MemoryGiB
-		granted.DiskGiB += q.DiskGiB
-		granted.Clusters++
+		granted.VCPUs = addCapped(granted.VCPUs, q.VCPUs)
+		granted.MemoryGiB = addCapped(granted.MemoryGiB, q.MemoryGiB)
+		granted.DiskGiB = addCapped(granted.DiskGiB, q.DiskGiB)
+		granted.Clusters = addCapped(granted.Clusters, 1)
 		if id, err := strconv.Atoi(o.GetAnnotations()[AnnotationControllerVMID]); err == nil {
 			used[id] = true
 		}
@@ -421,7 +424,7 @@ func (r *ClusterReconciler) claim(ctx context.Context, c *unstructured.Unstructu
 			APIVersion: gvkCluster.GroupVersion().String(), Kind: kindCluster, Name: c.GetName(), UID: c.GetUID(),
 		}})
 		_ = unstructured.SetNestedField(cl.Object, map[string]any{
-			"apiGroup": groupIPAM, "kind": "InClusterIPPool", "name": pool,
+			"apiGroup": groupIPAM, fieldKind: "InClusterIPPool", "name": pool,
 		}, "spec", "poolRef")
 		return "", false, r.Create(ctx, cl)
 	}
@@ -477,6 +480,148 @@ func variable(vars []any, name string, into any) {
 	}
 }
 
+// claimLoadBalancers claims the cluster's LoadBalancer addresses, when the
+// tenant has a pool for them.
+func (r *ClusterReconciler) claimLoadBalancers(ctx context.Context, c *unstructured.Unstructured,
+	t *kurnikv1.Tenant) ([]string, bool, error) {
+	if len(t.Spec.Network.Subnets[0].LoadBalancerAddresses) == 0 {
+		return nil, true, nil
+	}
+	var lbs []string
+	for i := range defaultLoadBalancerCount {
+		a, ok, err := r.claim(ctx, c, fmt.Sprintf("%s-lb-%d", c.GetName(), i), PoolLoadBalancers)
+		if err != nil || !ok {
+			return nil, false, err
+		}
+		lbs = append(lbs, a)
+	}
+	return lbs, true, nil
+}
+
+// keepGranted maintains a granted cluster: its node prefixes and its
+// reservation.
+func (r *ClusterReconciler) keepGranted(ctx context.Context, c *unstructured.Unstructured, tenantName string) error {
+	if err := r.refreshNodePrefixes(ctx, c, tenantName); err != nil {
+		return err
+	}
+	return r.lowerReservation(ctx, c)
+}
+
+// refreshNodePrefixes keeps kurnik.network.nodePrefixes of a granted
+// cluster equal to the tenant's node pool without the cluster's own API
+// endpoint and LoadBalancer addresses: the pool can grow after the grant,
+// and clusters granted before the field existed lack it.
+func (r *ClusterReconciler) refreshNodePrefixes(ctx context.Context, c *unstructured.Unstructured, tenantName string) error {
+	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+	var value map[string]any
+	variable(vars, variableKurnik, &value)
+	network, _ := value["network"].(map[string]any)
+	endpoint, _ := value["controlPlaneEndpoint"].(string)
+	if network == nil || endpoint == "" {
+		return nil
+	}
+	if ok, err := r.classTakesNodePrefixes(ctx, c); err != nil || !ok {
+		return err
+	}
+	var t kurnikv1.Tenant
+	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if len(t.Spec.Network.Subnets) == 0 {
+		return nil
+	}
+	exclude := []string{endpoint}
+	lbs, _ := value["loadBalancerAddresses"].([]any)
+	for _, a := range lbs {
+		if s, ok := a.(string); ok {
+			exclude = append(exclude, s)
+		}
+	}
+	want, err := nodePrefixes(t.Spec.Network.Subnets[0].Addresses, exclude...)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "node addresses of the tenant", "tenant", t.Name)
+		if r.Recorder != nil {
+			r.Recorder.Eventf(c, corev1.EventTypeWarning, "InvalidNetwork",
+				"node addresses not updated: %v; a platform administrator corrects spec.network.subnets[0].addresses of Tenant %s",
+				err, t.Name)
+		}
+		return nil
+	}
+	if have, _ := network["nodePrefixes"].([]any); equalStrings(have, want) {
+		return nil
+	}
+	network["nodePrefixes"] = toAny(want)
+	if err := setVariable(c, variableKurnik, value); err != nil {
+		return err
+	}
+	return r.Update(ctx, c)
+}
+
+// addNodePrefixes sets network.nodePrefixes, when the cluster's class
+// declares it, to the node pool without the excluded addresses. It returns
+// invalid when the pool does not parse.
+func (r *ClusterReconciler) addNodePrefixes(ctx context.Context, c *unstructured.Unstructured, network map[string]any,
+	pool, exclude []string) (invalid, err error) {
+	ok, err := r.classTakesNodePrefixes(ctx, c)
+	if err != nil || !ok {
+		return nil, err
+	}
+	nodeNet, invalid := nodePrefixes(pool, exclude...)
+	if invalid != nil {
+		return invalid, nil
+	}
+	network["nodePrefixes"] = toAny(nodeNet)
+	return nil, nil
+}
+
+// classTakesNodePrefixes tells whether the cluster's class declares
+// kurnik.network.nodePrefixes. Cluster API refuses a variable value with a
+// field its class does not declare, so clusters of a class release from
+// before the field (standard-v0.1.0) never get it; for them a node pool
+// that does not parse is not a reason to refuse, as before the field. The
+// read is a live GET unless the manager caches unstructured objects; cheap
+// at today's reconcile rate.
+func (r *ClusterReconciler) classTakesNodePrefixes(ctx context.Context, c *unstructured.Unstructured) (bool, error) {
+	name, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "name")
+	ns, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "namespace")
+	if name == "" {
+		return false, nil
+	}
+	if ns == "" {
+		ns = c.GetNamespace()
+	}
+	cc := &unstructured.Unstructured{}
+	cc.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: "ClusterClass"})
+	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, cc); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	vars, _, _ := unstructured.NestedSlice(cc.Object, "spec", "variables")
+	for _, v := range vars {
+		m, _ := v.(map[string]any)
+		if m["name"] != variableKurnik {
+			continue
+		}
+		_, found, _ := unstructured.NestedMap(m, "schema", "openAPIV3Schema", "properties", "network", "properties", "nodePrefixes")
+		return found, nil
+	}
+	return false, nil
+}
+
+// variableKurnik is the class variable only the platform writes.
+const variableKurnik = "kurnik"
+
+func equalStrings(have []any, want []string) bool {
+	if len(have) != len(want) {
+		return false
+	}
+	for i, v := range have {
+		if s, _ := v.(string); s != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // worstCase is the cluster's reservation (API contract, section 6): control
 // plane plus every pool at its maximum, plus one surge machine per control
 // plane and per pool.
@@ -495,13 +640,26 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 		cpReplicas = 1
 	}
 	q := kurnikv1.Quota{}
+	// Sizes and counts come from the user, before any schema has checked
+	// them at admission: an overflow would wrap to a reservation that fits.
+	tooLarge := false
+	mulAdd := func(acc *int, s, n int) {
+		if n > 0 && s > (math.MaxInt-*acc)/n {
+			tooLarge = true
+			return
+		}
+		*acc += s * n
+	}
 	add := func(s Size, n int) {
-		q.VCPUs += s.VCPUs * n
-		q.MemoryGiB += s.MemoryGiB * n
-		q.DiskGiB += s.DiskGiB * n
+		mulAdd(&q.VCPUs, s.VCPUs, n)
+		mulAdd(&q.MemoryGiB, s.MemoryGiB, n)
+		mulAdd(&q.DiskGiB, s.DiskGiB, n)
 	}
 	if cpReplicas < 1 || cp.VCPUs < 1 || cp.MemoryGiB < 1 || cp.DiskGiB < 1 {
 		return kurnikv1.Quota{}, errors.New("the control plane needs at least 1 replica and at least 1 of each size")
+	}
+	if cpReplicas > maxReplicas {
+		return kurnikv1.Quota{}, fmt.Errorf("the control plane has %d replicas; at most %d are allowed", cpReplicas, maxReplicas)
 	}
 	add(cp, int(cpReplicas)+1)
 	mds, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
@@ -513,6 +671,9 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 			n = int(r)
 		case float64: // decoded by encoding/json rather than the API machinery
 			n = int(r)
+		}
+		if n < 0 {
+			return q, fmt.Errorf("pool %v: replicas must be at least 0", md["name"])
 		}
 		if meta, ok := md["metadata"].(map[string]any); ok {
 			if a, ok := meta["annotations"].(map[string]any); ok {
@@ -530,6 +691,9 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 		if n < 0 {
 			return q, fmt.Errorf("pool %v: replicas must be at least 0", md["name"])
 		}
+		if n > maxReplicas {
+			return q, fmt.Errorf("pool %v: %d replicas (the larger of replicas and the autoscaler max-size); at most %d are allowed", md["name"], n, maxReplicas)
+		}
 		s := wk
 		if vs, ok := md["variables"].(map[string]any); ok {
 			if ov, ok := vs["overrides"].([]any); ok {
@@ -541,9 +705,32 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 		}
 		add(s, n+1)
 	}
+	if tooLarge {
+		return kurnikv1.Quota{}, fmt.Errorf("the sizes times the replicas add up to more than %d of vCPUs, memory or disk; lower them", math.MaxInt)
+	}
 	q.Clusters = 1
 	return q, nil
 }
+
+// OverQuota reports whether others plus want is more than quota, for
+// amounts of at least 0, without adding them: a sum could overflow and wrap
+// to an amount that fits.
+func OverQuota(others, want, quota int) bool { return want > quota-others }
+
+// addCapped adds two amounts of at least 0 (a negative one counts as 0) and
+// stops at math.MaxInt instead of wrapping, so a sum is never smaller than
+// what it adds up.
+func addCapped(a, b int) int {
+	a, b = max(a, 0), max(b, 0)
+	if b > math.MaxInt-a {
+		return math.MaxInt
+	}
+	return a + b
+}
+
+// maxReplicas is the most replicas a control plane or pool can have: Cluster
+// API counts replicas in 32 bits.
+const maxReplicas = math.MaxInt32
 
 func condTrue(conds []metav1.Condition, typ string) bool {
 	for _, c := range conds {

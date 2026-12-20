@@ -1,0 +1,8 @@
+# Per-tenant limits, the part of the Tenant's quota that applies to metrics.
+# The spike gives tenant-b a tiny series limit to show it is enforced.
+overrides:
+  tenant-a:
+    compactor_blocks_retention_period: 30d
+  tenant-b:
+    max_global_series_per_user: 20
+    compactor_blocks_retention_period: 7d

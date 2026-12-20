@@ -1,0 +1,205 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/yaml"
+
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/monitoring"
+)
+
+// Managed monitoring (decision 0031): Grafana Mimir behind the monitoring
+// gateway, in the namespace kurnik-monitoring. The operator writes each
+// tenant's metrics quota into Mimir's runtime configuration, which Mimir
+// rereads on its own.
+const (
+	// MonitoringNamespace holds Mimir, its object store and the gateway.
+	// Without it, managed monitoring is not installed and the operator
+	// writes nothing for it.
+	MonitoringNamespace = "kurnik-monitoring"
+	// MimirRuntimeConfigMap is Mimir's runtime configuration, which holds
+	// the per-tenant limits; KeyMimirRuntime is its file.
+	MimirRuntimeConfigMap = "kurnik-mimir-limits"
+	KeyMimirRuntime       = "runtime.yaml"
+	// mimirBurstFactor: Mimir's own default burst is twenty times its
+	// default rate.
+	mimirBurstFactor = 20
+	// minBurst lets one full remote-write request through even at a low
+	// rate: Mimir refuses a request with more samples than the burst, and
+	// Prometheus sends up to 2000 per request.
+	minBurst = 10000
+)
+
+// MonitoringTenantID is the tenant's id in the metrics backend, the
+// X-Scope-OrgID the gateway sets (contract monitoring.md). The UID
+// keeps a tenant that is deleted and made again under the same name apart
+// from the old one's metrics; the name keeps it readable.
+func MonitoringTenantID(t *kurnikv1.Tenant) string {
+	return monitoring.TenantID(t)
+}
+
+// MonitoringEnabled says whether the tenant gets managed monitoring: its
+// series quota is above zero.
+func MonitoringEnabled(t *kurnikv1.Tenant) bool {
+	return monitoring.Enabled(t)
+}
+
+// mimirLimits are the per-tenant limits kurnik sets, in Mimir's names.
+type mimirLimits struct {
+	MaxGlobalSeriesPerUser         int64   `json:"max_global_series_per_user"`
+	IngestionRate                  float64 `json:"ingestion_rate"`
+	IngestionBurstSize             int64   `json:"ingestion_burst_size"`
+	CompactorBlocksRetentionPeriod string  `json:"compactor_blocks_retention_period"`
+}
+
+// mimirRuntime is the runtime configuration file.
+type mimirRuntime struct {
+	Overrides map[string]mimirLimits `json:"overrides"`
+}
+
+// limitsOf turns a tenant's metrics quota into Mimir's limits. The API
+// defaults every field; should rate or retention still be missing, they get
+// the API's defaults here (a missing activeSeries means no monitoring, see
+// MonitoringEnabled).
+func limitsOf(q kurnikv1.MetricsQuota) mimirLimits {
+	series := derefInt64(q.ActiveSeries)
+	rate := derefInt64(q.SamplesPerSecond)
+	if rate <= 0 {
+		rate = 20000
+	}
+	days := int64(30)
+	if q.RetentionDays != nil && *q.RetentionDays > 0 {
+		days = int64(*q.RetentionDays)
+	}
+	return mimirLimits{
+		MaxGlobalSeriesPerUser:         series,
+		IngestionRate:                  float64(rate),
+		IngestionBurstSize:             max(rate*mimirBurstFactor, minBurst),
+		CompactorBlocksRetentionPeriod: fmt.Sprintf("%dh", days*24),
+	}
+}
+
+func derefInt64(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+// RuntimeConfig renders Mimir's runtime configuration for these tenants:
+// one entry per tenant with managed monitoring; keys are sorted, so the
+// same tenants give the same bytes.
+func RuntimeConfig(tenants []kurnikv1.Tenant) ([]byte, error) {
+	rt := mimirRuntime{Overrides: map[string]mimirLimits{}}
+	for i := range tenants {
+		t := &tenants[i]
+		if MonitoringEnabled(t) {
+			rt.Overrides[MonitoringTenantID(t)] = limitsOf(t.Spec.Quota.Metrics)
+		}
+	}
+	return yaml.Marshal(rt)
+}
+
+// MonitoringLimitsReconciler writes every tenant's metrics quota into
+// Mimir's runtime configuration.
+type MonitoringLimitsReconciler struct {
+	client.Client
+}
+
+// +kubebuilder:rbac:groups=kurnik.run,resources=tenants,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
+
+// Reconcile renders the runtime configuration from all tenants; the
+// request only says that one of them changed.
+func (r *MonitoringLimitsReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
+	var ns corev1.Namespace
+	if err := r.Get(ctx, client.ObjectKey{Name: MonitoringNamespace}, &ns); err != nil {
+		// Managed monitoring is not installed.
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !ns.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
+	}
+	var tenants kurnikv1.TenantList
+	if err := r.List(ctx, &tenants); err != nil {
+		return ctrl.Result{}, err
+	}
+	conf, err := RuntimeConfig(tenants.Items)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: MonitoringNamespace, Name: MimirRuntimeConfigMap}}
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
+		if cm.Labels == nil {
+			cm.Labels = map[string]string{}
+		}
+		cm.Labels["app.kubernetes.io/managed-by"] = "kurnik-operator"
+		cm.Data = map[string]string{KeyMimirRuntime: string(conf)}
+		return nil
+	})
+	if apierrors.IsNotFound(err) {
+		return ctrl.Result{}, nil // the namespace went away meanwhile
+	}
+	return ctrl.Result{}, err
+}
+
+// monitoringKey is the one request this reconciler works on.
+var monitoringKey = ctrl.Request{NamespacedName: client.ObjectKey{Namespace: MonitoringNamespace, Name: MimirRuntimeConfigMap}}
+
+// SetupWithManager sets up the controller with the Manager.
+func (r *MonitoringLimitsReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	all := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []ctrl.Request {
+		return []ctrl.Request{monitoringKey}
+	})
+	isRuntime := predicate.NewPredicateFuncs(func(o client.Object) bool {
+		return o.GetNamespace() == MonitoringNamespace && o.GetName() == MimirRuntimeConfigMap
+	})
+	isMonitoringNS := predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetName() == MonitoringNamespace })
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("monitoring-limits").
+		// A Tenant's quota, its deletion, and the namespace appearing
+		// when monitoring is installed after the tenants.
+		Watches(&kurnikv1.Tenant{}, all, builder.WithPredicates(predicate.Or[client.Object](
+			predicate.GenerationChangedPredicate{}, deletionChanged))).
+		Watches(&corev1.Namespace{}, all, builder.WithPredicates(isMonitoringNS)).
+		// Someone else's edit of the file is written over at once.
+		Watches(&corev1.ConfigMap{}, all, builder.WithPredicates(isRuntime)).
+		Complete(r)
+}
+
+// deletionChanged passes an object whose deletion started: a tenant being
+// deleted keeps its generation.
+var deletionChanged = predicate.Funcs{
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		return e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero()
+	},
+}

@@ -20,10 +20,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -45,6 +47,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/proxmox"
 	"github.com/michalmedvecky/kurnik/internal/volumeguard"
 )
 
@@ -69,6 +72,41 @@ type ClusterControllersReconciler struct {
 	// front of each CSI controller (decision 0011).
 	VolumeGuardImage string
 	Recorder         record.EventRecorder
+	// Placeholders returns the Proxmox client that makes and removes
+	// placeholder VMs; nil means the platform client of env (tests
+	// replace it).
+	Placeholders func(ctx context.Context, env *kurnikv1.ProxmoxEnvironment) (PlaceholderAPI, error)
+	// WakeTenant, when set, reconciles a Tenant at once. It is called the
+	// first time this process sees a cluster's placeholder, so that the
+	// tenant controller grants the CSI user that VMID, which it does only
+	// once the VMID holds a VM (decision 0030).
+	WakeTenant func(tenant string)
+	woken      sync.Map // controller VMID -> struct{}
+}
+
+// PlaceholderAPI is the part of the Proxmox client that keeps a cluster's
+// placeholder VM (decision 0030, point 2).
+type PlaceholderAPI interface {
+	EnsurePlaceholder(ctx context.Context, nodes, storages []string, p proxmox.Placeholder, adopt bool) error
+	DeletePlaceholder(ctx context.Context, p proxmox.Placeholder, nodes, storages []string) ([]string, error)
+}
+
+// placeholderOf is the placeholder VM of a cluster: its name and pool come
+// from the installation and the Tenant, never from the Cluster.
+func placeholderOf(inst Installation, tenant, cluster string, vmid int) proxmox.Placeholder {
+	return proxmox.Placeholder{VMID: vmid, Name: proxmox.PlaceholderName(inst.Prefix(), tenant, cluster),
+		Pool: proxmox.VolumeOwnerPool(inst.Prefix()), Tag: installationTag(inst.ID)}
+}
+
+func (r *ClusterControllersReconciler) placeholders(ctx context.Context, env *kurnikv1.ProxmoxEnvironment) (PlaceholderAPI, error) {
+	if r.Placeholders != nil {
+		return r.Placeholders(ctx, env)
+	}
+	inst, err := readInstallation(ctx, r.Client)
+	if err != nil {
+		return nil, err
+	}
+	return platformClient(ctx, r.Client, inst, env, nil)
 }
 
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
@@ -94,14 +132,6 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 		if err := r.Update(ctx, c); err != nil {
 			return ctrl.Result{}, err
 		}
-	}
-	// The kubeconfig appears once the control plane is initialised.
-	var kc corev1.Secret
-	if err := r.Get(ctx, client.ObjectKey{Namespace: c.GetNamespace(), Name: c.GetName() + "-kubeconfig"}, &kc); err != nil {
-		if apierrors.IsNotFound(err) {
-			return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
-		}
-		return ctrl.Result{}, err
 	}
 	var t kurnikv1.Tenant
 	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
@@ -140,6 +170,19 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 			env.Name+" lists no Proxmox node, so the volume guard could not count the tenant's volumes")
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
+	// Made before the control plane is up, so the VMID is taken early.
+	stop, phErr, err := r.placeholder(ctx, c, &t, &env, nodes, controllerVMID)
+	if stop != nil || err != nil {
+		return *stopOr(stop), err
+	}
+	// The kubeconfig appears once the control plane is initialised.
+	var kc corev1.Secret
+	if err := r.Get(ctx, client.ObjectKey{Namespace: c.GetNamespace(), Name: c.GetName() + "-kubeconfig"}, &kc); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+		}
+		return ctrl.Result{}, err
+	}
 	guard := guardSpec{Image: r.VolumeGuardImage, VMID: controllerVMID, Storages: tenantStorages(&t, &env),
 		Tenant: t.Name, Controllers: *t.Status.Proxmox.ControllerVMIDs, Nodes: nodes, Namespace: c.GetNamespace()}
 
@@ -147,7 +190,7 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 		APIVersion: gvkCluster.GroupVersion().String(), Kind: kindCluster,
 		Name: c.GetName(), UID: c.GetUID(), Controller: new(true),
 	}
-	for _, comp := range []string{"ccm", "csi"} {
+	for _, comp := range []string{proxmox.ComponentCCM, proxmox.ComponentCSI} {
 		var tok corev1.Secret
 		if err := r.Get(ctx, client.ObjectKey{Namespace: c.GetNamespace(), Name: SecretName(comp)}, &tok); err != nil {
 			return ctrl.Result{RequeueAfter: 30 * time.Second}, client.IgnoreNotFound(err)
@@ -181,8 +224,97 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 			return ctrl.Result{}, err
 		}
 	}
+	if phErr != nil {
+		return ctrl.Result{}, phErr
+	}
 	logf.FromContext(ctx).V(1).Info("cluster controllers in place", "cluster", req.NamespacedName)
-	return ctrl.Result{}, nil
+	// Again now and then: a placeholder deleted by hand, or a foreign VM
+	// on the VMID, is noticed without a change to the Cluster.
+	return ctrl.Result{RequeueAfter: placeholderRecheck}, nil
+}
+
+// placeholderRecheck is how often a cluster's placeholder VM is checked.
+const placeholderRecheck = 10 * time.Minute
+
+func stopOr(r *ctrl.Result) *ctrl.Result {
+	if r == nil {
+		return &ctrl.Result{}
+	}
+	return r
+}
+
+// placeholder makes sure the cluster's placeholder VM is there; it owns the
+// cluster's volumes on Proxmox, and without it the CSI controller would name
+// volumes after a VMID someone else may use. stop, when set, ends Reconcile
+// with that result. soft is an error to return only after the controllers'
+// configuration is updated: Proxmox not answering must not hold back new
+// tokens of controllers that run already, whose placeholder was made
+// before; a cluster whose CSI controller does not run yet waits for it.
+func (r *ClusterControllersReconciler) placeholder(ctx context.Context, c *unstructured.Unstructured,
+	t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment, nodes []string, vmid int) (stop *ctrl.Result, soft, err error) {
+	inst, err := readInstallation(ctx, r.Client)
+	if err != nil {
+		return nil, nil, err
+	}
+	ph, err := r.placeholders(ctx, env)
+	if err != nil {
+		return nil, nil, err
+	}
+	adopt, err := r.hadCSI(ctx, c)
+	if err != nil {
+		return nil, nil, err
+	}
+	phErr := ph.EnsurePlaceholder(ctx, nodes, env.Spec.Storage, placeholderOf(inst, t.Name, c.GetName(), vmid), adopt)
+	csi := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + "-proxmox-csi"}}
+	switch {
+	case phErr == nil:
+		if _, seen := r.woken.LoadOrStore(vmid, struct{}{}); !seen && r.WakeTenant != nil {
+			r.WakeTenant(t.Name)
+		}
+		return nil, nil, nil
+	case errors.Is(phErr, proxmox.ErrForeignVM):
+		// The VMID is not, or no longer, the cluster's own: no CSI
+		// controller may name volumes after it.
+		if err := r.Delete(ctx, csi); client.IgnoreNotFound(err) != nil {
+			return nil, nil, err
+		}
+		r.event(c, "PlaceholderBlocked", fmt.Sprintf("kurnik runs no CSI controller for this cluster: its "+
+			"controller VMID %d holds a VM kurnik did not make (%v). Free that VMID on Proxmox, or remove the "+
+			"VMID from the environment's range.", vmid, phErr))
+		return &ctrl.Result{RequeueAfter: 5 * time.Minute}, nil, nil
+	case errors.Is(phErr, proxmox.ErrOrphanVolumes):
+		// Only a cluster that never ran a CSI controller gets here, so no
+		// controller of its own is running.
+		r.event(c, "PlaceholderBlocked", fmt.Sprintf("kurnik starts no CSI controller for this new cluster: its "+
+			"controller VMID %d already owns volumes (%v), which the cluster would take over. They may hold data "+
+			"of another cluster: an admin finds out whose they are before anything else, and either frees the VMID "+
+			"or removes it from the environment's range. kurnik deletes nothing here.", vmid, phErr))
+		return &ctrl.Result{RequeueAfter: 5 * time.Minute}, nil, nil
+	default:
+		err := r.Get(ctx, client.ObjectKeyFromObject(csi), csi)
+		if err != nil {
+			return nil, nil, errors.Join(fmt.Errorf("placeholder VM of cluster %s: %w", c.GetName(), phErr),
+				client.IgnoreNotFound(err))
+		}
+		return nil, fmt.Errorf("placeholder VM of cluster %s: %w", c.GetName(), phErr), nil
+	}
+}
+
+// hadCSI tells whether kurnik configured a CSI controller for this very
+// Cluster before: its configuration Secret, owned by the Cluster's UID. Its
+// volumes on the controller VMID are then its own, also those made before
+// placeholder VMs existed. Tenant owners cannot write Secrets, and the
+// Secret goes with the Cluster.
+func (r *ClusterControllersReconciler) hadCSI(ctx context.Context, c *unstructured.Unstructured) (bool, error) {
+	var sec corev1.Secret
+	err := r.Get(ctx, client.ObjectKey{Namespace: c.GetNamespace(), Name: c.GetName() + "-proxmox-csi"}, &sec)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(sec.OwnerReferences, func(o metav1.OwnerReference) bool { return o.UID == c.GetUID() }), nil
 }
 
 const kubeconfigVolume = "kubeconfig"
@@ -207,9 +339,32 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 	if len(machines.Items) > 0 {
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 	}
+	// The CSI controller goes first, with its pods, so that it makes no
+	// volume after the placeholder's volumes are listed.
+	csi := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + "-proxmox-csi"}}
+	if err := r.Delete(ctx, csi, client.PropagationPolicy(metav1.DeletePropagationForeground)); err == nil {
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+	} else if !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
 	vmid, _ := strconv.Atoi(c.GetAnnotations()[AnnotationControllerVMID])
 	if vmid > 0 {
-		if err := r.deleteVolumes(ctx, c, vmid); err != nil {
+		deleted, err := r.deleteVolumes(ctx, c, vmid)
+		if len(deleted) > 0 {
+			r.normalEvent(c, "VolumesDeleted", fmt.Sprintf("kurnik deleted %d volumes of this cluster: %s.",
+				len(deleted), strings.Join(deleted, ", ")))
+		}
+		switch {
+		case errors.Is(err, proxmox.ErrForeignVM):
+			// The VM on the VMID is not kurnik's, so its volumes are not
+			// the cluster's to delete; the cluster need not wait for them.
+			r.event(c, "VolumesNotDeleted", fmt.Sprintf("kurnik deleted none of this cluster's volumes: %v. "+
+				"Volumes named vm-%d-... are left to whoever owns that VM.", err, vmid))
+		case err != nil:
+			// The cluster stays until its volumes are gone, so say why
+			// (issue #78): the owner sees the events, not the operator log.
+			r.event(c, "VolumeCleanupFailed", fmt.Sprintf("kurnik cannot yet delete this cluster's volumes: %v. "+
+				"The cluster stays until they are deleted; kurnik retries.", err))
 			return ctrl.Result{}, err
 		}
 	}
@@ -234,37 +389,49 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 // ProxmoxEnvironment, never from the Cluster, which its owner may edit: the
 // VMID must be one of the tenant's controller VMIDs, and the storages are the
 // tenant's that the environment also lists.
-func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *unstructured.Unstructured, vmid int) error {
+func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *unstructured.Unstructured,
+	vmid int) ([]string, error) {
 	t, env, err := tenantOfNamespace(ctx, r.Client, c.GetNamespace())
 	if err != nil {
-		return fmt.Errorf("not deleting volumes of VMID %d: %w", vmid, err)
+		return nil, fmt.Errorf("not deleting volumes of VMID %d: %w", vmid, err)
 	}
 	cr := t.Status.Proxmox.ControllerVMIDs
 	if cr == nil || vmid < cr.Start || vmid > cr.End {
-		return fmt.Errorf("controller VMID %d is not one of tenant %s's; not deleting its volumes", vmid, t.Name)
+		return nil, fmt.Errorf("controller VMID %d is not one of tenant %s's; not deleting its volumes", vmid, t.Name)
 	}
 	storages := tenantStorages(t, env)
 	nodes := env.Status.Nodes
 	if len(nodes) == 0 {
-		return fmt.Errorf("environment %s lists no Proxmox node", env.Name)
+		return nil, fmt.Errorf("environment %s lists no Proxmox node", env.Name)
 	}
 	inst, err := readInstallation(ctx, r.Client)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	px, err := platformClient(ctx, r.Client, inst, env, nil)
+	px, err := r.placeholders(ctx, env)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// The storages are shared, so any node lists every volume on them.
-	deleted, err := px.DeleteOwnedVolumes(ctx, nodes[0], storages, vmid)
-	if err != nil {
-		return err
+	// The volumes on the tenant's storages go one by one through the
+	// placeholder's configuration, then the placeholder. What was deleted
+	// before a failure is reported too.
+	deleted, err := px.DeletePlaceholder(ctx, placeholderOf(inst, t.Name, c.GetName(), vmid), nodes, storages)
+	if err == nil {
+		// A next cluster on this VMID gets a new placeholder, whose
+		// grant the tenant must make again: wake it then too.
+		r.woken.Delete(vmid)
 	}
 	if len(deleted) > 0 {
 		logf.FromContext(ctx).Info("deleted the cluster's volumes", "cluster", c.GetName(), "volumes", deleted)
 	}
-	return nil
+	return deleted, err
+}
+
+func (r *ClusterControllersReconciler) normalEvent(c *unstructured.Unstructured, reason, msg string) {
+	logf.Log.Info(msg, "cluster", c.GetName(), "namespace", c.GetNamespace())
+	if r.Recorder != nil {
+		r.Recorder.Event(c, corev1.EventTypeNormal, reason, msg)
+	}
 }
 
 func (r *ClusterControllersReconciler) event(c *unstructured.Unstructured, reason, msg string) {
@@ -452,7 +619,7 @@ func (r *ClusterControllersReconciler) SetupWithManager(mgr ctrl.Manager) error 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(u).
 		Owns(&appsv1.Deployment{}).
-		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(kubeconfigToCluster)).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.secretToClusters)).
 		Watches(&kurnikv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.clustersOf),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&kurnikv1.ProxmoxEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.clustersOf),
@@ -487,6 +654,21 @@ func (r *ClusterControllersReconciler) clustersOf(ctx context.Context, o client.
 		reqs = append(reqs, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&c)})
 	}
 	return reqs
+}
+
+// secretToClusters maps a kubeconfig Secret to its Cluster, and a tenant's
+// CSI or cloud controller token to every cluster of the tenant: a rotated
+// token reaches the controllers' copies at once (tenant_tokens.go).
+func (r *ClusterControllersReconciler) secretToClusters(ctx context.Context, o client.Object) []ctrl.Request {
+	if reqs := kubeconfigToCluster(ctx, o); reqs != nil {
+		return reqs
+	}
+	t := o.GetLabels()[LabelTenant]
+	if t == "" || o.GetNamespace() != TenantNamespace(t) ||
+		(o.GetName() != SecretName(proxmox.ComponentCSI) && o.GetName() != SecretName(proxmox.ComponentCCM)) {
+		return nil
+	}
+	return r.clustersOf(ctx, &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: t}})
 }
 
 // kubeconfigToCluster maps a CAPI kubeconfig Secret to its Cluster.

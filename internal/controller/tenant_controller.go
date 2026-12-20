@@ -21,8 +21,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
+	"net/netip"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -36,11 +41,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/monitoring"
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
 
@@ -77,6 +85,37 @@ type TenantReconciler struct {
 	// APIReader reads past the cache, so that two tenants never get the
 	// same VMID range.
 	APIReader client.Reader
+
+	// hosts caches the Proxmox hosts' addresses per environment for a short
+	// while: a change of an environment reconciles all its tenants at once,
+	// and each would otherwise read every node's interfaces again.
+	hosts hostAddressCache
+
+	// Firewalls tells which VMs do not yet drop a tenant's subnets; nil
+	// skips the check (tests).
+	Firewalls interface {
+		Uncovered(ctx context.Context, except string, subnets []string) ([]string, error)
+	}
+
+	// Wake reconciles the Tenant it carries; see Waker.
+	Wake chan event.GenericEvent
+}
+
+// Waker returns a function that reconciles the named Tenant at once. Call
+// it before SetupWithManager.
+func (r *TenantReconciler) Waker() func(tenant string) {
+	if r.Wake == nil {
+		r.Wake = make(chan event.GenericEvent, 64)
+	}
+	ch := r.Wake
+	return func(tenant string) {
+		t := &kurnikv1.Tenant{}
+		t.SetName(tenant)
+		select {
+		case ch <- event.GenericEvent{Object: t}:
+		default: // full: the periodic reconcile comes anyway
+		}
+	}
 }
 
 // +kubebuilder:rbac:groups=kurnik.run,resources=tenants;proxmoxenvironments,verbs=get;list;watch;update;patch
@@ -89,13 +128,13 @@ type TenantReconciler struct {
 // tenant-reader roles grant, so it can write them without either.
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles;clusterrolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusterclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=monitoring.kurnik.run,resources=tenants/prometheus,verbs=get
 // +kubebuilder:rbac:groups=ipam.cluster.x-k8s.io,resources=inclusterippools;ipaddressclaims;ipaddresses,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=addons.cluster.x-k8s.io,resources=helmchartproxies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters,verbs=get;list;watch;update;patch
 
 // Reconcile makes the tenant's objects match its spec.
 func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
 	var t kurnikv1.Tenant
 	if err := r.Get(ctx, req.NamespacedName, &t); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -109,18 +148,14 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return r.fail(ctx, &t, "ProxmoxReady", "EnvironmentNotFound",
 			fmt.Errorf("ProxmoxEnvironment %q: %w; create it or correct spec.environmentName", t.Spec.EnvironmentName, err))
 	}
-	var bridges []string
-	if t.Spec.Network.ExistingVnet != "" {
-		bridges = []string{t.Spec.Network.ExistingVnet}
-	}
-	px, err := platformClient(ctx, r.Client, inst, &env, bridges)
+	px, err := platformClient(ctx, r.Client, inst, &env, tenantBridges(&t))
 	if err != nil {
 		return r.fail(ctx, &t, "ProxmoxReady", "PlatformTokenMissing", err)
 	}
 	ns := TenantNamespace(t.Name)
 
 	if !t.DeletionTimestamp.IsZero() {
-		return r.delete(ctx, &t, px, r.plan(inst, &env, &t), ns)
+		return r.deleteWithPlan(ctx, &t, px, inst, &env, ns)
 	}
 	if controllerutil.AddFinalizer(&t, FinalizerProxmox) {
 		if err := r.Update(ctx, &t); err != nil {
@@ -141,17 +176,31 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 	}
 
-	plan := r.plan(inst, &env, &t)
+	if err := r.bootstrapStorage(ctx, px, inst, &env, &t); err != nil {
+		return r.fail(ctx, &t, "ProxmoxReady", "NoBootstrapStorage", err)
+	}
+	plan, err := r.proxmoxPlan(ctx, px, inst, &env, &t)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.ensureNamespace(ctx, &t, ns); err != nil {
 		return ctrl.Result{}, err
 	}
-	have := map[string]bool{}
-	for _, comp := range proxmox.Components {
-		var s corev1.Secret
-		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: SecretName(comp)}, &s)
-		have[comp] = err == nil && len(s.Data["secret"]) > 0
+	now := time.Now()
+	tokens, err := r.readTokens(ctx, &t, ns, now)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-	st, err := px.EnsureTenant(ctx, plan, have)
+	st, err := px.EnsureTenant(ctx, plan, tokenWants(tokens))
+	if err != nil && st != nil {
+		// Proxmox shows a token's secret only once, so a token made before
+		// the failure is saved, unless it is a rotation's: the old token
+		// still works, and the new one may lack its grants. That one is
+		// deleted after a later reconcile succeeds, which makes another.
+		if serr := r.saveReplacements(ctx, &t, ns, &env, tokens, st, now); serr != nil {
+			return ctrl.Result{}, errors.Join(serr, err)
+		}
+	}
 	if err != nil {
 		reason := "ProxmoxError"
 		if errors.Is(err, proxmox.ErrForeignPending) {
@@ -162,17 +211,19 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		return r.fail(ctx, &t, "ProxmoxReady", reason, err)
 	}
-	if err := px.EnsureTenantFirewall(ctx, plan); err != nil {
-		return r.fail(ctx, &t, "NetworkReady", "FirewallError",
-			fmt.Errorf("writing the tenant's security group and ipsets on Proxmox: %w; the tenant's nodes stay "+
-				"closed to inbound traffic until this works; check that the platform token may change the "+
-				"datacenter firewall (Sys.Modify on /)", err))
+	tokenStatus, next, err := r.writeTokens(ctx, &t, ns, &env, tokens, st, now)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-	for comp, tok := range st.NewTokens {
-		if err := r.writeTokenSecret(ctx, &t, ns, comp, tok, &env); err != nil {
-			return ctrl.Result{}, err
-		}
-		log.Info("token created", "tenant", t.Name, "component", comp)
+	plan.ProxmoxAddresses, err = r.hosts.get(ctx, env.Name, hostCacheVersion(&env), time.Now(), func(ctx context.Context) ([]string, error) {
+		return proxmoxAddresses(ctx, px, &env)
+	})
+	if err != nil {
+		return r.fail(ctx, &t, "NetworkReady", "FirewallError",
+			fmt.Errorf("reading the Proxmox hosts' addresses, which the tenant's VMs may not reach: %w", err))
+	}
+	if err := r.firewallsCover(ctx, &t); err != nil {
+		return r.fail(ctx, &t, "NetworkReady", "FirewallPending", err)
 	}
 	if err := r.ensurePools(ctx, &t, ns); err != nil {
 		return r.fail(ctx, &t, "NetworkReady", "AddressPools", err)
@@ -196,32 +247,72 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	measureTenant(ctx, px, &env, &t, plan.Pool(), time.Now())
 	t.Status.Proxmox.Pool = plan.Pool()
-	t.Status.Proxmox.User = plan.User()
+	t.Status.Proxmox.User = statusUser(plan)
 	t.Status.Proxmox.Vnet = st.Bridge
 	t.Status.Proxmox.BootstrapStorage = plan.BootstrapStorage()
+	t.Status.Proxmox.Tokens = tokenStatus
+	tokensCondition(&t, tokens, tokenStatus, now)
 	setCond(&t.Status.Conditions, t.Generation, "ProxmoxReady", true, "Ready", "pool, user, tokens, ACLs and bootstrap storage exist")
 	setCond(&t.Status.Conditions, t.Generation, "NetworkReady", true, "Ready", "network "+st.Bridge+" and address pools exist")
-	if c := meta.FindStatusCondition(env.Status.Conditions, ConditionFirewallOn); c != nil && c.Status == metav1.ConditionFalse {
-		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, false, c.Reason,
-			"The tenant's firewall rules are written but not enforced: "+c.Message)
-	} else {
-		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, true, "FirewallRules",
-			"other tenants' subnets are dropped by security group "+plan.FirewallGroup())
-	}
+	setDNSReachable(&t, &env, plan.ProxmoxAddresses)
+	setIsolated(&t, &env)
 	setCond(&t.Status.Conditions, t.Generation, "Ready", true, "Ready", "")
 	if err := r.Status().Update(ctx, &t); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
+	return ctrl.Result{RequeueAfter: min(next, tenantRequeue(&t, time.Now()))}, nil
+}
+
+// tenantRequeue is ten minutes, or less when a FirewallChanged hold ends
+// sooner, so Isolated turns True again when the hold ends.
+func tenantRequeue(t *kurnikv1.Tenant, now time.Time) time.Duration {
+	d := 10 * time.Minute
+	if c := meta.FindStatusCondition(t.Status.Conditions, ConditionIsolated); c != nil && c.Reason == ReasonFirewallChanged {
+		if left := c.LastTransitionTime.Add(FirewallChangedHold).Sub(now) + time.Second; left > 0 && left < d {
+			d = left
+		}
+	}
+	return d
+}
+
+func (r *TenantReconciler) deleteWithPlan(ctx context.Context, t *kurnikv1.Tenant, px *proxmox.Client, inst Installation,
+	env *kurnikv1.ProxmoxEnvironment, ns string) (ctrl.Result, error) {
+	plan, err := r.proxmoxPlan(ctx, px, inst, env, t)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	return r.delete(ctx, t, px, plan, ns)
+}
+
+// statusUser is the tenant's one user for its status, or "" for a tenant
+// with a user per token.
+func statusUser(p proxmox.TenantPlan) string {
+	if p.ComponentUsers {
+		return ""
+	}
+	return p.User()
+}
+
+// proxmoxPlan is the tenant's plan, keeping a flat pool that its status
+// lost but Proxmox still has.
+func (r *TenantReconciler) proxmoxPlan(ctx context.Context, px *proxmox.Client, inst Installation,
+	env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) (proxmox.TenantPlan, error) {
+	p := r.plan(inst, env, t)
+	return p, px.DetectLegacy(ctx, &p, t.Status.Proxmox.Pool, t.Status.Proxmox.User)
 }
 
 func (r *TenantReconciler) plan(inst Installation, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) proxmox.TenantPlan {
+	return tenantPlan(inst, env, t)
+}
+
+// tenantPlan is everything the tenant has on Proxmox.
+func tenantPlan(inst Installation, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) proxmox.TenantPlan {
 	sub := t.Spec.Network.Subnets[0]
 	p := proxmox.TenantPlan{
 		Prefix:         inst.Prefix(),
 		Tenant:         t.Name,
 		TemplatePool:   env.Spec.TemplatePool,
-		Storage:        t.Spec.Storage,
+		Storage:        tenantStorages(t, env),
 		Nodes:          env.Spec.Nodes,
 		BootstrapDir:   env.Spec.BootstrapStorageRoot,
 		Zone:           env.Spec.Network.Zone,
@@ -230,6 +321,16 @@ func (r *TenantReconciler) plan(inst Installation, env *kurnikv1.ProxmoxEnvironm
 		SubnetCIDR:     sub.CIDR,
 		Gateway:        sub.Gateway,
 		SNAT:           t.Spec.Network.SNAT,
+		HostAccess:     hostRules(env.Spec.HostAccess),
+	}
+	// A tenant made before parent pools keeps its flat pool (decision 0030,
+	// point 1; product owner 2026-12-18).
+	p.FlatPool = t.Status.Proxmox.Pool != "" && t.Status.Proxmox.Pool == p.LegacyPool()
+	// A tenant whose status names its one user keeps it; a new one gets a
+	// user per token (decision 0030, point 6).
+	p.ComponentUsers = t.Status.Proxmox.User == ""
+	if bs := t.Status.Proxmox.BootstrapStorage; proxmox.IsSharedBootstrap(p.Prefix, bs) {
+		p.SharedBootstrap = bs
 	}
 	if cr := t.Status.Proxmox.ControllerVMIDs; cr != nil {
 		for id := cr.Start; id <= cr.End; id++ {
@@ -261,6 +362,15 @@ func (r *TenantReconciler) delete(ctx context.Context, t *kurnikv1.Tenant, px *p
 		res, _ := r.fail(ctx, t, "Ready", "DeletionBlocked", fmt.Errorf("removing the tenant from Proxmox: %w", err))
 		res.RequeueAfter = 15 * time.Second
 		return res, nil
+	}
+	if err := px.DeleteTenantFirewall(ctx, plan); err != nil {
+		if _, ok := errors.AsType[*proxmox.LegacyFirewallLeft](err); !ok {
+			res, _ := r.fail(ctx, t, "Ready", "DeletionBlocked", fmt.Errorf("removing the tenant's firewall objects: %w", err))
+			res.RequeueAfter = 15 * time.Second
+			return res, nil
+		}
+		// Unused since decision 0030, point 4: the tenant goes anyway.
+		logf.FromContext(ctx).Info("tenant deleted with leftovers", "tenant", t.Name, "leftovers", err.Error())
 	}
 	var n corev1.Namespace
 	if err := r.Get(ctx, client.ObjectKey{Name: ns}, &n); err == nil {
@@ -326,22 +436,62 @@ func (r *TenantReconciler) ensureNamespace(ctx context.Context, t *kurnikv1.Tena
 	return err
 }
 
-func (r *TenantReconciler) writeTokenSecret(ctx context.Context, t *kurnikv1.Tenant, ns, comp string, tok proxmox.Token, env *kurnikv1.ProxmoxEnvironment) error {
+// setIsolated sets the tenant's condition Isolated: True only while the
+// environment reports the datacenter firewall on. Before the environment has
+// checked, nobody knows whether the rules are enforced.
+func setIsolated(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment) {
+	c := meta.FindStatusCondition(env.Status.Conditions, ConditionFirewallOn)
+	switch {
+	case c == nil || c.Status == metav1.ConditionUnknown:
+		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, false, "FirewallUnknown",
+			"The tenant's firewall rules are written, but environment "+env.Name+" has not yet reported "+
+				"whether the datacenter firewall enforces them; see its condition "+ConditionFirewallOn+".")
+	case c.Status == metav1.ConditionFalse:
+		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, false, c.Reason,
+			"The tenant's firewall rules are written but not enforced: "+c.Message)
+	default:
+		if prev := meta.FindStatusCondition(t.Status.Conditions, ConditionIsolated); prev != nil &&
+			prev.Reason == ReasonFirewallChanged && time.Since(prev.LastTransitionTime.Time) < FirewallChangedHold {
+			// A VM's firewall was put back recently: keep saying so.
+			return
+		}
+		setCond(&t.Status.Conditions, t.Generation, ConditionIsolated, true, "FirewallRules",
+			"each of the tenant's VMs drops other tenants' subnets in its own firewall")
+	}
+}
+
+// FirewallChangedHold is how long a tenant's condition Isolated stays False
+// after kurnik put back a VM firewall that was changed outside kurnik.
+const FirewallChangedHold = 30 * time.Minute
+
+func (r *TenantReconciler) writeTokenSecret(ctx context.Context, t *kurnikv1.Tenant, ns, comp string, tok proxmox.Token,
+	env *kurnikv1.ProxmoxEnvironment, created time.Time, previous string) error {
 	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: SecretName(comp)}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, s, func() error {
 		s.Labels = tenantLabels(t)
+		if s.Annotations == nil {
+			s.Annotations = map[string]string{}
+		}
+		s.Annotations[AnnotationTokenCreationTime] = created.UTC().Format(time.RFC3339)
+		if previous != "" {
+			s.Annotations[AnnotationPreviousToken] = previous
+		} else {
+			delete(s.Annotations, AnnotationPreviousToken)
+		}
 		insecure := "false"
 		if env.Spec.Endpoint.InsecureSkipVerify {
 			insecure = valueTrue
 		}
-		s.StringData = map[string]string{
-			"url":      strings.TrimRight(env.Spec.Endpoint.URLs[0], "/"),
-			"token":    tok.ID,
-			"secret":   tok.Secret,
-			"insecure": insecure,
+		// Data, not StringData: the whole content is replaced, so nothing
+		// of the previous token's Secret is left behind.
+		s.Data = map[string][]byte{
+			"url":      []byte(strings.TrimRight(env.Spec.Endpoint.URLs[0], "/")),
+			"token":    []byte(tok.ID),
+			"secret":   []byte(tok.Secret),
+			"insecure": []byte(insecure),
 		}
 		if env.Spec.Endpoint.CABundle != "" {
-			s.StringData["root_ca"] = env.Spec.Endpoint.CABundle
+			s.Data["root_ca"] = []byte(env.Spec.Endpoint.CABundle)
 		}
 		return nil
 	})
@@ -413,7 +563,7 @@ func (r *TenantReconciler) ensureAddonSets(ctx context.Context, t *kurnikv1.Tena
 }
 
 func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tenant, ns string) error {
-	read := []string{"get", "list", "watch"}
+	read := []string{verbGet, "list", "watch"}
 	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "kurnik:tenant-owner"}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
 		role.Labels = tenantLabels(t)
@@ -467,6 +617,27 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 		crb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindClusterRole, Name: reader.Name}
 		crb.Subjects = subjects
 		return controllerutil.SetOwnerReference(t, crb, r.Scheme())
+	}); err != nil {
+		return err
+	}
+	// Monitoring contract section 8: owners read the tenant's metrics
+	// through the read API; a role of its own, so nothing else bound to
+	// the tenant reader gets it.
+	metrics := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: tenantMetricsReaderName(t.Name)}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, metrics, func() error {
+		metrics.Labels = tenantLabels(t)
+		metrics.Rules = []rbacv1.PolicyRule{{APIGroups: []string{monitoring.APIGroup},
+			Resources: []string{"tenants/prometheus"}, ResourceNames: []string{t.Name}, Verbs: []string{verbGet}}}
+		return controllerutil.SetOwnerReference(t, metrics, r.Scheme())
+	}); err != nil {
+		return err
+	}
+	mrb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: tenantMetricsReaderName(t.Name)}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, mrb, func() error {
+		mrb.Labels = tenantLabels(t)
+		mrb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindClusterRole, Name: metrics.Name}
+		mrb.Subjects = subjects
+		return controllerutil.SetOwnerReference(t, mrb, r.Scheme())
 	}); err != nil {
 		return err
 	}
@@ -529,6 +700,11 @@ const classReaderName = "kurnik:clusterclass-reader"
 // owners read it.
 func tenantReaderName(tenant string) string { return "kurnik:tenant-reader:" + tenant }
 
+// verbGet is the RBAC verb get.
+const verbGet = "get"
+
+func tenantMetricsReaderName(tenant string) string { return "kurnik:tenant-metrics-reader:" + tenant }
+
 // VolumeGuardServiceAccount is the volume guards' identity in a tenant
 // namespace: it may read the tenant and nothing else.
 const VolumeGuardServiceAccount = "kurnik-volume-guard"
@@ -589,7 +765,15 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&kurnikv1.Tenant{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.Secret{}, secretToTenant).
+		// hostAccess reaches every tenant's firewall at once.
+		// So does a change of the environment's FirewallOn, which decides
+		// each tenant's Isolated.
+		Watches(&kurnikv1.ProxmoxEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.tenantsOfEnvironment),
+			builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, firewallOnChanged))).
 		Named("tenant")
+	if r.Wake != nil {
+		b = b.WatchesRawSource(source.Channel(r.Wake, &handler.EnqueueRequestForObject{}))
+	}
 	// A new release's add-on set reaches the tenants' copies at once, not
 	// at the next periodic reconcile. Only where the add-on provider is
 	// installed.
@@ -600,6 +784,88 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		b = b.Watches(hcp, handler.EnqueueRequestsFromMapFunc(r.allTenants), builder.WithPredicates(inSystem, predicate.GenerationChangedPredicate{}))
 	}
 	return b.Complete(r)
+}
+
+// ConditionDNSReachable is False when the tenant's DNS servers are Proxmox
+// hosts that its VMs may not reach.
+const ConditionDNSReachable = "DNSReachable"
+
+// setDNSReachable says when the tenant's DNS servers are Proxmox hosts that
+// its VMs may not reach.
+func setDNSReachable(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment, hosts []string) {
+	dns := t.Spec.Network.DNSServers
+	if len(dns) == 0 {
+		dns = env.Spec.Network.DNSServers
+	}
+	if blocked := dnsOnHosts(dns, hosts, env.Spec.HostAccess); len(blocked) > 0 {
+		setCond(&t.Status.Conditions, t.Generation, ConditionDNSReachable, false, "DNSServerOnProxmoxHost",
+			fmt.Sprintf("DNS servers %s are Proxmox hosts, which the tenant's VMs may not reach, so its nodes "+
+				"cannot resolve names; allow udp and tcp port 53 in the environment's hostAccess, or name "+
+				"other DNS servers", strings.Join(blocked, ", ")))
+	} else {
+		meta.RemoveStatusCondition(&t.Status.Conditions, ConditionDNSReachable)
+	}
+}
+
+// dnsOnHosts are the DNS servers among the Proxmox host addresses that no
+// hostAccess entry lets UDP port 53 reach.
+func dnsOnHosts(dns, hosts []string, access []kurnikv1.HostAccess) []string {
+	for _, h := range access {
+		if h.Protocol == "udp" && (len(h.Ports) == 0 || slices.Contains(h.Ports, 53)) {
+			return nil
+		}
+	}
+	var out []string
+	for _, d := range dns {
+		ip, err := netip.ParseAddr(d)
+		if err != nil {
+			continue
+		}
+		for _, h := range hosts {
+			if pfx, err := netip.ParsePrefix(h); err == nil && pfx.Contains(ip.Unmap()) {
+				out = append(out, d)
+				break
+			}
+			if a, err := netip.ParseAddr(h); err == nil && a == ip.Unmap() {
+				out = append(out, d)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// hostRules turns the environment's hostAccess into firewall rules.
+func hostRules(in []kurnikv1.HostAccess) []proxmox.HostRule {
+	out := make([]proxmox.HostRule, 0, len(in))
+	for _, h := range in {
+		ports := make([]string, len(h.Ports))
+		for i, n := range h.Ports {
+			ports[i] = strconv.Itoa(int(n))
+		}
+		proto := h.Protocol
+		if proto == "icmpv6" {
+			proto = "ipv6-icmp" // the name Proxmox knows it by
+		}
+		out = append(out, proxmox.HostRule{Proto: proto, Dport: strings.Join(ports, ",")})
+	}
+	return out
+}
+
+// tenantsOfEnvironment lists the Tenants of an environment.
+func (r *TenantReconciler) tenantsOfEnvironment(ctx context.Context, o client.Object) []ctrl.Request {
+	var l kurnikv1.TenantList
+	if err := r.List(ctx, &l); err != nil {
+		logf.FromContext(ctx).Error(err, "listing tenants")
+		return nil
+	}
+	var reqs []ctrl.Request
+	for _, t := range l.Items {
+		if t.Spec.EnvironmentName == o.GetName() {
+			reqs = append(reqs, ctrl.Request{NamespacedName: client.ObjectKey{Name: t.Name}})
+		}
+	}
+	return reqs
 }
 
 // allTenants lists every Tenant.
@@ -614,4 +880,239 @@ func (r *TenantReconciler) allTenants(ctx context.Context, _ client.Object) []ct
 		reqs = append(reqs, ctrl.Request{NamespacedName: client.ObjectKey{Name: t.Name}})
 	}
 	return reqs
+}
+
+// firewallOnChanged passes an update of a ProxmoxEnvironment whose condition
+// FirewallOn changed status.
+var firewallOnChanged = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		status := func(o client.Object) metav1.ConditionStatus {
+			env, ok := o.(*kurnikv1.ProxmoxEnvironment)
+			if !ok {
+				return ""
+			}
+			if c := meta.FindStatusCondition(env.Status.Conditions, ConditionFirewallOn); c != nil {
+				return c.Status
+			}
+			return ""
+		}
+		return status(e.ObjectOld) != status(e.ObjectNew)
+	},
+}
+
+// hostCacheVersion changes with the environment's spec (its endpoints) and
+// when it is created anew under the same name: a cached entry of another
+// version is read again.
+func hostCacheVersion(env *kurnikv1.ProxmoxEnvironment) string {
+	return fmt.Sprintf("%s/%d", env.UID, env.Generation)
+}
+
+// hostAddressTTL is how long the Proxmox hosts' addresses are reused.
+const hostAddressTTL = time.Minute
+
+// hostAddressCache keeps the Proxmox hosts' addresses per environment for
+// hostAddressTTL. Errors are not kept.
+type hostAddressCache struct {
+	mu      sync.Mutex
+	entries map[string]hostAddresses
+}
+
+type hostAddresses struct {
+	version string
+	addrs   []string
+	at      time.Time
+}
+
+func (c *hostAddressCache) get(ctx context.Context, env, version string, now time.Time,
+	read func(context.Context) ([]string, error)) ([]string, error) {
+	c.mu.Lock()
+	e, ok := c.entries[env]
+	c.mu.Unlock()
+	if ok && e.version == version && now.Sub(e.at) < hostAddressTTL && !now.Before(e.at) {
+		return slices.Clone(e.addrs), nil
+	}
+	addrs, err := read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = map[string]hostAddresses{}
+	}
+	c.entries[env] = hostAddresses{version: version, addrs: slices.Clone(addrs), at: now}
+	c.mu.Unlock()
+	return addrs, nil
+}
+
+// proxmoxAddresses are the addresses of the Proxmox hosts and of the API
+// endpoints: the tenant's VMs may not reach them (decision 0029).
+func proxmoxAddresses(ctx context.Context, px interface {
+	HostAddresses(ctx context.Context) ([]string, error)
+}, env *kurnikv1.ProxmoxEnvironment) ([]string, error) {
+	out, err := px.HostAddresses(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ends, err := endpointAddresses(ctx, net.DefaultResolver, env.Spec.Endpoint.URLs)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range ends {
+		if !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// ipResolver is the part of net.Resolver endpointAddresses uses.
+type ipResolver interface {
+	LookupIP(ctx context.Context, network, host string) ([]net.IP, error)
+}
+
+// endpointAddresses resolves the endpoint URLs to host addresses.
+func endpointAddresses(ctx context.Context, r ipResolver, urls []string) ([]string, error) {
+	var out []string
+	for _, u := range urls {
+		pu, err := url.Parse(u)
+		if err != nil || pu.Hostname() == "" {
+			return nil, fmt.Errorf("endpoint %q is not a URL: %v", u, err)
+		}
+		ips, err := r.LookupIP(ctx, "ip", pu.Hostname())
+		if err != nil {
+			return nil, fmt.Errorf("resolving endpoint %s: %w", pu.Hostname(), err)
+		}
+		for _, ip := range ips {
+			cidr := ip.String() + "/128"
+			if v4 := ip.To4(); v4 != nil {
+				cidr = v4.String() + "/32"
+			}
+			if !slices.Contains(out, cidr) {
+				out = append(out, cidr)
+			}
+		}
+	}
+	return out, nil
+}
+
+// bootstrapStorage tells the guard which tenant holds which of the
+// installation's bootstrap storages, and gives the tenant one if it has
+// none yet.
+func (r *TenantReconciler) bootstrapStorage(ctx context.Context, px *proxmox.Client, inst Installation,
+	env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) error {
+	owners, err := r.bootstrapOwners(ctx, env)
+	if err != nil {
+		return err
+	}
+	px.Guard.BootstrapOwners = owners
+	if t.Status.Proxmox.BootstrapStorage != "" {
+		return nil
+	}
+	return r.assignBootstrap(ctx, px, inst, env, t, owners)
+}
+
+// bootstrapOwners maps the installation's bootstrap storages that tenants of
+// env hold to their tenants, read past the cache so that no storage is
+// given twice.
+func (r *TenantReconciler) bootstrapOwners(ctx context.Context, env *kurnikv1.ProxmoxEnvironment) (map[string]string, error) {
+	var tenants kurnikv1.TenantList
+	reader := client.Reader(r.Client)
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	if err := reader.List(ctx, &tenants); err != nil {
+		return nil, err
+	}
+	owners := map[string]string{}
+	for _, o := range tenants.Items {
+		bs := o.Status.Proxmox.BootstrapStorage
+		if o.Spec.EnvironmentName != env.Name || bs == "" {
+			continue
+		}
+		if prev, ok := owners[bs]; ok {
+			// Never give one storage to both: neither gets grants on it.
+			return nil, fmt.Errorf("tenants %s and %s both name bootstrap storage %s in their status; "+
+				"correct the status of the one that did not get it", prev, o.Name, bs)
+		}
+		owners[bs] = o.Name
+	}
+	return owners, nil
+}
+
+// assignBootstrap gives a tenant that has no bootstrap storage yet a free
+// one of the installation's (decision 0030, point 7), emptied first, and
+// records it in the status at once. A tenant made before that keeps the
+// storage of its own; so does any tenant of an installation whose kurnik
+// init made none.
+func (r *TenantReconciler) assignBootstrap(ctx context.Context, px *proxmox.Client, inst Installation,
+	env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant, owners map[string]string) error {
+	p := tenantPlan(inst, env, t)
+	ids, err := px.StorageIDs(ctx)
+	if err != nil {
+		return err
+	}
+	shared := proxmox.SharedBootstrapStorages(inst.Prefix(), ids)
+	if len(shared) == 0 || slices.Contains(ids, p.LegacyBootstrapStorage()) {
+		return nil
+	}
+	var why []string
+	for _, bs := range shared {
+		if _, held := owners[bs]; held {
+			continue
+		}
+		p.SharedBootstrap = bs
+		if err := px.EmptyBootstrapStorage(ctx, p); err != nil {
+			why = append(why, err.Error())
+			continue
+		}
+		t.Status.Proxmox.BootstrapStorage = bs
+		owners[bs] = t.Name
+		return r.Status().Update(ctx, t)
+	}
+	msg := fmt.Sprintf("all %d bootstrap storages of the installation are held by tenants", len(shared))
+	if len(why) > 0 {
+		msg = fmt.Sprintf("no free bootstrap storage of the installation's %d could be emptied: %s",
+			len(shared), strings.Join(why, "; "))
+	}
+	return fmt.Errorf("%s; make more with kurnik init --bootstrap-storages <number> (it keeps the existing ones), "+
+		"or delete a tenant that is no longer used", msg)
+}
+
+// tenantBridges are the bridges the guard lets the tenant's grants name:
+// the existing vnet the tenant was given, if any.
+func tenantBridges(t *kurnikv1.Tenant) []string {
+	if t.Spec.Network.ExistingVnet == "" {
+		return nil
+	}
+	return []string{t.Spec.Network.ExistingVnet}
+}
+
+// firewallsCover fails while a VM of another tenant does not yet drop the
+// tenant's subnets: each VM holds every tenant's subnets in its own firewall
+// (decision 0030, point 4), and the VM firewall reconciler adds a new one.
+// Once the tenant was network-ready for its current spec, it is not checked
+// again: a VM cloned later is closed until its firewall is written.
+func (r *TenantReconciler) firewallsCover(ctx context.Context, t *kurnikv1.Tenant) error {
+	if r.Firewalls == nil {
+		return nil
+	}
+	if c := meta.FindStatusCondition(t.Status.Conditions, "NetworkReady"); c != nil &&
+		c.Status == metav1.ConditionTrue && c.ObservedGeneration == t.Generation {
+		return nil
+	}
+	left, err := r.Firewalls.Uncovered(ctx, t.Name, subnetsOf(t))
+	if err != nil {
+		return err
+	}
+	if len(left) == 0 {
+		return nil
+	}
+	shown := left[:min(len(left), 5)]
+	return fmt.Errorf("%d VMs of other tenants do not drop this tenant's subnets yet, among them %s; kurnik "+
+		"writes them within seconds, and a VM whose firewall it cannot write says why in a FirewallFailed event",
+		len(left), strings.Join(shown, ", "))
 }

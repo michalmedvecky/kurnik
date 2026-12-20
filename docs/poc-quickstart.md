@@ -8,12 +8,20 @@ will move it onto Proxmox. Everything here may still change.
 
 On Proxmox VE 9.2 or later:
 
-- An API token for kurnik, `user@realm!name` and its secret. In the PoC it
-  needs `Administrator` (among others, Sys.Modify on `/` for the datacenter
-  firewall's ipsets and security groups). kurnik's guard refuses calls on objects outside
-  what the `ProxmoxEnvironment` below allows (VMIDs, pools, zone, kurnik's
-  own users, roles and storages); it checks object names, not every
-  parameter, so it is a safety net, not a privilege boundary.
+- An API token with `Administrator` on `/`, `user@realm!name` and its
+  secret, for `kurnik init` and `kurnik image`. `kurnik init` uses it once
+  to make what kurnik needs, including a user `kurnik-<installation
+  ID>-platform@pve` with only the rights kurnik's operator needs (decision
+  0030) and that user's token, which is what the operator gets; the
+  administrator token is not stored. `--platform-token given` gives the
+  operator the administrator token instead, and an installation that still
+  has tenants made before this change keeps it until they are made again;
+  then run `kurnik init` again to switch to the narrow token.
+  The narrow token needs `libpve-access-control` 9.2.3 or later on every
+  node; the environment's condition `PackagesSupported` says whether your
+  nodes have it. kurnik's guard also refuses calls on objects outside what
+  the `ProxmoxEnvironment` below allows; it checks names, not every
+  parameter, so it is a second line, not the boundary.
 - A block of free VMIDs, for example `7000-7999`.
 - An SDN zone of type Simple for the tenant networks, for example `kurnik`.
 - A shared storage for disks, for example `shared`.
@@ -144,14 +152,30 @@ When `kurnik init` ends, check:
 kubectl get proxmoxenvironment,clusterclass -A
 ```
 
-The environment shows `READY True` and the Proxmox version; the class
-`standard-v0.1.0` is ready.
+The environment shows `READY True` and the Proxmox version; the classes
+`standard-v0.1.0` and `standard-v0.2.0` are ready. Use the newest for new
+clusters. A cluster keeps the class release it was created with: running
+`kurnik init` of a newer kurnik adds new releases and never changes a
+cluster's, and a running cluster cannot move to another release yet.
 
 `kurnik init` creates the kind cluster `kurnik`, installs Cluster API, the
 Proxmox provider (without credentials of its own: every cluster uses its
 tenant's token), the IPAM and Helm add-on providers and the tenant operator,
-stores the token, creates the environment and applies the cluster classes. It
-ends when the environment has reached Proxmox; if it cannot, it prints why.
+stores the token, creates the installation's roles, the groups
+`kurnik-<installation ID>-capmox`, `-csi` and `-ccm`, the parent pool
+`kurnik-<installation ID>` and the bootstrap storages
+`kurnik-<installation ID>-bs-1` to `-bs-16` on Proxmox, creates the
+environment and applies the cluster classes. Each tenant gets one bootstrap
+storage, a directory under the environment's `bootstrapStorageRoot` where
+its nodes' first-boot images go, so 16 tenants fit; `--bootstrap-storages 40`
+on a later run adds more, since kurnik's own token may not create storages.
+A tenant that finds none free reports `NoBootstrapStorage`. A storage goes
+back, emptied, when its tenant is deleted; one that cannot be emptied (a
+node is offline) is skipped until it can. Tenants made by an earlier kurnik
+keep the storage of their own, `kurnik-<installation ID>-<tenant>-bs`. It
+ends when the environment has reached Proxmox. If it cannot reach Proxmox, or
+the token may not create those objects, it prints why; running it again is
+safe and keeps the installation ID.
 
 To let tenant owners sign in to their clusters with your OpenID Connect
 provider, add `--oidc-issuer-url https://idp.example.com --oidc-client-id
@@ -167,6 +191,58 @@ All tenants' clusters trust the one provider, so the username and groups
 claims must be set by the provider's administrator, never by its users:
 whoever is in the group `team-a-admins` there is `cluster-admin` in every
 cluster of a tenant owned by `group:team-a-admins`.
+
+### Managed monitoring
+
+`kurnik init` also installs managed monitoring: Grafana Mimir, which stores
+each tenant's metrics apart from every other's, an S3 object store for it
+(SeaweedFS, in the management cluster, on a 20 GiB volume), and the
+monitoring gateway, the only part tenants reach. Tenant clusters send their
+metrics to the gateway with a token of their own, which kurnik issues to each
+cluster and revokes when the cluster goes.
+
+Tell kurnik the address at which tenant networks reach the management
+cluster, so it can give that address to the clusters:
+
+```shell
+kurnik init ... --monitoring-address 192.0.2.10
+```
+
+The gateway listens on port 30443 of the management cluster's nodes; with
+kind, `kurnik init` publishes that port on this machine when it creates the
+kind cluster, so the address is this machine's. Running `kurnik init` again
+without the `--monitoring-*` options keeps the address and object store set
+before. Allow tenant networks to
+reach that address and port; they need nothing else of the management
+cluster. A kind cluster created by an earlier kurnik does not publish the
+port: delete it with `kurnik uninstall` and run `kurnik init` again, or give
+an address and port where you forward it yourself (`192.0.2.10:443`).
+Without `--monitoring-address` everything is installed, but clusters get no
+managed monitoring until you run `kurnik init` (or `kurnik monitoring`) again
+with it.
+
+- **Your own object store.** If you run S3 already (Ceph RGW, a storage
+  appliance), give it instead of the bundled one: `--monitoring-s3-endpoint
+  s3.example.com --monitoring-s3-bucket kurnik-metrics
+  --monitoring-s3-credentials-file s3-key` (one line `access-key:secret-key`,
+  a key for that bucket only), `--monitoring-s3-region` if the store needs
+  one and `--monitoring-s3-insecure` for plain HTTP. `kurnik init` lists,
+  writes and deletes a test object in the bucket first and stops if it
+  cannot. Moving from the bundled store to your own stops the bundled one
+  and starts Mimir on the empty bucket; the metrics so far stay on the
+  bundled store's volume (`kubectl -n kurnik-monitoring delete pvc
+  seaweedfs-data` deletes them).
+- **Size.** `--monitoring-storage-size 50Gi` for the bundled store. What a
+  tenant may keep is its metrics quota (see the tenant below).
+- **Without it.** `--monitoring=false` installs no monitoring;
+  `kurnik monitoring` installs it later, with the same `--monitoring-*`
+  options.
+- **Removing it.** To take managed monitoring out of an installation by
+  hand, delete the API it adds to the management cluster first,
+  `kubectl delete apiservice v1alpha1.monitoring.kurnik.run`, then the
+  namespace `kurnik-monitoring`. In the other order the API server keeps
+  asking the missing API, and deleting namespaces in the management
+  cluster waits for it.
 
 ## A tenant and a cluster
 
@@ -192,11 +268,48 @@ spec:
   owners: [group:team-a-admins]
 ```
 
+The quota also has a metrics part for managed monitoring, which defaults to
+`metrics: { activeSeries: 100000, samplesPerSecond: 20000, retentionDays: 30 }`.
+Writes beyond the active series or the rate are refused; `activeSeries: 0`
+gives the tenant no managed monitoring.
+
+Instead of a network of its own, a tenant can use a vnet or bridge that the
+Proxmox administrator prepared: `network.existingVnet: <zone>/<vnet>`. With
+the narrow platform token, the administrator first grants the platform user
+`PVESDNAdmin` on it (Datacenter, Permissions, Add, User Permission, path
+`/sdn/zones/<zone>/<vnet>`, user `kurnik-<installation>-platform@pve`);
+without that grant the tenant stays not Ready with an error naming the path.
+`kurnik init` leaves such grants alone. The tenant shares that network with
+whoever else uses it.
+
 `kubectl apply -f tenant.yaml`, then wait for `kubectl get tenant team-a` to
 show `Ready`. The tenant's namespace is `tenant-team-a`; its Proxmox pool is
-`kurnik-<installation>-team-a`, where `<installation>` is a short ID that
+`kurnik-<installation>/team-a`, under the installation's parent pool
+`kurnik-<installation>`, where `<installation>` is a short ID that
 `kurnik init` chose, so two installations on one Proxmox do not collide. A
-cluster:
+tenant made by an earlier kurnik keeps its pool `kurnik-<installation>-team-a`:
+moving it would replace every node of its clusters. A
+storage counts only while the environment lists it too. Taking a storage
+out of `storage` (or out of the environment) takes the tenant's right to
+allocate on it away, and its volumes there can no longer be attached: move
+or delete them first. After adding a storage to the environment, run
+`kurnik init` again with the same options: it creates the storage's group
+`kurnik-<installation>-storage-<storage>` and grants it the right to
+allocate there, which kurnik's own token cannot do. Until then, a tenant
+given that storage reports which grant is missing, and its tokens are
+neither created nor replaced. Run `kurnik init` again the same way after
+upgrading kurnik from a version without these groups.
+
+The tenant's three Proxmox tokens (for CAPMOX, the CSI controller and the
+cloud controller) are replaced before they are `tokenMaxAgeDays` old (90
+when not set; the operator starts at nine tenths of it). The new token gets
+the next name (`csi-2`, `csi-3`, ...); the old one is removed once every
+cluster's controller runs with the new one, at least 15 minutes after the
+switch. `status.proxmox.tokens` shows each token and its age, and the
+condition `TokensRotated` says what a rotation waits for, or that a token
+went past its age because a controller did not move to the new one.
+
+A cluster:
 
 ```yaml
 apiVersion: cluster.x-k8s.io/v1beta2
@@ -206,7 +319,7 @@ metadata:
   namespace: tenant-team-a
 spec:
   topology:
-    classRef: { name: standard-v0.1.0, namespace: kurnik-system }
+    classRef: { name: standard-v0.2.0, namespace: kurnik-system }
     version: v1.36.7
     controlPlane: { replicas: 1 }
     workers:
@@ -221,6 +334,42 @@ not fit, the cluster stays paused and says why:
 
 ```shell
 kubectl -n tenant-team-a get cluster web -o jsonpath='{.metadata.annotations.kurnik\.run/refused}'
+```
+
+Each cluster runs metrics-server, so `kubectl top` and the horizontal pod
+autoscaler work. From class release `standard-v0.2.0` on, kubelets serve certificates signed
+by the cluster's CA, which a controller in the cluster approves for its own
+nodes; if
+`kubectl logs` or `kubectl top` fail on a new node, look for a pending
+request with `kubectl get csr`. Each cluster sends its metrics (nodes, kubelets, containers, the API server
+and its objects) to the tenant's managed monitoring, through a Prometheus
+agent in the namespace `kurnik-monitoring` of the cluster. kurnik issues the
+cluster a token of its own for that, in the Secret
+`kurnik-monitoring/kurnik-monitoring`, once the monitoring is installed with
+an address and the tenant's metrics quota is not 0. Two class variables
+change it:
+
+```yaml
+    variables:
+    - { name: managedMonitoring, value: false }   # send nothing; the token is withdrawn
+    - name: metricsRemoteWrite                     # also send to an endpoint of your own
+      value: { url: "https://metrics.example.com/api/v1/push" }
+```
+
+Your own endpoint must accept Prometheus remote write without credentials
+and be reachable from the tenant's network. kurnik also keeps default alerts
+for every cluster of the tenant (a node not Ready, a disk or volume nearly
+full, a container restarting, a target down, a cluster refused, a node
+pool at its maximum, machines that do not come up, a Proxmox controller
+down) and for the tenant's quota (90% reserved) in the tenant's rule
+namespace `kurnik-platform`, which the tenant can read but not change. A withdrawn token's Secret stays
+in the cluster but no longer works.
+
+The tenant's owners read its metrics with their own Kubernetes credentials,
+through the management cluster's API, for example:
+
+```shell
+kubectl get --raw '/apis/monitoring.kurnik.run/v1alpha1/tenants/team-a/prometheus/api/v1/query?query=up'
 ```
 
 With an identity provider, the tenant's owners are `cluster-admin` in the
@@ -264,8 +413,19 @@ answer ping.
 
 A cluster's volumes are named after its controller VMID,
 `vm-<controller VMID>-pvc-<id>` (the annotation `kurnik.run/controller-vmid` on
-the Cluster). kurnik's volume guard sits in front of the CSI controller and
-lets a cluster use only those volumes and its tenant's storages. A
+the Cluster). On that VMID kurnik keeps a stopped VM without disks or network,
+`kurnik-<installation ID>-<tenant>-<cluster>-volumes`, tagged
+`kurnik-volumes`, in the pool `kurnik-<installation ID>/volume_owners`, on
+which no tenant token has a grant. It owns the cluster's volumes on Proxmox,
+counts against no quota, and goes with the cluster, together with its volumes
+on the tenant's storages. Do not start or delete it; if it is deleted by hand,
+kurnik makes it again within ten minutes. If that VMID holds a VM kurnik
+did not make, kurnik runs no CSI controller for the cluster and says so in
+the event `PlaceholderBlocked` on the Cluster. The same goes for a new
+cluster whose VMID already owns volumes, which may hold another cluster's
+data: find out whose they are before you delete anything. A cluster that
+had a CSI controller before keeps its volumes and gets its placeholder. kurnik's volume guard sits in front of
+the CSI controller and lets a cluster use only those volumes and its tenant's storages. A
 hand-written PersistentVolume that names another volume is refused when a pod
 tries to attach it, with `PermissionDenied` in the VolumeAttachment, and a
 StorageClass with another `storage` provisions nothing:
@@ -304,22 +464,91 @@ removed the volume is deleted. To keep the volume instead, set the
 PersistentVolume's `persistentVolumeReclaimPolicy` to `Retain` in the
 workload cluster, then delete the request.
 
-Deleting the cluster deletes its VMs and volumes. Deleting the tenant deletes
+Deleting the cluster deletes its VMs and volumes. Once its VMs are gone,
+the cluster stays until kurnik has deleted its volumes: the event
+`VolumesDeleted` lists them, and `VolumeCleanupFailed` says why it cannot yet
+(`kubectl -n tenant-<tenant> events --for cluster/<cluster>`). kurnik retries
+by itself. Delete the `Cluster`
+itself, not one of its parts: deleting a `ProxmoxCluster`, control plane,
+`Machine` or other object of a running cluster is refused with
+`[PartOfCluster]`, because it would leave the cluster half deleted. To
+replace a broken node on purpose, an admin annotates its `Machine` and then
+deletes it; Cluster API creates a new one:
+
+```shell
+kubectl -n tenant-<tenant> annotate machine <machine> kurnik.run/allow-part-delete=true
+kubectl -n tenant-<tenant> delete machine <machine>
+```
+
+Deleting the tenant deletes
 its Proxmox pool, user, tokens and network; it waits until the tenant has no
-cluster.
+cluster. With managed monitoring it also deletes the tenant's metrics, rules
+and alerting configuration in Mimir, and waits until Mimir has done so (the
+event `MonitoringDataNotDeleted` on the tenant says why it waits; the stored
+metrics themselves go within the next compaction). If Mimir is gone for
+good, remove that finalizer, `kurnik.run/monitoring-data`, by hand to let the
+tenant go without it: find its index with `kubectl get tenant <tenant> -o
+jsonpath='{.metadata.finalizers}'` (counting from 0), then
+
+```shell
+kubectl patch tenant <tenant> --type=json -p '[
+  {"op":"test","path":"/metadata/finalizers/<index>","value":"kurnik.run/monitoring-data"},
+  {"op":"remove","path":"/metadata/finalizers/<index>"}]'
+```
 
 ## Tenant isolation
 
 Each tenant has its own network, and tenants do not reach each other's nodes,
-API servers or load balancer addresses. kurnik keeps, on Proxmox:
+API servers or load balancer addresses. kurnik keeps, on every node VM of
+a tenant, in the VM's own firewall (VM, Firewall):
 
-- an ipset `kurnik-<installation ID>-_tenants` with every tenant's subnet,
-  and one `kurnik-<installation ID>-<tenant>` with the tenant's own;
-- a security group per tenant that accepts traffic from the tenant's own
-  subnet and drops traffic from every other tenant subnet;
-- on every node VM of the tenant, the VM firewall on with that group as its
-  only rule. Anything else, such as the management cluster or users of a
-  load balancer address, gets through.
+- ipsets `kurnik-<installation ID>-own` with the tenant's subnets,
+  `kurnik-<installation ID>-tenants` with every tenant's subnet, and
+  `kurnik-<installation ID>-proxmox` with every address of the Proxmox
+  hosts: each node's cluster address and configured interface addresses,
+  every SDN subnet gateway, all IPv6 link-local addresses (`fe80::/10`),
+  and the addresses the API endpoints resolve to in the management cluster;
+- rules that accept traffic from the tenant's own subnet, drop traffic from
+  every other tenant subnet, and drop everything the VM sends to the
+  Proxmox hosts, except what the environment's `hostAccess` allows (see
+  below);
+- the VM firewall on. Anything else, such as the management cluster or
+  users of a load balancer address, gets through.
+
+A new tenant's subnets are added to every node VM of the installation, and
+the tenant becomes Ready only once all of them drop its subnets: until then
+its condition `NetworkReady` is False with reason `FirewallPending` and
+names VMs still to be written. A VM whose firewall kurnik cannot write (its
+node is offline, say) says why in a `FirewallFailed` event. Tenants made by an earlier kurnik also have datacenter ipsets and a
+security group from before; their VMs no longer use them, and they go when
+the tenant is deleted. If kurnik's token may no longer change the datacenter
+firewall by then, they stay and the operator log names them: remove them
+under Datacenter, Firewall.
+
+Nothing is allowed to the hosts by default. If tenant VMs need a service
+there, for example DNS when a host is the tenant's DNS server, allow it in
+the environment, and the operator rewrites the rules of every node VM:
+
+```yaml
+spec:
+  hostAccess:
+  - protocol: udp        # tcp, udp, icmp (IPv4) or icmpv6
+    ports: [53]          # up to 15; leave out for every port; icmp has none
+  - protocol: tcp
+    ports: [53]
+```
+
+Removing an entry closes it again the same way. Only who may edit the
+`ProxmoxEnvironment` can change it; tenant owners cannot. A tenant whose DNS
+servers are Proxmox hosts reports `DNSReachable=False` until UDP port 53 is
+allowed. The API endpoint's addresses are closed on every port too, so an
+endpoint URL that names a shared load balancer closes everything on it.
+
+kurnik rereads the hosts' addresses at least every 10 minutes. It sees only
+addresses that Proxmox lists: an address a host gets at runtime (DHCP,
+SLAAC, a `post-up` command, a routing daemon's loopback), or a load balancer
+in front of the API that no endpoint URL names, is not covered. Close those
+on the hosts or in the network.
 
 The rules look at source addresses, so each node VM also has Proxmox's IP
 filter on: it may send only from its tenant's subnet (the VM ipset
@@ -340,23 +569,55 @@ Switching a running cluster between the modes interrupts pod traffic between
 its nodes for a minute or two, while Cilium restarts.
 
 The tenant's condition `Isolated` says whether this is in force; it is False
-while the datacenter firewall is off.
+while the datacenter firewall is off, and before the environment has checked
+it (reason `FirewallUnknown`; see the environment's condition `FirewallOn`).
+It is also False, with reason `FirewallChanged`, for 30 minutes after kurnik
+had to put back a node's firewall that was changed on Proxmox outside kurnik.
+kurnik checks every node's firewall once a minute. The tenant's own Proxmox
+tokens cannot make such a change; a person with Proxmox rights or the
+platform token can, so if nobody on the platform did, treat the platform
+token as leaked and replace it with `kurnik init --new-platform-token` (with
+the same options as the first run). The event
+`FirewallChanged` on the node's ProxmoxMachine names what was put back:
+
+```shell
+kubectl -n tenant-team-a get events --field-selector reason=FirewallChanged
+```
+
+kurnik remembers what it wrote only while it runs: a change made while the
+operator was restarting is put back without this warning.
 
 A node starts closed (its template's firewall drops inbound traffic) and opens
-when kurnik has written its rules, a few seconds after the clone. The event
-`FirewallWritten` on the node's ProxmoxMachine records it; `FirewallFailed`
-says why not, and `FirewallFlagMissing` that the provider did not set the
-firewall flag on the network device (kurnik then sets it):
+when kurnik has written its rules, a few seconds after the clone. kurnik also
+writes the node's network device, on the tenant's network with the firewall
+flag on: the Proxmox provider's token may not, because the same privilege
+would let it switch off the node's firewall. Until kurnik has written it, the
+provider's first attempt to configure a new node fails with
+`Permission check failed (/vms/<id>, VM.Config.Network)` and is retried; this
+is expected. The event `FirewallWritten` on the node's ProxmoxMachine records
+it; `FirewallFailed` says why not, for instance a device on a bridge that is
+not the tenant's:
 
 ```shell
 kubectl -n tenant-team-a get events --field-selector reason=FirewallFailed
 ```
 
-kurnik checks the firewall rules every ten minutes and puts back what was
+kurnik checks each node's own firewall every minute and puts back what was
 changed. A template imported before kurnik closed templates is open: its
 clones accept traffic until kurnik writes their rules. Re-import it, or turn
-its firewall on with inbound policy DROP (VM, Firewall, Options). Tenant networks still reach the Proxmox API through their gateway;
-block that with a host firewall rule on the nodes.
+its firewall on with inbound policy DROP (VM, Firewall, Options).
+
+Only kurnik grants access to a tenant's pool, VMs and bootstrap storage.
+Proxmox lets the tenant's own provider token add a grant on its VMs for
+anyone, so kurnik checks these every minute and removes any grant it did not
+make, with the event `ForeignGrantRemoved` on the Tenant. If nobody on the
+platform made it, treat the tenant's provider token as leaked: delete the
+Secret `proxmox-capmox` in the tenant's namespace and kurnik makes a new one.
+Grants you need for your own tools go on other paths, not on a tenant's.
+
+```shell
+kubectl get events -A --field-selector reason=ForeignGrantRemoved
+```
 
 ## Quota
 
@@ -406,9 +667,11 @@ kubectl get clusterclasses -n kurnik-system -o \
 ```
 
 A cluster on a version its class does not offer is refused with
-`[UnsupportedVersion]` when it is created, upgraded or moved to another
-class. A cluster on a version its class no longer offers can still be
-scaled; moving it to another version or class needs an offered version.
+`[UnsupportedVersion]` when it is created or upgraded. A cluster on a
+version its class no longer offers can still be scaled; moving it to
+another version needs an offered version. A running cluster keeps its
+class: moving it to another class is refused with `[ClassChange]`; create a
+cluster of the new class and move the workloads to it.
 Each version needs its node image on Proxmox: this guide builds v1.36.7.
 
 ## Uninstall
@@ -424,6 +687,15 @@ cluster or tenant cannot go, it stops and says which command shows why; run
 it again once that is fixed.
 
 On Proxmox, the node templates and the template pool stay, and so do the
-installation's four roles, `kurnik-<installation ID>-*` (the ID is in the
-`kurnik init` output, and `kurnik uninstall` prints it at the end). Delete the
-roles in Datacenter, Permissions, Roles if you will not install kurnik again.
+installation's roles, groups and bootstrap storages,
+`kurnik-<installation ID>-*` (the ID is in the `kurnik init` output, and
+`kurnik uninstall` prints it at the end). Delete them in Datacenter,
+Permissions, Roles and Groups, and Datacenter, Storage, if you will not
+install kurnik again. The pool of placeholder VMs, `kurnik-<installation ID>/volume_owners`,
+goes with the last cluster's placeholder; the parent pool
+`kurnik-<installation ID>` stays. If they are still there and empty, delete
+them in Datacenter, Permissions, Pools, the sub-pool first.
+
+The platform user `kurnik-<installation ID>-platform@pve` stays too, and its
+token keeps working: delete the user in Datacenter, Permissions, Users right
+away, which deletes its token.

@@ -1,0 +1,110 @@
+# The platform's default alerts for every tenant's clusters, kept by the
+# operator in each tenant's protected rule namespace kurnik-platform
+# (contract dev-docs/contracts/monitoring.md, section 7). Tenants can read
+# but not change them. Every series carries the label cluster, which the
+# alerts keep; the kurnik_* series come from the operator (job
+# kurnik-platform, contract section 7a). Keep this a single group; its name carries a version so a
+# change replaces it.
+name: kurnik-default-v3
+interval: 1m
+rules:
+- alert: KurnikTargetDown
+  # A node that is not Ready has its own alert.
+  expr: up == 0 unless on (cluster, node) (kube_node_status_condition{condition="Ready", status="true"} == 0)
+  for: 10m
+  labels: { severity: warning }
+  annotations:
+    summary: "{{ $labels.job }} on {{ $labels.instance }} in cluster {{ $labels.cluster }} does not answer metrics scrapes"
+- alert: KurnikNodeNotReady
+  expr: kube_node_status_condition{condition="Ready", status="true"} == 0
+  for: 10m
+  labels: { severity: critical }
+  annotations:
+    summary: "Node {{ $labels.node }} in cluster {{ $labels.cluster }} has not been Ready for 10 minutes"
+- alert: KurnikNodeFilesystemAlmostFull
+  expr: |
+    node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs", mountpoint!~"/var/lib/kubelet/.*"}
+      / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs", mountpoint!~"/var/lib/kubelet/.*"} < 0.10
+  for: 15m
+  labels: { severity: warning }
+  annotations:
+    summary: "{{ $labels.mountpoint }} on {{ $labels.instance }} in cluster {{ $labels.cluster }} has less than 10% free"
+- alert: KurnikNodeMemoryLow
+  expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.05
+  for: 15m
+  labels: { severity: warning }
+  annotations:
+    summary: "{{ $labels.instance }} in cluster {{ $labels.cluster }} has less than 5% memory available"
+- alert: KurnikPodCrashLooping
+  # The kubelet's back-off reaches 5 minutes, so a looping container
+  # restarts only about three times in 15 minutes; its waiting reason
+  # says it is looping.
+  expr: max_over_time(kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}[5m]) >= 1
+  for: 15m
+  labels: { severity: warning }
+  annotations:
+    summary: "Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.pod }} in cluster {{ $labels.cluster }} keeps restarting"
+- alert: KurnikPersistentVolumeAlmostFull
+  expr: kubelet_volume_stats_available_bytes / kubelet_volume_stats_capacity_bytes < 0.10
+  for: 15m
+  labels: { severity: warning }
+  annotations:
+    summary: "Volume claim {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} in cluster {{ $labels.cluster }} has less than 10% free"
+- alert: KurnikQuotaNearlyUsed
+  # What granted clusters reserve (every pool at its maximum plus a surge
+  # machine) against the tenant's quota. Not for the number of clusters: a
+  # tenant using all its clusters is no warning.
+  expr: |
+    kurnik_tenant_reserved{job="kurnik-platform", resource!="clusters"}
+      / (kurnik_tenant_quota{job="kurnik-platform", resource!="clusters"} > 0) >= 0.9
+  for: 15m
+  labels: { severity: warning }
+  annotations:
+    summary: "{{ $labels.resource }}: {{ $value | humanizePercentage }} of the tenant's quota is reserved; a new cluster or a larger pool may be refused. Ask the platform admin for more quota or shrink a cluster."
+- alert: KurnikClusterRefused
+  expr: kurnik_cluster_refused{job="kurnik-platform"} == 1
+  for: 10m
+  labels: { severity: warning }
+  annotations:
+    summary: "Cluster {{ $labels.cluster }} has a pending refusal ({{ $labels.reason }}); the cluster's events and its annotation kurnik.run/refused say why and what to do"
+- alert: KurnikNodePoolAtMaximum
+  # The autoscaler cannot add nodes beyond the pool's maximum; the value
+  # is the maximum.
+  expr: (kurnik_pool_max_replicas{job="kurnik-platform"} > 0) <= kurnik_pool_replicas{job="kurnik-platform"}
+  for: 30m
+  labels: { severity: warning }
+  annotations:
+    summary: "Node pool {{ $labels.pool }} of cluster {{ $labels.cluster }} has been at its maximum of {{ $value }} nodes for 30 minutes; raise the pool's max-size if workloads wait for room"
+- alert: KurnikClusterControllerDown
+  # The Proxmox cloud controller (ccm) and CSI controller (csi) of each
+  # cluster run in the management cluster, run by the platform.
+  expr: kurnik_cluster_controller_available{job="kurnik-platform"} == 0
+  for: 10m
+  labels: { severity: critical }
+  annotations:
+    summary: "The Proxmox {{ $labels.component }} controller of cluster {{ $labels.cluster }} has not been available for 10 minutes (ccm: new nodes do not become ready; csi: volumes cannot be created, attached or resized); the platform admin looks at its Deployment in the management cluster"
+- alert: KurnikMachinesNotRunning
+  # Machines not running 30 minutes after they were created (a VM that
+  # does not clone or boot, a node that does not join) or older machines
+  # out of Running (failed); the exporter applies the 30 minutes.
+  expr: kurnik_cluster_machines_stuck{job="kurnik-platform", state="starting"} > 0
+  for: 5m
+  labels: { severity: warning }
+  annotations:
+    summary: "{{ $value }} machine(s) of cluster {{ $labels.cluster }} not running; kubectl get machines -n <the tenant's namespace> -l cluster.x-k8s.io/cluster-name={{ $labels.cluster }} shows their phase and conditions"
+- alert: KurnikMachinesNotDeleted
+  # Machines whose deletion began more than an hour ago (a drain that
+  # blocks, a VM Proxmox does not delete); the cluster's deletion waits.
+  expr: kurnik_cluster_machines_stuck{job="kurnik-platform", state="deleting"} > 0
+  for: 5m
+  labels: { severity: warning }
+  annotations:
+    summary: "{{ $value }} machine(s) of cluster {{ $labels.cluster }} deleting for over an hour; their conditions say what holds them (a pod disruption budget, a volume, Proxmox)"
+- alert: KurnikPlatformMetricsMissing
+  # The operator writes the kurnik_* series every minute; without them the
+  # quota, refusal, node pool, controller and machine alerts cannot fire.
+  expr: absent(kurnik_tenant_quota{job="kurnik-platform"})
+  for: 15m
+  labels: { severity: warning }
+  annotations:
+    summary: "The platform has not reported this tenant's quota for 15 minutes, so quota, refusal, node pool, controller and machine alerts cannot fire; tell the platform admin (operator logs: platform metrics not written)"

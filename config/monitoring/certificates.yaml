@@ -1,0 +1,48 @@
+# The gateway's certificate, from a CA of its own made by cert-manager (which
+# kurnik init installs with Cluster API). Collectors trust that CA, which the
+# operator copies into every cluster's credential. kurnik init adds the
+# address tenant networks use to the certificate.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  namespace: kurnik-monitoring
+  name: kurnik-monitoring-selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  namespace: kurnik-monitoring
+  name: kurnik-monitoring-ca
+spec:
+  isCA: true
+  commonName: kurnik monitoring CA
+  secretName: kurnik-monitoring-ca
+  duration: 87600h
+  privateKey: { algorithm: ECDSA, size: 256 }
+  issuerRef: { name: kurnik-monitoring-selfsigned, kind: Issuer }
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  namespace: kurnik-monitoring
+  name: kurnik-monitoring-ca
+spec:
+  ca: { secretName: kurnik-monitoring-ca }
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  namespace: kurnik-monitoring
+  name: kurnik-monitoring-gateway
+spec:
+  secretName: kurnik-monitoring-gateway-tls
+  duration: 2160h
+  renewBefore: 720h
+  privateKey: { algorithm: ECDSA, size: 256, rotationPolicy: Always }
+  dnsNames:
+  - kurnik-monitoring-gateway
+  - kurnik-monitoring-gateway.kurnik-monitoring.svc
+  - kurnik-monitoring-api.kurnik-monitoring.svc
+  issuerRef: { name: kurnik-monitoring-ca, kind: Issuer }

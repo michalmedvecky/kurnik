@@ -36,13 +36,16 @@ package lab
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -181,14 +184,78 @@ spec:
 	var status struct {
 		Proxmox struct {
 			Pool, User, Vnet, BootstrapStorage string
+			Tokens                             []struct{ Component, ID string }
 		} `json:"proxmox"`
 	}
 	_ = json.Unmarshal([]byte(l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.status}")), &status)
+	// The tenant's users: its one user (tenants made before decision 0030)
+	// or a user per token (point 6).
+	tenantUsers := []string{status.Proxmox.User}
+	csiToken := status.Proxmox.User + "!csi"
+	if status.Proxmox.User == "" {
+		tenantUsers = nil
+		for _, tk := range status.Proxmox.Tokens {
+			u, _, _ := strings.Cut(tk.ID, "!")
+			tenantUsers = append(tenantUsers, u)
+			if tk.Component == proxmox.ComponentCSI {
+				csiToken = tk.ID
+			}
+		}
+		if len(tenantUsers) != len(proxmox.Components) {
+			t.Fatalf("tenant status names neither a user nor a token per component: %+v", status.Proxmox)
+		}
+	}
 	if status.Proxmox.Pool == "" || status.Proxmox.Vnet == "" {
 		t.Fatalf("tenant status lacks its Proxmox objects: %+v", status)
 	}
-	if err := px.Get(ctx, "/pools/"+status.Proxmox.Pool, nil, nil); err != nil {
+	if _, err := poolMembers(ctx, px, status.Proxmox.Pool); err != nil {
 		t.Fatalf("pool %s is not on Proxmox: %v", status.Proxmox.Pool, err)
+	}
+	// What kurnik init made on Proxmox (decision 0030, points 1, 5 and 6).
+	inst := installPrefix(status.Proxmox.Pool, l.tenant)
+	if _, err := poolMembers(ctx, px, proxmox.ParentPool(inst)); err != nil {
+		t.Errorf("parent pool %s is not on Proxmox: %v", proxmox.ParentPool(inst), err)
+	}
+	// The group list, not a single group: reading one needs Sys.Audit or
+	// Group.Allocate on /access/groups, which the narrow platform token
+	// has not; the list shows the groups it may modify.
+	var groups []struct {
+		GroupID string `json:"groupid"`
+	}
+	if err := px.Get(ctx, "/access/groups", nil, &groups); err != nil {
+		t.Errorf("listing groups: %v", err)
+	}
+	for _, comp := range proxmox.Components {
+		g := proxmox.ComponentGroup(inst, comp)
+		if !slices.ContainsFunc(groups, func(x struct {
+			GroupID string `json:"groupid"`
+		}) bool {
+			return x.GroupID == g
+		}) {
+			t.Errorf("group %s is not on Proxmox (or not listed to this token)", g)
+		}
+	}
+	var groupACLs []struct{ Path, RoleID, Type, UGID string }
+	if err := px.Get(ctx, "/access/acl", nil, &groupACLs); err != nil {
+		t.Errorf("reading ACLs: %v", err)
+	}
+	if !slices.ContainsFunc(groupACLs, func(a struct{ Path, RoleID, Type, UGID string }) bool {
+		return a.Type == "group" && a.UGID == proxmox.ComponentGroup(inst, proxmox.ComponentCAPMOX) && a.Path == "/" &&
+			a.RoleID == proxmox.AuditRole(inst)
+	}) {
+		t.Errorf("group %s has no %s on / (kurnik init grants it)", proxmox.ComponentGroup(inst, proxmox.ComponentCAPMOX), proxmox.AuditRole(inst))
+	}
+	if !slices.ContainsFunc(groupACLs, func(a struct{ Path, RoleID, Type, UGID string }) bool {
+		return a.Type == "group" && a.UGID == proxmox.StorageGroup(inst, l.storage) && a.Path == "/storage/"+l.storage
+	}) {
+		t.Errorf("group %s has no grant on storage %s (kurnik init grants it)", proxmox.StorageGroup(inst, l.storage), l.storage)
+	}
+	if status.Proxmox.User == "" {
+		l.storageGroupCheck(ctx, px, inst, status.Proxmox.Tokens)
+		// A new tenant gets one of the bootstrap storages kurnik init made.
+		if !proxmox.IsSharedBootstrap(inst, status.Proxmox.BootstrapStorage) {
+			t.Errorf("tenant's bootstrap storage %q is none of kurnik init's %sbs-<n>", status.Proxmox.BootstrapStorage, inst)
+		}
 	}
 
 	// 2. Over quota is refused with a reason (1 control plane + 3 workers of 4 vCPUs > 12).
@@ -235,6 +302,29 @@ spec:
 	l.ownerAndQuotaChecks("app")
 	// 3b. With an identity provider: sign-in settings and the owners' binding.
 	l.oidcChecks("app", wl)
+	// 3c. The controls of N3 and N13: owners cannot pick another VMID range
+	// or another tenant's credentials.
+	l.credentialChecks("app")
+
+	// 3d. Resource metrics from metrics-server (spec section 9) for every
+	// node: metrics-server verifies each kubelet's serving certificate
+	// against the cluster CA, so this also shows every kubelet got one
+	// signed (approved CSRs are deleted after an hour, so they are not
+	// counted instead).
+	l.eventually("kubectl top nodes", 10*time.Minute, func() string {
+		out, err := wl("", "top", "nodes", "--no-headers")
+		measured := 0
+		for _, line := range strings.Split(out, "\n") {
+			if f := strings.Fields(line); len(f) >= 3 && strings.HasSuffix(f[2], "%") {
+				measured++
+			}
+		}
+		nodes, _ := wl("", "get", "nodes", "--no-headers", "-o", "custom-columns=N:.metadata.name")
+		if err != nil || measured < 2 || measured != len(strings.Fields(nodes)) || strings.Contains(out, "<unknown>") {
+			return fmt.Sprintf("%d nodes measured: %v %.200s", measured, err, out)
+		}
+		return ""
+	})
 
 	// 4. A workload with a volume behind a LoadBalancer.
 	if out, err := wl(smokeYAML, "apply", "-f", "-"); err != nil {
@@ -258,19 +348,59 @@ spec:
 	l.volumeGuardCheck(wl)
 	l.releasedVolumeCheck(wl)
 
-	// 4a. Tenant isolation: every node behind the tenant's firewall group,
+	// 4a. Tenant isolation: every node holds its tenant's firewall rules,
 	// the tenant reaches itself and not another tenant.
-	l.isolationChecks(ctx, px, status.Proxmox.Pool, lb, wl)
+	l.isolationChecks(ctx, px, inst, status.Proxmox.Pool, lb, wl)
+	// 4a'. A firewall the tenant's own token turned off is put back and
+	// reported (decision 0030).
+	l.firewallTamperCheck(ctx, px, status.Proxmox.Pool)
+	// 4b. The CSI and cloud controller tokens see only the tenant's own tasks.
+	l.taskLogCheck(ctx, px, installPrefix(status.Proxmox.Pool, l.tenant)+l.tenant)
+	// 4c. Each tenant token is refused outside its scope (privileges
+	// contract, section 4).
+	l.privilegeChecks(ctx, px)
+	// 4d. A grant the CAPMOX token makes on its own VM is taken back
+	// (contract, section 7, point 10).
+	l.foreignGrantCheck(ctx, px, status.Proxmox.Pool, paramTokens, csiToken)
+	if status.Proxmox.User == "" {
+		// A component user's token has its user's rights: a grant to the
+		// CSI user is the one that matters.
+		csiUser, _, _ := strings.Cut(csiToken, "!")
+		l.foreignGrantCheck(ctx, px, status.Proxmox.Pool, paramUsers, csiUser)
+	}
+	// 4e. The metrics collector writes to managed monitoring, a change of
+	// its class variables reaches it (contract monitoring.md, section 5),
+	// and the operator's figures reach the tenant's metrics (section 7a).
+	l.monitoringChecks("app", wl)
 
 	// 5. Deleting the cluster leaves nothing in the tenant's pool or on the storage.
 	vmid := l.jsonpath("-n", l.ns, "get", "cluster", "app",
 		"-o", `jsonpath={.metadata.annotations.kurnik\.run/controller-vmid}`)
-	l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
-	var pool struct {
-		Members []struct{ VMID int } `json:"members"`
+	// The cluster's placeholder VM owns its volumes, in the pool no tenant
+	// token has a grant on (decision 0030, point 2).
+	prefix := installPrefix(status.Proxmox.Pool, l.tenant)
+	placeholder := func() *proxmox.VMResource {
+		res, err := px.Resources(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range res.VMs {
+			if strconv.Itoa(res.VMs[i].VMID) == vmid {
+				return &res.VMs[i]
+			}
+		}
+		return nil
 	}
-	if err := px.Get(ctx, "/pools/"+status.Proxmox.Pool, nil, &pool); err != nil || len(pool.Members) > 0 {
-		t.Errorf("pool %s after the cluster is gone: %+v %v", status.Proxmox.Pool, pool.Members, err)
+	if ph := placeholder(); ph == nil || ph.Pool != proxmox.VolumeOwnerPool(prefix) ||
+		!proxmox.IsPlaceholder(*ph, strings.TrimSuffix(prefix, "-")) {
+		t.Errorf("placeholder VM on controller VMID %s: %+v", vmid, ph)
+	}
+	l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
+	if ph := placeholder(); ph != nil {
+		t.Errorf("placeholder VM %s is left after the cluster: %+v", vmid, ph)
+	}
+	if left, err := poolMembers(ctx, px, status.Proxmox.Pool); err != nil || len(left) > 0 {
+		t.Errorf("pool %s after the cluster is gone: %+v %v", status.Proxmox.Pool, left, err)
 	}
 	if vmid == "" {
 		t.Error("the cluster had no controller VMID annotation; cannot check its volumes")
@@ -290,17 +420,33 @@ spec:
 	}
 
 	// 6. Deleting the tenant removes its Proxmox objects.
+	monitoringDataGone := l.monitoringData()
 	l.must("", "delete", "tenant", l.tenant, "--wait=true", "--timeout=10m")
 	tenantDeleted = true
-	for _, p := range []string{"/pools/" + status.Proxmox.Pool, "/access/users/" + status.Proxmox.User,
-		"/storage/" + status.Proxmox.BootstrapStorage, "/cluster/sdn/vnets/" + status.Proxmox.Vnet,
-		"/cluster/firewall/ipset/" + status.Proxmox.Pool} {
+	monitoringDataGone()
+	if _, err := poolMembers(ctx, px, status.Proxmox.Pool); !proxmox.IsNotFound(err) {
+		t.Errorf("pool %s is still on Proxmox after the tenant was deleted (%v)", status.Proxmox.Pool, err)
+	}
+	ipset := proxmox.TenantPlan{Prefix: prefix, Tenant: l.tenant}.IPSet()
+	gone := []string{}
+	for _, u := range tenantUsers {
+		gone = append(gone, "/access/users/"+u)
+	}
+	if proxmox.IsSharedBootstrap(prefix, status.Proxmox.BootstrapStorage) {
+		// The installation's bootstrap storage stays, emptied, for the next
+		// tenant (decision 0030, point 7).
+		l.emptyStorageCheck(ctx, px, status.Proxmox.BootstrapStorage)
+	} else {
+		gone = append(gone, "/storage/"+status.Proxmox.BootstrapStorage)
+	}
+	for _, p := range append(gone, "/cluster/sdn/vnets/"+status.Proxmox.Vnet,
+		"/cluster/firewall/ipset/"+ipset) {
 		if err := px.Get(ctx, p, nil, nil); !proxmox.IsNotFound(err) {
 			t.Errorf("%s is still on Proxmox after the tenant was deleted (%v)", p, err)
 		}
 	}
 	var shared []struct{ CIDR, Comment string }
-	all := proxmox.TenantsIPSet(strings.TrimSuffix(status.Proxmox.Pool, l.tenant))
+	all := proxmox.TenantsIPSet(prefix)
 	if err := px.Get(ctx, "/cluster/firewall/ipset/"+all, nil, &shared); err != nil && !proxmox.IsNotFound(err) {
 		t.Errorf("reading ipset %s: %v", all, err)
 	}
@@ -315,35 +461,37 @@ spec:
 // probes from a pod: the tenant's own load balancer answers, and the
 // address KURNIK_LAB_FOREIGN_ADDRESS, a service in another tenant that
 // answers HTTP, does not.
-func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, ownLB string,
+func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, prefix, pool, ownLB string,
 	wl func(string, ...string) (string, error)) {
-	var members struct {
-		Members []struct {
-			VMID int    `json:"vmid"`
-			Node string `json:"node"`
-		} `json:"members"`
+	members, err := poolMembers(ctx, px, pool)
+	if err != nil || len(members) == 0 {
+		l.t.Fatalf("pool %s: %v, %d members", pool, err, len(members))
 	}
-	if err := px.Get(ctx, "/pools/"+pool, nil, &members); err != nil || len(members.Members) == 0 {
-		l.t.Fatalf("pool %s: %v, %d members", pool, err, len(members.Members))
-	}
-	for _, m := range members.Members {
+	for _, m := range members {
 		vm := fmt.Sprintf("/nodes/%s/qemu/%d", m.Node, m.VMID)
 		var opts struct {
 			Enable   int    `json:"enable"`
 			PolicyIn string `json:"policy_in"`
 			IPFilter int    `json:"ipfilter"`
 		}
-		var rules []struct{ Type, Action string }
+		var rules []struct{ Type, Action, Source, Dest string }
 		var cfg struct{ Net0 string }
-		var filter []struct{ CIDR string }
+		var filter, own []struct{ CIDR string }
 		_ = px.Get(ctx, vm+"/firewall/options", nil, &opts)
 		_ = px.Get(ctx, vm+"/firewall/rules", nil, &rules)
 		_ = px.Get(ctx, vm+"/config", nil, &cfg)
 		_ = px.Get(ctx, vm+"/firewall/ipset/ipfilter-net0", nil, &filter)
-		if opts.Enable != 1 || opts.PolicyIn != "ACCEPT" || len(rules) != 1 || rules[0].Type != "group" ||
-			!strings.HasPrefix(rules[0].Action, "kurnik-") || !strings.Contains(cfg.Net0, "firewall=1") {
-			l.t.Errorf("VM %d is not behind its tenant's group: options %+v, rules %+v, net0 %s",
-				m.VMID, opts, rules, cfg.Net0)
+		// The VM holds its tenant's rules and ipsets itself (decision 0030,
+		// point 4): accept the own subnet, drop the other tenants'.
+		_ = px.Get(ctx, vm+"/firewall/ipset/"+prefix+proxmox.VMIPSetOwn, nil, &own)
+		if opts.Enable != 1 || opts.PolicyIn != "ACCEPT" || len(rules) < 3 ||
+			rules[0].Action != "ACCEPT" || rules[0].Source != "+guest/"+prefix+proxmox.VMIPSetOwn ||
+			rules[1].Action != "DROP" || rules[1].Source != "+guest/"+prefix+proxmox.VMIPSetTenants ||
+			rules[len(rules)-1].Type != "out" || rules[len(rules)-1].Action != "DROP" ||
+			rules[len(rules)-1].Dest != "+guest/"+prefix+proxmox.VMIPSetHosts ||
+			len(own) != 1 || own[0].CIDR != os.Getenv("KURNIK_LAB_SUBNET") || !strings.Contains(cfg.Net0, "firewall=1") {
+			l.t.Errorf("VM %d does not hold its tenant's firewall: options %+v, rules %+v, own %+v, net0 %s",
+				m.VMID, opts, rules, own, cfg.Net0)
 		}
 		// The cluster tunnels (the default), so the VM may send from its
 		// tenant's subnet only.
@@ -363,7 +511,7 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 		// The pause first: kubectl run -i can miss what the pod prints
 		// before it attaches.
 		args = append(args, "--command", "--", "sh", "-c",
-			`sleep 2; curl -s -m 5 -o /dev/null -w "code=%{http_code}\n" "$0"; true`, url)
+			`sleep 2; curl -k -s -m 5 -o /dev/null -w "code=%{http_code}\n" "$0"; true`, url)
 		out, err := wl("", args...)
 		code := ""
 		if _, after, ok := strings.Cut(out, "code="); ok && len(after) >= 3 {
@@ -416,6 +564,79 @@ func (l *lab) isolationChecks(ctx context.Context, px *proxmox.Client, pool, own
 	default:
 		l.t.Errorf("a pod of tenant %s reaches %s in another tenant: HTTP %s", l.tenant, foreign, code)
 	}
+	// The Proxmox API, on the endpoint and on the tenant's gateway, which a
+	// Proxmox host holds (decision 0029).
+	endpoint := l.jsonpath("get", "proxmoxenvironment", l.environment, "-o", "jsonpath={.spec.endpoint.urls[0]}")
+	gateway := l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.spec.network.subnets[0].gateway}")
+	api := []string{strings.TrimSuffix(strings.TrimSuffix(endpoint, "/"), "/api2/json") + "/api2/json/version"}
+	if gateway != "" {
+		api = append(api, "https://"+gateway+":8006/api2/json/version")
+	}
+	// The endpoint must answer from here, or a 000 from the pod proves
+	// nothing; the operator reaches it the same way.
+	if err := httpsAnswers(api[0]); err != nil {
+		l.t.Fatalf("the Proxmox API at %s does not answer from here (%v); the probe would prove nothing", api[0], err)
+	}
+	for i, u := range api {
+		switch code := probe(fmt.Sprintf("probe-api-%d", i), u); code {
+		case "000":
+			l.t.Logf("a pod of tenant %s does not reach the Proxmox API at %s", l.tenant, u)
+		default:
+			l.t.Errorf("a pod of tenant %s reaches the Proxmox API at %s: HTTP %s", l.tenant, u, code)
+		}
+	}
+	if gateway != "" {
+		l.hostAccessCheck(wl, gateway)
+	}
+}
+
+// hostAccessCheck proves that every protocol to the Proxmox hosts is
+// closed, not only the management ports, and that the environment's
+// hostAccess opens and closes it again (decision 0029). Ping to the
+// gateway, which a Proxmox host holds: closed, opened by an icmp entry,
+// closed again when the entry goes.
+func (l *lab) hostAccessCheck(wl func(string, ...string) (string, error), gateway string) {
+	ping := func() string {
+		_, _ = wl("", "delete", "pod", "probe-ping", "--ignore-not-found", "--wait=true")
+		out, err := wl("", "run", "probe-ping", "--image=busybox:1.36", "--restart=Never", "--rm", "-i", "--quiet",
+			"--command", "--", "sh", "-c", `sleep 2; if ping -c 2 -W 2 "$0" >/dev/null 2>&1; then echo ping=yes; else echo ping=no; fi`, gateway)
+		switch {
+		case strings.Contains(out, "ping=yes"):
+			return "yes"
+		case strings.Contains(out, "ping=no"):
+			return "no"
+		}
+		l.t.Fatalf("ping of %s from a pod gave no answer: %v %q", gateway, err, out)
+		return ""
+	}
+	if got := ping(); got != "no" {
+		l.t.Errorf("a pod of tenant %s pings the gateway %s, which a Proxmox host holds", l.tenant, gateway)
+	}
+	old := l.jsonpath("get", "proxmoxenvironment", l.environment, "-o", "jsonpath={.spec.hostAccess}")
+	if old != "" {
+		l.t.Fatalf("environment %s already has hostAccess %s; the check needs it empty", l.environment, old)
+	}
+	patch := func(v string) {
+		l.must("", "patch", "proxmoxenvironment", l.environment, "--type", "merge", "-p", `{"spec":{"hostAccess":`+v+`}}`)
+	}
+	patch(`[{"protocol":"icmp"}]`)
+	l.t.Cleanup(func() {
+		_, _ = l.kubectl("", "patch", "proxmoxenvironment", l.environment, "--type", "merge", "-p", `{"spec":{"hostAccess":null}}`)
+	})
+	l.eventually("ping to the gateway opened by hostAccess", 2*time.Minute, func() string {
+		if ping() != "yes" {
+			return "no answer"
+		}
+		return ""
+	})
+	patch("null")
+	l.eventually("ping to the gateway closed again", 2*time.Minute, func() string {
+		if ping() != "no" {
+			return "still answers"
+		}
+		return ""
+	})
+	l.t.Logf("ping to the gateway %s: closed, opened by hostAccess, closed again", gateway)
 }
 
 // ownerAndQuotaChecks runs against a running cluster that fills the
@@ -532,7 +753,7 @@ kind: Cluster
 metadata: {name: %s, namespace: %s}
 spec:
   topology:
-    classRef: {name: standard-v0.1.0, namespace: kurnik-system}
+    classRef: {name: standard-v0.2.0, namespace: kurnik-system}
     version: v1.36.7
     controlPlane: {replicas: 1}
     workers:
@@ -591,6 +812,19 @@ func httpGet(url string) (string, error) {
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(resp.Body)
 	return string(b), err
+}
+
+// httpsAnswers reports whether a server answers at url, with any status,
+// without checking its certificate.
+func httpsAnswers(url string) error {
+	c := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // reachability only
+	}}
+	resp, err := c.Get(url)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
 }
 
 func writeFile(path, content string) string {
@@ -780,6 +1014,261 @@ spec:
 	for _, v := range vols {
 		if v.VolID == volid {
 			l.t.Errorf("volume %s is still on Proxmox after its PersistentVolume is gone", volid)
+		}
+	}
+}
+
+// taskLogCheck reads the task log with the tenant's CSI and cloud controller
+// tokens, after the cluster has run, and expects only the tenant's own tasks
+// (decision 0023, item 3). CAPMOX keeps Sys.Audit, which shows all.
+func (l *lab) taskLogCheck(ctx context.Context, px *proxmox.Client, base string) {
+	var nodes []struct{ Node string }
+	if err := px.Get(ctx, "/nodes", nil, &nodes); err != nil || len(nodes) == 0 {
+		l.t.Fatalf("listing Proxmox nodes: %v", err)
+	}
+	for _, comp := range []string{"csi", "ccm"} {
+		c := l.tenantClient(comp)
+		paths := []string{"/cluster/tasks"}
+		for _, n := range nodes {
+			paths = append(paths, "/nodes/"+n.Node+"/tasks")
+		}
+		for _, p := range paths {
+			var tasks []struct{ User string }
+			if err := c.Get(ctx, p, nil, &tasks); err != nil {
+				l.t.Errorf("%s token reading %s: %v", comp, p, err)
+				continue
+			}
+			for _, tk := range tasks {
+				// The tenant's one user and its tokens, or its component
+				// users (decision 0030, point 6), and no other tenant's.
+				if !strings.HasPrefix(tk.User, base+"@") && !strings.HasPrefix(tk.User, base+"_") {
+					l.t.Errorf("the %s token sees a task of %s in %s", comp, tk.User, p)
+					break
+				}
+			}
+		}
+	}
+}
+
+// firewallTamperCheck turns off the firewall of one of the tenant's VMs
+// with the lab's platform token, as a person or a leaked platform token
+// could; the tenant's own tokens cannot (decision 0032, privilegeChecks).
+// kurnik must put it back within three minutes, record the event
+// FirewallChanged and set the tenant's Isolated to False with that reason
+// (decision 0030).
+func (l *lab) firewallTamperCheck(ctx context.Context, px *proxmox.Client, pool string) {
+	members, err := poolMembers(ctx, px, pool)
+	if err != nil || len(members) == 0 {
+		l.t.Fatalf("pool %s: %v, %d members", pool, err, len(members))
+	}
+	// A node of the cluster, not its placeholder VM (decision 0030).
+	i := slices.IndexFunc(members, func(m labPoolMember) bool {
+		return !strings.HasSuffix(m.Name, "-volumes")
+	})
+	if i < 0 {
+		l.t.Fatalf("pool %s holds no node VM", pool)
+	}
+	m := members[i]
+	opts := fmt.Sprintf("/nodes/%s/qemu/%d/firewall/options", m.Node, m.VMID)
+	// A client whose guard lets it change this one VM of the installation
+	// and nothing else.
+	one := *px
+	one.Guard = &proxmox.Guard{Prefix: installPrefix(pool, l.tenant), VMIDMin: m.VMID, VMIDMax: m.VMID}
+	if err := one.Put(ctx, opts, map[string][]string{"enable": {"0"}}, nil); err != nil {
+		l.t.Errorf("turning off VM %d's firewall: %v", m.VMID, err)
+		return
+	}
+	l.eventually("kurnik puts back the firewall of VM "+fmt.Sprint(m.VMID), 3*time.Minute, func() string {
+		var o struct {
+			Enable int `json:"enable"`
+		}
+		if err := px.Get(ctx, opts, nil, &o); err != nil || o.Enable != 1 {
+			return fmt.Sprintf("enable=%d %v", o.Enable, err)
+		}
+		return ""
+	})
+	l.eventually("event FirewallChanged in "+l.ns, time.Minute, func() string {
+		out, _ := l.kubectl("", "-n", l.ns, "get", "events", "--field-selector", "reason=FirewallChanged", "-o", "name")
+		if strings.TrimSpace(out) == "" {
+			return "no event"
+		}
+		return ""
+	})
+	l.eventually("tenant Isolated=False/FirewallChanged", time.Minute, func() string {
+		r := l.jsonpath("get", "tenant", l.tenant, "-o",
+			`jsonpath={.status.conditions[?(@.type=="Isolated")].status}/{.status.conditions[?(@.type=="Isolated")].reason}`)
+		if r != "False/FirewallChanged" {
+			return r
+		}
+		return ""
+	})
+}
+
+// installPrefix is the installation prefix kurnik-<ID>- of a tenant's pool,
+// nested (kurnik-<ID>/<tenant>) or flat (kurnik-<ID>-<tenant>, made before
+// decision 0030).
+func installPrefix(pool, tenant string) string {
+	if parent, nested := strings.CutSuffix(pool, "/"+tenant); nested {
+		return parent + "-"
+	}
+	return strings.TrimSuffix(pool, tenant)
+}
+
+// ACL subject parameters of /access/acl.
+const (
+	paramTokens = "tokens"
+	paramUsers  = "users"
+)
+
+// labPoolMember is one member of a pool.
+type labPoolMember struct {
+	VMID int    `json:"vmid"`
+	Node string `json:"node"`
+	Name string `json:"name"`
+}
+
+// poolMembers reads a pool by its poolid parameter, which a nested pool
+// needs; a pool Proxmox does not list is IsNotFound.
+func poolMembers(ctx context.Context, px *proxmox.Client, pool string) ([]labPoolMember, error) {
+	var out []struct {
+		PoolID  string          `json:"poolid"`
+		Members []labPoolMember `json:"members"`
+	}
+	if err := px.Get(ctx, "/pools", url.Values{"poolid": {pool}}, &out); err != nil {
+		return nil, err
+	}
+	for _, p := range out {
+		if p.PoolID == pool {
+			return p.Members, nil
+		}
+	}
+	return nil, &proxmox.APIError{Method: http.MethodGet, Path: "/pools", Status: http.StatusNotFound,
+		Message: "pool " + pool + " does not exist"}
+}
+
+// foreignGrantCheck has the tenant's CAPMOX token grant the role
+// kurnik-<ID>-csi-vm on one of its own VMs to the tenant's CSI token, which
+// Proxmox allows (VM.Allocate stands in for Permissions.Modify there) and
+// which is harmless: that token has the role on the whole pool already.
+// kurnik did not make the grant, so it must take it back within two minutes
+// and record the event ForeignGrantRemoved on the Tenant.
+func (l *lab) foreignGrantCheck(ctx context.Context, px *proxmox.Client, pool, kind, subject string) {
+	vms, err := px.PoolVMs(ctx, pool)
+	if err != nil || len(vms) == 0 {
+		l.t.Fatalf("pool %s: %v, %d VMs", pool, err, len(vms))
+	}
+	path := fmt.Sprintf("/vms/%d", vms[0])
+	role := installPrefix(pool, l.tenant) + "csi-vm"
+	form := url.Values{"path": {path}, "roles": {role}, kind: {subject}, "propagate": {"0"}}
+	if err := send(ctx, l.tenantClient("capmox"), http.MethodPut, "/access/acl", form); err != nil {
+		if classify(err, false) != refused {
+			l.t.Fatalf("capmox granting %s on %s: %v; the check proves nothing", role, path, err)
+		}
+		l.t.Logf("privileges N10b: Proxmox refuses capmox granting %s on %s now; nothing to take back", role, path)
+		return
+	}
+	l.eventually("kurnik takes back the grant on "+path, 2*time.Minute, func() string {
+		var entries []struct {
+			Path, RoleID, UGID string
+		}
+		if err := px.Get(ctx, "/access/acl", nil, &entries); err != nil {
+			return err.Error()
+		}
+		for _, e := range entries {
+			if e.Path == path && e.RoleID == role && e.UGID == subject {
+				return "still there"
+			}
+		}
+		return ""
+	})
+	l.eventually("event ForeignGrantRemoved on tenant "+l.tenant, time.Minute, func() string {
+		out, _ := l.kubectl("", "get", "events", "-A", "--field-selector",
+			"reason=ForeignGrantRemoved,involvedObject.name="+l.tenant, "-o", "name")
+		if strings.TrimSpace(out) == "" {
+			return "no event"
+		}
+		return ""
+	})
+}
+
+// storageGroupCheck tells whether each component user of the tenant is in
+// exactly the storage groups it should be: the tenant's storage for the
+// CAPMOX and CSI users, none for the cloud controller's (decision 0030,
+// point 6). A storage group of any other storage would let the tenant
+// allocate where it was not given room.
+func (l *lab) storageGroupCheck(ctx context.Context, px *proxmox.Client, inst string,
+	tokens []struct{ Component, ID string }) {
+	l.t.Helper()
+	for _, tk := range tokens {
+		user, _, _ := strings.Cut(tk.ID, "!")
+		var u struct {
+			Groups any `json:"groups"`
+		}
+		if err := px.Get(ctx, "/access/users/"+user, nil, &u); err != nil {
+			l.t.Errorf("reading user %s: %v", user, err)
+			continue
+		}
+		var storageGroups []string
+		for _, g := range listOf(u.Groups) {
+			if strings.HasPrefix(g, inst+"storage-") {
+				storageGroups = append(storageGroups, g)
+			}
+		}
+		want := []string{proxmox.StorageGroup(inst, l.storage)}
+		if tk.Component == proxmox.ComponentCCM {
+			want = nil
+		}
+		if !slices.Equal(storageGroups, want) {
+			l.t.Errorf("user %s is in storage groups %v, want %v", user, storageGroups, want)
+		}
+	}
+}
+
+// listOf reads a Proxmox list that comes as a JSON array or as a
+// comma-separated string.
+func listOf(v any) []string {
+	switch v := v.(type) {
+	case string:
+		if v == "" {
+			return nil
+		}
+		return strings.Split(v, ",")
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, e := range v {
+			out = append(out, fmt.Sprint(e))
+		}
+		return out
+	}
+	return nil
+}
+
+// emptyStorageCheck tells whether storage holds nothing on any online node
+// it is configured on.
+func (l *lab) emptyStorageCheck(ctx context.Context, px *proxmox.Client, storage string) {
+	l.t.Helper()
+	res, err := px.Resources(ctx)
+	if err != nil {
+		l.t.Errorf("listing resources: %v", err)
+		return
+	}
+	online := map[string]bool{}
+	for _, n := range res.Nodes {
+		online[n.Name] = n.Online
+	}
+	for _, n := range res.StorageNodes[storage] {
+		if !online[n] {
+			continue
+		}
+		var content []struct{ VolID string }
+		if err := px.Get(ctx, "/nodes/"+n+"/storage/"+storage+"/content", nil, &content); err != nil {
+			if !proxmox.IsNotFound(err) {
+				l.t.Errorf("listing %s on %s: %v", storage, n, err)
+			}
+			continue
+		}
+		if len(content) > 0 {
+			l.t.Errorf("bootstrap storage %s still holds %+v on %s after the tenant was deleted", storage, content, n)
 		}
 	}
 }

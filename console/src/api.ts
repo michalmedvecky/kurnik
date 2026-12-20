@@ -1,0 +1,190 @@
+/*
+ * Copyright 2026 The kurnik authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Calls to the management cluster's API that the Headlamp classes do not
+// cover. All go through Headlamp's backend with the user's own token.
+
+import { ApiProxy, Utils } from '@kinvolk/headlamp-plugin/lib';
+import { useEffect, useState } from 'react';
+import { apiErrorMessage, parseWarningHeader } from './lib/reasons';
+import {
+  adminReviewRequest,
+  ownedTenants,
+  ResourceRule,
+  rulesReviewRequest,
+  Viewer,
+} from './lib/whoami';
+
+function post(path: string, body: object) {
+  return ApiProxy.request(path, {
+    method: 'POST',
+    body: JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+export async function fetchViewer(): Promise<Viewer> {
+  const [rules, admin] = await Promise.all([
+    post('/apis/authorization.k8s.io/v1/selfsubjectrulesreviews', rulesReviewRequest('default')),
+    post('/apis/authorization.k8s.io/v1/selfsubjectaccessreviews', adminReviewRequest()),
+  ]);
+  const resourceRules: ResourceRule[] = rules?.status?.resourceRules ?? [];
+  return {
+    admin: admin?.status?.allowed === true,
+    tenants: ownedTenants(resourceRules),
+    incomplete: rules?.status?.incomplete === true,
+  };
+}
+
+// Permissions rarely change while a page is open, and the cluster overview
+// and the console's home both ask, one right after the other. One answer per
+// cluster is kept for a minute; a failed lookup is not kept.
+const viewerCacheMs = 60_000;
+const viewerCache = new Map<string, { at: number; viewer: Promise<Viewer> }>();
+
+function cachedViewer(): Promise<Viewer> {
+  const key = Utils.getCluster() ?? '';
+  const hit = viewerCache.get(key);
+  if (hit && Date.now() - hit.at < viewerCacheMs) {
+    return hit.viewer;
+  }
+  const viewer = fetchViewer();
+  viewerCache.set(key, { at: Date.now(), viewer });
+  viewer.catch(() => viewerCache.delete(key));
+  return viewer;
+}
+
+export interface ViewerState {
+  viewer: Viewer | null;
+  error: string | null;
+}
+
+/** Who the user is to kurnik: administrator, owner of some tenants, or neither. */
+export function useViewer(): ViewerState {
+  const [state, setState] = useState<ViewerState>({ viewer: null, error: null });
+  useEffect(() => {
+    let live = true;
+    cachedViewer()
+      .then(viewer => live && setState({ viewer, error: null }))
+      .catch(err => live && setState({ viewer: null, error: apiErrorMessage(err) }));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return state;
+}
+
+/** The API server could not be asked: no answer, a timeout or a gateway error. */
+function isUnreachable(status: number | undefined): boolean {
+  return (
+    status === undefined || status === 408 || status === 502 || status === 503 || status === 504
+  );
+}
+
+export interface AdmissionAnswer {
+  /** Admission warnings, each starting with its reason. */
+  warnings: string[];
+  /** The refusal, when the API server did not admit the object. */
+  error: string | null;
+  /** The API server could not be asked: a timeout or the backend unreachable. */
+  unreachable?: boolean;
+  /** HTTP status of a refusal, when there was one. */
+  status?: number;
+}
+
+/**
+ * Sends a new Cluster to the API server, as a dry run or for real, and
+ * returns what admission said (console contract, section 5). The console
+ * decides nothing itself: it shows these answers.
+ */
+export async function createCluster(
+  obj: { metadata: { name: string; namespace?: string } },
+  dryRun: boolean
+): Promise<AdmissionAnswer> {
+  const path =
+    `/apis/cluster.x-k8s.io/v1beta2/namespaces/${encodeURIComponent(
+      obj.metadata.namespace ?? ''
+    )}/clusters` + (dryRun ? '?dryRun=All' : '');
+  try {
+    const res: Response = await ApiProxy.request(path, {
+      method: 'POST',
+      body: JSON.stringify(obj),
+      headers: { 'Content-Type': 'application/json' },
+      isJSON: false,
+    });
+    return { warnings: parseWarningHeader(res.headers.get('Warning')), error: null };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    return {
+      warnings: [],
+      error: apiErrorMessage(err),
+      unreachable: isUnreachable(status),
+      status,
+    };
+  }
+}
+
+/**
+ * Changes a tenant's quota with a merge patch, as a dry run or for real
+ * (platform administrators only; contract section 2).
+ */
+export async function patchTenantQuota(
+  name: string,
+  quota: { vcpus: number; memoryGiB: number; diskGiB: number; clusters: number },
+  dryRun: boolean
+): Promise<AdmissionAnswer> {
+  const path =
+    `/apis/kurnik.run/v1alpha1/tenants/${encodeURIComponent(name)}` + (dryRun ? '?dryRun=All' : '');
+  try {
+    const res: Response = await ApiProxy.request(path, {
+      method: 'PATCH',
+      body: JSON.stringify({ spec: { quota } }),
+      headers: { 'Content-Type': 'application/merge-patch+json' },
+      isJSON: false,
+    });
+    return { warnings: parseWarningHeader(res.headers.get('Warning')), error: null };
+  } catch (err) {
+    return { warnings: [], error: apiErrorMessage(err) };
+  }
+}
+
+/**
+ * Deletes a Cluster, as a dry run or for real. Cluster API then removes its
+ * machines, and the platform their VMs and volumes. The dry run asks the
+ * API server whether it would allow the deletion, before the user confirms.
+ */
+export async function deleteCluster(
+  namespace: string,
+  name: string,
+  dryRun: boolean
+): Promise<AdmissionAnswer> {
+  const path =
+    `/apis/cluster.x-k8s.io/v1beta2/namespaces/${encodeURIComponent(namespace)}` +
+    `/clusters/${encodeURIComponent(name)}` +
+    (dryRun ? '?dryRun=All' : '');
+  try {
+    const res: Response = await ApiProxy.request(path, { method: 'DELETE', isJSON: false });
+    return { warnings: parseWarningHeader(res.headers.get('Warning')), error: null };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    return {
+      warnings: [],
+      error: apiErrorMessage(err),
+      unreachable: isUnreachable(status),
+      status,
+    };
+  }
+}

@@ -65,6 +65,7 @@ rules:
   - cluster.x-k8s.io
   resources:
   - clusterclasses
+  - machinedeployments
   - machines
   verbs:
   - get
@@ -83,7 +84,6 @@ rules:
 - apiGroups:
   - cluster.x-k8s.io
   resources:
-  - machinedeployments
   - machinepools
   verbs:
   - get
@@ -136,6 +136,12 @@ rules:
   - tenants/finalizers
   verbs:
   - update
+- apiGroups:
+  - monitoring.kurnik.run
+  resources:
+  - tenants/prometheus
+  verbs:
+  - get
 - apiGroups:
   - rbac.authorization.k8s.io
   resources:

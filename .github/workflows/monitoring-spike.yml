@@ -1,0 +1,49 @@
+name: Monitoring spike
+
+on:
+  push:
+    branches: [main]
+    paths: [test/monitoring-spike/**, .github/workflows/monitoring-spike.yml]
+  pull_request:
+    paths: [test/monitoring-spike/**, .github/workflows/monitoring-spike.yml]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  isolation:
+    permissions:
+      contents: read
+    name: Two tenants cannot read each other's metrics
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Create a kind cluster
+        run: |
+          go install sigs.k8s.io/kind@v0.33.0
+          kind create cluster --name monitoring --wait 120s
+
+      - name: Deploy Mimir behind the gateway and run the checks
+        run: test/monitoring-spike/kind.sh
+
+      - name: Show the pods and logs on failure
+        if: failure()
+        run: |
+          kubectl -n kurnik-monitoring-spike get pods -o wide
+          kubectl -n kurnik-monitoring-spike logs deployment/mimir --tail=100 || true
+          kubectl -n kurnik-monitoring-spike logs deployment/mimir --tail=100 --previous || true
+          kubectl -n kurnik-monitoring-spike logs deployment/gateway --tail=100 || true
+          kubectl -n kurnik-monitoring-spike logs deployment/seaweedfs --tail=100 || true

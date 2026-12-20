@@ -18,7 +18,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -33,6 +36,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/michalmedvecky/kurnik"
+	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
 
 // Versions installed by init. Pinned: an upgrade is a kurnik release.
@@ -57,7 +61,12 @@ type initOptions struct {
 	operatorImage string
 	capmoxImage   string
 	loadImages    bool
-	oidc          oidcOptions
+	bootstrap     int
+	platformToken string
+	// newPlatformToken replaces the platform token even when it works.
+	newPlatformToken bool
+	oidc             oidcOptions
+	monitoring       monitoringOptions
 }
 
 // oidcOptions is the identity provider workload clusters trust (console
@@ -111,6 +120,14 @@ func runInit(args []string) error {
 		"image of the tenant operator")
 	flags.StringVar(&o.capmoxImage, "capmox-image", "",
 		"image of the Proxmox provider, if kurnik carries patches (see PATCHES.md)")
+	flags.IntVar(&o.bootstrap, "bootstrap-storages", proxmox.DefaultBootstrapStorages,
+		"bootstrap storages to make on Proxmox, one per tenant; a later run with a larger number adds more")
+	flags.StringVar(&o.platformToken, "platform-token", platformNarrow,
+		"which token the operator gets: narrow (a kurnik-<ID>-platform user that kurnik init makes, decision 0030) "+
+			"or given (the --token-file token itself)")
+	flags.BoolVar(&o.newPlatformToken, "new-platform-token", false,
+		"make the platform user a new token even when its current one works, for example after a leak; "+
+			"the old token stops working at once")
 	flags.BoolVar(&o.loadImages, "load-images", false,
 		"load the operator and provider images from the local Docker into kind (development)")
 	flags.StringVar(&o.oidc.issuerURL, "oidc-issuer-url", "",
@@ -120,6 +137,7 @@ func runInit(args []string) error {
 	flags.StringVar(&o.oidc.groupsClaim, "oidc-groups-claim", "", "token claim with the groups (default groups)")
 	flags.StringVar(&o.oidc.caFile, "oidc-ca-file", "",
 		"PEM file with the CA of the issuer's TLS certificate, if it is not a public one")
+	o.monitoring.flags(flags)
 	flags.Usage = func() {
 		_, _ = fmt.Fprint(flags.Output(), "Usage: kurnik init --environment FILE --token-file FILE [options]\n\n")
 		flags.PrintDefaults()
@@ -129,6 +147,12 @@ func runInit(args []string) error {
 			return nil
 		}
 		return err
+	}
+	if o.bootstrap < 1 {
+		return fmt.Errorf("--bootstrap-storages must be at least 1")
+	}
+	if o.platformToken != platformNarrow && o.platformToken != platformGiven {
+		return fmt.Errorf("--platform-token must be %s or %s", platformNarrow, platformGiven)
 	}
 	if o.environment == "" || o.tokenFile == "" {
 		flags.Usage()
@@ -140,6 +164,9 @@ func runInit(args []string) error {
 		}
 	}
 	if _, err := o.oidc.data(); err != nil {
+		return err
+	}
+	if err := o.monitoring.validate(); err != nil {
 		return err
 	}
 	return o.run()
@@ -163,7 +190,7 @@ func (o initOptions) run() error {
 	step("Local management cluster (kind %q)", o.kindName)
 	out, _ := output("kind", "get", "clusters")
 	if !containsLine(out, o.kindName) {
-		if err := run("kind", "create", "cluster", "--name", o.kindName, "--wait", "2m"); err != nil {
+		if err := createKind(o.kindName); err != nil {
 			return err
 		}
 	}
@@ -236,17 +263,21 @@ func (o initOptions) run() error {
 		return err
 	}
 
-	step("Installation, platform token and ProxmoxEnvironment %q", envName)
 	id, err := installationID(ctx)
 	if err != nil {
 		return err
 	}
+	step("Installation, platform token and ProxmoxEnvironment %q", envName)
 	tokenSecret := envName + "-platform-token"
-	objs, err := o.installationObjects(id, tokenSecret, tokenID, secret)
+	objs, err := o.installationObjects(id)
 	if err != nil {
 		return err
 	}
 	if err := apply(ctx, objs); err != nil {
+		return err
+	}
+	// After the ID is saved: a run that fails here keeps the ID next time.
+	if err := o.proxmoxAndToken(ctx, env, id, tokenSecret, tokenID, secret); err != nil {
 		return err
 	}
 	spec, _ := env["spec"].(map[string]any)
@@ -265,6 +296,10 @@ func (o initOptions) run() error {
 		return err
 	}
 
+	if err := o.monitoring.install(ctx, dir, o.operatorImage); err != nil {
+		return fmt.Errorf("managed monitoring: %w; run kurnik init again once it is fixed, or with --monitoring=false", err)
+	}
+
 	step("Waiting for ProxmoxEnvironment %q to reach Proxmox", envName)
 	if err := kubectl("wait", "proxmoxenvironment/"+envName, "--for=condition=Ready", "--timeout=2m"); err != nil {
 		_ = kubectl("get", "proxmoxenvironment", envName, "-o",
@@ -279,25 +314,153 @@ kurnik is installed (installation %s). Next:
 	return nil
 }
 
-// applyClasses applies the cluster classes and add-on sets, unpacked in dir.
+// ensureProxmoxInstallation makes the installation's roles, component
+// groups and parent pool on Proxmox (decision 0030, points 1, 5 and 6).
+// With mode narrow it also makes the platform user, its ACLs and its token
+// (decision 0030) and returns that token for the operator; stored is the
+// token the operator has now, kept when it is the platform token and works.
+func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret string, bootstrap int,
+	mode string, newToken bool, stored func() (string, string)) (string, string, error) {
+	ep, err := endpointOf(env, envFile)
+	if err != nil {
+		return "", "", err
+	}
+	px, err := proxmox.NewClient(ep.url, tokenID, secret, []byte(ep.ca), ep.insecure, nil)
+	if err != nil {
+		return "", "", err
+	}
+	prefix := "kurnik-" + id + "-"
+	fmt.Println("  roles, groups, their grants and parent pool on Proxmox")
+	spec, _ := env["spec"].(map[string]any)
+	storages := strings_(spec["storage"])
+	zone, templatePool := "", ""
+	if n, ok := spec["network"].(map[string]any); ok {
+		zone, _ = n["zone"].(string)
+	}
+	templatePool, _ = spec["templatePool"].(string)
+	px.Guard = &proxmox.Guard{Prefix: prefix, SharedStorage: storages, Zone: zone, TemplatePool: templatePool,
+		Install: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := px.EnsureInstallation(ctx, prefix, storages); err != nil {
+		return "", "", fmt.Errorf("could not create the installation's roles, groups, group grants and pool on %s "+
+			"with the token in --token-file: %w\nCheck spec.endpoint (URL, caBundle) in %s and that the token has "+
+			"Administrator on / "+
+			"(docs/poc-quickstart.md), then run kurnik init again; installation %s is kept", ep.url, err, envFile, id)
+	}
+	fmt.Printf("  roles %s*, groups %scapmox, -csi, -ccm with their grants on /, /nodes and storages %s, and pool %s\n",
+		prefix, prefix, strings.Join(storages, ", "), proxmox.ParentPool(prefix))
+	root, _ := spec["bootstrapStorageRoot"].(string)
+	if root == "" {
+		root = "/var/lib/vz/kurnik"
+	}
+	if err := px.EnsureBootstrapStorages(ctx, prefix, root, strings_(spec["nodes"]), bootstrap); err != nil {
+		return "", "", fmt.Errorf("could not create the installation's bootstrap storages on %s: %w; run kurnik init again "+
+			"once it is fixed; installation %s is kept", ep.url, err, id)
+	}
+	fmt.Printf("  bootstrap storages %s to %s under %s\n", proxmox.SharedBootstrapStorage(prefix, 1),
+		proxmox.SharedBootstrapStorage(prefix, bootstrap), root)
+	if mode == platformNarrow {
+		// A tenant whose Kubernetes status was lost is found here.
+		legacy, err := px.LegacyObjects(ctx, prefix)
+		if err != nil {
+			return "", "", err
+		}
+		if len(legacy) > 0 {
+			fmt.Printf("  Proxmox holds %s from before the narrow platform token, which cannot reach them; the "+
+				"operator keeps the token from --token-file until those tenants are made again, or, if no tenant "+
+				"uses them any more, until you delete them on Proxmox; then run kurnik init again (decision 0030)\n",
+				strings.Join(legacy, ", "))
+			mode = platformGiven
+		}
+	}
+	if mode != platformNarrow {
+		if newToken {
+			fmt.Println("  --new-platform-token does nothing: the operator does not use the platform token")
+		}
+		fmt.Println("  the operator uses the token from --token-file")
+		return tokenID, secret, nil
+	}
+	if n, err := px.RemoveEarlyComponentGrants(ctx, prefix); err != nil {
+		return "", "", fmt.Errorf("could not remove component users' direct grants, which they now hold "+
+			"through groups: %w; run kurnik init again once it is fixed", err)
+	} else if n > 0 {
+		fmt.Printf("  removed %d direct grants of component users, held through their groups now\n", n)
+	}
+	ids, err := px.StorageIDs(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	scope := proxmox.PlatformScope{Zone: zone, TemplatePool: templatePool, Storages: storages,
+		Bootstrap: proxmox.SharedBootstrapStorages(prefix, ids)}
+	if err := px.EnsurePlatformUser(ctx, prefix, scope); err != nil {
+		return "", "", fmt.Errorf("could not make the platform user %s and its grants on %s: %w; run kurnik init "+
+			"again once it is fixed; installation %s is kept", proxmox.PlatformUser(prefix), ep.url, err, id)
+	}
+	if sid, ssec := stored(); !newToken && sid == proxmox.PlatformTokenID(prefix) && ssec != "" {
+		if check, err := proxmox.NewClient(ep.url, sid, ssec, []byte(ep.ca), ep.insecure, nil); err == nil &&
+			check.Get(ctx, "/version", nil, nil) == nil {
+			fmt.Printf("  platform user %s with its grants; the operator keeps its token\n", proxmox.PlatformUser(prefix))
+			return sid, ssec, nil
+		}
+	}
+	pid, psec, err := px.PlatformToken(ctx, prefix)
+	if err != nil {
+		return "", "", fmt.Errorf("could not make the platform token %s: %w", proxmox.PlatformTokenID(prefix), err)
+	}
+	fmt.Printf("  platform user %s with its grants and a new token %s for the operator; the token from "+
+		"--token-file is not kept\n", proxmox.PlatformUser(prefix), pid)
+	return pid, psec, nil
+}
+
+// createKind creates the kind cluster. It publishes the monitoring
+// gateway's port on this host, also when monitoring comes later.
+func createKind(name string) error {
+	cfg, err := os.CreateTemp("", "kind-*.yaml")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(cfg.Name()) }()
+	if _, err := cfg.Write(monitoringKind()); err != nil {
+		return err
+	}
+	_ = cfg.Close()
+	return run("kind", "create", "cluster", "--name", name, "--wait", "2m", "--config", cfg.Name())
+}
+
+// applyClasses applies the add-on sets, then the cluster classes, unpacked
+// in dir. Add-on sets go first: a class release whose add-ons are missing
+// would give new clusters nodes that wait for them. A file that fails does
+// not stop the others; every failure is reported at the end. A class
+// release is never changed once released (decision 0033): Cluster API
+// refuses changes to its templates, so a failure here usually means a
+// released file was edited.
 func applyClasses(kubectl func(...string) error, dir string) error {
-	for _, root := range []string{"classes", "addons"} {
+	var failed []error
+	for _, root := range []string{"addons", "classes"} {
 		err := fs.WalkDir(kurnik.Manifests, root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".yaml") {
 				return err
 			}
-			return kubectl("apply", "-n", "kurnik-system", "-f", filepath.Join(dir, p))
+			if err := kubectl("apply", "-n", "kurnik-system", "-f", filepath.Join(dir, p)); err != nil {
+				failed = append(failed, fmt.Errorf("%s: %w", p, err))
+			}
+			return nil
 		})
 		if err != nil {
 			return err
 		}
 	}
+	if len(failed) > 0 {
+		return fmt.Errorf("%d of the cluster class and add-on files were not applied, the others were: %w; "+
+			"run kurnik init again once the cause is fixed", len(failed), errors.Join(failed...))
+	}
 	return nil
 }
 
 // installationObjects is the installation ConfigMap, with the identity
-// provider, and the Secret with the platform token.
-func (o initOptions) installationObjects(id, tokenSecret, tokenID, secret string) ([]byte, error) {
+// provider.
+func (o initOptions) installationObjects(id string) ([]byte, error) {
 	data, err := o.oidc.data()
 	if err != nil {
 		return nil, err
@@ -308,12 +471,101 @@ func (o initOptions) installationObjects(id, tokenSecret, tokenID, secret string
 	if err != nil {
 		return nil, err
 	}
-	return fmt.Appendf(installation, `---
-apiVersion: v1
+	return installation, nil
+}
+
+// proxmoxAndToken makes the installation's objects on Proxmox and stores
+// the token the operator gets.
+func (o initOptions) proxmoxAndToken(ctx string, env map[string]any, id, tokenSecret, tokenID, secret string) error {
+	mode, err := platformMode(ctx, o.platformToken)
+	if err != nil {
+		return err
+	}
+	storeID, storeSecret, err := ensureProxmoxInstallation(env, o.environment, id, tokenID, secret, o.bootstrap,
+		mode, o.newPlatformToken, func() (string, string) { return storedToken(ctx, tokenSecret) })
+	if err != nil {
+		return err
+	}
+	return apply(ctx, tokenSecretManifest(tokenSecret, storeID, storeSecret))
+}
+
+// tokenSecretManifest is the Secret with the operator's Proxmox token.
+func tokenSecretManifest(name, tokenID, secret string) []byte {
+	return fmt.Appendf(nil, `apiVersion: v1
 kind: Secret
 metadata: {name: %s, namespace: kurnik-system}
 stringData: {token: %q, secret: %q}
-`, tokenSecret, tokenID, secret), nil
+`, name, tokenID, secret)
+}
+
+// storedToken reads the token the operator has now, or "" when there is
+// none.
+func storedToken(ctx, name string) (id, secret string) {
+	read := func(key string) string {
+		out, err := output("kubectl", flagContext, ctx, "-n", "kurnik-system", "get", "secret", name,
+			"--ignore-not-found", "-o", "jsonpath={.data."+key+"}")
+		if err != nil {
+			return ""
+		}
+		b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(out))
+		if err != nil {
+			return ""
+		}
+		return string(b)
+	}
+	return read("token"), read("secret")
+}
+
+const (
+	platformNarrow = "narrow"
+	platformGiven  = "given"
+)
+
+// platformMode is the token the operator gets. A tenant made before
+// decision 0030 (a flat pool, or one user for all its tokens) is out of
+// the narrow token's reach, so such an installation keeps the given token
+// until those tenants are made again (product owner, 2026-12-18).
+func platformMode(ctx, asked string) (string, error) {
+	if asked != platformNarrow {
+		return asked, nil
+	}
+	out, err := output("kubectl", flagContext, ctx, "get", "tenants.kurnik.run", "-o", "json")
+	if err != nil {
+		return "", fmt.Errorf("listing tenants: %w", err)
+	}
+	if old := legacyTenants([]byte(out)); len(old) > 0 {
+		fmt.Printf("  tenants %s were made before the narrow platform token, which cannot reach them; the operator "+
+			"keeps the token from --token-file until they are made again (decision 0030)\n", strings.Join(old, ", "))
+		return platformGiven, nil
+	}
+	return platformNarrow, nil
+}
+
+// legacyTenants names the tenants of a tenant list (JSON) made before
+// decision 0030: a flat pool, one user, or a bootstrap storage of its own
+// (kurnik-<ID>-<tenant>-bs, before 0030 point 7), which the narrow token
+// may not grant.
+func legacyTenants(list []byte) []string {
+	var l struct {
+		Items []struct {
+			Metadata struct{ Name string } `json:"metadata"`
+			Status   struct {
+				Proxmox struct{ Pool, User, BootstrapStorage string } `json:"proxmox"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if json.Unmarshal(list, &l) != nil {
+		return nil
+	}
+	var out []string
+	for _, t := range l.Items {
+		px := t.Status.Proxmox
+		flat := px.Pool != "" && !strings.Contains(px.Pool, "/")
+		if px.User != "" || flat || strings.HasSuffix(px.BootstrapStorage, "-bs") {
+			out = append(out, t.Metadata.Name)
+		}
+	}
+	return out
 }
 
 func readEnvironment(path string) (map[string]any, string, error) {

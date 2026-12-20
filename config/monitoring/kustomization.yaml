@@ -1,0 +1,24 @@
+# Managed monitoring (decision 0031, contract dev-docs/contracts/monitoring.md):
+# the bundled object store, Grafana Mimir and the monitoring gateway, in the
+# namespace kurnik-monitoring. kurnik init applies it with an overlay that
+# sets the gateway's image (the operator's), the gateway certificate's
+# addresses and, for a site's own S3, leaves the object store out
+# (object-store/). The Secrets seaweedfs-s3 and mimir-s3 are made by
+# kurnik init, never stored here. Every object names its namespace:
+# kurnik-monitoring, or kurnik-monitoring-credentials for what the gateway reads.
+resources:
+- namespace.yaml
+- mimir-deployment.yaml
+- gateway.yaml
+- certificates.yaml
+- network-policies.yaml
+- read-api.yaml
+configMapGenerator:
+- name: mimir
+  namespace: kurnik-monitoring
+  files:
+  - mimir.yaml
+  - alertmanager-fallback.yaml
+labels:
+- pairs:
+    app.kubernetes.io/part-of: kurnik-monitoring

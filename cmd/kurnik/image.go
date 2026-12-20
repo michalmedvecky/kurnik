@@ -113,6 +113,25 @@ func readImageEnv(path string) (imageEnv, error) {
 	if err != nil {
 		return imageEnv{}, err
 	}
+	e, err := endpointOf(env, path)
+	if err != nil {
+		return e, err
+	}
+	spec, _ := env["spec"].(map[string]any)
+	e.nodes, e.storage = strings_(spec["nodes"]), strings_(spec["storage"])
+	e.templatePool, _ = spec["templatePool"].(string)
+	if r, ok := spec["vmidRange"].(map[string]any); ok {
+		e.vmidStart, e.vmidEnd = int_(r["start"]), int_(r["end"])
+	}
+	if e.templatePool == "" || len(e.storage) == 0 {
+		return e, fmt.Errorf("%s: spec.templatePool and spec.storage are needed", path)
+	}
+	return e, nil
+}
+
+// endpointOf reads spec.endpoint of an environment read from path: the
+// first URL, the CA bundle and insecureSkipVerify.
+func endpointOf(env map[string]any, path string) (imageEnv, error) {
 	spec, _ := env["spec"].(map[string]any)
 	ep, _ := spec["endpoint"].(map[string]any)
 	e := imageEnv{}
@@ -123,14 +142,6 @@ func readImageEnv(path string) (imageEnv, error) {
 	e.url = strings.TrimRight(urls[0], "/")
 	e.ca, _ = ep["caBundle"].(string)
 	e.insecure, _ = ep["insecureSkipVerify"].(bool)
-	e.nodes, e.storage = strings_(spec["nodes"]), strings_(spec["storage"])
-	e.templatePool, _ = spec["templatePool"].(string)
-	if r, ok := spec["vmidRange"].(map[string]any); ok {
-		e.vmidStart, e.vmidEnd = int_(r["start"]), int_(r["end"])
-	}
-	if e.templatePool == "" || len(e.storage) == 0 {
-		return e, fmt.Errorf("%s: spec.templatePool and spec.storage are needed", path)
-	}
 	return e, nil
 }
 
