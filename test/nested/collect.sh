@@ -12,6 +12,24 @@ pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o Co
   -i "$WORK/id_ed25519" root@192.0.2.10 "$@"; }
 
 { free -m; uptime; top -bn1 -o %CPU | sed -n 7,20p; } > "$OUT/runner-load.txt" 2>&1
+# Why a node VM never answered: stop the first running node VM
+# and read its disk. Safe here because the suite has ended and
+# the run keeps nothing. First, before the test's cleanup removes the VM.
+pve 'id=$(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1; exit}")
+  [ -n "$id" ] || exit 0
+  echo "== VM $id"; qm stop "$id" --timeout 30 >/dev/null 2>&1
+  disk=$(qm config "$id" | sed -n "s/^scsi0: \([^,]*\).*/\1/p"); path=$(pvesm path "$disk")
+  lvchange -ay -K "$path" 2>/dev/null; loop=$(losetup -fPr --show "$path"); sleep 2
+  mkdir -p /mnt/guest; mount -o ro,noload "${loop}p1" /mnt/guest || { lsblk "$loop"; exit 0; }
+  echo "== pauses of 15s or more in the boot"
+  journalctl -D /mnt/guest/var/log/journal -b 0 -o short-unix --no-pager 2>/dev/null |
+    awk "{t=int(\$1); if (p && t-p >= 15) print t-p \"s before: \" substr(\$0, 1, 160); p=t}" | head -12
+  echo "== journal tail"; journalctl -D /mnt/guest/var/log/journal --no-pager 2>&1 | tail -5 | cut -c1-200
+  echo "== cloud-init-output.log"; tail -8 /mnt/guest/var/log/cloud-init-output.log 2>&1
+  echo "== failed or erroring"; journalctl -D /mnt/guest/var/log/journal --no-pager -p err 2>&1 | tail -8
+  echo "== boots"; journalctl -D /mnt/guest/var/log/journal --list-boots --no-pager 2>&1 | tail -3
+  echo "== qemu-guest-agent"; journalctl -D /mnt/guest/var/log/journal --no-pager -u qemu-guest-agent 2>&1 | tail -5
+  umount /mnt/guest; losetup -d "$loop"' > "$OUT/guest.txt" 2>&1
 sudo cat "$WORK/console.log" > "$OUT/pve-console.log" 2>/dev/null
 k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines,kubeadmcontrolplanes,machinedeployments \
   -A -o wide > "$OUT/objects.txt" 2>&1
@@ -45,22 +63,4 @@ pve 'free -m; journalctl -b --no-pager -n 3000' > "$OUT/pve-journal.txt" 2>&1
   pve 'uptime; top -bn1 -o %CPU | sed -n 8,12p' 2>&1 | cut -c1-120
   grep -hiE "error|fail" "$OUT"/log-capmox-system-*.txt 2>/dev/null | tail -5 | cut -c1-250
 } > "$OUT/summary.txt"
-# Why a node VM never answered: stop the first running node VM
-# and read its disk. Safe here because the suite has ended and
-# the run keeps nothing.
-pve 'id=$(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1; exit}")
-  [ -n "$id" ] || exit 0
-  echo "== VM $id"; qm stop "$id" --timeout 30 >/dev/null 2>&1
-  disk=$(qm config "$id" | sed -n "s/^scsi0: \([^,]*\).*/\1/p"); path=$(pvesm path "$disk")
-  lvchange -ay -K "$path" 2>/dev/null; loop=$(losetup -fPr --show "$path"); sleep 2
-  mkdir -p /mnt/guest; mount -o ro,noload "${loop}p1" /mnt/guest || { lsblk "$loop"; exit 0; }
-  echo "== pauses of 15s or more in the boot"
-  journalctl -D /mnt/guest/var/log/journal -b 0 -o short-unix --no-pager 2>/dev/null |
-    awk "{t=int(\$1); if (p && t-p >= 15) print t-p \"s before: \" substr(\$0, 1, 160); p=t}" | head -12
-  echo "== journal tail"; journalctl -D /mnt/guest/var/log/journal --no-pager 2>&1 | tail -5 | cut -c1-200
-  echo "== cloud-init-output.log"; tail -8 /mnt/guest/var/log/cloud-init-output.log 2>&1
-  echo "== failed or erroring"; journalctl -D /mnt/guest/var/log/journal --no-pager -p err 2>&1 | tail -8
-  echo "== boots"; journalctl -D /mnt/guest/var/log/journal --list-boots --no-pager 2>&1 | tail -3
-  echo "== qemu-guest-agent"; journalctl -D /mnt/guest/var/log/journal --no-pager -u qemu-guest-agent 2>&1 | tail -5
-  umount /mnt/guest; losetup -d "$loop"' > "$OUT/guest.txt" 2>&1
 exit 0

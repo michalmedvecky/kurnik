@@ -55,6 +55,9 @@ pve "set -eu
   cat > /var/lib/vz/snippets/ci-foreign.yaml <<'EOT'
 #cloud-config
 runcmd:
+  # The node image starts kubelet, which restarts every few seconds without a
+  # cluster and takes CPU the nodes under test need.
+  - [systemctl, disable, --now, kubelet, containerd]
   - [sh, -c, 'mkdir -p /srv/www && echo ci-foreign > /srv/www/index.html']
   - [systemd-run, --unit, ci-foreign, python3, -m, http.server, '80', --directory, /srv/www]
 EOT
