@@ -80,12 +80,12 @@ func TestMonitoringSizing(t *testing.T) {
 		"node_exporter_mem_mib_per_node")
 	for _, tn := range l.monitoredTenants() {
 		series := l.promVector(tn.id, `count by (cluster) ({__name__=~".+"})`)
-		rate := l.promVector(tn.id, `sum by (cluster) (count_over_time({__name__=~".+"}[5m])) / 300`)
 		for cluster, n := range series {
 			nodes := l.jsonpath("-n", "tenant-"+tn.name, "get", "machines", "-l", "cluster.x-k8s.io/cluster-name="+cluster,
 				"--no-headers", "-o", "name")
 			agent, ksm, nodeExp := l.collectorMemory("tenant-"+tn.name, cluster)
-			record("cluster", tn.name, cluster, len(strings.Fields(nodes)), n, rate[cluster], agent, ksm, nodeExp)
+			// The collector scrapes every 60 s.
+			record("cluster", tn.name, cluster, len(strings.Fields(nodes)), n, n/60, agent, ksm, nodeExp)
 		}
 	}
 
@@ -228,25 +228,22 @@ func (l *lab) collectorMemory(ns, cluster string) (agent, ksm, nodeExporter stri
 	if msg := writeFile(file, kubeconfig); msg != "" {
 		return
 	}
-	out, err := runKubectl(file, "top", "pod", "-n", "kurnik-monitoring", "--no-headers")
+	kubectl := func(args ...string) (string, error) { return runKubectl(file, args...) }
+	pods, err := podResources(kubectl, "kurnik-monitoring", 0)
 	if err != nil {
+		l.t.Logf("cluster %s: %v", cluster, err)
 		return
 	}
 	var nodeExp, nodes int
-	for line := range strings.SplitSeq(out, "\n") {
-		f := strings.Fields(line)
-		if len(f) < 3 {
-			continue
-		}
-		mib := parseMiB(f[2])
+	for name, r := range pods {
 		switch {
-		case strings.Contains(f[0], "node-exporter"):
-			nodeExp += mib
+		case strings.Contains(name, "node-exporter"):
+			nodeExp += r.memMiB
 			nodes++
-		case strings.Contains(f[0], "kube-state-metrics"):
-			ksm = strconv.Itoa(mib)
-		case strings.HasPrefix(f[0], "kurnik-metrics-"):
-			agent = strconv.Itoa(mib)
+		case strings.Contains(name, "kube-state-metrics"):
+			ksm = strconv.Itoa(r.memMiB)
+		case strings.HasPrefix(name, "kurnik-metrics-"):
+			agent = strconv.Itoa(r.memMiB)
 		}
 	}
 	if nodes > 0 {
@@ -259,22 +256,102 @@ func (l *lab) collectorMemory(ns, cluster string) (agent, ksm, nodeExporter stri
 // management cluster and the bytes on Mimir's and the object store's
 // volumes.
 func (l *lab) recordManagement(record func(...any), load int) {
-	out := l.must("", "-n", "kurnik-monitoring", "top", "pod", "--no-headers")
-	for line := range strings.SplitSeq(out, "\n") {
-		f := strings.Fields(line)
-		if len(f) < 3 {
-			continue
-		}
-		cpu := strings.TrimSuffix(f[1], "m")
+	pods, err := podResources(func(args ...string) (string, error) { return l.kubectl("", args...) },
+		"kurnik-monitoring", 30*time.Second)
+	if err != nil {
+		l.t.Errorf("resources of kurnik-monitoring: %v", err)
+		return
+	}
+	for name, r := range pods {
 		volume := "-"
 		switch {
-		case strings.HasPrefix(f[0], "mimir-"):
-			volume = l.volumeMiB("mimir-data", f[0])
-		case strings.HasPrefix(f[0], "seaweedfs-"):
-			volume = l.volumeMiB("seaweedfs-data", f[0])
+		case strings.HasPrefix(name, "mimir-"):
+			volume = l.volumeMiB("mimir-data", name)
+		case strings.HasPrefix(name, "seaweedfs-"):
+			volume = l.volumeMiB("seaweedfs-data", name)
 		}
-		record("management", load, f[0], cpu, parseMiB(f[2]), volume)
+		record("management", load, name, r.cpuMillicores, r.memMiB, volume)
 	}
+}
+
+type podResource struct{ memMiB, cpuMillicores int }
+
+// podResources reads every node's kubelet resource metrics (no
+// metrics-server needed; the management cluster has none) and returns per
+// pod of the namespace its working-set memory and, when window > 0, its
+// CPU over that window.
+func podResources(kubectl func(...string) (string, error), ns string, window time.Duration) (map[string]podResource, error) {
+	nodesOut, err := kubectl("get", "nodes", "-o", "jsonpath={.items[*].metadata.name}")
+	if err != nil {
+		return nil, fmt.Errorf("listing nodes: %v %s", err, nodesOut)
+	}
+	nodes := strings.Fields(nodesOut)
+	read := func() (map[string]float64, map[string]float64, error) {
+		mem, cpu := map[string]float64{}, map[string]float64{}
+		for _, n := range nodes {
+			out, err := kubectl("get", "--raw", "/api/v1/nodes/"+n+"/proxy/metrics/resource")
+			if err != nil {
+				return nil, nil, fmt.Errorf("resource metrics of node %s: %v", n, err)
+			}
+			for line := range strings.SplitSeq(out, "\n") {
+				name, labels, value, ok := parseSample(line)
+				if !ok || labels["namespace"] != ns || labels["container"] == "" {
+					continue
+				}
+				switch name {
+				case "container_memory_working_set_bytes":
+					mem[labels["pod"]] += value
+				case "container_cpu_usage_seconds_total":
+					cpu[labels["pod"]] += value
+				}
+			}
+		}
+		return mem, cpu, nil
+	}
+	mem, cpu0, err := read()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]podResource{}
+	for pod, m := range mem {
+		out[pod] = podResource{memMiB: int(m / (1 << 20))}
+	}
+	if window > 0 {
+		time.Sleep(window)
+		_, cpu1, err := read()
+		if err != nil {
+			return nil, err
+		}
+		for pod, r := range out {
+			r.cpuMillicores = int((cpu1[pod] - cpu0[pod]) / window.Seconds() * 1000)
+			out[pod] = r
+		}
+	}
+	return out, nil
+}
+
+// parseSample reads one line of the Prometheus text format.
+func parseSample(line string) (name string, labels map[string]string, value float64, ok bool) {
+	if line == "" || strings.HasPrefix(line, "#") {
+		return "", nil, 0, false
+	}
+	open, end := strings.IndexByte(line, '{'), strings.LastIndexByte(line, '}')
+	if open < 0 || end < open {
+		return "", nil, 0, false
+	}
+	name, labels = line[:open], map[string]string{}
+	for kv := range strings.SplitSeq(line[open+1:end], ",") {
+		k, v, found := strings.Cut(kv, "=")
+		if found {
+			labels[k] = strings.Trim(v, `"`)
+		}
+	}
+	f := strings.Fields(line[end+1:])
+	if len(f) == 0 {
+		return "", nil, 0, false
+	}
+	v, err := strconv.ParseFloat(f[0], 64)
+	return name, labels, v, err == nil
 }
 
 // volumeMiB measures a PersistentVolumeClaim of kurnik-monitoring with du,
@@ -340,13 +417,12 @@ func runKubectl(kubeconfig string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// parseMiB reads kubectl top's memory column (Mi, Gi or Ki).
-func parseMiB(s string) int {
-	for unit, mult := range map[string]float64{"Mi": 1, "Gi": 1024, "Ki": 1.0 / 1024} {
-		if v, ok := strings.CutSuffix(s, unit); ok {
-			f, _ := strconv.ParseFloat(v, 64)
-			return int(f * mult)
-		}
+func TestSizingParseSample(t *testing.T) {
+	name, labels, v, ok := parseSample(`container_memory_working_set_bytes{container="mimir",namespace="kurnik-monitoring",pod="mimir-7d9",} 5.36870912e+08 1766224000000`)
+	if !ok || name != "container_memory_working_set_bytes" || labels["pod"] != "mimir-7d9" || v != 536870912 {
+		t.Fatalf("got %q %v %v %v", name, labels, v, ok)
 	}
-	return 0
+	if _, _, _, ok := parseSample("# HELP x y"); ok {
+		t.Fatal("a comment parsed as a sample")
+	}
 }
