@@ -36,7 +36,11 @@ pve 'free -m; journalctl -b --no-pager -n 3000' > "$OUT/pve-journal.txt" 2>&1
   k get events -A --field-selector type=Warning --sort-by=.lastTimestamp 2>&1 | tail -8 | cut -c1-250
   k get events -A --field-selector reason=FirewallFailed -o jsonpath='{range .items[*]}{.message}{"\n"}{end}' 2>&1 | tail -3 | cut -c1-600
   k -n kurnik-system logs deploy/kurnik-controller-manager --tail=3000 2>&1 | grep -i "firewall" | tail -4 | cut -c1-400
-  pve 'qm list; free -m | head -2' 2>&1
+  pve 'qm list; free -m | head -2
+    for id in $(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1}"); do
+      echo "VM $id: $(qm status $id --verbose | grep -E "^(cpu|uptime|qmpstatus|agent)" | tr "\n" " ")"
+      echo "  $(qm config $id | grep -E "^(cpu|cores|agent|boot|ide2|scsi0|net0|args):" | tr "\n" " " | cut -c1-300)"
+    done' 2>&1
   grep -hiE "error|fail" "$OUT"/log-capmox-system-*.txt 2>/dev/null | tail -5 | cut -c1-250
 } > "$OUT/summary.txt"
 exit 0
