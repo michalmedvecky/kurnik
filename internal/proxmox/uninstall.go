@@ -143,9 +143,9 @@ func (c *Client) CheckInstallation(ctx context.Context, o InstallationObjects) e
 	}
 	if len(busy) > 0 {
 		return fmt.Errorf("deleted nothing on Proxmox: %s. No tenant of this installation holds these any more. "+
-			"A template pool inside kurnik-<ID> keeps its templates: move them to a pool of their own. "+
+			"A template pool inside %s keeps its templates: move them to a pool of their own. "+
 			"Otherwise find out whose they are before you delete them, then run kurnik uninstall --all again",
-			strings.Join(busy, "; "))
+			strings.Join(busy, "; "), installationParent(o))
 	}
 	return nil
 }
@@ -239,7 +239,7 @@ func (c *Client) deleteInstallation(ctx context.Context, o InstallationObjects) 
 		}
 	}
 	pools := slices.Clone(o.Pools)
-	slices.SortFunc(pools, func(a, b string) int { return strings.Count(b, "/") - strings.Count(a, "/") })
+	slices.SortStableFunc(pools, func(a, b string) int { return strings.Count(b, "/") - strings.Count(a, "/") })
 	for _, p := range pools {
 		if err := c.Delete(ctx, "/pools", url.Values{paramPoolID: {p}}, nil); err != nil && !IsNotFound(err) {
 			return fmt.Errorf("deleting pool %s: %w", p, err)
@@ -270,4 +270,15 @@ func (c *Client) deleteFwGroup(ctx context.Context, g string) error {
 		return fmt.Errorf("deleting firewall group %s: %w", g, err)
 	}
 	return nil
+}
+
+// installationParent names the parent pool among o's pools, the shortest.
+func installationParent(o InstallationObjects) string {
+	parent := "kurnik-<ID>"
+	for _, p := range o.Pools {
+		if !strings.Contains(p, "/") && (parent == "kurnik-<ID>" || len(p) < len(parent)) {
+			parent = p
+		}
+	}
+	return parent
 }
