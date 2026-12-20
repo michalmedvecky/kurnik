@@ -523,6 +523,10 @@ func (r *ClusterReconciler) refreshNodePrefixes(ctx context.Context, c *unstruct
 	if ok, err := classTakesNodePrefixes(ctx, r.Client, c); err != nil {
 		return err
 	} else if !ok {
+		if found, err := classExists(ctx, r.Client, c); err != nil || !found {
+			// A class being re-applied is not a class without the field.
+			return err
+		}
 		// A class release that no longer declares the field (an earlier
 		// build wrote it): Cluster API refuses every update of the cluster,
 		// deletion included, until it is gone.
@@ -613,6 +617,27 @@ func classTakesNodePrefixes(ctx context.Context, r client.Reader, c *unstructure
 		return found, nil
 	}
 	return false, nil
+}
+
+// classExists tells whether the cluster's class is there.
+func classExists(ctx context.Context, r client.Reader, c *unstructured.Unstructured) (bool, error) {
+	name, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "name")
+	ns, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "namespace")
+	if name == "" {
+		return false, nil
+	}
+	if ns == "" {
+		ns = c.GetNamespace()
+	}
+	cc := &unstructured.Unstructured{}
+	cc.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: "ClusterClass"})
+	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, cc); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // dropUndeclaredNodePrefixes removes kurnik.network.nodePrefixes from the

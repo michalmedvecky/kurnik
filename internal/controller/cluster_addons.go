@@ -386,6 +386,7 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 	if ok, err := classTakesNodePrefixes(ctx, r.Client, c); err != nil {
 		return ctrl.Result{}, err
 	} else if !ok {
+		// A failure here shows as Cluster API's refusal of the Update.
 		dropUndeclaredNodePrefixes(c)
 	}
 	controllerutil.RemoveFinalizer(c, FinalizerVolumes)
