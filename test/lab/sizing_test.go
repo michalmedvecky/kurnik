@@ -31,8 +31,10 @@ import (
 )
 
 // TestMonitoringSizing measures what managed monitoring costs on a real
-// installation, for docs/monitoring-sizing.md. It changes nothing but a
-// tenant of its own and is opt-in:
+// installation, for docs/monitoring-sizing.md. It is opt-in, and changes
+// nothing but short-lived pods in kurnik-monitoring and, with load, a
+// tenant and a Deployment in kurnik-system of its own. The tenant uses
+// KURNIK_LAB_SUBNET: run it alone, not next to the other lab tests.
 //
 //	KURNIK_LAB_SIZING=1 go test -tags=lab ./test/lab/ -run TestMonitoringSizing -timeout 90m -v
 //
@@ -44,7 +46,10 @@ import (
 // KURNIK_LAB_SIZING_LOAD (comma-separated active series, e.g.
 // 50000,100000), creates tenant e2e-sizing, pushes that many synthetic
 // series every 60 s into its Mimir tenant with avalanche, holds each step
-// KURNIK_LAB_SIZING_HOLD (default 8m) and reads part 2 again; then it
+// KURNIK_LAB_SIZING_HOLD (default 8m) and reads part 2 again. A step that
+// would take Mimir past the series it is sized for (kurnik init
+// --monitoring-series) is not run: Mimir would run out of memory and every
+// tenant's metrics would pause while it restarts. Then it
 // deletes the tenant, whose finalizer deletes its data in Mimir. The
 // figures are logged and written as tab-separated lines to
 // KURNIK_LAB_SIZING_OUT (default sizing.tsv).
@@ -130,7 +135,11 @@ spec:
   storage: [%[4]s]
 `, l.tenant, l.environment, l.subnet, l.storage, most*2, most), "apply", "-f", "-")
 	t.Cleanup(func() {
+		// The load stops before the tenant goes: a last push after the
+		// finalizer deleted the tenant's data would leave series behind.
 		_, _ = l.kubectl("", "-n", "kurnik-system", "delete", "deploy", "kurnik-sizing-load", "--ignore-not-found")
+		_, _ = l.kubectl("", "-n", "kurnik-system", "wait", "--for=delete", "pod", "-l", "app=kurnik-sizing-load",
+			"--timeout=2m")
 		if os.Getenv("KURNIK_LAB_KEEP") == "" {
 			_, _ = l.kubectl("", "delete", "tenant", l.tenant, "--wait=true", "--timeout=10m")
 		}
@@ -144,11 +153,28 @@ spec:
 		}
 		return ""
 	})
+	capacity, _ := strconv.Atoi(l.jsonpath("-n", "kurnik-monitoring", "get", "deploy", "mimir",
+		"-o", `jsonpath={.spec.template.metadata.annotations.kurnik\.run/monitoring-series}`))
+	if capacity == 0 {
+		capacity = 200000 // the default of kurnik init
+	}
+	loaded := 0
 	for _, n := range steps {
+		if dl, ok := t.Deadline(); ok && time.Until(dl) < hold+10*time.Minute {
+			t.Logf("not enough time left for the step of %d series; stopping", n)
+			break
+		}
+		others := mimirSeries(l.mimirMetrics()) - loaded
+		if others+n > capacity {
+			t.Logf("step of %d series skipped: with the %d series of the other tenants Mimir would hold more than "+
+				"the %d it is sized for (kurnik init --monitoring-series)", n, others, capacity)
+			break
+		}
 		l.sizingLoad(id, n)
+		loaded = n
 		start := time.Now()
 		l.eventually(fmt.Sprintf("%d series in Mimir", n), 5*time.Minute, func() string {
-			if got := l.promVector(id, `count({__name__=~".+"})`)[""]; got < n*95/100 {
+			if got := tenantSeries(l.mimirMetrics(), id); got < n*95/100 {
 				return fmt.Sprintf("%d series", got)
 			}
 			return ""
@@ -182,6 +208,37 @@ func (l *lab) monitoredTenants() []monitoredTenant {
 		}
 	}
 	return out
+}
+
+// mimirMetrics reads Mimir's own metrics.
+func (l *lab) mimirMetrics() string {
+	code, body := l.mimirCall("GET", "/metrics", "-", "")
+	if code != 200 {
+		return ""
+	}
+	return body
+}
+
+// mimirSeries is the series Mimir holds in memory, of all tenants.
+func mimirSeries(metrics string) int {
+	for line := range strings.SplitSeq(metrics, "\n") {
+		if v, ok := strings.CutPrefix(line, "cortex_ingester_memory_series "); ok {
+			f, _ := strconv.ParseFloat(strings.TrimSpace(v), 64)
+			return int(f)
+		}
+	}
+	return 0
+}
+
+// tenantSeries is a tenant's active series in Mimir.
+func tenantSeries(metrics, id string) int {
+	for line := range strings.SplitSeq(metrics, "\n") {
+		name, labels, v, ok := parseSample(line)
+		if ok && name == "cortex_ingester_active_series" && labels["user"] == id {
+			return int(v)
+		}
+	}
+	return 0
 }
 
 // promVector runs an instant query in a tenant's Mimir and returns the
@@ -405,6 +462,7 @@ spec:
   template:
     metadata: {labels: {app: kurnik-sizing-load}}
     spec:
+      automountServiceAccountToken: false
       securityContext: {runAsNonRoot: true, runAsUser: 65534, seccompProfile: {type: RuntimeDefault}}
       containers:
       - name: avalanche
@@ -430,5 +488,12 @@ func TestSizingParseSample(t *testing.T) {
 	}
 	if _, _, _, ok := parseSample("# HELP x y"); ok {
 		t.Fatal("a comment parsed as a sample")
+	}
+}
+
+func TestSizingMimirSeries(t *testing.T) {
+	m := "# HELP x\ncortex_ingester_memory_series 1234\ncortex_ingester_active_series{user=\"a_1\"} 77\n"
+	if mimirSeries(m) != 1234 || tenantSeries(m, "a_1") != 77 || tenantSeries(m, "b") != 0 {
+		t.Fatalf("%d %d", mimirSeries(m), tenantSeries(m, "a_1"))
 	}
 }

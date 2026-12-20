@@ -115,8 +115,7 @@ func TestMonitoringOverlay(t *testing.T) {
 		t.Errorf("patches:\n%s", all)
 	}
 	if !strings.Contains(all, `"kurnik.run/monitoring-series":"200000"`) ||
-		!strings.Contains(all, `"-ingester.instance-limits.max-series=200000"`) ||
-		!strings.Contains(all, `"limits":{"memory":"3072Mi"}`) {
+		!strings.Contains(all, `"limits":{"memory":"3584Mi"}`) || strings.Contains(all, "instance-limits") {
 		t.Errorf("Mimir is not sized for the default series:\n%s", all)
 	}
 	_, all = read(monitoringOptions{enabled: true, address: "metrics.example.org:443"}.monitoringOverlay("op", "x"))
@@ -214,5 +213,13 @@ func TestMonitoringSeries(t *testing.T) {
 	}
 	if err := (monitoringOptions{enabled: true, series: 5}).validate(); err == nil {
 		t.Error("5 series accepted")
+	}
+	o = monitoringOptions{enabled: true}
+	o.fill(previous{series: 5})
+	if o.series != 0 {
+		t.Errorf("an implausible earlier value was kept: %d", o.series)
+	}
+	if got := sumQuotas("100000\n250000\n\n"); got != 350000 {
+		t.Errorf("sumQuotas = %d", got)
 	}
 }

@@ -24,9 +24,16 @@ with objects, not with nodes.
 
 A tenant's metrics quota (`spec.quota.metrics.activeSeries`, 100,000 by
 default) caps what its clusters send together: 100,000 series are about a
-dozen nodes. Raise it for larger tenants. The sum of all tenants' quotas
-is the most Mimir would ever have to hold; size for what you expect, and
-keep the sum within reach of it.
+dozen nodes. Raise it for larger tenants. The sum of all tenants' quotas is
+the most Mimir may have to hold, so size Mimir for that sum (section 2).
+Each tenant is held to its own quota, but if the quotas add up to more than
+Mimir is sized for, tenants inside their quotas can together take Mimir
+past its memory; it then restarts, and every tenant's metrics pause until
+it has replayed its log. See the sum with:
+
+```shell
+kubectl get tenants -o jsonpath='{range .items[*]}{.spec.quota.metrics.activeSeries}{"\n"}{end}' | paste -sd+ | bc
+```
 
 ## 2. Size Mimir
 
@@ -39,23 +46,25 @@ kurnik init ... --monitoring-series 400000
 
 The default is 200,000. Running `kurnik init` again without the option
 keeps the number set before. kurnik sets Mimir's memory and CPU from it,
-and Mimir accepts no more series than that, from all tenants together: a
-write that would add more is refused (the senders retry and the alert
-`KurnikPlatformMetricsMissing` fires), instead of Mimir running out of
-memory and stopping for everyone.
+and warns when the tenants' quotas add up to more. Changing it restarts
+Mimir: tenants' metrics pause for the minute or two it takes to replay its
+log, and the collectors send what they held back.
 
 | `--monitoring-series` | Memory request | Memory limit | CPU request |
 | --- | --- | --- | --- |
-| 100,000 | 920 MiB | 2 GiB | 150m |
-| 200,000 (default) | 1.5 GiB | 3 GiB | 200m |
-| 400,000 | 2.7 GiB | 5.5 GiB | 300m |
-| 1,000,000 | 6.2 GiB | 12.5 GiB | 600m |
+| 100,000 | 1,000 MiB | 2 GiB | 150m |
+| 200,000 (default) | 1.7 GiB | 3.5 GiB | 200m |
+| 400,000 | 3 GiB | 6.25 GiB | 300m |
+| 1,000,000 (extrapolated) | 7.1 GiB | 14.5 GiB | 600m |
 
 Measured: Mimir used 286 MiB with no load, 510 MiB with 50,000 series,
 750 MiB with 100,000 and 1.4 GiB with 200,000 (working set, lab). The
-request is that, rounded up; the limit is twice the request, rounded up to 256 MiB, for the
-memory Mimir needs while it cuts its in-memory data into a block every two
-hours and while it answers queries. CPU stayed low: about 50 millicores at
+request is 300 MiB and 7 MiB per thousand series, a little above the
+steepest measured growth; the limit is twice the request, rounded up to
+256 MiB, for the block Mimir cuts from its memory every two hours
+(PEAK_PLACEHOLDER) and for queries. Mimir counts the series it holds in
+memory, which under churn (pods replaced, series that stop) stays above
+the active series for up to three hours. CPU stayed low: about 50 millicores at
 200,000 series, with short peaks when the minute's samples arrive.
 
 Mimir's volume (`mimir-data`, 10 GiB) holds its write-ahead log and the
@@ -64,7 +73,8 @@ DISK_PLACEHOLDER
 
 The management cluster needs room for this next to everything else it
 runs: with the default, give its nodes at least 4 GiB of memory beyond
-what Cluster API, the providers and the operator take.
+what Cluster API, the providers and the operator take. Mimir stays
+`Pending` when no node has its memory request free.
 
 ## 3. Size the object store
 
@@ -80,9 +90,21 @@ series, about 4 KiB per series.
 The gateway, which every tenant cluster writes through, stayed under
 30 MiB and a few millicores in every test.
 
-## 5. Measure your own
+## 5. Watch it
 
-`test/lab/sizing_test.go` measures an installation: series, samples and
-collector memory per cluster, and memory, CPU and volume use of Mimir, the
-object store and the gateway, optionally under synthetic load. Its
-comment says how to run it.
+How many series Mimir holds, of all tenants, and per tenant:
+
+```shell
+kubectl -n kurnik-system run mimir-series --rm -i --restart=Never --image=curlimages/curl:8.11.1 -- \
+  -s http://mimir.kurnik-monitoring.svc:9009/metrics | grep -E '^cortex_ingester_(memory|active)_series'
+```
+
+Mimir's memory: `kubectl -n kurnik-monitoring top pod` where the
+management cluster runs metrics-server, otherwise the kubelet's figures,
+`kubectl get --raw /api/v1/nodes/<node>/proxy/metrics/resource | grep
+'container_memory_working_set_bytes.*mimir'`. Keep the series under what
+Mimir is sized for, and its memory under the limit.
+
+The kurnik developers measure with an end-to-end test that also puts
+synthetic load on an installation (`TestMonitoringSizing`,
+dev-docs in `test/README.md`).

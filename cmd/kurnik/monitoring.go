@@ -73,7 +73,7 @@ type monitoringOptions struct {
 	address     string
 	storageSize string
 	// series is how many active series of all tenants together Mimir is
-	// sized for, and the most it accepts; 0 until fill.
+	// sized for; 0 until fill.
 	series int
 	s3     siteS3
 }
@@ -93,8 +93,7 @@ func (o *monitoringOptions) flags(f *flag.FlagSet) {
 			"address (port %d by default); without it clusters get no managed monitoring yet", gatewayNodePort))
 	f.StringVar(&o.storageSize, "monitoring-storage-size", "20Gi", "size of the bundled object store's volume")
 	f.IntVar(&o.series, "monitoring-series", 0, fmt.Sprintf("active series of all tenants together that Mimir is "+
-		"sized for and accepts at most (docs/monitoring-sizing.md); default %d, or what an earlier run set",
-		defaultSeries))
+		"sized for (docs/monitoring-sizing.md); default %d, or what an earlier run set", defaultSeries))
 	f.StringVar(&o.s3.endpoint, "monitoring-s3-endpoint", "",
 		"host[:port] of the installation's own S3 store, instead of the bundled one")
 	f.StringVar(&o.s3.bucket, "monitoring-s3-bucket", "", "bucket in that store, for kurnik's metrics only")
@@ -214,8 +213,6 @@ func (o monitoringOptions) monitoringOverlay(image, s3Hash string) ([]byte, erro
 			"requests": map[string]any{"cpu": fmt.Sprintf("%dm", r.cpuMillicores), "memory": fmt.Sprintf("%dMi", r.memRequestMiB)},
 			"limits":   map[string]any{"memory": fmt.Sprintf("%dMi", r.memLimitMiB)},
 		}},
-		map[string]any{"op": "add", "path": "/spec/template/spec/containers/0/args/-",
-			"value": fmt.Sprintf("-ingester.instance-limits.max-series=%d", series)},
 	})
 	patches := []any{map[string]any{
 		keyTarget: map[string]any{keyKind: "Deployment", keyName: bundledBucket},
@@ -335,7 +332,7 @@ func (o *monitoringOptions) fill(p previous) {
 		o.address = strings.TrimPrefix(p.url, "https://")
 		fmt.Printf("  Keeping the gateway address %s\n", o.address)
 	}
-	if o.series == 0 && p.series != 0 {
+	if o.series == 0 && p.series >= minSeries && p.series <= maxSeries {
 		o.series = p.series
 		fmt.Printf("  Keeping Mimir sized for %d active series\n", o.series)
 	}
@@ -416,6 +413,7 @@ func (o monitoringOptions) install(ctx, dir, image string) error {
 			return err
 		}
 	}
+	o.warnOvercommit(ctx)
 	if o.address == "" {
 		fmt.Printf("  No --monitoring-address: clusters get no managed monitoring until it is set. Run kurnik init\n"+
 			"  again with --monitoring-address <management cluster address>[:%d].\n", gatewayNodePort)
@@ -558,9 +556,9 @@ func hasBucket(out, bucket string) bool {
 }
 
 // Sizing of Mimir (docs/monitoring-sizing.md), from the lab measurements of
-// December 2026: working-set memory grows by about 5.6 MiB per thousand
-// active series over about 300 MiB idle, and peaks higher while the head is
-// cut into a block every two hours.
+// December 2026: working-set memory was 286 MiB idle and grew by up to
+// 6.6 MiB per thousand active series (between 100,000 and 200,000); it
+// peaks higher while the head is cut into a block every two hours.
 const (
 	annotationSeries = "kurnik.run/monitoring-series"
 	defaultSeries    = 200000
@@ -575,10 +573,41 @@ type mimirSize struct{ memRequestMiB, memLimitMiB, cpuMillicores int }
 // leaves room for the block cut and for queries.
 func sizeMimir(series int) mimirSize {
 	k := (series + 999) / 1000
-	req := 320 + k*6
+	req := 300 + k*7
 	return mimirSize{
 		memRequestMiB: req,
 		memLimitMiB:   (req*2 + 255) / 256 * 256,
 		cpuMillicores: 100 + k/2,
 	}
+}
+
+// warnOvercommit says when the tenants' series quotas add up to more than
+// Mimir is sized for: tenants inside their own quotas could then together
+// take Mimir past its memory, and its restart pauses every tenant's
+// metrics.
+func (o monitoringOptions) warnOvercommit(ctx string) {
+	out, err := output("kubectl", flagContext, ctx, "get", "tenants",
+		"-o", "jsonpath={range .items[*]}{.spec.quota.metrics.activeSeries}{\"\\n\"}{end}")
+	if err != nil {
+		return
+	}
+	series := o.series
+	if series == 0 {
+		series = defaultSeries
+	}
+	if sum := sumQuotas(out); sum > series {
+		fmt.Printf("  Warning: the tenants' metrics quotas add up to %d active series, more than the %d Mimir is\n"+
+			"  sized for. Run kurnik init again with --monitoring-series %d, or lower spec.quota.metrics.activeSeries\n"+
+			"  of some tenants (docs/monitoring-sizing.md).\n", sum, series, sum)
+	}
+}
+
+// sumQuotas adds the tenants' activeSeries, one per line.
+func sumQuotas(lines string) int {
+	sum := 0
+	for l := range strings.SplitSeq(lines, "\n") {
+		n, _ := strconv.Atoi(strings.TrimSpace(l))
+		sum += n
+	}
+	return sum
 }
