@@ -15,7 +15,7 @@ gets 4 vCPUs and 11 GiB, and every node 4 GiB (`KURNIK_LAB_NODE_MEMORY_GIB`).
 | `enable-kvm.sh` | Opens `/dev/kvm` to the runner user. |
 | `node-image.sh` | Builds the node image with image-builder, as the quick start does. The workflow caches it per Kubernetes version and image-builder release. |
 | `pve-up.sh` | Debian 13 VM at 192.0.2.10 on bridge `kurnikbr0`, Proxmox VE installed in it; thin LVM `ci-thin`, SDN zone `kurnik`, firewall on, token `kurnik@pve!ci`. Writes `environment.yaml` and `token` to `$WORK`. |
-| `foreign.sh` | Tenant `ci-foreign` and a VM behind its security group answering HTTP on 203.0.113.20: the other tenant the isolation check needs. |
+| `foreign.sh` | Tenant `ci-foreign` and a VM answering HTTP on 203.0.113.20, behind the firewall kurnik writes for node VMs (`foreignfw/` calls the operator's own code): the other tenant the isolation check needs. |
 | `collect.sh` | Diagnostics on failure, uploaded as the artifact `e2e-diagnostics`. |
 
 Networks are documentation ranges: 192.0.2.0/24 between the runner and
