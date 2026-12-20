@@ -61,7 +61,7 @@ func TestInstallationUpgrade(t *testing.T) {
 
 const (
 	oldestClass   = "standard-v0.1.0"
-	newestClass   = "standard-v0.2.0"
+	newestClass   = "standard-v0.3.0"
 	upgradeRecord = "kurnik-lab-upgrade"
 	upgradeName   = "old"
 )
