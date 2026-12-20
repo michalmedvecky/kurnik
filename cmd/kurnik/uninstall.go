@@ -71,6 +71,7 @@ func runUninstall(args []string) error {
 // tests replace it.
 type installationCleaner interface {
 	ListInstallation(ctx context.Context, prefix string) (proxmox.InstallationObjects, error)
+	CheckInstallation(ctx context.Context, o proxmox.InstallationObjects) error
 	DeleteInstallation(ctx context.Context, o proxmox.InstallationObjects) error
 }
 
@@ -100,14 +101,16 @@ func (o uninstallOptions) proxmoxTargets(ctx context.Context, kctx, id string) (
 	if err != nil {
 		return nil, err
 	}
+	prefix := "kurnik-" + id + "-"
+	if strings.HasPrefix(tokenID, prefix) {
+		return nil, fmt.Errorf("%s holds the installation's own token %s, which cannot see or delete all of "+
+			"kurnik-%s; give the token kurnik init was given", o.tokenFile, tokenID, id)
+	}
 	out, err := uninstallOutput("kubectl", flagContext, kctx, "get", "proxmoxenvironments.kurnik.run",
 		"--ignore-not-found", "-o", "json")
 	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && strings.Contains(string(ee.Stderr), "doesn't have a resource type") {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("listing the environments: %w", err)
+		return nil, fmt.Errorf("listing the environments: %w; check that the cluster answers: kubectl %s %s get nodes",
+			err, flagContext, kctx)
 	}
 	var list struct {
 		Items []map[string]any `json:"items"`
@@ -117,7 +120,6 @@ func (o uninstallOptions) proxmoxTargets(ctx context.Context, kctx, id string) (
 			return nil, fmt.Errorf("reading the environments: %w", err)
 		}
 	}
-	prefix := "kurnik-" + id + "-"
 	var targets []proxmoxTarget
 	seen := map[string]bool{}
 	for _, env := range list.Items {
@@ -140,6 +142,11 @@ func (o uninstallOptions) proxmoxTargets(ctx context.Context, kctx, id string) (
 			return nil, fmt.Errorf("on Proxmox %s: %w; --token-file needs the token kurnik init was given", ep.url, err)
 		}
 		targets = append(targets, proxmoxTarget{url: ep.url, cleaner: c, objects: objs})
+	}
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("there is no ProxmoxEnvironment in %s, so --all cannot tell which Proxmox to clean; "+
+			"delete the kurnik-%s-* objects by hand (see Uninstall in docs/poc-quickstart.md), "+
+			"or run kurnik uninstall without --all", kctx, id)
 	}
 	return targets, nil
 }
@@ -187,11 +194,19 @@ func (o uninstallOptions) run() error {
 	if err != nil {
 		return err
 	}
-	id, _ := uninstallOutput("kubectl", flagContext, ctx, "-n", "kurnik-system", "get", "configmap",
+	id, err := uninstallOutput("kubectl", flagContext, ctx, "-n", "kurnik-system", "get", "configmap",
 		"kurnik-installation", "--ignore-not-found", "-o", "jsonpath={.data.id}")
+	if err != nil && o.all {
+		return fmt.Errorf("reading the installation ID: %w; check that the cluster answers: kubectl %s %s get nodes",
+			err, flagContext, ctx)
+	}
 	id = strings.TrimSpace(id)
 	var targets []proxmoxTarget
 	if o.all {
+		if id != "" && !validInstallationID(id) {
+			return fmt.Errorf("installation ID %q in ConfigMap kurnik-system/kurnik-installation is not 5 lower-case "+
+				"letters and digits; --all deletes only by a valid ID", id)
+		}
 		if id == "" {
 			return fmt.Errorf("there is no installation ID in ConfigMap kurnik-system/kurnik-installation of %s, "+
 				"so --all cannot tell which Proxmox objects are this installation's; run kurnik uninstall without --all", ctx)
@@ -208,10 +223,12 @@ func (o uninstallOptions) run() error {
 			fmt.Printf("    %s\n", l)
 		}
 	}
-	if o.all && len(targets) == 0 {
-		fmt.Println("  on Proxmox: nothing, there is no environment that says where")
-	}
 	fmt.Printf("  the kind cluster %q\n", o.kindName)
+	if !o.all && id != "" {
+		fmt.Printf("\nWithout --all, the installation's own objects kurnik-%s-* stay on Proxmox, and so does its\n"+
+			"platform user, whose token keeps working. Only now, while the kind cluster exists, can\n"+
+			"kurnik uninstall --all --token-file <the token kurnik init was given> delete them.\n", id)
+	}
 	if !o.yes {
 		fmt.Println("\nNothing was deleted. Run again with --yes to delete.")
 		return nil
@@ -247,10 +264,9 @@ func (o uninstallOptions) run() error {
 	case o.all:
 		fmt.Println("The directories of the bootstrap storages stay on the nodes' disks, empty.")
 	case id != "":
-		fmt.Printf("So do the installation's own objects, kurnik-%s-*: its platform user and token,\n"+
-			"roles, groups, bootstrap storages and the parent pool kurnik-%s. The platform user's token\n"+
-			"still works. Delete them all with:\n  kurnik uninstall --all --token-file <the token kurnik init was given>\n"+
-			"run before this command next time, or by hand in Datacenter, Permissions and Storage.\n", id, id)
+		fmt.Printf("So do the installation's own objects, kurnik-%s-*: its platform user, whose token still\n"+
+			"works, and roles, groups, bootstrap storages, firewall groups and IP sets, and the parent pool\n"+
+			"kurnik-%s. Delete them by hand as Uninstall in docs/poc-quickstart.md says, the user first.\n", id, id)
 	}
 	return nil
 }
@@ -262,29 +278,67 @@ func (o uninstallOptions) deleteOnProxmox(ctx, id string, targets []proxmoxTarge
 		"(or start it with: kubectl %s %s -n kurnik-system scale deploy/kurnik-controller-manager --replicas=1)",
 		flagContext, ctx)
 	step("Stopping the operator")
-	if out, _ := uninstallOutput("kubectl", flagContext, ctx, "-n", "kurnik-system", "get", "deploy",
-		"kurnik-controller-manager", "--ignore-not-found", "-o", "name"); strings.TrimSpace(out) != "" {
-		if err := uninstallRun("kubectl", flagContext, ctx, "-n", "kurnik-system", "scale",
-			"deploy/kurnik-controller-manager", "--replicas=0"); err != nil {
-			return err
-		}
-		if err := uninstallRun("kubectl", flagContext, ctx, "-n", "kurnik-system", "wait", "--for=delete", "pod",
-			"-l", "app.kubernetes.io/name=kurnik,control-plane=controller-manager", "--timeout=3m"); err != nil {
-			return fmt.Errorf("waiting for the operator to stop: %w%s", err, again)
-		}
+	if err := o.stopOperator(ctx); err != nil {
+		return fmt.Errorf("stopping the operator: %w; check that the cluster answers: kubectl %s %s get nodes, "+
+			"then run kurnik uninstall --all again", err, flagContext, ctx)
 	}
-	for _, t := range targets {
-		step("Deleting what kurnik-%s keeps on Proxmox %s", id, t.url)
-		// List again: the tenants are gone now, and so are their objects.
-		objs, err := t.cleaner.ListInstallation(context.Background(), "kurnik-"+id+"-")
-		if err != nil {
+	// List again, the tenants' objects are gone now, and check every
+	// endpoint before deleting on any.
+	objs := make([]proxmox.InstallationObjects, len(targets))
+	for i, t := range targets {
+		var err error
+		if objs[i], err = t.cleaner.ListInstallation(context.Background(), "kurnik-"+id+"-"); err != nil {
 			return fmt.Errorf("on Proxmox %s: %w%s", t.url, err, again)
 		}
-		if err := t.cleaner.DeleteInstallation(context.Background(), objs); err != nil {
+		if err := t.cleaner.CheckInstallation(context.Background(), objs[i]); err != nil {
+			return fmt.Errorf("on Proxmox %s: %w%s", t.url, err, again)
+		}
+	}
+	for i, t := range targets {
+		step("Deleting what kurnik-%s keeps on Proxmox %s", id, t.url)
+		if err := t.cleaner.DeleteInstallation(context.Background(), objs[i]); err != nil {
 			return fmt.Errorf("on Proxmox %s: %w%s", t.url, err, again)
 		}
 	}
 	return nil
+}
+
+// stopOperator scales the operator to zero and waits for its pods to go.
+func (o uninstallOptions) stopOperator(ctx string) error {
+	ns := []string{flagContext, ctx, "-n", "kurnik-system"}
+	out, err := uninstallOutput("kubectl", append(ns, "get", "deploy", "kurnik-controller-manager",
+		"--ignore-not-found", "-o", "name")...)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(out) == "" {
+		return nil
+	}
+	if err := uninstallRun("kubectl", append(ns, "scale", "deploy/kurnik-controller-manager", "--replicas=0")...); err != nil {
+		return err
+	}
+	const selector = "app.kubernetes.io/name=kurnik,control-plane=controller-manager"
+	pods, err := uninstallOutput("kubectl", append(ns, "get", "pod", "-l", selector, "-o", "name")...)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(pods) == "" {
+		return nil
+	}
+	return uninstallRun("kubectl", append(ns, "wait", "--for=delete", "pod", "-l", selector, "--timeout=3m")...)
+}
+
+// validInstallationID is the rule kurnik init makes IDs by.
+func validInstallationID(id string) bool {
+	if len(id) != 5 || id == "image" {
+		return false
+	}
+	for _, r := range id {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 func orNone(l []string) string {

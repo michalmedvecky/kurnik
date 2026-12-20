@@ -19,6 +19,7 @@ package proxmox
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -118,16 +119,35 @@ func (c *Client) ListInstallation(ctx context.Context, prefix string) (Installat
 // objects, pools (deepest first) and the roles last, so that no grant is
 // left pointing at a role that is gone.
 func (c *Client) DeleteInstallation(ctx context.Context, o InstallationObjects) error {
-	busy, err := c.installationInUse(ctx, o)
-	if err != nil {
+	if err := c.CheckInstallation(ctx, o); err != nil {
 		return err
 	}
+	return c.deleteInstallation(ctx, o)
+}
+
+// CheckInstallation refuses, with what to do, when DeleteInstallation would
+// lose something: a pool member, a volume on a storage, or a storage whose
+// content cannot be read. It deletes nothing.
+func (c *Client) CheckInstallation(ctx context.Context, o InstallationObjects) error {
+	if c.Guard != nil {
+		for _, u := range o.Users {
+			if err := c.Guard.Check(http.MethodDelete, "/access/users/"+url.PathEscape(u), nil); err != nil {
+				return fmt.Errorf("deleted nothing on Proxmox: user %s is not one kurnik makes (%w); "+
+					"delete it yourself if it is no one's, then run kurnik uninstall --all again", u, err)
+			}
+		}
+	}
+	busy, err := c.installationInUse(ctx, o)
+	if err != nil {
+		return fmt.Errorf("deleted nothing on Proxmox: %w", err)
+	}
 	if len(busy) > 0 {
-		return fmt.Errorf("deleted nothing on Proxmox: %s. They are no tenant's of this installation any more; "+
-			"find out whose they are before you delete them, then run kurnik uninstall --all again",
+		return fmt.Errorf("deleted nothing on Proxmox: %s. No tenant of this installation holds these any more. "+
+			"A template pool inside kurnik-<ID> keeps its templates: move them to a pool of their own. "+
+			"Otherwise find out whose they are before you delete them, then run kurnik uninstall --all again",
 			strings.Join(busy, "; "))
 	}
-	return c.deleteInstallation(ctx, o)
+	return nil
 }
 
 // installationInUse names the members of the installation's pools and the
@@ -152,11 +172,21 @@ func (c *Client) installationInUse(ctx context.Context, o InstallationObjects) (
 			return nil, err
 		}
 		for _, s := range o.Storages {
+			// /cluster/resources leaves out a disabled storage, or one
+			// configured for no current node: its content cannot be read.
+			if len(res.StorageNodes[s]) == 0 {
+				return nil, fmt.Errorf("storage %s is on no node Proxmox reports, so what it holds cannot be "+
+					"checked; enable it or fix its nodes in Datacenter, Storage, or delete it yourself once "+
+					"you know it is empty", s)
+			}
 			for _, n := range res.StorageNodes[s] {
 				if !online(res, n) {
 					return nil, fmt.Errorf("node %s is not online, so what storage %s holds there cannot be checked; "+
-						"run kurnik uninstall --all again when it is", n, s)
+						"bring it back, or remove it from the storage's nodes in Datacenter, Storage if it is gone "+
+						"for good", n, s)
 				}
+				// The content list shows the content types the storage is
+				// configured for, which are the ones kurnik puts there.
 				var content []struct {
 					VolID string `json:"volid"`
 				}

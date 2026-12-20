@@ -701,5 +701,16 @@ storages' directories on the nodes, empty.
 
 Without `--all`, only the clusters, the tenants and the kind cluster go.
 The installation's own objects stay, and the platform user's token keeps
-working; `kurnik uninstall` prints the installation ID and how to delete
-them.
+working. `--all` works only while the kind cluster exists, so after a plain
+uninstall delete them by hand (`kurnik uninstall` prints the installation
+ID), in this order:
+
+1. Datacenter, Permissions, Users: `kurnik-<ID>-platform@pve`, at once,
+   which also deletes its token.
+2. Datacenter, Permissions, Groups: every `kurnik-<ID>-*` group.
+3. Datacenter, Storage: the bootstrap storages `kurnik-<ID>-bs-*`.
+4. Datacenter, Firewall, Security Group and IPSet: any `kurnik-<ID>-*`
+   (a security group's rules first).
+5. Datacenter, Permissions, Pools: the empty sub-pools of
+   `kurnik-<ID>`, then `kurnik-<ID>` itself.
+6. Datacenter, Permissions, Roles: every `kurnik-<ID>-*` role.

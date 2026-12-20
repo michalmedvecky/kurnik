@@ -35,6 +35,8 @@ type uninstallPVE struct {
 	members map[string]int              // pool -> member count
 	content []string                    // volids on storage kurnik-x7k2p-bs-1
 	rules   int                         // rules in firewall group kurnik-x7k2p-4lrni
+	offline bool                        // node pve1 is offline
+	noNode  bool                        // the storage is on no node /cluster/resources lists
 	deleted []string
 }
 
@@ -55,8 +57,15 @@ func (f *uninstallPVE) serve(w http.ResponseWriter, r *http.Request) {
 		id := r.Form.Get("poolid")
 		reply([]map[string]any{{"poolid": id, "members": make([]map[string]any, f.members[id])}})
 	case p == "/cluster/resources":
-		reply([]map[string]any{{"type": "node", "node": "pve1", "status": "online"},
-			{"type": "storage", "storage": "kurnik-x7k2p-bs-1", "node": "pve1"}})
+		status := "online"
+		if f.offline {
+			status = "offline"
+		}
+		res := []map[string]any{{"type": "node", "node": "pve1", "status": status}}
+		if !f.noNode {
+			res = append(res, map[string]any{"type": "storage", "storage": "kurnik-x7k2p-bs-1", "node": "pve1"})
+		}
+		reply(res)
 	case p == "/nodes/pve1/storage/kurnik-x7k2p-bs-1/content":
 		out := make([]map[string]any, 0, len(f.content))
 		for _, v := range f.content {
@@ -91,7 +100,8 @@ func newUninstallPVE(t *testing.T) (*uninstallPVE, *Client) {
 		"/access/groups":           names("groupid", "kurnik-x7k2p-capmox", "kurnik-x7k2p-storage-san", "dev"),
 		"/access/roles":            names("roleid", "kurnik-x7k2p-platform", "kurnik-x7k2p-audit", "PVEAdmin"),
 		"/storage":                 names("storage", "kurnik-x7k2p-bs-1", "san", "local"),
-		"/pools":                   names("poolid", "kurnik-x7k2p", "kurnik-x7k2p/volume_owners", "kurnik-x7k2pq", "dev", "kurnik-images"),
+		"/pools":                   names("poolid", "kurnik-x7k2p", "kurnik-x7k2p/volume_owners", "kurnik-x7k2p-legacy",
+			"kurnik-x7k2pq", "kurnik-x7k2pq/sub", "dev", "kurnik-images"),
 		"/cluster/firewall/groups": names("group", "kurnik-x7k2p-4lrni", "int"),
 		"/cluster/firewall/ipset":  names("name", "kurnik-x7k2p-tenants", "dev-hosts"),
 	}}
@@ -113,7 +123,7 @@ func TestListInstallationTakesOnlyItsOwn(t *testing.T) {
 		Groups:         []string{"kurnik-x7k2p-capmox", "kurnik-x7k2p-storage-san"},
 		Roles:          []string{"kurnik-x7k2p-audit", "kurnik-x7k2p-platform"},
 		Storages:       []string{"kurnik-x7k2p-bs-1"},
-		Pools:          []string{"kurnik-x7k2p", "kurnik-x7k2p/volume_owners"},
+		Pools:          []string{"kurnik-x7k2p", "kurnik-x7k2p-legacy", "kurnik-x7k2p/volume_owners"},
 		FirewallGroups: []string{"kurnik-x7k2p-4lrni"},
 		IPSets:         []string{"kurnik-x7k2p-tenants"},
 	}
@@ -142,7 +152,7 @@ func TestDeleteInstallationOrder(t *testing.T) {
 		"/cluster/firewall/groups/kurnik-x7k2p-4lrni/1", "/cluster/firewall/groups/kurnik-x7k2p-4lrni/0",
 		"/cluster/firewall/groups/kurnik-x7k2p-4lrni",
 		"/cluster/firewall/ipset/kurnik-x7k2p-tenants",
-		"/pools?kurnik-x7k2p/volume_owners", "/pools?kurnik-x7k2p",
+		"/pools?kurnik-x7k2p/volume_owners", "/pools?kurnik-x7k2p", "/pools?kurnik-x7k2p-legacy",
 		"/access/roles/kurnik-x7k2p-audit", "/access/roles/kurnik-x7k2p-platform",
 	}
 	if !slices.Equal(f.deleted, want) {
@@ -150,11 +160,17 @@ func TestDeleteInstallationOrder(t *testing.T) {
 	}
 }
 
-// A pool with members or a storage with volumes: nothing is deleted.
+// A pool with members, a storage with volumes or one whose content cannot
+// be read, or a user kurnik does not make: nothing is deleted.
 func TestDeleteInstallationKeepsWhatIsInUse(t *testing.T) {
 	for name, set := range map[string]func(*uninstallPVE){
-		"pool member":    func(f *uninstallPVE) { f.members["kurnik-x7k2p/volume_owners"] = 1 },
-		"storage volume": func(f *uninstallPVE) { f.content = []string{"kurnik-x7k2p-bs-1:iso/web-cp.iso"} },
+		"pool member":     func(f *uninstallPVE) { f.members["kurnik-x7k2p/volume_owners"] = 1 },
+		"storage volume":  func(f *uninstallPVE) { f.content = []string{"kurnik-x7k2p-bs-1:iso/web-cp.iso"} },
+		"storage no node": func(f *uninstallPVE) { f.noNode = true },
+		"node offline":    func(f *uninstallPVE) { f.offline = true },
+		"foreign realm": func(f *uninstallPVE) {
+			f.lists["/access/users"] = append(f.lists["/access/users"], map[string]any{"userid": "kurnik-x7k2p-x@pam"})
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, c := newUninstallPVE(t)
