@@ -8,8 +8,8 @@ set -euxo pipefail
 payload="${1:?usage: install.sh PAYLOAD-DIR}"
 export DEBIAN_FRONTEND=noninteractive
 
-# cloud-init may still hold the apt lock with its own package work.
-cloud-init status --wait >/dev/null || true
+# Runs from cloud-init's runcmd: never "cloud-init status --wait" here, it
+# waits for this very script. The seed asks for no packages, so apt is free.
 apt-get update -q
 apt-get install -yq --no-install-recommends docker.io qemu-guest-agent
 # Unattended security updates are on in the Ubuntu cloud image; keep it so.

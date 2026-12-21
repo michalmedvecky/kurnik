@@ -28,7 +28,7 @@ repo="$(dirname "$here")"
 . "$here/versions.env"
 BUILD="${BUILD:-$(mktemp -d /tmp/kurnik-appliance-XXXXXX)}"
 SYFT="${SYFT:-$(command -v syft || true)}"
-BUILD_TIMEOUT="${BUILD_TIMEOUT:-1800}"
+BUILD_TIMEOUT="${BUILD_TIMEOUT:-1200}"
 
 step() { printf '\n==> %s\n' "$*"; }
 mkdir -p "$OUT" "$BUILD"/payload/{bin,images,tools,out}
