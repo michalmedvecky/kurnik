@@ -664,6 +664,10 @@ kurnik's VMs take of it in `kubectl get proxmoxenvironment -o yaml`, under
   larger nodes) is refused at once when it does not fit, with what is left.
 - **Shrinking** is always allowed. The quota comes back once the smaller
   cluster has replaced its machines.
+- **Replacing a pool** by another, or its machines by others of a different
+  size, needs quota for both for a while: old machines run on until the new
+  ones have taken over. With too little left, remove or shrink the old pool
+  first, wait until its machines are gone, then add the new one.
 - **Worker pools** are changed only through their `Cluster`. A
   `MachineDeployment` without the topology's labels, any `MachinePool`, and
   more replicas in a pool (all its `MachineDeployment`s together) than the
