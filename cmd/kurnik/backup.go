@@ -426,10 +426,12 @@ func (o restoreOptions) run() error {
 	}
 
 	step("Controllers of the restored cluster")
-	if err := k.remakeVolumes(); err != nil {
-		return err
+	// From here the objects are back: what fails is reported with the rest,
+	// not instead of it.
+	notReady := k.remakeVolumes()
+	if notReady == nil {
+		notReady = k.remakeBucket(o.timeout)
 	}
-	notReady := k.remakeBucket(o.timeout, m.UnreadyPods)
 	if err := k.waitReady(o.timeout, m.UnreadyPods); err != nil {
 		notReady = errors.Join(notReady, err)
 	}
@@ -909,7 +911,12 @@ const localVolumesRoot = "/var/local-path-provisioner"
 // provisioner does not make them again, and the kubelet makes a missing one
 // for root only: a pod that runs as another user cannot write there.
 func (k kindCluster) remakeVolumes() error {
-	out, err := k.kubectl("get", "persistentvolumes", "-o", localVolumesJSONPath)
+	var out string
+	err := retry(time.Minute, func() (err error) {
+		// The API server has only just answered for the first time.
+		out, err = k.kubectl("get", "persistentvolumes", "-o", localVolumesJSONPath)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -926,6 +933,19 @@ func (k kindCluster) remakeVolumes() error {
 	return nil
 }
 
+// retry runs f until it succeeds or the time is over, and returns its last
+// error.
+func retry(timeout time.Duration, f func() error) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := f()
+		if err == nil || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
 // localVolumeDirs returns the shell-quoted directories below
 // localVolumesRoot from localVolumesJSONPath's output.
 func localVolumeDirs(out string) []string {
@@ -938,22 +958,30 @@ func localVolumeDirs(out string) []string {
 	return dirs
 }
 
+// bucketRestoreWait is how long restore tries to make the bucket: the new
+// node pulls SeaweedFS's image first, and the pod may have crashed a few
+// times before its volume was made.
+const bucketRestoreWait = 8 * time.Minute
+
 // remakeBucket makes Mimir's bucket again in the bundled object store,
 // which starts empty; Mimir does not run without it. It does nothing
-// without the bundled store, or when that did not run at backup time.
-func (k kindCluster) remakeBucket(timeout time.Duration, unready []string) error {
-	out, err := k.kubectl("get", "deployment", "-A", "--field-selector", "metadata.name=seaweedfs",
-		"-o", "jsonpath={.items[*].metadata.namespace}")
+// without the bundled store.
+func (k kindCluster) remakeBucket(timeout time.Duration) error {
+	var out string
+	err := retry(time.Minute, func() (err error) {
+		out, err = k.kubectl("get", "deployment", "-A", "--field-selector", "metadata.name=seaweedfs",
+			"-o", "jsonpath={.items[*].metadata.namespace}")
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(strings.Fields(out), monitoringNS) || slices.ContainsFunc(unready, func(p string) bool {
-		return strings.HasPrefix(p, monitoringNS+"/seaweedfs-")
-	}) {
+	if !slices.Contains(strings.Fields(out), monitoringNS) {
 		return nil
 	}
-	if err := createBucket(k.context(), timeout); err != nil {
-		return err
+	fmt.Println("  waiting for managed monitoring's object store, to make its bucket again")
+	if err := createBucket(k.context(), min(timeout, bucketRestoreWait)); err != nil {
+		return fmt.Errorf("%w; managed monitoring does not run without it: run kurnik init again once the store runs", err)
 	}
 	fmt.Println("  managed monitoring starts with an empty object store: earlier metrics and the tenants' own\n" +
 		"  alert rules are gone")
