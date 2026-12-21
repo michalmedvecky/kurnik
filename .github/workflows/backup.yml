@@ -1,0 +1,45 @@
+name: Backup and restore
+
+on:
+  push:
+    branches: [main]
+    paths: [cmd/kurnik/**, test/backup/**, go.mod, go.sum, .github/workflows/backup.yml]
+  pull_request:
+    paths: [cmd/kurnik/**, test/backup/**, go.mod, go.sum, .github/workflows/backup.yml]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind:
+    permissions:
+      contents: read
+    name: Restore a kind management cluster
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install kind
+        run: go install sigs.k8s.io/kind@v0.33.0
+
+      - name: Back up, lose and restore the cluster
+        run: test/backup/kind.sh
+
+      - name: Show the node on failure
+        if: failure()
+        run: |
+          kubectl --context kind-kurnik-backup get pods -A -o wide || true
+          docker exec kurnik-backup-control-plane crictl ps -a || true
+          docker exec kurnik-backup-control-plane journalctl -u kubelet --no-pager | tail -100 || true

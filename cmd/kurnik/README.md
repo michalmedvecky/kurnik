@@ -15,3 +15,11 @@ With `--all --token-file`, it also stops the operator and deletes every
 (`proxmox.Client.ListInstallation`, `CheckInstallation`,
 `DeleteInstallation`). It first checks every endpoint, and deletes nothing
 while a pool has a member or a storage holds a volume or cannot be read.
+
+`kurnik backup` and `kurnik restore` save and remake the kind management
+cluster: an etcd snapshot, the cluster's CA and an inventory of the kurnik and
+Cluster API objects, in one age-encrypted archive in a directory or an S3
+bucket (decision 0034, `docs/backup.md`). Restore makes a new kind cluster with
+the old CA mounted at `/etc/kubernetes/pki`, restores the snapshot with
+`etcdutl` from the node's own etcd image and checks the inventory by UID.
+`test/backup/kind.sh` is its end-to-end test on kind.

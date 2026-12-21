@@ -1,0 +1,162 @@
+# Backing up and restoring the management cluster
+
+The management cluster holds every tenant, every cluster's Cluster API
+objects and every Proxmox token kurnik uses. If it is lost, workload clusters
+keep running, but nothing can be created, scaled, repaired or deleted until it
+is back. `kurnik backup` saves it; `kurnik restore` makes it again.
+
+This page is for the management cluster that `kurnik init` makes in kind (on
+the kurnik appliance or on your own host). How it works and why is in
+[decision 0034](../dev-docs/decisions/0034-management-cluster-backup.md).
+
+## What a backup holds
+
+One file, `kurnik-backup-<installation>-<time>.tar.gz.age`, with:
+
+- an etcd snapshot: every object of the management cluster, Secrets included;
+- the cluster's certificate authorities and service account key, so that a
+  restored cluster accepts the certificates and tokens the old one issued;
+- a list of the kurnik and Cluster API objects with their UIDs, which restore
+  checks.
+
+It does **not** hold volumes inside the management cluster: after a restore,
+metrics that managed monitoring kept in its bundled object store are gone (a
+site's own S3 store keeps them).
+
+**The file is as sensitive as the management cluster**: with it and the key,
+anyone has every tenant's Proxmox token. It is always encrypted with
+[age](https://age-encryption.org); there is no unencrypted mode.
+
+## Before the first backup
+
+1. **Make a key pair away from the management cluster**, on an administrator's
+   workstation, with `age-keygen` of [age](https://github.com/FiloSottile/age/releases)
+   1.3 or newer. kurnik takes only post-quantum keys (`age1pq1...`), the
+   default of those versions; older distribution packages make classic keys,
+   which kurnik refuses.
+
+   ```sh
+   age-keygen -o kurnik-backup.key
+   age-keygen -y kurnik-backup.key > kurnik-backup.pub
+   ```
+
+   Keep `kurnik-backup.key` where your other recovery secrets are (a password
+   manager or a safe). Only `kurnik-backup.pub` goes to the management
+   cluster's host. Lose the private key and the backups cannot be restored.
+   The public file may list several keys, one per line, for example one per
+   administrator.
+
+2. **Choose where backups go, off this host.** A directory on the same VM
+   does not survive the VM. Either:
+   - an S3 bucket: a dedicated bucket or prefix, with an access key that may
+     list, write and delete there. Put the key in a file, one line
+     `access-key:secret-key`, mode 0600;
+   - a directory on a mounted network share (NFS, SMB).
+
+## Taking a backup
+
+```sh
+kurnik backup --to s3://kurnik-backups/prod \
+  --s3-endpoint s3.example.org --s3-credentials-file /etc/kurnik/backup-s3 \
+  --recipients-file /etc/kurnik/backup.pub --keep 48
+```
+
+or, to a mounted share:
+
+```sh
+kurnik backup --to /mnt/backups/kurnik --recipients-file /etc/kurnik/backup.pub --keep 48
+```
+
+`--keep N` deletes the oldest archives of this installation there beyond N.
+`kurnik backup -h` lists every option.
+
+Back up **often**, at least hourly: a restore brings the management cluster
+back to the moment of the backup, and Proxmox moves on in the meantime (see
+"After a restore"). On a host with systemd:
+
+```ini
+# /etc/systemd/system/kurnik-backup.service
+[Unit]
+Description=kurnik backup of the management cluster
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/kurnik backup --to s3://kurnik-backups/prod \
+  --s3-endpoint s3.example.org --s3-credentials-file /etc/kurnik/backup-s3 \
+  --recipients-file /etc/kurnik/backup.pub --keep 48
+```
+
+```ini
+# /etc/systemd/system/kurnik-backup.timer
+[Unit]
+Description=Hourly kurnik backup
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+systemctl enable --now kurnik-backup.timer
+journalctl -u kurnik-backup.service   # each run's output
+```
+
+The service runs as root; it needs `docker`, `kind` and `kubectl` on its path
+and the kubeconfig of the management cluster (`kind export kubeconfig --name
+kurnik` once, as the same user).
+
+A Proxmox backup (vzdump or Proxmox Backup Server) of the appliance VM is a
+useful extra, not a replacement: it is only crash-consistent. If you take one,
+encrypt it (client-side encryption on Proxmox Backup Server) and limit who can
+read it, for the same reason as above.
+
+## Restoring
+
+Restore makes a **new** kind cluster from a backup. Use the same kurnik
+version that took the backup (it refuses another one), on a host that reaches
+the Proxmox API and the tenant networks as the old one did: a new appliance VM
+with the old one's address is the simplest.
+
+1. **Make sure the old management cluster is off for good**: its VM stopped
+   (and kept stopped, also by Proxmox HA), or its kind cluster deleted. Two
+   management clusters would fight over the same Proxmox objects.
+2. Copy the private key to the host for the restore, and run:
+
+   ```sh
+   kurnik restore --from s3://kurnik-backups/prod/ \
+     --s3-endpoint s3.example.org --s3-credentials-file /etc/kurnik/backup-s3 \
+     --identity kurnik-backup.key --yes
+   ```
+
+   `--from` takes an archive (`s3://.../kurnik-backup-....tar.gz.age` or a
+   file), or a directory or `s3://` prefix ending in `/`, from which it takes
+   the newest archive. Without `--yes` it only shows the archive and the checks
+   above.
+3. Delete the private key from the host again.
+
+Restore prints each step. It creates the kind cluster `kurnik` (the backed-up
+name) with the backed-up certificate authorities, which it keeps in
+`~/.kurnik/kurnik/pki` (or `--pki-dir`): **keep that directory** as long as
+the cluster runs, it is the cluster's CA. It then restores the etcd snapshot,
+waits until every pod runs again and checks that every kurnik and Cluster API
+object is back with its UID. Images that the local Docker has are loaded into
+the new cluster, so an appliance restores without network access to
+registries.
+
+## After a restore
+
+- Check: `kubectl get tenants,clusters -A`, and the conditions of tenants
+  that changed recently.
+- **Proxmox may have moved on since the backup.** VMs created after it are not
+  known to the restored cluster; look for `kurnik-*` VMs without a `Machine`
+  and delete them. A tenant whose Proxmox token was rotated after the backup
+  has a token that Proxmox already deleted; until the operator re-makes it on
+  its own (planned), the tenant's clusters cannot change.
+- Take a new backup.
+- Administrators' kubeconfigs of the management cluster keep working: the
+  restored cluster has the same certificate authority.
