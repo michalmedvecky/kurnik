@@ -23,6 +23,15 @@ install -m 0644 "$payload"/appliance.env /etc/kurnik/appliance.env
 install -m 0644 "$payload"/images/*.tar /opt/kurnik/images/
 install -d -m 0700 /root/.kube /var/lib/kurnik-appliance
 
+# The user kurnik exists without cloud-init too, so that an SSH key given on
+# the console (kurnik-appliance-network) has someone to sign in as. No
+# password; sudo without one.
+useradd -m -s /bin/bash -c "kurnik appliance" -G sudo,docker kurnik
+passwd -l kurnik
+echo 'kurnik ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/90-kurnik
+chmod 0440 /etc/sudoers.d/90-kurnik
+visudo -cf /etc/sudoers.d/90-kurnik
+
 systemctl daemon-reload
 systemctl enable docker.service qemu-guest-agent.service \
   kurnik-appliance-disk.service kurnik-appliance-images.service \
