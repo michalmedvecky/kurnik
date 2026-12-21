@@ -12,7 +12,7 @@
 #
 # It writes into $WORK: environment.yaml (ProxmoxEnvironment "ci"), token
 # (user@realm!name=secret) and id_ed25519 (root SSH key into the container).
-# Needs root (sudo), docker, curl, ssh, losetup. It is meant for throwaway CI
+# Needs root (sudo), docker, curl, ssh, losetup, lvm2. It is meant for throwaway CI
 # machines: it changes this machine's network and kernel settings.
 set -euo pipefail
 trap 'echo "pve-up.sh: line $LINENO failed: $BASH_COMMAND" >&2' ERR

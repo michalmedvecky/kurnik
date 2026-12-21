@@ -109,7 +109,7 @@ jobs:
       - name: Install tools
         run: |
           test/nested/enable-kvm.sh
-          sudo apt-get install -yq qemu-utils >/dev/null
+          sudo apt-get install -yq qemu-utils lvm2 thin-provisioning-tools >/dev/null
           go install "sigs.k8s.io/kind@${KIND_VERSION}"
           curl -fsSLo /tmp/clusterctl \
             "https://github.com/kubernetes-sigs/cluster-api/releases/download/${CLUSTERCTL_VERSION}/clusterctl-linux-amd64"
