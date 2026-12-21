@@ -123,7 +123,8 @@ loop="$(sudo losetup -f --show "$WORK/data.img")"
 pve "set -eu
   pvcreate -q $loop
   vgcreate -q ci $loop
-  lvcreate -q -l 95%FREE --thinpool data ci
+  # No metadata spare: deactivating it needs udev, which the container lacks.
+  lvcreate -q -l 95%FREE --poolmetadataspare n --thinpool data ci
   pvesm add lvmthin ci-thin --vgname ci --thinpool data --content images,rootdir
   pvesm set local --content iso,vztmpl,backup,snippets,import
   pvesh create /cluster/sdn/zones --zone kurnik --type simple --ipam pve
