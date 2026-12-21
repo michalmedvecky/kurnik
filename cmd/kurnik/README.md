@@ -15,3 +15,14 @@ With `--all --token-file`, it also stops the operator and deletes every
 (`proxmox.Client.ListInstallation`, `CheckInstallation`,
 `DeleteInstallation`). It first checks every endpoint, and deletes nothing
 while a pool has a member or a storage holds a volume or cannot be read.
+
+`kurnik setup` is the appliance's install wizard (proposal 0002,
+[docs/appliance.md](../../docs/appliance.md)): an HTTPS server that signs the
+administrator in with a setup code from the VM console, takes a short-lived
+administrator token (kept in memory only; the Proxmox certificate is checked
+or pinned before the token is sent), reads nodes, storages, zones and free
+VMIDs from Proxmox, writes `environment.yaml` and runs `kurnik init
+--token-file -` with the token on standard input. When the token has been
+deleted it writes `setup-done` and exits for good. Its state is in
+`--state-dir`: `code`, `tls.crt`, `tls.key`, `environment.yaml`,
+`install.log`, `setup-done`.
