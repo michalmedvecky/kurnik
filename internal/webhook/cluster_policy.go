@@ -149,10 +149,16 @@ var machineLabels = []string{labelClusterName, labelTopologyOwned, labelDeployme
 // annotationPaused stops Cluster API's controllers on the object that has it.
 const annotationPaused = "cluster.x-k8s.io/paused"
 
+// deletionHooks are annotation prefixes that hold back a machine's deletion
+// until the annotation is taken off the machine, which its owner cannot do.
+var deletionHooks = []string{"pre-drain.delete.hook.machine.cluster.x-k8s.io",
+	"pre-terminate.delete.hook.machine.cluster.x-k8s.io"}
+
 // topologyMetadataRules refuses what must not reach the control plane, the
 // worker pools and their machines through the metadata of the topology:
-// Cluster API's own labels, and a pause of one part, after which that part no
-// longer follows the Cluster that reserves its quota.
+// Cluster API's own labels, a pause of one part, and hooks that keep machines
+// from being deleted. With the last two a part no longer follows the Cluster
+// that reserves its quota.
 func topologyMetadataRules(u *unstructured.Unstructured) []string {
 	var broken []string
 	check := func(part string, obj map[string]any, path ...string) {
@@ -168,6 +174,12 @@ func topologyMetadataRules(u *unstructured.Unstructured) []string {
 			broken = append(broken, fmt.Sprintf("%s Cluster %q pauses %s with annotation %s; a part of a cluster "+
 				"cannot be paused. Remove it, or pause the whole cluster with spec.paused.",
 				reasonPlatformField, u.GetName(), part, annotationPaused))
+		}
+		for _, k := range slices.Sorted(maps.Keys(annotations)) {
+			if slices.ContainsFunc(deletionHooks, func(h string) bool { return strings.HasPrefix(k, h) }) {
+				broken = append(broken, fmt.Sprintf("%s Cluster %q sets annotation %s in the metadata of %s; its "+
+					"machines could then never be deleted. Remove it.", reasonPlatformField, u.GetName(), k, part))
+			}
 		}
 	}
 	check("the control plane", u.Object, "spec", "topology", "controlPlane", "metadata")
@@ -193,7 +205,8 @@ func updateRules(oldU, newU *unstructured.Unstructured, restoreKurnik bool) []st
 	}
 	for _, k := range platformLabels {
 		// One left out is put back, like the platform's fields.
-		if n, has := newU.GetLabels()[k]; has && oldU.GetLabels()[k] != n {
+		o, had := oldU.GetLabels()[k]
+		if n, has := newU.GetLabels()[k]; has && (!had || o != n) {
 			broken = append(broken, fmt.Sprintf("%s Cluster %q changes label %s, which only the platform sets. "+
 				"Leave it as it is.", reasonPlatformField, name, k))
 		}

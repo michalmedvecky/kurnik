@@ -172,6 +172,7 @@ func TestPlatformLabels(t *testing.T) {
 		"set on create":         {admissionv1.Create, nil, with("a", ""), false},
 		"changed":               {admissionv1.Update, with("a", granted), with("b", granted), false},
 		"added":                 {admissionv1.Update, sized("web", 1, granted), with("a", granted), false},
+		"added empty":           {admissionv1.Update, sized("web", 1, granted), with("", granted), false},
 		"another label changed": {admissionv1.Update, with("a", granted), own, true},
 	} {
 		r := handle(t, testPause(t), c.op, c.old, c.new)
@@ -204,6 +205,8 @@ func TestTopologyMetadata(t *testing.T) {
 		refused   bool
 	}{
 		"a pause":                   {"annotations", paused, true},
+		"a deletion hook":           {"annotations", "pre-terminate.delete.hook.machine.cluster.x-k8s.io/x", true},
+		"a drain hook":              {"annotations", "pre-drain.delete.hook.machine.cluster.x-k8s.io/x", true},
 		"a pool's label":            {"labels", pool, true},
 		"the control plane's label": {"labels", "cluster.x-k8s.io/control-plane", true},
 		"a label for the nodes":     {"labels", "node.cluster.x-k8s.io/disk", false},
