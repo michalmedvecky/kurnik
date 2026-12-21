@@ -15,7 +15,14 @@ port=4466
 url="http://127.0.0.1:$port"
 work="$(mktemp -d)"
 kurnik() { (cd .. && go run ./cmd/kurnik "$@"); }
-trap 'kurnik console --stop >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+cleanup() {
+  kurnik console --stop >/dev/null 2>&1 || true
+  kubectl config delete-context team-a-owner >/dev/null 2>&1 || true
+  kubectl config delete-user console-alice >/dev/null 2>&1 || true
+  kubectl delete csr console-alice --ignore-not-found >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
 
 # A client certificate for alice in group team-a-owners, signed by the
 # cluster's CA, as an owner gets one from the platform.
@@ -53,12 +60,13 @@ expect() {
   [ "$got" = "$2" ] || { echo "GET $1: HTTP $got, want $2" >&2; docker logs --tail 30 kurnik-console >&2; exit 1; }
 }
 
-curl -sf "$url/plugins" | grep -q '"name":"kurnik"' || { echo "Headlamp does not list the kurnik plugin" >&2; exit 1; }
+plugins="$(curl -sf "$url/plugins")"
+grep -q '"name":"kurnik"' <<<"$plugins" || { echo "Headlamp does not list the kurnik plugin: $plugins" >&2; exit 1; }
 expect /plugins/kurnik/main.js 200
 expect /plugins/kurnik/locales/cs/translation.json 200
 tenants=/apis/kurnik.run/v1alpha1/tenants
-curl -sf "$url/clusters/$admin$tenants" | grep -q '"name":"team-b"' ||
-  { echo "the admin context does not list every tenant" >&2; exit 1; }
+list="$(curl -sf "$url/clusters/$admin$tenants")"
+grep -q '"name":"team-b"' <<<"$list" || { echo "the admin context does not list every tenant" >&2; exit 1; }
 expect "/clusters/team-a-owner$tenants?fieldSelector=metadata.name%3Dteam-a" 200
 expect "/clusters/team-a-owner$tenants" 403
 # Only the loopback address answers.
@@ -73,5 +81,4 @@ if curl -s -o /dev/null --max-time 3 "$url/plugins"; then
   echo "the console still answers after --stop" >&2
   exit 1
 fi
-kubectl delete csr console-alice >/dev/null
 echo "kurnik console: ok"

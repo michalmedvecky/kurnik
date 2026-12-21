@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -91,6 +92,11 @@ func runConsole(args []string) error {
 	}
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if runtime.GOOS != "linux" {
+		// Host networking reaches this machine's loopback address only on
+		// Linux; elsewhere Docker runs containers in a VM.
+		return errors.New("kurnik console runs on Linux only, where kind and kurnik init run")
 	}
 	if o.port < 1 || o.port > 65535 {
 		return errors.New("--port must be between 1 and 65535")
