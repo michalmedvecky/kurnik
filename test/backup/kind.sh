@@ -3,7 +3,7 @@
 # Proxmox:
 #
 #   1. a kind cluster with a custom resource of group *.kurnik.run, a
-#      Secret, a Deployment and two service account tokens (a legacy Secret
+#      Secret, a Deployment, a volume a non-root pod writes to and two service account tokens (a legacy Secret
 #      token and a bound token from the TokenRequest API);
 #   2. kurnik backup to a directory, encrypted with a fresh age key; an
 #      archive is unreadable without the key;
@@ -109,8 +109,34 @@ spec:
       containers:
       - name: pause
         image: registry.k8s.io/pause:3.10
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Mi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: writer
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: writer}}
+  template:
+    metadata: {labels: {app: writer}}
+    spec:
+      securityContext: {runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001}
+      containers:
+      - name: writer
+        image: busybox:1.37
+        command: ["sh", "-c", "echo ok > /data/x && exec sleep 100000"]
+        volumeMounts: [{name: data, mountPath: /data}]
+      volumes: [{name: data, persistentVolumeClaim: {claimName: data}}]
 YAML
 k -n keep rollout status deploy/app --timeout=120s
+k -n keep rollout status deploy/writer --timeout=120s
 for _ in $(seq 30); do
   legacy=$(k -n keep get secret reader-token -o jsonpath='{.data.token}' | base64 -d) && [[ -n $legacy ]] && break
   sleep 2
@@ -163,6 +189,8 @@ k -n keep rollout status deploy/app --timeout=120s
 pod_ids=$(k -n keep get pods -l app=app -o jsonpath='{.items[*].status.containerStatuses[*].containerID}')
 running=$(docker exec "$name-control-plane" crictl ps -q --no-trunc)
 for id in $pod_ids; do grep -q "${id#containerd://}" <<<"$running" || fail "pod container $id does not run"; done
+# The volume is there and writable for the pod's user (its data is not kept).
+[[ $(k -n keep exec deploy/writer -- cat /data/x) == ok ]] || fail "the non-root pod cannot write to its volume"
 server=$(k config view --minify -o jsonpath='{.clusters[0].cluster.server}')
 [[ $(as_reader "$legacy") == widget.test.kurnik.run/w1 ]] || fail "legacy token issued before the backup is refused"
 [[ $(as_reader "$bound") == widget.test.kurnik.run/w1 ]] || fail "bound token issued before the backup is refused"

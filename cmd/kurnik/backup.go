@@ -151,6 +151,13 @@ func (o *backupOptions) loadConfig(set map[string]bool) error {
 	}
 	if !set["to"] {
 		o.to = c.To
+		// The wizard accepted this directory because it was on a network
+		// share. After an upgrade or a failed mount it is a plain folder on
+		// the appliance's own disk: refuse rather than keep backups that do
+		// not survive the appliance.
+		if err := requireNetworkShare(c.To); err != nil {
+			return fmt.Errorf("%s: %w", o.config, err)
+		}
 	}
 	if !set["keep"] {
 		o.keep = c.Keep
@@ -174,6 +181,26 @@ func (o *backupOptions) loadConfig(set map[string]bool) error {
 		if !set["s3-insecure"] {
 			o.s3.insecure = c.S3.Insecure
 		}
+	}
+	return nil
+}
+
+// requireNetworkShare refuses a directory location that is not on a
+// mounted network share; s3:// locations, and an empty one (refused later),
+// pass.
+func requireNetworkShare(to string) error {
+	if to == "" || strings.HasPrefix(to, "s3://") {
+		return nil
+	}
+	network, err := isNetworkFS(to)
+	if err != nil {
+		return fmt.Errorf("%s: %w; mount the backup share, then run again "+
+			"(on the appliance: systemctl start kurnik-backup.service)", to, err)
+	}
+	if !network {
+		return fmt.Errorf("%s is not on a network share (is the share mounted?); backups there would not "+
+			"survive the appliance: mount the share, then run again "+
+			"(on the appliance: systemctl start kurnik-backup.service)", to)
 	}
 	return nil
 }
@@ -426,7 +453,15 @@ func (o restoreOptions) run() error {
 	}
 
 	step("Controllers of the restored cluster")
-	notReady := k.waitReady(o.timeout, m.UnreadyPods)
+	// From here the objects are back: what fails is reported with the rest,
+	// not instead of it.
+	notReady := k.remakeVolumes()
+	if notReady == nil {
+		notReady = k.remakeBucket(o.timeout)
+	}
+	if err := k.waitReady(o.timeout, m.UnreadyPods); err != nil {
+		notReady = errors.Join(notReady, err)
+	}
 	if notReady != nil {
 		fmt.Printf("  WARNING: %v\n", notReady)
 	}
@@ -889,6 +924,95 @@ func (k kindCluster) waitNoContainers(names []string, timeout time.Duration) err
 		}
 		time.Sleep(2 * time.Second)
 	}
+}
+
+// localVolumesJSONPath prints the directory of every volume kept in the kind
+// node, by kind's default StorageClass (hostPath or local, by its version).
+const localVolumesJSONPath = "jsonpath={range .items[*]}{.spec.hostPath.path}{.spec.local.path}{\"\\n\"}{end}"
+
+// localVolumesRoot is where kind's local-path provisioner keeps volumes.
+const localVolumesRoot = "/var/local-path-provisioner"
+
+// remakeVolumes makes the directories of the volumes that lived in the old
+// node. Their data is gone, but the snapshot has them bound, so the
+// provisioner does not make them again, and the kubelet makes a missing one
+// for root only: a pod that runs as another user cannot write there.
+func (k kindCluster) remakeVolumes() error {
+	var out string
+	err := retry(time.Minute, func() (err error) {
+		// The API server has only just answered for the first time.
+		out, err = k.kubectl("get", "persistentvolumes", "-o", localVolumesJSONPath)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	dirs := localVolumeDirs(out)
+	if len(dirs) == 0 {
+		return nil
+	}
+	// The mode the provisioner gives them.
+	args := strings.Join(dirs, " ")
+	if _, err := k.exec("mkdir -p " + args + " && chmod 0777 " + args); err != nil {
+		return err
+	}
+	fmt.Printf("  %d volumes of the management cluster start empty: backups do not hold their data\n", len(dirs))
+	return nil
+}
+
+// retry runs f until it succeeds or the time is over, and returns its last
+// error.
+func retry(timeout time.Duration, f func() error) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := f()
+		if err == nil || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// localVolumeDirs returns the shell-quoted directories below
+// localVolumesRoot from localVolumesJSONPath's output.
+func localVolumeDirs(out string) []string {
+	var dirs []string
+	for l := range strings.SplitSeq(out, "\n") {
+		if d := path.Clean(strings.TrimSpace(l)); strings.HasPrefix(d, localVolumesRoot+"/") {
+			dirs = append(dirs, shellQuote(d))
+		}
+	}
+	return dirs
+}
+
+// bucketRestoreWait is how long restore tries to make the bucket: the new
+// node pulls SeaweedFS's image first, and the pod may have crashed a few
+// times before its volume was made.
+const bucketRestoreWait = 8 * time.Minute
+
+// remakeBucket makes Mimir's bucket again in the bundled object store,
+// which starts empty; Mimir does not run without it. It does nothing
+// without the bundled store.
+func (k kindCluster) remakeBucket(timeout time.Duration) error {
+	var out string
+	err := retry(time.Minute, func() (err error) {
+		out, err = k.kubectl("get", "deployment", "-A", "--field-selector", "metadata.name=seaweedfs",
+			"-o", "jsonpath={.items[*].metadata.namespace}")
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(strings.Fields(out), monitoringNS) {
+		return nil
+	}
+	fmt.Println("  waiting for managed monitoring's object store, to make its bucket again")
+	if err := createBucket(k.context(), min(timeout, bucketRestoreWait)); err != nil {
+		return fmt.Errorf("%w; managed monitoring does not run without it: run kurnik init again once the store runs", err)
+	}
+	fmt.Println("  managed monitoring starts with an empty object store: earlier metrics and the tenants' own\n" +
+		"  alert rules are gone")
+	return nil
 }
 
 // waitReady waits for the node, for every pod to run again in the new
