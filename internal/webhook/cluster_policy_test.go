@@ -113,3 +113,87 @@ func TestOverflowingGrowthIsRefused(t *testing.T) {
 		t.Fatalf("an overflowing pool was allowed to grow, patches %v", r.Patches)
 	}
 }
+
+func TestEndpointIsThePlatforms(t *testing.T) {
+	with := func(endpoint map[string]any, ann string) map[string]any {
+		c := sized("web", 1, ann)
+		c["spec"].(map[string]any)["controlPlaneEndpoint"] = endpoint
+		return c
+	}
+	set := map[string]any{"host": "192.0.2.20", "port": int64(6443)}
+	mine := map[string]any{"host": "198.51.100.7", "port": int64(6443)}
+	empty := map[string]any{"host": "", "port": int64(0)}
+	granted := reservation(1)
+	cases := []struct {
+		name     string
+		op       admissionv1.Operation
+		old, new map[string]any
+		allowed  bool
+		restored bool
+	}{
+		{"set on create", admissionv1.Create, nil, with(mine, ""), false, false},
+		{"empty on create", admissionv1.Create, nil, with(empty, ""), true, false},
+		{"set before the platform does", admissionv1.Update, sized("web", 1, granted), with(mine, granted), false, false},
+		{"changed", admissionv1.Update, with(set, granted), with(mine, granted), false, false},
+		{"unchanged", admissionv1.Update, with(set, granted), with(set, granted), true, false},
+		{"left out", admissionv1.Update, with(set, granted), sized("web", 1, granted), true, true},
+		{"emptied", admissionv1.Update, with(set, granted), with(empty, granted), true, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := handle(t, testPause(t), c.op, c.old, c.new)
+			if r.Allowed != c.allowed {
+				t.Fatalf("allowed %v, %v", r.Allowed, r.Result)
+			}
+			if !c.allowed && !strings.Contains(r.Result.Message, "spec.controlPlaneEndpoint") {
+				t.Fatalf("message %q", r.Result.Message)
+			}
+			if got := strings.Contains(string(mustJSON(t, r.Patches)), "192.0.2.20"); got != c.restored {
+				t.Fatalf("restored %v, want %v: %v", got, c.restored, r.Patches)
+			}
+		})
+	}
+}
+
+func TestPlatformLabels(t *testing.T) {
+	with := func(value, ann string) map[string]any {
+		c := sized("web", 1, ann)
+		c["metadata"].(map[string]any)["labels"] = map[string]any{"team": value, "kurnik.run/addon-set": value}
+		return c
+	}
+	granted := reservation(1)
+	own := with("a", granted)
+	own["metadata"].(map[string]any)["labels"].(map[string]any)["team"] = "b"
+	for name, c := range map[string]struct {
+		op       admissionv1.Operation
+		old, new map[string]any
+		allowed  bool
+	}{
+		"set on create":         {admissionv1.Create, nil, with("a", ""), false},
+		"changed":               {admissionv1.Update, with("a", granted), with("b", granted), false},
+		"removed":               {admissionv1.Update, with("a", granted), sized("web", 1, granted), false},
+		"another label changed": {admissionv1.Update, with("a", granted), own, true},
+	} {
+		r := handle(t, testPause(t), c.op, c.old, c.new)
+		if r.Allowed != c.allowed || !c.allowed && !strings.Contains(r.Result.Message, "label kurnik.run/addon-set") {
+			t.Errorf("%s: allowed %v, %v", name, r.Allowed, r.Result)
+		}
+	}
+}
+
+func TestGeneratedNamesFollowTheRules(t *testing.T) {
+	for prefix, want := range map[string]string{
+		"web-":                  "",
+		"kurnik-":               "[ReservedName]",
+		strings.Repeat("x", 27): "",
+		strings.Repeat("x", 28): "[NameTooLong]",
+	} {
+		c := sized("", 1, "")
+		delete(c["metadata"].(map[string]any), "name")
+		c["metadata"].(map[string]any)["generateName"] = prefix
+		r := handle(t, testPause(t), admissionv1.Create, nil, c)
+		if r.Allowed != (want == "") || want != "" && !strings.Contains(r.Result.Message, want) {
+			t.Errorf("%s: allowed %v, %v; want %q", prefix, r.Allowed, r.Result, want)
+		}
+	}
+}
