@@ -111,7 +111,9 @@ EOT
 k -n $NS rollout status deploy/autoscaler --timeout=4m || fail "autoscaler does not run"
 
 # Three pods that need 1.2 vCPUs each: one fits on the base node, two need burst.
-w apply -f - <<EOT
+# The API address is away for some seconds while kube-vip's pod is made again
+# after the first control plane node is up: try until it is accepted.
+cat > /tmp/load.yaml <<EOT
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: load}
@@ -124,7 +126,10 @@ spec:
       containers:
       - {name: pause, image: registry.k8s.io/pause:3.10, resources: {requests: {cpu: 1200m}}}
 EOT
+until_ok 180 "load accepted" w apply -f /tmp/load.yaml || fail "no load"
+until_ok 60 "3 load pods" sh -c "[ \$(kubectl --kubeconfig $WORK/s4.kubeconfig get pods -l app=load --no-headers | wc -l) = 3 ]" || { show w describe deploy,rs load; fail "no load pods"; }
 sleep 90
+show w get pods -l app=load -o wide
 note "== A. without capacity annotations: burst has '$(replicas burst)' replicas 90 s after the load"
 show ca_events 'burst|NotTriggerScaleUp|no node group|capacity|error|forbidden|Forbidden' 8
 show w get events --field-selector reason=NotTriggerScaleUp -o custom-columns=M:.message --no-headers
@@ -138,14 +143,14 @@ show w get pods -l app=load -o wide
 show w get nodes
 
 note "== C. the maximum and the quota"
-w scale deploy/load --replicas=4; sleep 60
+until_ok 60 "a fourth load pod asked for" w scale deploy/load --replicas=4; sleep 60
 note "burst has '$(replicas burst)' replicas with a pod more than fits (maximum 2)"
 show w get events --field-selector reason=NotTriggerScaleUp -o custom-columns=M:.message --no-headers
 out="$(k -n $NS scale machinedeployment -l topology.cluster.x-k8s.io/deployment-name=burst --replicas=3 \
   --as=system:serviceaccount:$NS:autoscaler 2>&1)"; note "autoscaler's account scaling to 3: $out"
 
 note "== D. back to zero"
-w delete deploy/load
+until_ok 60 "load deleted" w delete deploy/load --ignore-not-found
 until_ok 900 "burst scaled to zero (spec)" is 0 replicas burst || show ca_events 'burst|unneeded|cannot be removed|removing' 15
 until_ok 600 "2 nodes left" is 2 ready_nodes
 until_ok 300 "burst Machines gone" sh -c "! kubectl --context kind-kurnik -n $NS get machines -o name | grep -q burst"
