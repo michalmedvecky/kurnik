@@ -394,7 +394,7 @@ kurnik init --environment environment.yaml --token-file token \
   --monitoring-address 192.0.2.10
 ```
 
-It takes about 10 minutes and ends with
+It takes 2 to 10 minutes and ends with
 `kurnik is installed (installation <ID>). Next: ...`. `<ID>` is five
 characters of `a-z` and `0-9`; the pools, users, roles, groups and storages
 kurnik makes on Proxmox are named `kurnik-<ID>...` (node VMs are named
@@ -430,9 +430,8 @@ kubectl get pods -A --no-headers | awk '$4 != "Completed" { split($3, r, "/"); i
 The environment shows `READY True` and the Proxmox version; its conditions
 include `FirewallOn=True` and `PackagesSupported=True`. The classes
 `standard-v0.1.0`, `standard-v0.2.0` and `standard-v0.3.0` are listed; use
-the newest. Some pods, Mimir's above all, need a few more minutes after
-`kurnik init` ends: repeat the last command until it prints nothing, for up
-to 10 minutes. Warning events from the first minutes (probes of the API
+the newest. If the last command still prints pods, repeat it until it prints
+nothing; on a slow machine that can take up to 10 minutes. Warning events from the first minutes (probes of the API
 server, etcd or Mimir failing, a controller in `BackOff`) are startup
 noise while everything starts at once; only new ones matter.
 
@@ -566,7 +565,7 @@ clusterctl describe cluster web -n tenant-team-a
 ```
 
 `kubectl apply` prints warnings with what the cluster reserves and whether
-it waits. The cluster takes 10 to 15 minutes. Run `clusterctl describe`
+it waits. The cluster takes 5 to 15 minutes. Run `clusterctl describe`
 again from time to time; three VMs from the tenant's VMID block appear in
 the pool `kurnik-<ID>/team-a`. A fourth, `kurnik-<ID>-team-a-web-volumes` in
 the pool `kurnik-<ID>/volume_owners`, never runs: it owns the cluster's
@@ -756,7 +755,7 @@ tenant, and the management cluster. Look at what it would delete first:
 ```shell
 cd ~/kurnik-install
 kurnik uninstall --all --token-file token          # shows what it would delete; deletes nothing
-kurnik uninstall --all --token-file token --yes    # deletes; 5 to 10 minutes
+kurnik uninstall --all --token-file token --yes    # deletes; up to 10 minutes
 ```
 
 It ends with `kurnik is uninstalled`. `--all` also deletes what the
