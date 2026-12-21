@@ -39,7 +39,7 @@ func main() {
 		err = runConsole(os.Args[2:])
 	case "monitoring":
 		err = runMonitoring(os.Args[2:])
-	case "backup":
+	case cmdBackup:
 		err = runBackup(os.Args[2:])
 	case "restore":
 		err = runRestore(os.Args[2:])

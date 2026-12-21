@@ -134,6 +134,8 @@ Headlamp with a plugin, and 0.1 implements the additions of the
 are written after its spike at the start of 0.2. During 0.1 every team keeps
 the rules of "What 0.1 must already do for this".
 
+Releases after 0.2, up to 1.0, are in the [roadmap](roadmap.md).
+
 ## 7. Risks
 
 The spec lists them (section 15). For the plan the three that matter most:

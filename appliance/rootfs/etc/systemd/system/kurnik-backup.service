@@ -1,0 +1,16 @@
+# Hourly backup of the management cluster (decision 0034, issue #145), run
+# by kurnik-backup.timer. It runs only once the setup wizard (or an
+# administrator, docs/backup.md) wrote its configuration to the data disk,
+# so it survives a new OS disk.
+[Unit]
+Description=kurnik backup of the management cluster
+After=docker.service kurnik-appliance-kind.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+ConditionPathExists=/var/lib/kurnik-appliance/backup/config.json
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStart=/usr/local/bin/kurnik backup --config /var/lib/kurnik-appliance/backup/config.json
+TimeoutStartSec=30min

@@ -98,6 +98,8 @@ type setupServer struct {
 	// runInit runs `kurnik init` with args, the token line on stdin and
 	// its output to out. Tests replace it.
 	runInit func(ctx context.Context, args []string, stdin string, out io.Writer) error
+	// runBackup runs `kurnik backup` with args. Tests replace it.
+	runBackup func(ctx context.Context, args []string, out io.Writer) error
 	// uuid returns the SMBIOS UUID of this VM.
 	uuid func() (string, error)
 	// address is where administrators and tenant VMs reach this machine.
@@ -120,6 +122,8 @@ type setupServer struct {
 	px        *setupProxmox
 	install   setupInstall
 
+	// backupMu serialises the backup step.
+	backupMu sync.Mutex
 	// finishMu serialises finish; exitOnce ends setup once.
 	finishMu sync.Mutex
 	exitOnce sync.Once
@@ -133,7 +137,10 @@ type setupInstall struct {
 
 func runSetup(args []string) error {
 	s := &setupServer{now: time.Now, runInit: execInit, uuid: readSMBIOSUUID, sessions: map[string]time.Time{},
-		version: version}
+		version: version,
+		runBackup: func(ctx context.Context, args []string, out io.Writer) error {
+			return execInit(ctx, args, "", out)
+		}}
 	listen := ""
 	flags := flag.NewFlagSet("setup", flag.ContinueOnError)
 	flags.StringVar(&listen, "listen", ":443", "address to serve the wizard on, over HTTPS")
@@ -227,6 +234,7 @@ func (s *setupServer) handler() http.Handler {
 	mux.HandleFunc("GET /api/discover", s.authed(s.discover))
 	mux.HandleFunc("POST /api/install", s.authed(s.startInstall))
 	mux.HandleFunc("GET /api/install", s.authed(s.installLog))
+	mux.HandleFunc("POST /api/backup", s.authed(s.backup))
 	mux.HandleFunc("POST /api/finish", s.authed(s.finish))
 	return securityHeaders(mux)
 }
@@ -399,7 +407,8 @@ func (s *setupServer) state(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := map[string]any{"connected": s.px != nil, "install": s.install.state, "address": s.address,
-		"upgrade": s.upgrade, keyVersion: s.version, "installedVersion": orUnknown(s.installedVersion)}
+		"upgrade": s.upgrade, keyVersion: s.version, "installedVersion": orUnknown(s.installedVersion),
+		cmdBackup: s.backupState()}
 	if s.upgrade {
 		if urls := s.environmentURLs(); len(urls) > 0 {
 			st["endpoint"] = urls[0]
@@ -565,7 +574,7 @@ func (s *setupServer) installLog(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	from = max(0, min(from, len(s.install.lines)))
-	writeJSON(w, map[string]any{"state": s.install.state, "error": s.install.err,
+	writeJSON(w, map[string]any{"state": s.install.state, keyError: s.install.err,
 		"lines": s.install.lines[from:], "next": len(s.install.lines)})
 }
 
@@ -582,7 +591,7 @@ func (s *setupServer) finish(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusConflict, "kurnik init has not succeeded yet")
 		return
 	}
-	res := map[string]any{}
+	res := map[string]any{cmdBackup: s.backupState()}
 	if !px.marked {
 		if msg := px.markAppliance(r.Context(), s.uuid, s.address); msg != "" {
 			res["marked"] = msg
@@ -821,7 +830,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 func jsonError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	_ = json.NewEncoder(w).Encode(map[string]string{keyError: msg})
 }
 
 // readTokenFrom reads one token line from r (kurnik init --token-file -).

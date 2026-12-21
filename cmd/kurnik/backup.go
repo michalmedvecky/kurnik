@@ -56,6 +56,7 @@ var controlPlaneManifests = []string{"kube-apiserver.yaml", "kube-controller-man
 var inventoryGroups = []string{".kurnik.run", ".cluster.x-k8s.io"}
 
 type backupOptions struct {
+	config         string
 	kindName       string
 	to             string
 	recipients     multiFlag
@@ -80,7 +81,9 @@ func s3Flags(f *flag.FlagSet, s *siteS3) {
 
 func runBackup(args []string) error {
 	o := backupOptions{}
-	flags := flag.NewFlagSet("backup", flag.ContinueOnError)
+	flags := flag.NewFlagSet(cmdBackup, flag.ContinueOnError)
+	flags.StringVar(&o.config, "config", "", "JSON file with the options below (to, keep, recipientsFile, "+
+		"kindCluster, s3: endpoint, region, credentialsFile, insecure); options given on the command line win")
 	flags.StringVar(&o.kindName, "kind-cluster", "kurnik", "name of the local kind cluster")
 	flags.StringVar(&o.to, "to", "", "where the archive goes: s3://bucket[/prefix] or a directory (required)")
 	flags.Var(&o.recipients, "recipient", "age public key (age1...) to encrypt to; may be repeated")
@@ -101,6 +104,13 @@ func runBackup(args []string) error {
 		}
 		return err
 	}
+	if o.config != "" {
+		set := map[string]bool{}
+		flags.Visit(func(f *flag.Flag) { set[f.Name] = true })
+		if err := o.loadConfig(set); err != nil {
+			return err
+		}
+	}
 	if o.to == "" {
 		return errors.New("--to is required: s3://bucket[/prefix] or a directory off this host")
 	}
@@ -108,6 +118,64 @@ func runBackup(args []string) error {
 		return errors.New("--keep must be 0 or more")
 	}
 	return o.run()
+}
+
+// backupConfig is the file --config reads; the appliance's setup wizard
+// writes it and the kurnik-backup timer uses it.
+type backupConfig struct {
+	To             string          `json:"to"`
+	Keep           int             `json:"keep,omitempty"`
+	RecipientsFile string          `json:"recipientsFile"`
+	KindCluster    string          `json:"kindCluster,omitempty"`
+	S3             *backupS3Config `json:"s3,omitempty"`
+}
+
+type backupS3Config struct {
+	Endpoint        string `json:"endpoint"`
+	Region          string `json:"region,omitempty"`
+	CredentialsFile string `json:"credentialsFile"`
+	Insecure        bool   `json:"insecure,omitempty"`
+}
+
+// loadConfig fills the options not set on the command line from --config.
+func (o *backupOptions) loadConfig(set map[string]bool) error {
+	b, err := os.ReadFile(o.config)
+	if err != nil {
+		return err
+	}
+	var c backupConfig
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return fmt.Errorf("%s: %w", o.config, err)
+	}
+	if !set["to"] {
+		o.to = c.To
+	}
+	if !set["keep"] {
+		o.keep = c.Keep
+	}
+	if !set["kind-cluster"] && c.KindCluster != "" {
+		o.kindName = c.KindCluster
+	}
+	if !set["recipients-file"] && !set["recipient"] && c.RecipientsFile != "" {
+		o.recipientFiles = multiFlag{c.RecipientsFile}
+	}
+	if c.S3 != nil {
+		if !set["s3-endpoint"] {
+			o.s3.endpoint = c.S3.Endpoint
+		}
+		if !set["s3-region"] {
+			o.s3.region = c.S3.Region
+		}
+		if !set["s3-credentials-file"] {
+			o.s3.credentialsFile = c.S3.CredentialsFile
+		}
+		if !set["s3-insecure"] {
+			o.s3.insecure = c.S3.Insecure
+		}
+	}
+	return nil
 }
 
 func (o backupOptions) run() error {
