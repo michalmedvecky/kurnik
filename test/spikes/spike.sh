@@ -68,10 +68,10 @@ metadata: {name: autoscaler, namespace: $NS}
 rules:
 - apiGroups: [cluster.x-k8s.io]
   resources: [machinedeployments, machinesets, machinepools, machines]
-  verbs: [get, list, watch, update]
+  verbs: [get, list, watch, update, patch]
 - apiGroups: [cluster.x-k8s.io]
   resources: [machinedeployments/scale, machinesets/scale, machinepools/scale]
-  verbs: [get, update]
+  verbs: [get, update, patch]
 - apiGroups: [infrastructure.cluster.x-k8s.io]
   resources: [proxmoxmachinetemplates]
   verbs: [get, list, watch]
