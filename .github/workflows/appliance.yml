@@ -70,7 +70,7 @@ jobs:
 
       - name: Boot, replace the OS disk, boot again
         run: |
-          rm -rf "$WORK/build"
+          cp "$WORK"/build/*.log "$WORK"/ && rm -rf "$WORK/build"
           appliance/smoke.sh "$WORK/out/kurnik-appliance-$VERSION.qcow2" "$WORK/smoke" 2>&1 | tee "$WORK/smoke.log"
 
       - name: Keep the logs
@@ -80,7 +80,7 @@ jobs:
           name: appliance-logs
           path: |
             /mnt/appliance/*.log
-            /mnt/appliance/build/build-serial.log
+            /mnt/appliance/build/*.log
             /mnt/appliance/smoke/serial*.log
             /mnt/appliance/out/*.env
             /mnt/appliance/out/*.sha256

@@ -115,8 +115,11 @@ timeout "$BUILD_TIMEOUT" qemu-system-x86_64 -machine q35,accel=kvm -cpu host -sm
   -nic user,model=virtio-net-pci ||
   { tail -n 60 "$BUILD/build-serial.log"; echo "the build VM did not finish" >&2; exit 1; }
 echo "build boot took $((SECONDS - start)) s"
-if ! grep -q KURNIK-BUILD-OK "$BUILD/build-serial.log"; then
-  if debugfs -R "dump /out/install.log $BUILD/install.log" "$BUILD/payload.raw" 2>/dev/null && [ -s "$BUILD/install.log" ]; then
+# install.sh's output is on the payload disk (the serial console may drop
+# lines); its last line says whether it got through.
+debugfs -R "dump /out/install.log $BUILD/install.log" "$BUILD/payload.raw" 2>/dev/null || true
+if ! grep -q KURNIK-BUILD-OK "$BUILD/install.log" 2>/dev/null; then
+  if [ -s "$BUILD/install.log" ]; then
     echo "--- install.sh output, last 100 lines"
     tail -n 100 "$BUILD/install.log"
   else
@@ -126,7 +129,7 @@ if ! grep -q KURNIK-BUILD-OK "$BUILD/build-serial.log"; then
   echo "install.sh failed in the build VM; whole log: $BUILD/build-serial.log" >&2
   exit 1
 fi
-grep -E 'setup wizard' "$BUILD/build-serial.log" || true
+grep -E 'setup wizard' "$BUILD/install.log" || true
 
 step "Compressed qcow2, checksum, SBOMs"
 name="kurnik-appliance-$VERSION"
