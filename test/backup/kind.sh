@@ -82,10 +82,17 @@ metadata:
 type: kubernetes.io/service-account-token
 ---
 apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: widget-reader
+rules:
+- {apiGroups: [test.kurnik.run], resources: [widgets], verbs: [get, list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: reader
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: widget-reader}
 subjects:
 - {kind: ServiceAccount, name: reader, namespace: keep}
 ---
