@@ -237,8 +237,12 @@ until vm sudo test -s /var/lib/kurnik-appliance/code 2>/dev/null; do
   sleep 5
 done
 # The shutdown stopped the kind node cleanly, with kurnik installed (#152).
-if ! grep -q 'node stopped cleanly' <<<"$(vm sudo tail -n 5 /var/lib/kurnik-appliance/appliance.log)"; then
-  vm sudo tail -n 5 /var/lib/kurnik-appliance/appliance.log
+# The last stop the log records is that shutdown's.
+applog="$(vm sudo cat /var/lib/kurnik-appliance/appliance.log)"
+laststop="$(grep -E 'kind: node (stopped|did not stop)' <<<"$applog" | tail -n 1)"
+echo "appliance.log: $laststop"
+if ! grep -q 'node stopped cleanly' <<<"$laststop"; then
+  tail -n 20 <<<"$applog"
   # The node's console (its systemd's output, kept across restarts): how
   # its previous run ended.
   vm "sudo docker logs --timestamps kurnik-control-plane 2>&1 | grep -v '^\s*$' | tail -n 150" || true

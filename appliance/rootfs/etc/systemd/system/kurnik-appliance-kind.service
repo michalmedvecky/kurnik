@@ -10,7 +10,7 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/kurnik-appliance-kind start
 ExecStop=/usr/local/sbin/kurnik-appliance-kind stop
-TimeoutStopSec=210
+TimeoutStopSec=150
 
 [Install]
 WantedBy=multi-user.target
