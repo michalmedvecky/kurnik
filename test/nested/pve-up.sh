@@ -71,12 +71,11 @@ STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 EOT
 docker build -q -t kurnik-pve image >/dev/null
-# LVM in the container works with this machine's udev: its /dev, its udev
-# state and its IPC namespace (udev and LVM synchronise through semaphores).
-docker run -d --name pve --hostname pve --privileged --cgroupns=host --ipc=host --network none \
+# The host's /dev: the loop device and LVM's device nodes live there.
+docker run -d --name pve --hostname pve --privileged --cgroupns=host --network none \
   --add-host "pve.ci.invalid pve:$PVE_IP" \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw -v /lib/modules:/lib/modules:ro -v /dev:/dev \
-  --tmpfs /run --tmpfs /run/lock -v /run/udev:/run/udev -v "$WORK/vz:/var/lib/vz" kurnik-pve >/dev/null
+  --tmpfs /run --tmpfs /run/lock -v "$WORK/vz:/var/lib/vz" kurnik-pve >/dev/null
 pid="$(docker inspect -f '{{.State.Pid}}' pve)"
 sudo ip link add veth-pve type veth peer name eth0 netns "$pid"
 sudo ip link set veth-pve master "$BRIDGE" up
@@ -110,6 +109,11 @@ EOT
       lvm2 thin-provisioning-tools postfix >/var/log/pve-install.log 2>&1; then
     tail -30 /var/log/pve-install.log; exit 1
   fi
+  # LVM in the container does not wait for udev, which runs only on the host;
+  # it makes its own device nodes.
+  sed -i -e "s/^\(\s*\)# *udev_sync = .*/\1udev_sync = 0/" -e "s/^\(\s*\)# *udev_rules = .*/\1udev_rules = 0/" \
+    -e "s/^\(\s*\)# *obtain_device_list_from_udev = .*/\1obtain_device_list_from_udev = 0/" /etc/lvm/lvm.conf
+  lvmconfig activation/udev_sync activation/udev_rules devices/obtain_device_list_from_udev
   for s in pve-cluster pvedaemon pveproxy pvestatd pve-firewall; do systemctl restart "$s"; done
   sleep 3
   pveversion; test -e /dev/kvm
@@ -118,10 +122,18 @@ EOT
 step "storage, SDN zone, firewall, API token"
 truncate -s "${PVE_DATA_GIB}G" "$WORK/data.img"
 loop="$(sudo losetup -f --show "$WORK/data.img")"
+# The pool is made on the host, where LVM and udev work together; Proxmox
+# in the container then makes, activates and removes thin volumes in it.
+sudo pvcreate -q "$loop"
+sudo vgcreate -q ci "$loop"
+sudo lvcreate -q -l 95%FREE --thinpool data ci
 pve "set -eu
-  pvcreate -q $loop
-  vgcreate -q ci $loop
-  lvcreate -q -l 95%FREE --thinpool data ci
+  vgscan -q; vgchange -q -ay ci
+  # What Proxmox will do with every disk; fail here, not in the suite.
+  lvcreate -q -V 1G -T ci/data -n kurnik-probe
+  lvchange -q -an ci/kurnik-probe
+  lvchange -q -ay ci/kurnik-probe
+  lvremove -q -y ci/kurnik-probe
   pvesm add lvmthin ci-thin --vgname ci --thinpool data --content images,rootdir
   pvesm set local --content iso,vztmpl,backup,snippets,import
   pvesh create /cluster/sdn/zones --zone kurnik --type simple --ipam pve
