@@ -1,7 +1,7 @@
 name: End-to-end on nested Proxmox
 
 # The lab suite (test/lab) against a throwaway Proxmox VE 9 that runs in a
-# KVM virtual machine on the runner; see test/nested/README.md.
+# privileged container on the runner; see test/nested/README.md.
 
 on:
   push:

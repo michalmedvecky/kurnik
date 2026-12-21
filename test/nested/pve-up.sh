@@ -13,7 +13,8 @@
 # It writes into $WORK: environment.yaml (ProxmoxEnvironment "ci"), token
 # (user@realm!name=secret) and id_ed25519 (root SSH key into the container).
 # Needs root (sudo), docker, curl, ssh, losetup, lvm2. It is meant for throwaway CI
-# machines: it changes this machine's network and kernel settings.
+# machines and runs once per machine: it changes this machine's network and
+# kernel settings.
 set -euo pipefail
 trap 'echo "pve-up.sh: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 
@@ -43,6 +44,7 @@ sudo ip link add "$BRIDGE" type bridge 2>/dev/null || true
 sudo ip addr replace "$HOST_IP/24" dev "$BRIDGE"
 sudo ip link set "$BRIDGE" up
 sudo sysctl -qw net.ipv4.ip_forward=1
+# Tenant VMs reach the internet (images, packages) through this machine.
 for net in 192.0.2.0/24 $TENANT_SUBNETS; do
   sudo iptables -t nat -C POSTROUTING -s "$net" -o "$uplink" -j MASQUERADE 2>/dev/null ||
     sudo iptables -t nat -A POSTROUTING -s "$net" -o "$uplink" -j MASQUERADE
@@ -113,9 +115,12 @@ EOT
   # it makes its own device nodes.
   sed -i -e "s/^\(\s*\)# *udev_sync = .*/\1udev_sync = 0/" -e "s/^\(\s*\)# *udev_rules = .*/\1udev_rules = 0/" \
     -e "s/^\(\s*\)# *obtain_device_list_from_udev = .*/\1obtain_device_list_from_udev = 0/" /etc/lvm/lvm.conf
-  lvmconfig activation/udev_sync activation/udev_rules devices/obtain_device_list_from_udev
+  lvmconfig activation/udev_sync | grep -qx "udev_sync=0"
+  lvmconfig activation/udev_rules | grep -qx "udev_rules=0"
+  lvmconfig devices/obtain_device_list_from_udev | grep -qx "obtain_device_list_from_udev=0"
   for s in pve-cluster pvedaemon pveproxy pvestatd pve-firewall; do systemctl restart "$s"; done
-  sleep 3
+  for _ in $(seq 30); do pvesh get /version >/dev/null 2>&1 && break; sleep 2; done
+  pvesh get /version >/dev/null
   pveversion; test -e /dev/kvm
   systemctl --failed --no-legend || true'
 
@@ -127,6 +132,10 @@ loop="$(sudo losetup -f --show "$WORK/data.img")"
 sudo pvcreate -q "$loop"
 sudo vgcreate -q ci "$loop"
 sudo lvcreate -q -l 95%FREE --thinpool data ci
+# From here only the container drives this VG: the host neither activates
+# nor monitors it.
+sudo vgchange -q --setautoactivation n --monitor n ci
+sudo vgchange -q -an ci
 pve "set -eu
   vgscan -q; vgchange -q -ay ci
   # What Proxmox will do with every disk; fail here, not in the suite.
@@ -165,5 +174,5 @@ spec:
   vmidRange: { start: 7100, end: 7999 }
 EOF
 
-curl -fsSk "https://$PVE_IP:8006/api2/json/version" -H "Authorization: PVEAPIToken=$(cat token)" >/dev/null
+curl -fsSk --retry 10 --retry-connrefused --retry-delay 2 "https://$PVE_IP:8006/api2/json/version" -H "Authorization: PVEAPIToken=$(cat token)" >/dev/null
 step "Proxmox VE is ready at https://$PVE_IP:8006"
