@@ -100,7 +100,7 @@ cat >"$BUILD/user-data" <<'EOF'
 #cloud-config
 users: []
 runcmd:
-  - [sh, -c, "mkdir -p /mnt/payload && mount LABEL=kpayload /mnt/payload && bash /mnt/payload/install.sh /mnt/payload >/dev/ttyS0 2>&1; sync; umount /mnt/payload; poweroff"]
+  - [sh, -c, "mkdir -p /mnt/payload && mount LABEL=kpayload /mnt/payload && bash /mnt/payload/install.sh /mnt/payload 2>&1 | tee /mnt/payload/out/install.log >/dev/ttyS0; sync; umount /mnt/payload; poweroff"]
 EOF
 printf 'instance-id: kurnik-appliance-build\nlocal-hostname: kurnik-appliance\n' >"$BUILD/meta-data"
 cloud-localds "$BUILD/seed.iso" "$BUILD/user-data" "$BUILD/meta-data"
@@ -116,7 +116,13 @@ timeout "$BUILD_TIMEOUT" qemu-system-x86_64 -machine q35,accel=kvm -cpu host -sm
   { tail -n 60 "$BUILD/build-serial.log"; echo "the build VM did not finish" >&2; exit 1; }
 echo "build boot took $((SECONDS - start)) s"
 if ! grep -q KURNIK-BUILD-OK "$BUILD/build-serial.log"; then
-  tail -n 80 "$BUILD/build-serial.log"
+  if debugfs -R "dump /out/install.log $BUILD/install.log" "$BUILD/payload.raw" 2>/dev/null && [ -s "$BUILD/install.log" ]; then
+    echo "--- install.sh output, last 100 lines"
+    tail -n 100 "$BUILD/install.log"
+  else
+    echo "--- install.sh did not run (payload disk not mounted?); serial console:"
+    grep -av '^\s*$' "$BUILD/build-serial.log" | grep -aiE 'runcmd|mount|payload|error|fail' | tail -n 40
+  fi
   echo "install.sh failed in the build VM; whole log: $BUILD/build-serial.log" >&2
   exit 1
 fi
