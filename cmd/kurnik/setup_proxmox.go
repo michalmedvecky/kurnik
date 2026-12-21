@@ -40,6 +40,7 @@ const (
 	keyAPIVersion = "apiVersion"
 	keyMetadata   = "metadata"
 	keyURL        = "url"
+	keyVersion    = "version"
 )
 
 type setupConnectRequest struct {
@@ -196,7 +197,7 @@ func pinnedTLS(fp string) *tls.Config {
 }
 
 func (px *setupProxmox) summary() map[string]any {
-	m := map[string]any{keyURL: px.url, "version": px.version, "tokenID": px.tokenID,
+	m := map[string]any{keyURL: px.url, keyVersion: px.version, "tokenID": px.tokenID,
 		"fingerprint": px.fingerprint, "insecure": px.insecure}
 	switch {
 	case px.expires == 0:

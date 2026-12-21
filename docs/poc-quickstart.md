@@ -186,7 +186,9 @@ issuer's certificate is not from a public authority. Every cluster created
 afterwards trusts the provider; clusters created before keep the admin
 kubeconfig only. The clusters' API servers must reach the issuer. To add or
 change the provider later, run `kurnik init` again with the same options and
-the `--oidc-*` ones; it keeps what exists.
+the `--oidc-*` ones; it keeps what exists. A later run without `--oidc-*`
+options keeps the provider set before (before this was fixed, such a run
+removed it: give the `--oidc-*` options again if yours is gone).
 
 All tenants' clusters trust the one provider, so the username and groups
 claims must be set by the provider's administrator, never by its users:
