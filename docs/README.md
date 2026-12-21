@@ -4,5 +4,11 @@ How to install, configure and operate kurnik. Nothing is released yet; pages
 appear here with the features they describe. Team 5 installs kurnik using only
 this folder: if they have to read code, the page is wrong.
 
+- [Install kurnik, step by step](install.md): from an empty Proxmox VE to
+  two isolated tenants with clusters, an app, monitoring and the console,
+  with a check after every step. Start here.
+- [Troubleshooting](troubleshooting.md): known failures and their fixes.
+- [Quick start](poc-quickstart.md): the reference behind the install page,
+  each feature in depth.
 - [Sizing managed monitoring](monitoring-sizing.md): series, memory, disk and
   object store for managed monitoring.
