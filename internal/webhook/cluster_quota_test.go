@@ -236,3 +236,140 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 	return b
 }
+
+// pools is sized("web") granted with the reservation, with these pools:
+// name, replicas, vCPUs of a machine.
+func pools(reserved kurnikv1.Quota, ps ...[3]any) map[string]any {
+	b, _ := json.Marshal(reserved)
+	c := sized("web", 1, string(b))
+	mds := make([]any, 0, len(ps))
+	for _, p := range ps {
+		mds = append(mds, map[string]any{"name": p[0], "class": "worker", "replicas": p[1],
+			"variables": map[string]any{"overrides": []any{map[string]any{"name": "workerSize",
+				"value": map[string]any{"vcpus": p[2], "memoryGiB": 8, "diskGiB": 60}}}}})
+	}
+	c["spec"].(map[string]any)["topology"].(map[string]any)["workers"] = map[string]any{"machineDeployments": mds}
+	return c
+}
+
+func TestReservationCoversOldAndNewMachines(t *testing.T) {
+	// The control plane reserves 4 vCPUs; a pool of n machines n+1 times its size.
+	cases := []struct {
+		name     string
+		reserved int
+		old, new [][3]any
+		want     int // vCPUs reserved after the update
+	}{
+		{"a swapped pool", 24, [][3]any{{"a", 4, 4}}, [][3]any{{"b", 4, 4}}, 44},
+		{"a pool added while a removed one is still reserved", 24, nil, [][3]any{{"b", 4, 4}}, 44},
+		{"a removed pool", 24, [][3]any{{"a", 4, 4}}, nil, 24},
+		{"fewer machines", 24, [][3]any{{"a", 4, 4}}, [][3]any{{"a", 2, 4}}, 24},
+		{"more machines", 24, [][3]any{{"a", 4, 4}}, [][3]any{{"a", 6, 4}}, 32},
+		{"larger machines", 24, [][3]any{{"a", 4, 4}}, [][3]any{{"a", 4, 8}}, 44},
+		{"smaller machines", 44, [][3]any{{"a", 4, 8}}, [][3]any{{"a", 4, 4}}, 44},
+		// Two of 64, or one of 64 beside 31 of 4, but never 32 of 64.
+		{"many small machines for one large", 132, [][3]any{{"a", 1, 64}}, [][3]any{{"a", 31, 4}}, 260},
+		{"one pool smaller, another larger", 44, [][3]any{{"a", 4, 4}, {"b", 4, 4}}, [][3]any{{"a", 0, 4}, {"b", 8, 4}}, 60},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			res := kurnikv1.Quota{VCPUs: c.reserved, MemoryGiB: 500, DiskGiB: 5000, Clusters: 1}
+			quota := kurnikv1.Quota{VCPUs: c.want, MemoryGiB: 100000, DiskGiB: 100000, Clusters: 1}
+			r := handle(t, quotaPause(t, quota, nil), admissionv1.Update, pools(res, c.old...), pools(res, c.new...))
+			got := res
+			if p := reservedPatch(r); p != "" {
+				if err := json.Unmarshal([]byte(p), &got); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !r.Allowed || got.VCPUs != c.want {
+				t.Fatalf("allowed %v (%v), reserved %d vCPUs, want %d", r.Allowed, r.Result, got.VCPUs, c.want)
+			}
+			if c.want == c.reserved {
+				return
+			}
+			quota.VCPUs--
+			if r = handle(t, quotaPause(t, quota, nil), admissionv1.Update, pools(res, c.old...), pools(res, c.new...)); r.Allowed {
+				t.Fatal("allowed with a quota one vCPU too small")
+			}
+		})
+	}
+}
+
+// topologySeen is the status of a cluster whose generation the topology
+// controller has handled.
+func topologySeen(generation int64) map[string]any {
+	return map[string]any{"conditions": []any{map[string]any{
+		"type": "TopologyReconciled", "status": "False", "observedGeneration": generation}}}
+}
+
+func TestPoolWithoutReplicasCountsItsMachines(t *testing.T) {
+	const autoscaler = "cluster.x-k8s.io/cluster-api-autoscaler-node-group-"
+	res := kurnikv1.Quota{VCPUs: 48, MemoryGiB: 5000, DiskGiB: 5000, Clusters: 1}
+	// One pool of 4 or 64 vCPUs; replicas nil leaves them unset with the
+	// autoscaler between 1 and 1.
+	web := func(replicas any, vcpus int, seen bool) map[string]any {
+		c := pools(res, [3]any{"a", replicas, vcpus})
+		c["metadata"].(map[string]any)["generation"] = int64(7)
+		c["status"] = topologySeen(6)
+		if seen {
+			c["status"] = topologySeen(7)
+		}
+		if replicas == nil {
+			topo := c["spec"].(map[string]any)["topology"].(map[string]any)
+			md := topo["workers"].(map[string]any)["machineDeployments"].([]any)[0].(map[string]any)
+			delete(md, "replicas")
+			md["metadata"] = map[string]any{"annotations": map[string]any{
+				autoscaler + "min-size": "1", autoscaler + "max-size": "1"}}
+		}
+		return c
+	}
+	upTo10 := web(nil, 4, true)
+	pool := upTo10["spec"].(map[string]any)["topology"].(map[string]any)["workers"].(map[string]any)["machineDeployments"].([]any)[0]
+	pool.(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)[autoscaler+"max-size"] = "10"
+	md := func(replicas int64) client.Object {
+		u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"replicas": replicas}}}
+		u.SetAPIVersion("cluster.x-k8s.io/v1beta2")
+		u.SetKind("MachineDeployment")
+		u.SetNamespace("tenant-a")
+		u.SetName("web-a")
+		u.SetLabels(map[string]string{labelClusterName: "web", labelDeploymentName: "a"})
+		return u
+	}
+	cases := []struct {
+		name     string
+		old, new map[string]any
+		live     int64
+		want     int    // vCPUs reserved after the update
+		refusal  string // or the reason it is refused for
+	}{
+		{"larger machines for the 10 it has", web(nil, 4, true), web(nil, 64, true), 10, 4 + 11*64, ""},
+		{"larger machines for the 10 it is about to have", web(10, 4, true), web(nil, 64, true), 3, 4 + 11*64, ""},
+		{"larger machines while the last change is pending", web(nil, 4, false), web(nil, 64, false), 3, 0, reasonChangePending},
+		{"no growth while the last change is pending", web(nil, 4, false), web(nil, 4, false), 3, 48, ""},
+		{"replicas set while the last change is pending", web(10, 4, false), web(10, 64, false), 3, 4 + 11*64, ""},
+		{"larger machines while the autoscaler may scale up", upTo10, web(nil, 64, true), 3, 4 + 11*64, ""},
+		{"replicas left unset", web(10, 4, true), web(nil, 4, true), 10, 48, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := handle(t, quotaPause(t, kurnikv1.Quota{VCPUs: 4 + 11*64, MemoryGiB: 100000, DiskGiB: 100000, Clusters: 1},
+				nil, md(c.live)), admissionv1.Update, c.old, c.new)
+			if c.refusal != "" {
+				if r.Allowed || !strings.Contains(r.Result.Message, c.refusal) {
+					t.Fatalf("allowed %v (%v), want refusal %s", r.Allowed, r.Result, c.refusal)
+				}
+				return
+			}
+			got := res
+			if p := reservedPatch(r); p != "" {
+				if err := json.Unmarshal([]byte(p), &got); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !r.Allowed || got.VCPUs != c.want {
+				t.Fatalf("allowed %v (%v), reserved %d vCPUs, want %d", r.Allowed, r.Result, got.VCPUs, c.want)
+			}
+		})
+	}
+}
