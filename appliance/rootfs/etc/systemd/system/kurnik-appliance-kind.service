@@ -1,0 +1,16 @@
+[Unit]
+Description=kurnik appliance: start the kind node, stop it cleanly before Docker
+After=docker.service kurnik-appliance-disk.service
+Requires=docker.service
+# Stopped before the data disk's bind mounts at shutdown.
+RequiresMountsFor=/var/lib/docker /var/lib/containerd /var/lib/kurnik-appliance
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/kurnik-appliance-kind start
+ExecStop=/usr/local/sbin/kurnik-appliance-kind stop
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

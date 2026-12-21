@@ -1,0 +1,100 @@
+#!/bin/bash
+# kurnik appliance: puts everything that must outlive the OS disk on the data
+# disk, before Docker, containerd, SSH and cloud-init start.
+#
+# The data disk is the disk labelled kurnik-data or, on first boot, the first
+# empty disk that is not the OS disk; it is formatted only when it holds
+# nothing. It is mounted at /var/lib/kurnik-data, and these are bind mounts
+# from it:
+#
+#   /var/lib/docker, /var/lib/containerd  images and the kind node (Docker 29
+#                                          keeps both under containerd)
+#   /var/lib/kurnik-appliance              the appliance's own state
+#   /root/.kube                            the management cluster's kubeconfig
+#
+# The SSH host keys are copied from the data disk into /etc/ssh, or, on first
+# boot, made and copied to it, so they stay the same when the OS disk is
+# replaced. Without a data disk all state stays on the OS disk; the console
+# banner says so.
+set -uo pipefail
+
+data=/var/lib/kurnik-data
+status=/run/kurnik-appliance/disk
+mkdir -p /run/kurnik-appliance
+say() { echo "kurnik-appliance-disk: $*"; logger -t kurnik-appliance "disk: $*" 2>/dev/null || true; }
+result() { echo "$1" >"$status"; }
+
+ssh_keys_local() {
+  ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1 || ssh-keygen -A >/dev/null
+}
+
+# find_disk prints the data disk's device.
+find_disk() {
+  local labelled root name type ro
+  labelled=$(blkid -L kurnik-data 2>/dev/null) && { echo "$labelled"; return 0; }
+  root=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" 2>/dev/null | head -n1)
+  while read -r name type ro; do
+    [ "$type" = disk ] && [ "$ro" = 0 ] && [ "$name" != "$root" ] || continue
+    # Empty: no partitions and no file system or other signature.
+    [ "$(lsblk -nro NAME "/dev/$name" | wc -l)" = 1 ] || continue
+    blkid -p "/dev/$name" >/dev/null 2>&1 && continue
+    echo "/dev/$name"
+    return 0
+  done < <(lsblk -dnro NAME,TYPE,RO)
+  return 1
+}
+
+# Disks may still be appearing this early.
+udevadm settle -t 15 2>/dev/null || true
+dev=$(find_disk) || {
+  say "no data disk (an empty second disk, or one labelled kurnik-data); state stays on the OS disk"
+  result missing
+  ssh_keys_local
+  exit 0
+}
+
+if [ "$(blkid -o value -s LABEL "$dev" 2>/dev/null)" = kurnik-data ]; then
+  say "found existing data disk $dev, kept"
+  result kept
+else
+  # An appliance that ran without a data disk keeps its state on the OS
+  # disk; a new empty disk bound over it would hide that state.
+  for d in /var/lib/docker /var/lib/containerd /var/lib/kurnik-appliance; do
+    if [ -n "$(ls -A "$d" 2>/dev/null)" ]; then
+      say "$dev is empty but $d on the OS disk holds state; not adopting the disk (move the state by hand)"
+      result failed
+      ssh_keys_local
+      exit 1
+    fi
+  done
+  mkfs.ext4 -q -L kurnik-data "$dev" || { say "could not format $dev"; result failed; ssh_keys_local; exit 1; }
+  say "formatted $dev as kurnik-data"
+  result formatted
+fi
+
+mkdir -p "$data"
+mountpoint -q "$data" || mount -o noatime "$dev" "$data" ||
+  { say "could not mount the data disk"; result failed; ssh_keys_local; exit 1; }
+
+bind() { # bind SOURCE-UNDER-DATA TARGET
+  mkdir -p "$data/$1" "$2"
+  mountpoint -q "$2" || mount --bind "$data/$1" "$2" || { say "could not bind $2"; result failed; ssh_keys_local; exit 1; }
+}
+bind docker /var/lib/docker
+bind containerd /var/lib/containerd
+bind kurnik-appliance /var/lib/kurnik-appliance
+bind kube /root/.kube
+chmod 700 "$data/kurnik-appliance" "$data/kube"
+
+mkdir -p "$data/ssh"
+chmod 700 "$data/ssh"
+if ls "$data"/ssh/ssh_host_*_key >/dev/null 2>&1; then
+  rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
+  cp -p "$data"/ssh/ssh_host_* /etc/ssh/
+  say "SSH host keys restored from the data disk"
+else
+  ssh_keys_local
+  cp -p /etc/ssh/ssh_host_* "$data/ssh/"
+  say "SSH host keys saved to the data disk"
+fi
+say "Docker, containerd, appliance state, kubeconfig and SSH host keys are on the data disk"

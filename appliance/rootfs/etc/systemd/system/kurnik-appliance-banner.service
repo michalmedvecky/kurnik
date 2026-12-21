@@ -1,0 +1,13 @@
+[Unit]
+Description=kurnik appliance: address on the VM console
+After=network-online.target kurnik-appliance-disk.service
+Wants=network-online.target
+Before=getty@tty1.service serial-getty@ttyS0.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/kurnik-appliance-banner --wait 60
+
+[Install]
+WantedBy=multi-user.target
