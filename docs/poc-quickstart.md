@@ -43,13 +43,14 @@ Proxmox node.
 
 ## Build kurnik
 
-Nothing is published yet, so build the CLI, the operator image and the patched
-Proxmox provider image from source:
+Nothing is published yet, so build the CLI, the operator image, the web
+console image and the patched Proxmox provider image from source:
 
 ```shell
 git clone https://github.com/michalmedvecky/kurnik ~/src/kurnik && cd ~/src/kurnik
 go build -o ~/.local/bin/kurnik ./cmd/kurnik
 make docker-build IMG=kurnik-operator:dev
+docker build -t kurnik-console:dev console/
 ```
 
 kurnik carries two patches against the Proxmox provider (CAPMOX), listed in
@@ -678,6 +679,47 @@ another version needs an offered version. A running cluster keeps its
 class: moving it to another class is refused with `[ClassChange]`; create a
 cluster of the new class and move the workloads to it.
 Each version needs its node image on Proxmox: this guide builds v1.36.7.
+
+## Web console
+
+The web console shows tenants, their quota and clusters, creates and
+deletes clusters, and lets administrators change quotas. It is
+[Headlamp](https://headlamp.dev) with the kurnik plugin, and it acts with
+the rights of the kubeconfig you give it: the console never shows or does
+more than `kubectl` with the same context. Start it on this machine:
+
+```shell
+kurnik console --image kurnik-console:dev
+```
+
+It runs the image in a Docker container named `kurnik-console`, signed in
+with the current context of your kubeconfig (after `kurnik init`, the
+management cluster's `kind-kurnik`), and answers at
+<http://127.0.0.1:4466>. In Headlamp, open the cluster and choose
+**kurnik** in the sidebar.
+
+- **Several identities.** Repeat `--context` to show several contexts as
+  separate clusters, for example the administrator's and a tenant owner's:
+  `kurnik console --image kurnik-console:dev --context kind-kurnik
+  --context team-a-owner`. `--kubeconfig` names another kubeconfig file.
+  A context must sign in with a token or a client certificate: contexts
+  that run a credential plugin (`exec`, such as `kubelogin`) are refused,
+  because the container cannot run it.
+- **Only this machine.** The console listens on 127.0.0.1 only (port
+  `--port`), because whoever reaches it acts as your kubeconfig. From
+  another machine, forward the port over SSH:
+  `ssh -L 4466:127.0.0.1:4466 <this machine>`, then open
+  <http://127.0.0.1:4466> there.
+- **After changes.** The console keeps a copy of the chosen contexts in
+  your configuration directory (`~/.config/kurnik/console/kubeconfig`,
+  readable by you only) and restarts with Docker. After the management
+  cluster is installed again, or your credentials change, run `kurnik
+  console` again: it replaces the running console with a new copy.
+- **Stop.** `kurnik console --stop` removes the container and the copy.
+
+Tenant owners without a kubeconfig of the management cluster cannot use it
+yet: signing in to a console installed in the management cluster, with your
+OpenID Connect provider, comes in a later release.
 
 ## Uninstall
 

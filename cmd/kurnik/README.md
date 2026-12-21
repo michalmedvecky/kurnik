@@ -15,3 +15,9 @@ With `--all --token-file`, it also stops the operator and deletes every
 (`proxmox.Client.ListInstallation`, `CheckInstallation`,
 `DeleteInstallation`). It first checks every endpoint, and deletes nothing
 while a pool has a member or a storage holds a volume or cannot be read.
+
+`kurnik console` starts the web console (Headlamp with the plugin of
+`console/`, image from `console/Dockerfile`) as a local Docker container on
+127.0.0.1, signed in with a copy of the chosen kubeconfig contexts. It
+refuses contexts that sign in with a credential plugin, which the container
+cannot run.
