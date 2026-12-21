@@ -1,6 +1,6 @@
 # Roadmap to 1.0
 
-Status: accepted by the product owner on 2026-12-21. Releases after 0.2
+Status: accepted by the product owner on 2026-12-21; the appliance was added to 0.2 the same day. Releases after 0.2
 were not planned before; this page plans them. The
 [specification](spec/spec.md) and the [plan](plan.md) stay the source for
 0.1 and 0.2. Each release has a GitHub milestone of the same name.
@@ -14,8 +14,8 @@ upgrades and tested recovery after a disaster. Everything else stays in
 | Release | Content | Gate |
 | --- | --- | --- |
 | [v0.1.0](https://github.com/michalmedvecky/kurnik/milestone/1) | The rest of phases P3 to P6: autoscaler (S4), `standard-ha` with HA registration and anti-affinity, Kamaji and the class `hosted` (S6), Flatcar track (S7), offline bundle, signed releases, docs | The exit criteria of spec section 13; an outsider installs kurnik from the docs on their own Proxmox |
-| [v0.2.0](https://github.com/michalmedvecky/kurnik/milestone/2) | Web console and managed monitoring (spec section 13a) | A tenant user who has never used `kubectl` creates a cluster, sees its health and gets an alert |
-| [v0.3.0](https://github.com/michalmedvecky/kurnik/milestone/3) | Day 2: etcd backup and restore of workload clusters, `kurnik backup` and `kurnik restore` of the management cluster, moving a running cluster to a newer class release (#101), kubeconfig with a limited lifetime | The end-to-end suite destroys and restores the management cluster and a workload cluster; a cluster moves from an older class release without an outage |
+| [v0.2.0](https://github.com/michalmedvecky/kurnik/milestone/2) | Web console and managed monitoring (spec section 13a); kurnik as a Proxmox VM appliance, shipped as a qcow2 image (proposal 0002, [#112](https://github.com/michalmedvecky/kurnik/pull/112)) | A tenant user who has never used `kubectl` creates a cluster, sees its health and gets an alert; the appliance image is imported into a nested Proxmox in CI, set up and upgraded |
+| [v0.3.0](https://github.com/michalmedvecky/kurnik/milestone/3) | Day 2: etcd backup and restore of workload clusters, `kurnik backup` and `kurnik restore` of the management cluster, moving a running cluster to a newer class release (#101), kubeconfig with a limited lifetime, the appliance as an OVA (#137) | The end-to-end suite destroys and restores the management cluster and a workload cluster; a cluster moves from an older class release without an outage |
 | [v0.4.0](https://github.com/michalmedvecky/kurnik/milestone/4) | Stabilisation: `kurnik.run/v1beta1` with conversion webhooks, Flatcar as the default node OS, upgrade from release N-1 to N in CI, import into Rancher with Rancher Turtles, CIS results per release; optional add-ons and an events view in the console if time allows | No incompatible API change during the 0.4 line; upgrade from 0.3 to 0.4 without manual steps |
 | [v1.0.0](https://github.com/michalmedvecky/kurnik/milestone/5) | `kurnik.run/v1`, measured limits, security review | The criteria below |
 
