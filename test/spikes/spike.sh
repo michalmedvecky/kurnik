@@ -33,8 +33,11 @@ worker_vm() { pve qm list | awk '$1 >= 7050 && $1 <= 7069 {print $1; exit}'; }
 fail() { note "STOP  $*"; diag; exit 1; }
 diag() {
   show k -n $NS get machines,proxmoxmachines,machinedeployments -o wide
-  show k -n capmox-system logs deploy/capmox-controller-manager --tail=15
-  show k -n capi-kubeadm-bootstrap-system logs deploy/capi-kubeadm-bootstrap-controller-manager --tail=10
+  show helm --kubeconfig "$WORK/s6.kubeconfig" list -A
+  show w get nodes,ds,pods -A -o wide
+  note "$ describe of the Cilium pods, the end"; w -n kube-system describe pods -l k8s-app=cilium 2>&1 | tail -30 | cut -c1-300 | tee -a "$RESULTS"
+  for c in mount-cgroup apply-sysctl-overwrites mount-bpf-fs clean-cilium-state install-cni-binaries config cilium-agent; do show w -n kube-system logs ds/cilium -c $c --tail=6; done
+  show w -n kube-system get events --field-selector type=Warning
   show pve qm list
   vm="$(worker_vm)"; [ -n "$vm" ] || return
   show pve qm config "$vm"
@@ -200,7 +203,8 @@ expose s6 $LB $NS; show k -n $NS get svc s6
 helm --kubeconfig "$WORK/s6.kubeconfig" install cilium cilium --repo https://helm.cilium.io/ --version $CILIUM -n kube-system \
   --set kubeProxyReplacement=true --set k8sServiceHost=$LB --set k8sServicePort=6443 --set operator.replicas=1 \
   --set 'ipam.operator.clusterPoolIPv4PodCIDRList={10.244.0.0/16}' --set l2announcements.enabled=true 2>&1 | tail -2
-until_ok 900 "the CAPMOX worker joined and is Ready" sh -c "kubectl --kubeconfig $WORK/s6.kubeconfig get nodes | grep -q ' Ready '" || fail "worker does not join"
+show helm --kubeconfig "$WORK/s6.kubeconfig" list -A
+until_ok 420 "the CAPMOX worker joined and is Ready" sh -c "kubectl --kubeconfig $WORK/s6.kubeconfig get nodes | grep -q ' Ready '" || fail "worker does not join"
 note "worker Ready $((SECONDS - T0))s after apply"
 show w get nodes -o wide
 until_ok 300 "CoreDNS and Konnectivity agents run" w -n kube-system wait pods --all --for=condition=Ready --timeout=10s || show w get pods -A
