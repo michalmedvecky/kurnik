@@ -21,7 +21,9 @@ datacenter firewall on), and also:
   upload the image to;
 - an address for the appliance on a network that reaches the Proxmox API
   (port 8006) and the tenant networks. DHCP works. Without it, give the
-  address in a cloud-init drive (below);
+  address in a cloud-init drive (below), or set it on the VM console: at
+  boot without an address the console offers a network dialog, and later
+  `sudo kurnik-appliance-network` opens it again;
 - a pool that only Proxmox administrators may see, for the appliance VM.
 
 ## 1. Create the VM
