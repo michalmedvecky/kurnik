@@ -158,7 +158,12 @@ keeps Cluster API from finishing the cluster.
 
 ### A `LoadBalancer` address does not answer
 
-It answers a few seconds after it is assigned, once a node announces it,
+In a cluster that has just become `Available`, `EXTERNAL-IP` stays
+`<pending>` until the add-ons that hand out addresses are configured, which
+can take a few minutes more. After that, or in an older cluster, look at the
+tenant's `loadBalancerAddresses`: all of them may be in use.
+
+The address answers a few seconds after it is assigned, once a node announces it,
 and never answers ping. Check the route (step 3) and that the address is
 in the tenant's `loadBalancerAddresses`.
 
