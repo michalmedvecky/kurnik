@@ -21,12 +21,15 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 const overQuotaMsg = "over the quota of tenant team-b (vcpus: 0 granted + 12 asked > 8); lower replicas"
@@ -205,5 +208,56 @@ func TestClearRefusalKeepsOtherAvailable(t *testing.T) {
 	}
 	if av := meta.FindStatusCondition(clusterConditions(getTestCluster(t, cl)), conditionAvailable); av == nil {
 		t.Fatal("Cluster API's Available condition removed")
+	}
+}
+
+// A refusal whose condition write lost a conflict leaves an older reason in
+// Available; the grant removes that too.
+func TestClearRefusalRemovesOlderReason(t *testing.T) {
+	ctx := context.Background()
+	c := refusedTestCluster(true)
+	ann := c.GetAnnotations()
+	ann[AnnotationRefused] = "OverQuota: " + overQuotaMsg
+	c.SetAnnotations(ann)
+	conds := clusterConditions(c)
+	meta.SetStatusCondition(&conds, metav1.Condition{Type: conditionAvailable, Status: metav1.ConditionFalse,
+		Reason: "TenantNotReady", Message: "tenant team-b is not ready yet"})
+	_ = setClusterConditions(c, conds)
+	cl := refusedTestClient(t, c)
+	r := &ClusterReconciler{Client: cl, APIReader: cl, Recorder: record.NewFakeRecorder(10)}
+
+	if err := r.clearRefusal(ctx, getTestCluster(t, cl)); err != nil {
+		t.Fatal(err)
+	}
+	if av := meta.FindStatusCondition(clusterConditions(getTestCluster(t, cl)), conditionAvailable); av != nil {
+		t.Fatalf("older refusal kept: %+v", av)
+	}
+}
+
+// When the annotation write loses a conflict, refuse records no event and
+// tries again soon.
+func TestRefuseConflictRecordsNothing(t *testing.T) {
+	ctx := context.Background()
+	status := &unstructured.Unstructured{}
+	status.SetGroupVersionKind(gvkCluster)
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithObjects(refusedTestCluster(true)).WithStatusSubresource(status).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				return apierrors.NewConflict(schema.GroupResource{Group: groupCAPI, Resource: "clusters"}, obj.GetName(), nil)
+			},
+		}).Build()
+	rec := record.NewFakeRecorder(10)
+	r := &ClusterReconciler{Client: cl, APIReader: cl, Recorder: rec}
+
+	res, err := r.refuse(ctx, getTestCluster(t, cl), "OverQuota", overQuotaMsg, time.Minute)
+	if err != nil || res.RequeueAfter != time.Second {
+		t.Fatalf("refuse = %+v, %v; want a requeue after 1s", res, err)
+	}
+	if len(rec.Events) != 0 {
+		t.Errorf("an event was recorded for a refusal that was not saved")
+	}
+	if av := meta.FindStatusCondition(clusterConditions(getTestCluster(t, cl)), conditionAvailable); av != nil {
+		t.Errorf("Available written for a refusal that was not saved: %+v", av)
 	}
 }

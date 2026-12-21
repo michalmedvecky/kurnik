@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -103,19 +102,21 @@ func (r *ClusterReconciler) showRefusal(ctx context.Context, c *unstructured.Uns
 	return nil
 }
 
-// clearRefusal removes the Available condition that showRefusal wrote, so
+// clearRefusal removes the Available condition that showRefusal wrote on a
+// Cluster the platform paused, so
 // that a granted Cluster does not show a stale refusal until Cluster API
 // first reconciles it. It writes a copy and moves c to the new
 // resourceVersion, keeping c's unsaved changes.
 func (r *ClusterReconciler) clearRefusal(ctx context.Context, c *unstructured.Unstructured) error {
-	refused := c.GetAnnotations()[AnnotationRefused]
-	if refused == "" || !clusterPaused(c) {
+	// Cluster API never sets Available on a Cluster that was paused since
+	// its creation, so any Available=False on it is a refusal of kurnik's,
+	// whichever reason it carries.
+	if c.GetAnnotations()[AnnotationPausedByPlatform] != valueTrue || !clusterPaused(c) {
 		return nil
 	}
-	reason, _, _ := strings.Cut(refused, ":")
 	conds := clusterConditions(c)
 	cond := meta.FindStatusCondition(conds, conditionAvailable)
-	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != reason {
+	if cond == nil || cond.Status != metav1.ConditionFalse {
 		return nil
 	}
 	meta.RemoveStatusCondition(&conds, conditionAvailable)

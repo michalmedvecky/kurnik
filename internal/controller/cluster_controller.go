@@ -172,11 +172,6 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		return r.refuse(ctx, c, reason, msg, time.Minute)
 	}
 
-	// Before the Cluster changes locally: clearRefusal reads the refusal
-	// annotation and spec.paused.
-	if err := r.clearRefusal(ctx, c); err != nil {
-		return ctrl.Result{}, err
-	}
 	sub := t.Spec.Network.Subnets[0]
 	prefix, _ := strconv.Atoi(strings.SplitN(sub.CIDR, "/", 2)[1])
 	dns := t.Spec.Network.DNSServers
@@ -209,6 +204,11 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		"allowedNodes":          toAny(nodes),
 		"storage":               toAny(t.Spec.Storage),
 		"tags":                  toAny([]string{installationTag(inst.ID)}),
+	}
+	// Before the Cluster changes locally: clearRefusal reads the platform's
+	// pause annotation and spec.paused.
+	if err := r.clearRefusal(ctx, c); err != nil {
+		return ctrl.Result{}, err
 	}
 	if err := setVariable(c, variableKurnik, value); err != nil {
 		return ctrl.Result{}, err
