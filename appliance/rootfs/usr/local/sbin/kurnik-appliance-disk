@@ -44,6 +44,8 @@ find_disk() {
   return 1
 }
 
+# Disks may still be appearing this early.
+udevadm settle -t 15 2>/dev/null || true
 dev=$(find_disk) || {
   say "no data disk (an empty second disk, or one labelled kurnik-data); state stays on the OS disk"
   result missing
@@ -55,18 +57,28 @@ if [ "$(blkid -o value -s LABEL "$dev" 2>/dev/null)" = kurnik-data ]; then
   say "found existing data disk $dev, kept"
   result kept
 else
+  # An appliance that ran without a data disk keeps its state on the OS
+  # disk; a new empty disk bound over it would hide that state.
+  for d in /var/lib/docker /var/lib/containerd /var/lib/kurnik-appliance; do
+    if [ -n "$(ls -A "$d" 2>/dev/null)" ]; then
+      say "$dev is empty but $d on the OS disk holds state; not adopting the disk (move the state by hand)"
+      result failed
+      ssh_keys_local
+      exit 1
+    fi
+  done
   mkfs.ext4 -q -L kurnik-data "$dev" || { say "could not format $dev"; result failed; ssh_keys_local; exit 1; }
   say "formatted $dev as kurnik-data"
   result formatted
 fi
 
 mkdir -p "$data"
-mountpoint -q "$data" || mount -o noatime LABEL=kurnik-data "$data" ||
+mountpoint -q "$data" || mount -o noatime "$dev" "$data" ||
   { say "could not mount the data disk"; result failed; ssh_keys_local; exit 1; }
 
 bind() { # bind SOURCE-UNDER-DATA TARGET
   mkdir -p "$data/$1" "$2"
-  mountpoint -q "$2" || mount --bind "$data/$1" "$2" || { say "could not bind $2"; result failed; exit 1; }
+  mountpoint -q "$2" || mount --bind "$data/$1" "$2" || { say "could not bind $2"; result failed; ssh_keys_local; exit 1; }
 }
 bind docker /var/lib/docker
 bind containerd /var/lib/containerd

@@ -2,6 +2,8 @@
 Description=kurnik appliance: load the shipped images into Docker
 After=docker.service kurnik-appliance-disk.service
 Requires=docker.service
+# Stopped before the data disk's bind mounts at shutdown.
+RequiresMountsFor=/var/lib/docker /var/lib/containerd /var/lib/kurnik-appliance
 
 [Service]
 Type=oneshot

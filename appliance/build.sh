@@ -53,6 +53,7 @@ echo "$(curl -fsSL "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/k
   sha256sum -c -
 curl -fsSLo "$payload/bin/clusterctl" \
   "https://github.com/kubernetes-sigs/cluster-api/releases/download/$CLUSTERCTL_VERSION/clusterctl-linux-amd64"
+echo "$CLUSTERCTL_SHA256  $payload/bin/clusterctl" | sha256sum -c -
 chmod 0755 "$payload"/bin/*
 "$payload/bin/kurnik" version
 
@@ -63,6 +64,8 @@ kind_image="$(sed -n 's/^const Image = "\(.*\)"$/\1/p' \
 [ -n "$kind_image" ] || { echo "could not read kind's default node image" >&2; exit 1; }
 make -C "$repo" docker-build IMG="$operator_image"
 git clone -q --depth 1 --branch "$CAPMOX_REF" https://github.com/ionos-cloud/cluster-api-provider-proxmox "$BUILD/capmox"
+[ "$(git -C "$BUILD/capmox" rev-parse HEAD)" = "$CAPMOX_COMMIT" ] ||
+  { echo "CAPMOX $CAPMOX_REF is not commit $CAPMOX_COMMIT any more" >&2; exit 1; }
 git -C "$BUILD/capmox" apply "$repo"/patches/capmox-"$CAPMOX_REF"/*.patch
 docker build -q -t "$CAPMOX_IMAGE" "$BUILD/capmox"
 docker pull -q "$kind_image"

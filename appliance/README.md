@@ -25,8 +25,10 @@ Owned by team 5 (build, CI, signing); the console parts are team 4's.
   (`ghcr.io/michalmedvecky/kurnik-operator:VERSION`), the patched CAPMOX
   image and kind's node image, as archives.
 - `/etc/kurnik/appliance.env`: `KURNIK_VERSION`, `KURNIK_OPERATOR_IMAGE`,
-  `KURNIK_CAPMOX_IMAGE`, `KIND_NODE_IMAGE`. `kurnik setup` and
-  `kurnik init` take their defaults from these.
+  `KURNIK_CAPMOX_IMAGE`, `KIND_NODE_IMAGE`. `kurnik setup` takes its
+  defaults from these and passes them on to `kurnik init`. Running
+  `kurnik init` by hand, load them first (`set -a; . /etc/kurnik/appliance.env`)
+  or kind pulls its own node image.
 - Default user `kurnik` (sudo, no password; SSH key from the cloud-init
   drive).
 
