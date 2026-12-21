@@ -33,14 +33,13 @@ worker_vm() { pve qm list | awk '$1 >= 7050 && $1 <= 7069 {print $1; exit}'; }
 fail() { note "STOP  $*"; diag; exit 1; }
 diag() {
   show k -n $NS get machines,proxmoxmachines,machinedeployments -o wide
-  show k -n $NS get proxmoxmachines -o yaml
   show k -n capmox-system logs deploy/capmox-controller-manager --tail=15
   show k -n capi-kubeadm-bootstrap-system logs deploy/capi-kubeadm-bootstrap-controller-manager --tail=10
   show pve qm list
   vm="$(worker_vm)"; [ -n "$vm" ] || return
   show pve qm config "$vm"
   for c in "ip -4 addr" "systemctl --failed --no-legend" "systemctl status kubeadm.service --no-pager" "tail -c 2500 /var/log/kubeadm-service.log" \
-    "journalctl -u kubelet -n 15 --no-pager" "journalctl -u ignition-files -n 20 --no-pager"; do note "vm: $c"; show gx "$vm" $c; done
+    "journalctl -u kubelet -n 15 --no-pager" "journalctl -u containerd -n 8 --no-pager"; do note "vm: $c"; show gx "$vm" $c; done
 }
 expose() { # service address namespace
   local svc=$1 addr=$2 ns=$3 p np
@@ -164,27 +163,22 @@ spec:
           additionalConfig: |-
             systemd:
               units:
-              - name: proxmox-metadata.service
-                contents: |
-                  [Unit]
-                  After=network-online.target
-                  Wants=network-online.target
-                  [Service]
-                  Type=oneshot
-                  RemainAfterExit=yes
-                  EnvironmentFile=/etc/proxmox-env
-                  ExecStart=/usr/bin/mkdir --parent /run/metadata
-                  ExecStart=/bin/bash -c 'env > /run/metadata/flatcar'
+              # No SSH key on the node: these three units would only fail.
+              - {name: sshkeys.service, mask: true}
+              - {name: "coreos-metadata-sshkeys@core.service", mask: true}
+              - {name: update-ssh-keys-after-ignition.service, mask: true}
               - name: kubeadm.service
                 enabled: true
                 dropins:
                 - name: 10-flatcar.conf
                   contents: |
                     [Unit]
-                    Requires=proxmox-metadata.service
-                    After=proxmox-metadata.service containerd.service
+                    After=containerd.service network-online.target
+                    Wants=network-online.target
                     [Service]
-                    EnvironmentFile=/run/metadata/flatcar
+                    # The image keeps kubeadm in /opt/bin, not on the default path.
+                    Environment=PATH=/opt/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+                    EnvironmentFile=/etc/proxmox-env
                     StandardOutput=append:/var/log/kubeadm-service.log
                     StandardError=inherit
       preKubeadmCommands:
