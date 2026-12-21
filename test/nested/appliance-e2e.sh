@@ -237,8 +237,12 @@ until vm sudo test -s /var/lib/kurnik-appliance/code 2>/dev/null; do
   sleep 5
 done
 # The shutdown stopped the kind node cleanly, with kurnik installed (#152).
-grep -q 'node stopped, exit code 0' <<<"$(vm sudo tail -n 5 /var/lib/kurnik-appliance/appliance.log)" ||
-  fail "the kind node was not stopped cleanly at shutdown: $(vm sudo tail -n 5 /var/lib/kurnik-appliance/appliance.log)"
+if ! grep -q 'node stopped, exit code 0' <<<"$(vm sudo tail -n 5 /var/lib/kurnik-appliance/appliance.log)"; then
+  vm sudo tail -n 5 /var/lib/kurnik-appliance/appliance.log
+  # The node's own journal of its previous run: how its systemd ended.
+  vm "sudo docker exec kurnik-control-plane journalctl --no-pager -b -1 -n 120 -o short-monotonic" || true
+  fail "the kind node was not stopped cleanly at shutdown"
+fi
 sign_in
 st="$(api GET /api/state)"
 jq -e --arg u "https://$PVE_IP:8006" '.upgrade == true and .installedVersion == "v0.0.1" and .endpoint == $u' <<<"$st" >/dev/null ||
