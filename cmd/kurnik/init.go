@@ -226,6 +226,12 @@ func (o initOptions) run() error {
 	if _, err := output("kubectl", flagContext, ctx,
 		"get", "deploy", "-n", "capmox-system", "capmox-controller-manager"); err == nil {
 		fmt.Println("  already installed")
+		// After a restart of the management cluster (an appliance reboot or
+		// upgrade) the webhooks of cert-manager and the providers answer
+		// only once their deployments are ready again.
+		if err := waitProviders(kubectl); err != nil {
+			return err
+		}
 		if o.capmoxImage != "" {
 			fmt.Printf("  --capmox-image is not applied to an installed provider; to change it: "+
 				"kubectl --context %s -n capmox-system set image deploy/capmox-controller-manager manager=%s\n",
@@ -482,6 +488,21 @@ func applyClasses(kubectl func(...string) error, dir string) error {
 
 // installationObjects is the installation ConfigMap, with the identity
 // provider.
+// waitProviders waits until cert-manager and the Cluster API providers
+// that clusterctl installed are available.
+func waitProviders(kubectl func(...string) error) error {
+	fmt.Println("  waiting for cert-manager and the providers to be available")
+	if err := kubectl("-n", "cert-manager", "wait", "deploy", "--all",
+		"--for=condition=Available", "--timeout=5m"); err != nil {
+		return fmt.Errorf("cert-manager is not available: %w", err)
+	}
+	if err := kubectl("wait", "deploy", "-A", "-l", "clusterctl.cluster.x-k8s.io",
+		"--for=condition=Available", "--timeout=5m"); err != nil {
+		return fmt.Errorf("the Cluster API providers are not available: %w", err)
+	}
+	return nil
+}
+
 // installationObjects is the installation ConfigMap. Without --oidc-*
 // options it keeps the provider an earlier run set (prev), so running
 // kurnik init again changes nothing; server-side apply would otherwise

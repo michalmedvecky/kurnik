@@ -214,3 +214,19 @@ func TestKindCreateArgs(t *testing.T) {
 		t.Errorf("with an image: got %v, want %v", got, want)
 	}
 }
+
+func TestWaitProviders(t *testing.T) {
+	var calls []string
+	ok := func(args ...string) error { calls = append(calls, strings.Join(args, " ")); return nil }
+	if err := waitProviders(ok); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 || !strings.Contains(calls[0], "-n cert-manager wait deploy --all") ||
+		!strings.Contains(calls[1], "-l clusterctl.cluster.x-k8s.io") {
+		t.Fatalf("calls %q", calls)
+	}
+	fail := func(...string) error { return errors.New("timed out") }
+	if err := waitProviders(fail); err == nil || !strings.Contains(err.Error(), "cert-manager is not available") {
+		t.Fatalf("error %v", err)
+	}
+}
