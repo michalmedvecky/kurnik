@@ -15,3 +15,4 @@ Class `hosted` ships before 0.1 and uses Kamaji, consumed as pinned edge release
 - A kurnik release pins one Kamaji edge version by digest and mirrors the image.
 - The management cluster carries every hosted API server: its backup, restore and upgrade are tested as hard as the product.
 - S6 must pass on a supported Cluster API core with both CAPMOX and the Kamaji provider (decision 0013).
+- S6 passed on 2026-12-21 ([report](../spikes/reports/s6-2026-12-21.md)) with Kamaji 26.12.4-edge and its Cluster API provider v0.22.0 on Cluster API 1.15.0: the versions class `hosted` starts from.
