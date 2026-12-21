@@ -63,9 +63,9 @@ jobs:
           sudo chown "$USER" /mnt
           test/nested/node-image.sh /mnt/node-image.qcow2 2>&1 | tee /mnt/node-image.log
 
-      - name: Show the end of the log
-        if: failure()
-        run: test/nested/annotate.sh /mnt/node-image.log 60
+      - name: Show the log
+        if: always()
+        run: test/spikes/publish.sh /mnt/node-image.log image-log 3
 
       - name: Save the image
         if: steps.cache.outputs.cache-hit != 'true'
