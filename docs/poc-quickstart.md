@@ -335,11 +335,17 @@ spec:
 kurnik checks the cluster against the tenant's quota, gives it an API address
 and load balancer addresses, and starts it. Watch it come up, in about ten
 minutes, with `clusterctl describe cluster web -n tenant-team-a`. If it does
-not fit, the cluster stays paused and says why:
+not fit, the cluster stays paused and says why: `clusterctl describe` shows
+the reason and message on the cluster's row (its `Available` condition is
+`False`, for example with reason `OverQuota`), `kubectl describe cluster`
+lists a Warning event with the same reason, and the annotation keeps it:
 
 ```shell
 kubectl -n tenant-team-a get cluster web -o jsonpath='{.metadata.annotations.kurnik\.run/refused}'
 ```
+
+Once the cluster fits, kurnik removes that condition and starts the cluster;
+from then on Cluster API sets `Available`.
 
 Each cluster runs metrics-server, so `kubectl top` and the horizontal pod
 autoscaler work. From class release `standard-v0.2.0` on, kubelets serve certificates signed
