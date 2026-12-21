@@ -133,6 +133,43 @@ good. kurnik's operator works with the narrow platform token that
 Next: a tenant and a cluster, as in the
 [quick start](poc-quickstart.md#a-tenant-and-a-cluster).
 
+## Upgrade
+
+A new kurnik version comes as a new appliance image. You replace the VM's
+first disk (the OS) with it and keep the second disk, which holds the
+management cluster and the appliance's state. The wizard then runs again,
+in upgrade mode.
+
+1. Download the new `kurnik-appliance-<version>.qcow2` to the Import storage,
+   as in [Create the VM](#1-create-the-vm).
+2. Back up the management cluster first. A backup of the VM taken while it
+   runs is only crash-consistent.
+3. Shut the VM down and replace its OS disk, here VM 7050 on storage
+   `shared` (documentation names, use yours):
+
+   ```shell
+   qm set 7050 --delete scsi0                    # the old OS disk becomes unusedN
+   qm config 7050 | grep ^unused                 # check which N it got, here 0
+   qm disk unlink 7050 --idlist unused0 --force  # and delete it
+   qm set 7050 --scsi0 shared:0,import-from=local:import/kurnik-appliance-v0.3.0.qcow2 --boot order=scsi0
+   qm start 7050
+   ```
+
+   Do not touch `scsi1`, the data disk.
+4. The console shows a new setup code. Open the wizard, enter the code and
+   connect with a new short-lived administrator token, as for the install.
+   The address of Proxmox must be one of the installation's endpoints.
+5. Click *Upgrade kurnik*. The wizard runs `kurnik init` of the new version
+   with the installation's environment, which keeps everything that exists
+   and adds the new class releases; clusters keep theirs. Then delete the
+   token as in [step 5](#5-delete-the-token).
+
+The monitoring address, the size of managed monitoring and the OpenID
+Connect provider stay as installed. When the versions match, the wizard
+does not start: a restart of the appliance shows no setup code. An older
+image over a newer installation does not start either: downgrades are not
+supported.
+
 ## Security
 
 - **The appliance holds every tenant.** Whoever has `VM.Console`,
