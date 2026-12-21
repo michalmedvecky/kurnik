@@ -384,8 +384,14 @@ func (r *ClusterReconciler) machinesFit(ctx context.Context, c *unstructured.Uns
 		return false, fmt.Errorf("listing the machines of cluster %s: %w", c.GetName(), err)
 	}
 	for _, m := range l.Items {
-		// The machines of the control plane have no such label.
-		p := left[m.GetLabels()[labelDeploymentName]]
+		// Cluster API labels a machine as the control plane's or a pool's.
+		// Labels of the topology's metadata reach the machines too, so one
+		// with both labels, or with neither, is of no part.
+		pool, worker := m.GetLabels()[labelDeploymentName]
+		if _, controlPlane := m.GetLabels()[labelControlPlane]; controlPlane == worker {
+			return false, nil
+		}
+		p := left[pool]
 		if p == nil || p.machines == 0 {
 			return false, nil
 		}
@@ -788,6 +794,9 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 	}
 	return q, nil
 }
+
+// labelControlPlane is on every machine of a control plane.
+const labelControlPlane = "cluster.x-k8s.io/control-plane"
 
 // clusterPart is the control plane (pool "") or a worker pool: how many
 // machines it can have, those of a rollout included, and their size.

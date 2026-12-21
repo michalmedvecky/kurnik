@@ -318,7 +318,13 @@ func TestLowerReservationAfterShrink(t *testing.T) {
 	// later. Each alone is less than the cluster's whole reservation.
 	twoSockets := machineOf(c, "pool-1", "old", 4, 8192, 60)
 	_ = unstructured.SetNestedField(twoSockets.Object, int64(2), "spec", "numSockets")
+	disguised := machineOf(c, "", "old", 2, 4096, 40)
+	disguised.SetLabels(map[string]string{LabelClusterName: "web", labelControlPlane: "", labelDeploymentName: "pool-1"})
+	unlabelled := machineOf(c, "", "old", 2, 4096, 40)
+	unlabelled.SetLabels(map[string]string{LabelClusterName: "web"})
 	for name, ms := range map[string][]*unstructured.Unstructured{
+		"labelled as both":       {disguised},
+		"labelled as neither":    {unlabelled},
 		"more cores":             {machineOf(c, "pool-1", "old", 5, 8192, 60)},
 		"more sockets":           {twoSockets},
 		"more memory":            {machineOf(c, "pool-1", "old", 4, 8193, 60)},
@@ -409,7 +415,9 @@ func machineOf(c *unstructured.Unstructured, pool, name string, cores, memoryMiB
 	m.SetNamespace(c.GetNamespace())
 	m.SetName(c.GetName() + "-" + pool + "-" + name)
 	labels := map[string]string{LabelClusterName: c.GetName()}
-	if pool != "" {
+	if pool == "" {
+		labels[labelControlPlane] = ""
+	} else {
 		labels[labelDeploymentName] = pool
 	}
 	m.SetLabels(labels)
