@@ -27,7 +27,8 @@ On Proxmox VE 9.2 or later:
   parameter, so it is a second line, not the boundary.
 - A block of free VMIDs, for example `7000-7999`.
 - An SDN zone of type Simple for the tenant networks, for example `kurnik`.
-- A shared storage for disks, for example `shared`.
+- A storage for disks, for example `shared`: a shared one when kurnik uses
+  several nodes, any storage on one node.
 - The datacenter firewall on (Datacenter, Firewall, Options, Firewall: Yes).
   kurnik separates tenants with VM firewall rules, and Proxmox applies them
   only while the datacenter firewall is on. Check its input policy first: with
@@ -40,8 +41,8 @@ On Proxmox VE 9.2 or later:
   on and inbound traffic dropped. `kurnik image import` (below) makes such a
   template.
 
-On the workstation: Docker, `kind`, `kubectl`, `clusterctl` v1.15, Go 1.26 or
-later, and a route to the tenant networks (the SDN zone's subnets) through a
+On the workstation: Docker, `kind`, `kubectl`, `clusterctl` v1.15, Go 1.26.12
+or later, and a route to the tenant networks (the SDN zone's subnets) through a
 Proxmox node.
 
 ## Build kurnik
@@ -136,7 +137,7 @@ spec:
   network:
     zone: kurnik
     dnsServers: [192.0.2.53]
-  vmidRange: { start: 7300, end: 7999 }
+  vmidRange: { start: 7100, end: 7999 }
 ```
 
 Keep the VMIDs of templates outside `vmidRange`. Put the token in a file
