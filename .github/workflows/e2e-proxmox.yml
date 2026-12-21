@@ -169,6 +169,9 @@ jobs:
           KURNIK_LAB_NODE_MEMORY_GIB: "3"
           # Destroy and restore the management cluster mid-test (decision 0034).
           KURNIK_LAB_RESTORE: "1"
+          # Rotate the CSI token away before the restore (issue #143). It waits
+          # out the operator's 15-minute grace time, so not on every pull request.
+          KURNIK_LAB_RESTORE_ROTATION: ${{ github.event_name != 'pull_request' && '1' || '' }}
           # Leave a failed run's objects for the diagnostics; the runner is thrown away.
           KURNIK_LAB_KEEP: "1"
         run: go test -tags=lab ./test/lab/ -timeout 100m -v -count=1 2>&1 | tee "$WORK/logs/80-lab.log"
