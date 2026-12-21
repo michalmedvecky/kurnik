@@ -142,9 +142,13 @@ pve "set -eu
   qm create $VMID --name kurnik-appliance --ostype l26 --cores 4 --memory 6144 --scsihw virtio-scsi-single \
     --scsi0 ci-thin:0,import-from=local:import/kurnik-appliance.qcow2 --scsi1 ci-thin:40 --boot order=scsi0 \
     --net0 virtio,bridge=kapp --agent 1 --ide2 ci-thin:cloudinit --ipconfig0 ip=$ADDR/24,gw=$NET.1 \
-    --nameserver 1.1.1.1 --ciuser kurnik --sshkeys /dev/stdin" <"$WORK/id_ed25519.pub"
+    --nameserver 1.1.1.1 --ciuser kurnik --sshkeys /dev/stdin --serial0 socket" <"$WORK/id_ed25519.pub"
 start=$SECONDS
 pve "qm start $VMID"
+# The serial console, for what the journal cannot show (the end of a shutdown).
+pve "command -v socat >/dev/null || apt-get install -y -qq socat >/dev/null
+  nohup socat -u UNIX-CONNECT:/var/run/qemu-server/$VMID.serial0 OPEN:/root/serial-$VMID.log,creat,append \
+    >/dev/null 2>&1 </dev/null &"
 until curl -sk -o /dev/null "$WIZ/"; do
   ((SECONDS - start < 600)) || fail "the wizard does not answer 600 s after start"
   sleep 5
@@ -209,8 +213,9 @@ vm "echo v0.0.1 | sudo tee /var/lib/kurnik-appliance/installed-version >/dev/nul
 # Shut down as the Proxmox UI does (guest agent, else ACPI). If it hangs,
 # show what the guest is still waiting for.
 if ! pve "qm shutdown $VMID --timeout 300"; then
-  # The guest is half down and unreachable: stop it, boot it again and read
-  # the journal of the hung shutdown.
+  # The guest is half down and unreachable: its serial console, then the
+  # journal of the hung shutdown after a new boot.
+  pve "tr -d '\\r' </root/serial-$VMID.log | grep -av '^\\s*\$' | tail -n 80" | tee "$LOG/a-shutdown-serial.txt" || true
   pve "qm stop $VMID; qm start $VMID"
   start=$SECONDS
   until vm true 2>/dev/null || ((SECONDS - start >= 300)); do sleep 5; done
