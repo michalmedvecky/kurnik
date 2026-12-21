@@ -126,7 +126,16 @@ otherwise (contract, section 6).
 
 ## Deploy
 
-Headlamp signs the user in. For the console contract's rule 1 (a public
+`kurnik console` ([cmd/kurnik/console.go](../cmd/kurnik/console.go)) runs
+the image built from [Dockerfile](Dockerfile), Headlamp with this plugin
+in `/headlamp/plugins/kurnik`, on the user's machine with a copy of the
+contexts they choose from their kubeconfig, listening on 127.0.0.1 only.
+The [quick start](../docs/poc-quickstart.md#web-console) says how to use
+it; CI runs it against the fixtures with an admin and an owner context
+(`scripts/check-console-command`). The image pins the Headlamp release the
+plugin is tested with; change both together.
+
+For a console in the management cluster, Headlamp signs the user in. For the console contract's rule 1 (a public
 OIDC client with PKCE, the user's own token), run `headlamp-server` with
 `-oidc-idp-issuer-url`, `-oidc-client-id` and `-oidc-use-pkce`, and no
 client secret, and the management cluster's API server trusting the same
