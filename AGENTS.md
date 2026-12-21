@@ -51,6 +51,7 @@ issues, docs. The product owner may write to you in Czech; answer in English.
 | `dev-docs/resources.md` | Infrastructure and resources, owned by team 5. |
 | `PATCHES.md` | Patches carried against other projects, owned by team 3. |
 | `.claude/agents/` | Agent definitions for team leads and roles. |
+| `.claude/skills/` | Agent skills, such as `kurnik-install`: deploy kurnik from `docs/` alone. |
 
 Code directories are added by the team that owns them, with a short
 `README.md` each.

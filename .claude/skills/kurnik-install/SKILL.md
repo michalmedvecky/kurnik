@@ -13,7 +13,9 @@ how to install. If the docs are not enough, that is a finding to report
 
 Read these before you start, in full:
 
-1. `docs/install.md`: the procedure, steps 0 to 15.
+1. `docs/install.md`: the procedure. Run steps 0 to 14. Step 15
+   (uninstall) only when you were asked to uninstall, and then only after
+   a yes (see below).
 2. `docs/troubleshooting.md`: what to do when a check fails.
 3. `docs/poc-quickstart.md`: only the sections a step links to.
 
@@ -30,8 +32,10 @@ Read these before you start, in full:
   examples (`192.0.2.x`, `198.51.100.x`, `203.0.113.x`, `example.com`) as
   real values. Ask once for everything missing, in one message.
 - **Secrets.** The Proxmox token lives only in `~/kurnik-install/token`
-  (mode 600). Never print it, echo it, put it in a command line, a log, a
-  commit, an issue or a message. Use `--token-file`. The same goes for
+  (mode 600), and the person writes that file themselves (step 1). Never
+  ask for the secret, and never read, print or `cat` the file except
+  through the `pve` helper and `--token-file`. Never put it in a command
+  line, a log, a commit, an issue or a message. The same goes for
   kubeconfig files and Secrets.
 - **Stay in bounds.** On Proxmox, touch only the VMID block from step 0,
   objects named `kurnik-*`, the template pool and the SDN zone you were
@@ -48,8 +52,10 @@ Do not do these without an explicit yes from the person you work for, given
 for this installation. Say exactly what will change and why, then wait.
 
 - **Anything that deletes:** `kurnik uninstall --yes`, `docker rm`, `kind
-  delete`, deleting a VM, pool, user, storage or file on Proxmox, removing
-  a finalizer. Run the non-deleting form first where there is one
+  delete`, `kubectl delete` of a Cluster, Tenant, PersistentVolumeClaim or
+  namespace, deleting a VM, pool, user, storage or file on Proxmox,
+  removing a finalizer, `kurnik init --new-platform-token` (it revokes the
+  old token at once). Run the non-deleting form first where there is one
   (`kurnik uninstall --all --token-file token` without `--yes` shows what
   would go) and show its output.
 - **Proxmox datacenter changes in step 1:** turning the datacenter firewall
@@ -66,6 +72,11 @@ for this installation. Say exactly what will change and why, then wait.
 - **Widening access:** `--platform-token given`, the native-routing
   annotation, `hostAccess` entries beyond what the docs require for DNS,
   making the console listen beyond 127.0.0.1.
+- **The console on a shared host.** `kurnik console` gives everyone with
+  an account on the host the administrator's rights on the management
+  cluster, and survives reboots. If others use the host, ask before step
+  12; in any case run `kurnik console --stop` after its check unless told
+  to keep it.
 
 Raising a tenant's quota so that the example cluster fits, and re-running
 `kurnik init` with the same options, are part of the procedure and need no
@@ -88,6 +99,13 @@ wrong expected output, a step in the wrong order, a value you had to work
 out), write it down in `~/kurnik-install/doc-gaps.md` with the step
 number, what the docs say, and what was true. Report the list at the end,
 or open an issue labelled `team:4` if you were asked to.
+
+Before anything leaves the machine (an issue, a pull request, a report
+posted anywhere), replace real addresses, host and node names, storage
+names, user names and installation IDs with documentation ranges
+(`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`), `example.com` and
+placeholders such as `<node>`. The repository's rules forbid real
+installation details.
 
 ## Report
 

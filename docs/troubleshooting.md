@@ -47,16 +47,20 @@ container from an earlier installation (for example a port forwarder
 started by hand). Find it:
 
 ```shell
-docker ps --format '{{.Names}}\t{{.Ports}}' | grep 30443
+docker ps --filter publish=30443 --format '{{.Names}}\t{{.Ports}}'
 sudo ss -ltnp 'sport = :30443'
 ```
 
 If it is a leftover of an earlier kurnik installation, remove it
 (**Destructive**: `docker rm -f <name>`, or `kurnik uninstall` for an old
 kind cluster `kurnik`). kind already removed the half-made cluster, so run
-`kurnik init` again as it was. If it belongs to something else, give kurnik
-another way: `--monitoring=false`, or forward a port of your own to the
-gateway and pass `--monitoring-address <address>:<port>`.
+`kurnik init` again as it was. If the port belongs to something else that
+must stay, `kurnik init` cannot create its kind cluster on this host: it
+always publishes 30443, whatever the monitoring options. Use another host,
+or create the kind cluster `kurnik` yourself without that port mapping
+(`kurnik init` uses an existing one), forward a free port of your own to
+the gateway's node port 30443 in it, and pass `--monitoring-address
+<address>:<port>`.
 
 ### `kurnik init` says the environment did not become ready
 
