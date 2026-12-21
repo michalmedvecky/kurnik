@@ -12,6 +12,7 @@ Owned by team 5 (build, CI, signing); the console parts are team 4's.
 | `build.sh VERSION OUT` | Builds `kurnik-appliance-VERSION.qcow2`, its `.sha256`, the SBOMs and `.env` (what it ships). |
 | `smoke.sh IMAGE WORK` | Boots the image in QEMU as Proxmox would, checks it, replaces the OS disk, checks that state survived. |
 | `versions.env` | Every pinned input: Ubuntu cloud image (URL and SHA-256), kind, kubectl, clusterctl, CAPMOX. |
+| `test-network.sh` | Checks the network dialog against a scratch directory; runs in seconds, no VM. |
 | `guest/install.sh` | Runs once inside the build VM: packages, payload, units, clean-up. |
 | `rootfs/` | Files copied into the image as they are: units, scripts, cloud-init settings. |
 
@@ -45,8 +46,34 @@ appliance version replaces the OS disk and keeps the data (S10 test T6).
 | `kurnik-appliance-disk` | Before Docker, SSH and cloud-init: finds the data disk (label `kurnik-data`, or the first empty non-OS disk, formatted then), mounts it at `/var/lib/kurnik-data` and binds `/var/lib/docker`, `/var/lib/containerd`, `/var/lib/kurnik-appliance` and `/root/.kube` from it. Restores the SSH host keys from it, or saves new ones to it. Writes `formatted`, `kept`, `missing` or `failed` to `/run/kurnik-appliance/disk`. |
 | `kurnik-appliance-images` | Loads `/opt/kurnik/images/*.tar` into Docker, once per appliance version. |
 | `kurnik-appliance-kind` | Starts the kind node `kurnik-control-plane` at boot, if `kurnik init` made it, and stops it cleanly before Docker stops (else Docker kills it, exit 137). Logs to `/var/lib/kurnik-appliance/appliance.log`. |
+| `kurnik-appliance-network` | Restores network settings saved on the data disk. With no address 60 s after boot (no DHCP, no cloud-init drive), runs the network dialog on the Proxmox console (tty1) before the login prompt. See below. |
 | `kurnik-appliance-banner` | Writes the address part of the VM console banner, `/etc/issue.d/10-kurnik-address.issue`. |
 | `kurnik-setup` | The setup wizard, `kurnik setup --listen :443 --state-dir /var/lib/kurnik-appliance` (issue #132). Enabled only when the `kurnik` binary has the `setup` command. It runs at every boot and exits at once when there is nothing to do; after a new OS disk with a newer version it serves the upgrade wizard (#133). It writes its own banner part, `50-kurnik-setup.issue`. |
+
+## Network without DHCP or cloud-init
+
+The usual way to give the appliance an address is a Proxmox cloud-init drive
+(IP Config, DNS, SSH key). Without one, and without DHCP, the appliance asks
+on its console: open the VM's Console in Proxmox after start. The dialog,
+`kurnik-appliance-network`, asks for:
+
+- the network device, if the VM has more than one;
+- address with prefix length (`192.0.2.10/24`), gateway, DNS servers;
+- optionally an SSH public key for the user `kurnik` (the only way to sign in
+  without cloud-init).
+
+It writes `/etc/netplan/60-kurnik-appliance.yaml` (the device matched by MAC
+address), turns cloud-init's network configuration off, applies the settings
+and saves them and the key under `/var/lib/kurnik-data/network`, so a
+replaced OS disk gets them back. IPv4 only; anything else through cloud-init.
+Ctrl-C skips it; the console banner then says how to get it back.
+
+```sh
+sudo kurnik-appliance-network                       # ask
+sudo kurnik-appliance-network --address 192.0.2.10/24 --gateway 192.0.2.1 \
+  --dns "192.0.2.53 192.0.2.54" --ssh-key "ssh-ed25519 AAAA... admin" --yes
+sudo kurnik-appliance-network --reset && sudo reboot # back to cloud-init/DHCP
+```
 
 The image does not create the kind cluster: `kurnik init` does, as
 everywhere else, with the shipped node image (`KIND_NODE_IMAGE`).

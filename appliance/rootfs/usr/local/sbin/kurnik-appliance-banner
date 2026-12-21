@@ -22,8 +22,9 @@ for ((i = 0; i < wait && ${#addr} == 0; i += 2)); do sleep 2; addr=$(address); d
   if [ -n "$addr" ]; then
     echo "  Address: $addr"
   else
-    echo "  No network address. Give the VM a cloud-init drive with an IP address"
-    echo "  (Proxmox: the VM, Cloud-Init, IP Config), then reboot it."
+    echo "  No network address. Restart the VM: the network dialog then asks for one"
+    echo "  on this console (signed in: sudo kurnik-appliance-network). Or give the"
+    echo "  VM a cloud-init drive with an IP address and restart it."
   fi
   case "$(cat /run/kurnik-appliance/disk 2>/dev/null)" in
   missing) echo "  No data disk: all state is on the OS disk and is lost when it is replaced." ;;

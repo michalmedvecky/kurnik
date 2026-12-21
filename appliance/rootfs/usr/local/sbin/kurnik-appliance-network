@@ -1,0 +1,332 @@
+#!/usr/bin/python3
+"""kurnik appliance: set the network address on the VM console.
+
+Many management networks have no DHCP, and an appliance imported without a
+cloud-init drive then has no address. This dialog asks for the address,
+gateway, DNS servers and, optionally, an SSH key for the user kurnik, writes
+them as netplan configuration and applies it. The settings are also saved on
+the data disk, so they come back when the OS disk is replaced.
+
+  kurnik-appliance-network                  ask on this terminal
+  kurnik-appliance-network --address 192.0.2.10/24 --gateway 192.0.2.1 \\
+      --dns 192.0.2.53 [--ssh-key KEY] --yes  set without asking
+  kurnik-appliance-network --reset          back to cloud-init or DHCP
+  kurnik-appliance-network --boot           at boot (unit
+      kurnik-appliance-network): restore saved settings; with no address
+      after a while, ask on the console
+
+Once set here, these settings win over a cloud-init drive; --reset hands the
+network back to cloud-init at the next boot.
+"""
+
+import argparse
+import ipaddress
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = pathlib.Path(os.environ.get("KURNIK_APPLIANCE_ROOT", "/"))
+NETPLAN = ROOT / "etc/netplan/60-kurnik-appliance.yaml"
+CLOUD_INIT_OFF = ROOT / "etc/cloud/cloud.cfg.d/99-kurnik-appliance-network.cfg"
+CLOUD_INIT_NETPLAN = ROOT / "etc/netplan/50-cloud-init.yaml"
+SAVED = ROOT / "var/lib/kurnik-data/network"
+DATA_DISK = ROOT / "var/lib/kurnik-data"
+KURNIK_HOME = ROOT / "home/kurnik"
+BANNER = "/usr/local/sbin/kurnik-appliance-banner"
+TEST_ADDRESS = "192.0.2.1"  # any address: asks the kernel for the outbound one
+
+
+class Invalid(ValueError):
+    pass
+
+
+def run(*args, check=True):
+    if ROOT != pathlib.Path("/"):
+        return  # a test root: write files only
+    subprocess.run(args, check=check)
+
+
+def parse_interface(value):
+    try:
+        iface = ipaddress.ip_interface(value.strip())
+    except ValueError:
+        raise Invalid(f"{value!r} is not an address with prefix length, such as 192.0.2.10/24")
+    if iface.version != 4:
+        raise Invalid("only IPv4 is offered here; use a cloud-init drive for IPv6")
+    if iface.network.prefixlen == 32 or "/" not in value:
+        raise Invalid("give the prefix length too, such as 192.0.2.10/24")
+    if iface.ip in (iface.network.network_address, iface.network.broadcast_address):
+        raise Invalid(f"{iface.ip} is the network's own or broadcast address")
+    return iface
+
+
+def parse_gateway(value, iface):
+    try:
+        gw = ipaddress.ip_address(value.strip())
+    except ValueError:
+        raise Invalid(f"{value!r} is not an IPv4 address")
+    if gw not in iface.network:
+        raise Invalid(f"the gateway {gw} is not in {iface.network}")
+    if gw == iface.ip:
+        raise Invalid("the gateway cannot be the appliance's own address")
+    return gw
+
+
+def parse_dns(value):
+    servers = [s for s in value.replace(",", " ").split() if s]
+    if not servers:
+        raise Invalid("give at least one DNS server")
+    out = []
+    for s in servers:
+        try:
+            out.append(ipaddress.ip_address(s))
+        except ValueError:
+            raise Invalid(f"{s!r} is not an IP address")
+    return out
+
+
+def parse_ssh_key(value):
+    value = value.strip()
+    if not value:
+        return ""
+    parts = value.split()
+    if len(parts) < 2 or not (parts[0].startswith("ssh-") or parts[0].startswith("ecdsa-")
+                              or parts[0].startswith("sk-")):
+        raise Invalid("that is not an SSH public key (it starts with ssh-ed25519, ssh-rsa, ...)")
+    return value
+
+
+def interfaces():
+    """Physical network interfaces, by name, with their MAC addresses."""
+    out = []
+    base = ROOT / "sys/class/net"
+    for d in sorted(base.iterdir()) if base.exists() else []:
+        if not (d / "device").exists():
+            continue  # lo, docker0, bridges, veths
+        out.append((d.name, (d / "address").read_text().strip()))
+    return out
+
+
+def netplan_yaml(mac, iface, gw, dns):
+    # Matched by MAC address: the name may change with the VM's hardware.
+    servers = ", ".join(f'"{d}"' for d in dns)
+    return (
+        "# Written by kurnik-appliance-network; a copy is on the data disk.\n"
+        "network:\n"
+        "  version: 2\n"
+        "  ethernets:\n"
+        "    kurnik0:\n"
+        f"      match: {{macaddress: \"{mac}\"}}\n"
+        f"      addresses: [\"{iface}\"]\n"
+        f"      routes: [{{to: default, via: \"{gw}\"}}]\n"
+        f"      nameservers: {{addresses: [{servers}]}}\n"
+    )
+
+
+def install(yaml_text, ssh_key):
+    """Writes and applies the settings, and saves them on the data disk."""
+    NETPLAN.parent.mkdir(parents=True, exist_ok=True)
+    write(NETPLAN, yaml_text, 0o600)
+    # cloud-init must not bring its own network config back at boot.
+    write(CLOUD_INIT_OFF, "# Written by kurnik-appliance-network.\nnetwork: {config: disabled}\n", 0o644)
+    if CLOUD_INIT_NETPLAN.exists():
+        CLOUD_INIT_NETPLAN.unlink()
+    if ssh_key:
+        add_ssh_key(ssh_key)
+    if os.path.ismount(DATA_DISK) or (ROOT != pathlib.Path("/") and DATA_DISK.is_dir()):
+        SAVED.mkdir(mode=0o700, exist_ok=True)
+        write(SAVED / NETPLAN.name, yaml_text, 0o600)
+        if ssh_key:
+            write(SAVED / "authorized_keys", ssh_key + "\n", 0o600)
+    run("netplan", "apply")
+
+
+def add_ssh_key(key):
+    ssh = KURNIK_HOME / ".ssh"
+    ssh.mkdir(mode=0o700, parents=True, exist_ok=True)
+    keys = ssh / "authorized_keys"
+    have = keys.read_text().splitlines() if keys.exists() else []
+    if key not in have:
+        write(keys, "\n".join(have + [key]) + "\n", 0o600)
+    if ROOT == pathlib.Path("/"):
+        shutil.chown(ssh, "kurnik", "kurnik")
+        shutil.chown(keys, "kurnik", "kurnik")
+
+
+def write(path, text, mode):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    tmp.chmod(mode)
+    tmp.replace(path)
+
+
+def address():
+    if ROOT != pathlib.Path("/"):
+        return os.environ.get("KURNIK_APPLIANCE_TEST_ADDRESS", "")
+    r = subprocess.run(["ip", "-4", "-o", "route", "get", TEST_ADDRESS], capture_output=True, text=True)
+    words = r.stdout.split()
+    return words[words.index("src") + 1] if "src" in words else ""
+
+
+def refresh_banner():
+    if ROOT == pathlib.Path("/") and os.path.exists(BANNER):
+        subprocess.run([BANNER], check=False)
+
+
+def ask(prompt, parse, default=""):
+    while True:
+        shown = f" [{default}]" if default else ""
+        try:
+            value = input(f"{prompt}{shown}: ") or default
+        except EOFError:
+            raise SystemExit(1)
+        try:
+            return parse(value)
+        except Invalid as e:
+            print(f"  {e}")
+
+
+def dialog():
+    print("\nkurnik appliance: network\n"
+          "\nThis appliance has no network address yet. Set one here, or press Ctrl-C and\n"
+          "give the VM a cloud-init drive with an IP address in Proxmox instead.\n")
+    nics = interfaces()
+    if not nics:
+        print("No network device found. Add one to the VM in Proxmox and restart it.")
+        return 1
+    name, mac = nics[0]
+    if len(nics) > 1:
+        print("Network devices:")
+        for i, (n, m) in enumerate(nics, 1):
+            print(f"  {i}. {n} ({m})")
+        idx = ask("Which one reaches the Proxmox API", lambda v: _pick(v, len(nics)), "1")
+        name, mac = nics[idx]
+    print(f"Device {name} ({mac}).")
+    iface = ask("Address with prefix length, such as 192.0.2.10/24", parse_interface)
+    gw = ask("Gateway", lambda v: parse_gateway(v, iface))
+    dns = ask("DNS servers, separated by spaces", parse_dns)
+    key = ask("SSH public key for the user kurnik (optional, Enter to skip)", parse_ssh_key)
+    print(f"\n  address {iface}, gateway {gw}, DNS {' '.join(map(str, dns))}"
+          + ("\n  SSH key for kurnik: " + key.split()[0] + " ..." if key else ""))
+    if ask("Apply? (yes/no)", _yes_no, "yes"):
+        install(netplan_yaml(mac, iface, gw, dns), key)
+        wait_for_address(15)
+        print(f"Applied. Address now: {address() or 'none yet'}. "
+              "To change it later: sudo kurnik-appliance-network")
+        refresh_banner()
+        return 0
+    print("Nothing changed.")
+    return 1
+
+
+def _pick(v, n):
+    if v.isdigit() and 1 <= int(v) <= n:
+        return int(v) - 1
+    raise Invalid(f"pick a number from 1 to {n}")
+
+
+def _yes_no(v):
+    v = v.strip().lower()
+    if v in ("y", "yes"):
+        return True
+    if v in ("n", "no"):
+        return False
+    raise Invalid("answer yes or no")
+
+
+def wait_for_address(seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if address():
+            return True
+        time.sleep(2)
+    return bool(address())
+
+
+def boot(wait):
+    """At boot: restore saved settings, wait for an address, else ask."""
+    saved = SAVED / NETPLAN.name
+    if saved.exists() and not NETPLAN.exists():
+        key_file = SAVED / "authorized_keys"
+        key = key_file.read_text().strip() if key_file.exists() else ""
+        install(saved.read_text(), key)
+        print("kurnik-appliance-network: restored the network settings from the data disk")
+    elif (SAVED / "authorized_keys").exists():
+        add_ssh_key((SAVED / "authorized_keys").read_text().strip())
+    if wait_for_address(wait):
+        return 0
+    if not sys.stdin.isatty() and ROOT == pathlib.Path("/"):
+        print("kurnik-appliance-network: no address, and no console to ask on")
+        return 0
+    try:
+        while dialog() != 0:
+            if ask("Try again? (yes/no)", _yes_no, "yes") is False:
+                break
+    except KeyboardInterrupt:
+        print("\nSkipped. Set it later with: sudo kurnik-appliance-network")
+    return 0
+
+
+def reset():
+    for p in (NETPLAN, CLOUD_INIT_OFF, SAVED / NETPLAN.name):
+        if p.exists():
+            p.unlink()
+    print("The network settings of this dialog are removed. cloud-init (or DHCP) sets the\n"
+          "network at the next boot: sudo reboot")
+    # cloud-init applies network config to a new instance only.
+    run("cloud-init", "clean", check=False)
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--address")
+    p.add_argument("--gateway")
+    p.add_argument("--dns")
+    p.add_argument("--ssh-key", default="")
+    p.add_argument("--interface", help="network device name; default: the first one")
+    p.add_argument("--yes", action="store_true", help="apply without asking")
+    p.add_argument("--boot", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--wait", type=int, default=60, help=argparse.SUPPRESS)
+    p.add_argument("--reset", action="store_true")
+    a = p.parse_args()
+    if ROOT == pathlib.Path("/") and os.geteuid() != 0:
+        print("run it with sudo", file=sys.stderr)
+        return 1
+    if a.boot:
+        return boot(a.wait)
+    if a.reset:
+        return reset()
+    if a.address or a.gateway or a.dns:
+        if not (a.address and a.gateway and a.dns and a.yes):
+            print("--address, --gateway, --dns and --yes go together", file=sys.stderr)
+            return 2
+        try:
+            iface = parse_interface(a.address)
+            gw = parse_gateway(a.gateway, iface)
+            dns = parse_dns(a.dns)
+            key = parse_ssh_key(a.ssh_key)
+        except Invalid as e:
+            print(f"kurnik-appliance-network: {e}", file=sys.stderr)
+            return 2
+        nics = interfaces()
+        if a.interface:
+            nics = [n for n in nics if n[0] == a.interface]
+        if not nics:
+            print("kurnik-appliance-network: no such network device", file=sys.stderr)
+            return 2
+        install(netplan_yaml(nics[0][1], iface, gw, dns), key)
+        refresh_banner()
+        return 0
+    try:
+        return dialog()
+    except KeyboardInterrupt:
+        print("\nNothing changed.")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -44,15 +44,18 @@ qemu-img create -q -f qcow2 "$WORK/data.qcow2" 40G
 vm() { ssh -i "$WORK/id" -p "$PORT" -o UserKnownHostsFile="$WORK/known_hosts" \
   -o StrictHostKeyChecking="${STRICT:-accept-new}" -o ConnectTimeout=5 -o BatchMode=yes kurnik@127.0.0.1 "$@"; }
 
-# boot OS-DISK SERIAL-LOG: starts the VM in the background.
+# boot OS-DISK SERIAL-LOG: starts the VM in the background. NO_SEED=1 starts
+# it without the cloud-init drive.
 boot() {
+  local seed=(-drive "file=$WORK/seed.iso,media=cdrom,readonly=on")
+  [ -z "${NO_SEED:-}" ] || seed=()
   qemu-img create -q -f qcow2 -b "$IMAGE" -F qcow2 "$1"
   qemu-system-x86_64 -machine q35,accel=kvm -cpu host -smp 2 -m 6144 \
     -display none -serial "file:$2" -monitor none -daemonize -pidfile "$WORK/qemu.pid" \
     -device virtio-scsi-pci,id=scsi \
     -drive if=none,id=os,file="$1",format=qcow2 -device scsi-hd,drive=os,bootindex=0 \
     -drive if=none,id=data,file="$WORK/data.qcow2",format=qcow2 -device scsi-hd,drive=data \
-    -drive file="$WORK/seed.iso",media=cdrom,readonly=on \
+    "${seed[@]}" \
     -nic user,model=virtio-net-pci,net=10.0.2.0/24,hostfwd=tcp:127.0.0.1:"$PORT"-:22
   local start=$SECONDS
   until vm true 2>/dev/null; do
@@ -76,7 +79,7 @@ shutdown_vm() {
 
 step "First boot: empty data disk"
 boot "$WORK/os1.qcow2" "$WORK/serial1.log"
-for u in disk images kind banner; do
+for u in disk images kind network banner; do
   vm systemctl is-active --quiet "kurnik-appliance-$u" || { vm sudo journalctl -u "kurnik-appliance-$u" --no-pager; fail "kurnik-appliance-$u is not active"; }
 done
 for m in /var/lib/docker /var/lib/containerd /var/lib/kurnik-appliance /root/.kube; do
@@ -104,11 +107,23 @@ vm sudo -H kind create cluster --name kurnik --image "$KIND_NODE_IMAGE" --config
 echo "kind create took $((SECONDS - start)) s"
 vm sudo -H kubectl create configmap keep -n default --from-literal=at=before-swap
 
-step "Shut down, replace the OS disk, keep the data disk"
+step "Network set on the console, as without a cloud-init drive"
+# The same address as now, so that SSH stays up; the SSH key goes with it.
+vm sudo kurnik-appliance-network --address 10.0.2.15/24 --gateway 10.0.2.2 --dns 10.0.2.3 \
+  --ssh-key "'$(cat "$WORK/id.pub")'" --yes || true
+sleep 5
+vm sudo netplan get ethernets.kurnik0
+vm sudo test -f /var/lib/kurnik-data/network/60-kurnik-appliance.yaml || fail "network settings not saved on the data disk"
+vm test ! -e /etc/netplan/50-cloud-init.yaml || fail "cloud-init's network file is still there"
+
+step "Shut down, replace the OS disk, keep the data disk, no cloud-init drive"
 shutdown_vm
 rm "$WORK/os1.qcow2"
-STRICT=yes boot "$WORK/os2.qcow2" "$WORK/serial2.log"
+# No cloud-init drive: address and SSH key come only from the data disk.
+NO_SEED=1 STRICT=yes boot "$WORK/os2.qcow2" "$WORK/serial2.log"
 export STRICT=yes
+# SSH answered with the key from the data disk; the netplan file is back.
+vm sudo test -f /etc/netplan/60-kurnik-appliance.yaml || fail "the network settings were not restored from the data disk"
 echo "SSH host key kept: $host_key"
 [ "$(vm cat /run/kurnik-appliance/disk)" = kept ] || fail "the data disk was not kept"
 vm sudo cat /var/lib/kurnik-appliance/appliance.log
