@@ -277,7 +277,10 @@ func (o initOptions) run() error {
 	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(overlay), 0o600); err != nil {
 		return err
 	}
-	if err := kubectl("apply", "--server-side", "-k", dir); err != nil {
+	// cert-manager's webhook validates the operator's Certificate; right
+	// after the management cluster restarts it may refuse for a while even
+	// though its deployment reports Available.
+	if err := kubectlUntilWebhooksAnswer(ctx, "apply", "--server-side", "-k", dir); err != nil {
 		return err
 	}
 	if err := kubectl("-n", "kurnik-system", "rollout", "status",
@@ -839,14 +842,14 @@ func kubectlUntilWebhooksAnswer(ctx string, args ...string) error {
 			case err == nil:
 				return nil
 			case webhook:
-				return fmt.Errorf("the API server could not call a webhook for %s (above); check that "+
-					"deploy/kurnik-controller-manager in kurnik-system is ready and its logs, then run kurnik init again",
-					webhookWait)
+				return fmt.Errorf("the API server could not call a webhook for %s (above); check that the "+
+					"deployment serving it is ready (kurnik-controller-manager in kurnik-system, or cert-manager-webhook "+
+					"in cert-manager) and its logs, then run kurnik init again", webhookWait)
 			default:
 				return fmt.Errorf("kubectl %s: %w", strings.Join(args, " "), err)
 			}
 		}
-		fmt.Println("waiting for the operator's webhooks to answer...")
+		fmt.Println("waiting for the webhooks to answer...")
 		time.Sleep(webhookRetry)
 	}
 }
