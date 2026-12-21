@@ -47,9 +47,11 @@ CAPACITY='            capacity.cluster-autoscaler.kubernetes.io/cpu: "2"
             capacity.cluster-autoscaler.kubernetes.io/memory: "2G"'
 BASE='      - {class: worker, name: base, replicas: 1}'
 
-# Quota for exactly the maximum: 2 + 2 + 2*2 vCPUs, 3 + 2 + 2*2 GiB.
-tenant s4 '{vcpus: 8, memoryGiB: 9, diskGiB: 80, clusters: 1}' || fail "no tenant"
+# Quota for exactly the maximum and one machine of surge per pool:
+# (2+2) + (2+2) + (4+2) vCPUs, (3+3) + (2+2) + (4+2) GiB.
+tenant s4 '{vcpus: 14, memoryGiB: 16, diskGiB: 140, clusters: 1}' || fail "no tenant"
 cluster "" "$BASE" || fail "cluster refused"
+[ "$(k -n $NS get cluster s4 -o jsonpath='{.spec.paused}')" != true ] || { sleep 20; [ "$(k -n $NS get cluster s4 -o jsonpath='{.spec.paused}')" != true ] || fail "over the quota"; }
 until_ok 1200 "control plane answers" sh -c "kubectl --context kind-kurnik -n $NS get secret s4-kubeconfig -o jsonpath='{.data.value}' | base64 -d > $WORK/s4.kubeconfig && kubectl --kubeconfig $WORK/s4.kubeconfig get nodes | grep -q ' Ready '" || fail "no control plane"
 until_ok 900 "control plane and base node Ready" sh -c "[ \$(kubectl --kubeconfig $WORK/s4.kubeconfig get nodes --no-headers | grep -c ' Ready ') = 2 ]" || fail "no base node"
 note "burst replicas with no replicas in the Cluster: '$(replicas burst)' (want 0)"
