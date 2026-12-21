@@ -1,0 +1,14 @@
+name: Install docs, blind run
+on:
+  push:
+    branches: [claude/install-docs-blind-run]
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          m="$(free -m | head -3; df -h / /mnt; swapon --show; echo $PATH; go version; kubectl version --client; jq --version; docker version -f '{{.Server.Version}}'; lsb_release -ds; ls -l /dev/kvm; sysctl fs.inotify.max_user_instances)"
+          echo "::notice title=probe::$(echo "$m" | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
+          python3 -c 'print("::notice title=long::"+"x"*20000+"END")'
+      - run: sleep 240
