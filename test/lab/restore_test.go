@@ -7,7 +7,7 @@ Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    http://www.apache.org/licenses/LICENSE-2.0
+	http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -75,9 +75,10 @@ func (l *lab) restoreCheck(cluster, lb string, wl func(string, ...string) (strin
 	kurnik("backup", "--kind-cluster", kind, "--to", filepath.Join(dir, "backups"),
 		"--recipient", id.Recipient().String())
 	rotated := os.Getenv("KURNIK_LAB_RESTORE_ROTATION") == "1"
-	var backedUp string
+	var backedUp, rotatedTo string
 	if rotated {
 		backedUp = l.rotateTokenAway(proxmox.ComponentCSI)
+		rotatedTo = l.tokenID(proxmox.ComponentCSI)
 	}
 	if out, err := exec.Command("kind", "delete", "cluster", "--name", kind).CombinedOutput(); err != nil {
 		t.Fatalf("kind delete cluster: %v\n%s", err, out)
@@ -99,8 +100,19 @@ func (l *lab) restoreCheck(cluster, lb string, wl func(string, ...string) (strin
 	if rotated {
 		// The restored Secret names the deleted token: a new one replaces it.
 		l.eventually("a new CSI token for the one Proxmox no longer knows", 10*time.Minute, func() string {
-			if id := l.tokenID(proxmox.ComponentCSI); id == "" || id == backedUp {
+			if id := l.tokenID(proxmox.ComponentCSI); id == "" || id == backedUp || id == rotatedTo {
 				return "CSI token is still " + id
+			}
+			return ""
+		})
+		// The rotation's token, which the restored cluster never knew, is
+		// an orphan and goes.
+		px := l.proxmoxReader()
+		l.eventually("the rotation's orphan token deleted", 5*time.Minute, func() string {
+			if gone, err := tokenGone(px, rotatedTo); err != nil {
+				return err.Error()
+			} else if !gone {
+				return rotatedTo + " still exists"
 			}
 			return ""
 		})
@@ -164,22 +176,40 @@ func (l *lab) rotateTokenAway(comp string) string {
 	}
 	l.must("", "-n", l.ns, "annotate", "secret", "proxmox-"+comp, "--overwrite",
 		"kurnik.run/token-creation-time="+time.Now().AddDate(-1, 0, 0).UTC().Format(time.RFC3339))
-	user, name, _ := strings.Cut(old, "!")
 	px := l.proxmoxReader()
-	l.eventually("the old "+comp+" token deleted on Proxmox after a rotation", 30*time.Minute, func() string {
+	l.eventually("the old "+comp+" token deleted on Proxmox after a rotation", 40*time.Minute, func() string {
 		if id := l.tokenID(comp); id == old {
 			return "not rotated yet"
 		}
-		err := px.Get(context.Background(), "/access/users/"+user+"/token/"+name, nil, nil)
-		if err == nil {
-			return old + " still exists (the operator keeps it for its grace time)"
-		}
-		if !proxmox.IsNotFound(err) {
+		if gone, err := tokenGone(px, old); err != nil {
 			return err.Error()
+		} else if !gone {
+			return old + " still exists (the operator keeps it for its grace time)"
 		}
 		return ""
 	})
 	return old
+}
+
+// tokenGone tells whether a token is no longer on Proxmox. A component
+// user's token goes with its user, and Proxmox answers a token read of a
+// user that is gone with a permission error, not "no such": the user is
+// read first.
+func tokenGone(px *proxmox.Client, id string) (bool, error) {
+	user, name, _ := strings.Cut(id, "!")
+	ctx := context.Background()
+	err := px.Get(ctx, "/access/users/"+user, nil, nil)
+	if proxmox.IsNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	err = px.Get(ctx, "/access/users/"+user+"/token/"+name, nil, nil)
+	if proxmox.IsNotFound(err) {
+		return true, nil
+	}
+	return false, err
 }
 
 const afterRestoreYAML = `apiVersion: v1
