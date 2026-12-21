@@ -117,6 +117,24 @@ func TestGrowthWithinQuotaRaisesReservation(t *testing.T) {
 	}
 }
 
+func TestLargerMaxSurgeIsGrowth(t *testing.T) {
+	surging := sized("web", 2, reservation(2))
+	mds := surging["spec"].(map[string]any)["topology"].(map[string]any)["workers"].(map[string]any)["machineDeployments"].([]any)
+	mds[0].(map[string]any)["rollout"] = map[string]any{"strategy": map[string]any{
+		"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": "150%"}}} // 3 machines instead of 1
+	big := kurnikv1.Quota{VCPUs: 24, MemoryGiB: 100, DiskGiB: 1000, Clusters: 1}
+	r := handle(t, quotaPause(t, big, nil), admissionv1.Update, sized("web", 2, reservation(2)), surging)
+	if !r.Allowed || !strings.Contains(reservedPatch(r), `"vcpus":24`) {
+		t.Fatalf("fits: allowed %v, %v, reservation %q", r.Allowed, r.Result, reservedPatch(r))
+	}
+	small := big
+	small.VCPUs = 23
+	r = handle(t, quotaPause(t, small, nil), admissionv1.Update, sized("web", 2, reservation(2)), surging)
+	if r.Allowed || !strings.Contains(r.Result.Message, "maxSurge") {
+		t.Fatalf("over the quota: allowed %v, %v", r.Allowed, r.Result)
+	}
+}
+
 func TestGrowthOverQuotaIsRefused(t *testing.T) {
 	// Another cluster reserves 16; web grows from 16 to 24; quota 30.
 	other := &unstructured.Unstructured{Object: sized("api", 2, reservation(2))}

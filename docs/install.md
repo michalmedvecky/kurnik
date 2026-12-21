@@ -421,7 +421,9 @@ A cluster reserves quota for its largest size, **plus one spare machine of
 each kind for rolling updates**:
 
 - control plane: (replicas + 1) x `controlPlaneSize`
-- each worker pool: (max(replicas, autoscaler maximum) + 1) x `workerSize`
+- each worker pool: (max(replicas, autoscaler maximum) + 1) x `workerSize`;
+  a pool that sets `rollout.strategy.rollingUpdate.maxSurge` reserves that
+  many spare machines, and at least one
 
 Class `standard-v0.3.0` sizes, unless the cluster sets the variables
 `controlPlaneSize` or `workerSize`:
