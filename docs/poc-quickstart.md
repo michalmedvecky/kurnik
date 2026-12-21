@@ -639,7 +639,8 @@ kubectl get events -A --field-selector reason=ForeignGrantRemoved
 ## Quota
 
 A cluster reserves quota for its largest size: the control plane and every
-node pool at its replicas or its autoscaler maximum, whichever is larger,
+node pool at its replicas or its autoscaler maximum, whichever is larger
+(a pool without `replicas` at the nodes it has, when they are more),
 plus one extra machine of each for upgrades (or a pool's own `maxSurge`, when
 it is larger). See what a tenant has reserved:
 

@@ -151,7 +151,8 @@ func WorstCase(c *unstructured.Unstructured, live map[string]int) (kurnikv1.Quot
 // pool that leaves its replicas unset; otherwise it returns nil. Cluster API
 // lets such a pool keep the replicas it has, which can be more than its
 // autoscaler maximum, so the topology alone does not say how many machines it
-// has. Replicas that c sets count too: Cluster API may be about to write them.
+// has. Replicas that c sets count too, as Cluster API may be about to write
+// them, and so does its autoscaler maximum, as a scale up may be under way.
 // A MachineDeployment being deleted does not count: its machines are not the
 // pool's any more. reader reads past the cache.
 func LiveReplicas(ctx context.Context, reader client.Reader, c *unstructured.Unstructured, next ...*unstructured.Unstructured) (map[string]int, error) {
@@ -176,10 +177,14 @@ func LiveReplicas(ctx context.Context, reader client.Reader, c *unstructured.Uns
 	pools, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
 	for _, p := range pools {
 		md, _ := p.(map[string]any)
-		if n, set := poolReplicas(md); set {
-			name, _ := md["name"].(string)
-			live[name] = max(live[name], n)
+		name, _ := md["name"].(string)
+		n, set := poolReplicas(md)
+		if !set {
+			s, _, _ := unstructured.NestedString(md, "metadata", "annotations",
+				"cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size")
+			n, _ = strconv.Atoi(s) // c was admitted, so it parses or is not set
 		}
+		live[name] = max(live[name], n)
 	}
 	return live, nil
 }

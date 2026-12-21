@@ -324,6 +324,9 @@ func TestPoolWithoutReplicasCountsItsMachines(t *testing.T) {
 		}
 		return c
 	}
+	upTo10 := web(nil, 4, true)
+	pool := upTo10["spec"].(map[string]any)["topology"].(map[string]any)["workers"].(map[string]any)["machineDeployments"].([]any)[0]
+	pool.(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)[autoscaler+"max-size"] = "10"
 	md := func(replicas int64) client.Object {
 		u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"replicas": replicas}}}
 		u.SetAPIVersion("cluster.x-k8s.io/v1beta2")
@@ -345,6 +348,7 @@ func TestPoolWithoutReplicasCountsItsMachines(t *testing.T) {
 		{"larger machines while the last change is pending", web(nil, 4, false), web(nil, 64, false), 3, 0, reasonChangePending},
 		{"no growth while the last change is pending", web(nil, 4, false), web(nil, 4, false), 3, 48, ""},
 		{"replicas set while the last change is pending", web(10, 4, false), web(10, 64, false), 3, 4 + 11*64, ""},
+		{"larger machines while the autoscaler may scale up", upTo10, web(nil, 64, true), 3, 4 + 11*64, ""},
 		{"replicas left unset", web(10, 4, true), web(nil, 4, true), 10, 48, ""},
 	}
 	for _, c := range cases {

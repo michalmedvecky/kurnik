@@ -477,3 +477,34 @@ func TestLowerReservationKeepsLiveReplicas(t *testing.T) {
 		t.Fatalf("not lowered after the pool shrank: %s", got)
 	}
 }
+
+func TestLiveReplicas(t *testing.T) {
+	c := quotaCluster(1, "")
+	c.SetNamespace(TenantNamespace("team-a"))
+	c.SetName("web")
+	mds, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
+	delete(mds[0].(map[string]any), "replicas")
+	_ = unstructured.SetNestedSlice(c.Object, mds, "spec", "topology", "workers", "machineDeployments")
+	md := func(name, cluster string, replicas int64) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"replicas": replicas}}}
+		u.SetGroupVersionKind(gvkMachineDeploymentList.GroupVersion().WithKind("MachineDeployment"))
+		u.SetNamespace(c.GetNamespace())
+		u.SetName(name)
+		u.SetLabels(map[string]string{LabelClusterName: cluster, labelDeploymentName: "pool-1"})
+		return u
+	}
+	deleting := md("deleting", "web", 50)
+	deleting.SetFinalizers([]string{"kurnik.run/test"})
+	now := metav1.Now()
+	deleting.SetDeletionTimestamp(&now)
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(
+		md("a", "web", 2), md("b", "web", 3), md("other", "api", 100), deleting).Build()
+	live, err := LiveReplicas(context.Background(), cl, c)
+	if err != nil || live["pool-1"] != 5 {
+		t.Fatalf("live = %v, error %v; want 5 in pool-1", live, err)
+	}
+	// Nothing to look up when every pool sets its replicas.
+	if live, err := LiveReplicas(context.Background(), nil, quotaCluster(1, "")); live != nil || err != nil {
+		t.Fatalf("live = %v, error %v; want none", live, err)
+	}
+}

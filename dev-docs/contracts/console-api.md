@@ -196,7 +196,7 @@ The console asks before it writes: it sends the `Cluster` with
   replicas its `MachineDeployment` has, which can be above its autoscaler
   maximum. Until Cluster API has handled the cluster's last change that
   number is not final, and growth is refused with `[ChangePending]`; the
-  same request passes seconds later.
+  same request can be decided seconds later.
 - **Everything else is allowed:** deletion, a change that raises no
   part of the cluster (a shrink, also after an administrator lowered the
   quota), and changes by platform controllers, exempted by `matchConditions`

@@ -422,6 +422,7 @@ each kind for rolling updates**:
 
 - control plane: (replicas + 1) x `controlPlaneSize`
 - each worker pool: (max(replicas, autoscaler maximum) + 1) x `workerSize`;
+  a pool without `replicas` counts the nodes it has when they are more;
   a pool that sets `rollout.strategy.rollingUpdate.maxSurge` reserves that
   many spare machines, and at least one
 
