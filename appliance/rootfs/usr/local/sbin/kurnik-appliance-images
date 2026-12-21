@@ -1,0 +1,18 @@
+#!/bin/bash
+# kurnik appliance: loads the images that ship in /opt/kurnik/images into
+# Docker, whose state is on the data disk. Each archive is loaded once per
+# appliance version; a newer OS disk brings and loads its own.
+set -euo pipefail
+# shellcheck source=/dev/null
+. /etc/kurnik/appliance.env
+done_file=/var/lib/kurnik-appliance/images-loaded
+mkdir -p /var/lib/kurnik-appliance
+touch "$done_file"
+for tar in /opt/kurnik/images/*.tar; do
+  [ -e "$tar" ] || continue
+  key="$KURNIK_VERSION $(basename "$tar")"
+  grep -qxF "$key" "$done_file" && continue
+  echo "kurnik-appliance-images: loading $(basename "$tar")"
+  docker load -q -i "$tar"
+  echo "$key" >>"$done_file"
+done

@@ -35,6 +35,8 @@ func main() {
 		err = runInit(os.Args[2:])
 	case "image":
 		err = runImage(os.Args[2:])
+	case "console":
+		err = runConsole(os.Args[2:])
 	case "monitoring":
 		err = runMonitoring(os.Args[2:])
 	case "setup":
@@ -62,6 +64,8 @@ Commands:
   image import
             Turn a node image into the Proxmox template that clusters of
             its Kubernetes version clone.
+  console   Start the web console in a local container, signed in with
+            your kubeconfig.
   monitoring
             Install or update managed monitoring (Mimir, its object
             store and the monitoring gateway) in an installation.

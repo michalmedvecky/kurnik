@@ -84,6 +84,14 @@ rules:
 - apiGroups:
   - cluster.x-k8s.io
   resources:
+  - clusters/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - cluster.x-k8s.io
+  resources:
   - machinepools
   verbs:
   - get

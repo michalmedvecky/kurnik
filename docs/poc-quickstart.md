@@ -4,6 +4,9 @@ This page installs the kurnik proof of concept and creates a first cluster.
 The PoC runs its management cluster in kind on your workstation; a release
 will move it onto Proxmox. Everything here may still change.
 
+To install from scratch, follow [Install kurnik, step by step](install.md),
+which has a check after every step; this page is the reference behind it.
+
 ## What you need
 
 On Proxmox VE 9.2 or later:
@@ -43,13 +46,14 @@ Proxmox node.
 
 ## Build kurnik
 
-Nothing is published yet, so build the CLI, the operator image and the patched
-Proxmox provider image from source:
+Nothing is published yet, so build the CLI, the operator image, the web
+console image and the patched Proxmox provider image from source:
 
 ```shell
 git clone https://github.com/michalmedvecky/kurnik ~/src/kurnik && cd ~/src/kurnik
 go build -o ~/.local/bin/kurnik ./cmd/kurnik
 make docker-build IMG=kurnik-operator:dev
+docker build -t kurnik-console:dev console/
 ```
 
 kurnik carries two patches against the Proxmox provider (CAPMOX), listed in
@@ -337,11 +341,17 @@ spec:
 kurnik checks the cluster against the tenant's quota, gives it an API address
 and load balancer addresses, and starts it. Watch it come up, in about ten
 minutes, with `clusterctl describe cluster web -n tenant-team-a`. If it does
-not fit, the cluster stays paused and says why:
+not fit, the cluster stays paused and says why: `clusterctl describe` shows
+the reason and message on the cluster's row (its `Available` condition is
+`False`, for example with reason `OverQuota`), `kubectl describe cluster`
+lists a Warning event with the same reason, and the annotation keeps it:
 
 ```shell
 kubectl -n tenant-team-a get cluster web -o jsonpath='{.metadata.annotations.kurnik\.run/refused}'
 ```
+
+Once the cluster fits, kurnik removes that condition and starts the cluster;
+from then on Cluster API sets `Available`.
 
 Each cluster runs metrics-server, so `kubectl top` and the horizontal pod
 autoscaler work. From class release `standard-v0.2.0` on, kubelets serve certificates signed
@@ -680,6 +690,53 @@ another version needs an offered version. A running cluster keeps its
 class: moving it to another class is refused with `[ClassChange]`; create a
 cluster of the new class and move the workloads to it.
 Each version needs its node image on Proxmox: this guide builds v1.36.7.
+
+## Web console
+
+The web console shows tenants, their quota and clusters, creates and
+deletes clusters, and lets administrators change quotas. It is
+[Headlamp](https://headlamp.dev) with the kurnik plugin, and it acts with
+the rights of the kubeconfig you give it: the console never shows or does
+more than `kubectl` with the same context. Start it on this machine:
+
+```shell
+kurnik console --image kurnik-console:dev
+```
+
+It runs the image in a Docker container named `kurnik-console`, signed in
+with the current context of your kubeconfig (after `kurnik init`, the
+management cluster's `kind-kurnik`), and answers at
+<http://127.0.0.1:4466>. In Headlamp, open the cluster and choose
+**kurnik** in the sidebar.
+
+- **Several identities.** Repeat `--context` to show several contexts as
+  separate clusters, for example the administrator's and a tenant owner's:
+  `kurnik console --image kurnik-console:dev --context kind-kurnik
+  --context team-a-owner`. `--kubeconfig` names another kubeconfig file.
+  A context must sign in with a token or a client certificate: contexts
+  that run a credential plugin (`exec`, such as `kubelogin`) are refused,
+  because the container cannot run it.
+- **Only this machine, but everyone on it.** The console listens on
+  127.0.0.1 only (port `--port`) and asks nobody to sign in: anyone who
+  can open a connection on this machine, every local user included, acts
+  as your kubeconfig through it. On a shared machine, start it with a
+  context that has no more rights than everyone there may have, and stop
+  it when done. From another machine, forward the port over SSH:
+  `ssh -L 4466:127.0.0.1:4466 <this machine>`, then open
+  <http://127.0.0.1:4466> there.
+- **After changes.** The console keeps a copy of the chosen contexts in
+  `~/.config/kurnik/console/kubeconfig`, readable by you only, and Docker
+  restarts it after a reboot until you stop it. After the management
+  cluster is installed again, or your credentials change, run `kurnik
+  console` again: it replaces the running console with a new copy.
+- **Stop.** `kurnik console --stop` removes the container and the copy.
+- **Linux, rootful Docker.** It runs on Linux, like `kurnik init`. The
+  container runs as you to read the copy, so rootless Docker and Podman,
+  which map your user to another one, cannot read it.
+
+Tenant owners without a kubeconfig of the management cluster cannot use it
+yet: signing in to a console installed in the management cluster, with your
+OpenID Connect provider, comes in a later release.
 
 ## Uninstall
 

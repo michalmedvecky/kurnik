@@ -58,6 +58,7 @@ type initOptions struct {
 	environment   string
 	tokenFile     string
 	kindName      string
+	kindImage     string
 	operatorImage string
 	capmoxImage   string
 	loadImages    bool
@@ -125,6 +126,9 @@ func parseInit(args []string) (initOptions, bool, error) {
 		"file with the platform's Proxmox API token, one line: user@realm!name=secret, or - for standard input (required)")
 	flags.StringVar(&o.kindName, "kind-cluster", "kurnik",
 		"name of the local kind cluster; created when missing")
+	flags.StringVar(&o.kindImage, "kind-node-image", os.Getenv("KIND_NODE_IMAGE"),
+		"node image of the kind cluster when it is created (default: $KIND_NODE_IMAGE, else kind's own); "+
+			"the appliance sets it to the image it ships")
 	flags.StringVar(&o.operatorImage, "operator-image", "ghcr.io/michalmedvecky/kurnik-operator:"+version,
 		"image of the tenant operator")
 	flags.StringVar(&o.capmoxImage, "capmox-image", "",
@@ -200,7 +204,7 @@ func (o initOptions) run() error {
 	step("Local management cluster (kind %q)", o.kindName)
 	out, _ := output("kind", "get", "clusters")
 	if !containsLine(out, o.kindName) {
-		if err := createKind(o.kindName); err != nil {
+		if err := createKind(o.kindName, o.kindImage); err != nil {
 			return err
 		}
 	}
@@ -419,9 +423,10 @@ func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret 
 	return pid, psec, nil
 }
 
-// createKind creates the kind cluster. It publishes the monitoring
-// gateway's port on this host, also when monitoring comes later.
-func createKind(name string) error {
+// createKind creates the kind cluster, with the given node image or kind's
+// default when it is empty. It publishes the monitoring gateway's port on
+// this host, also when monitoring comes later.
+func createKind(name, image string) error {
 	cfg, err := os.CreateTemp("", "kind-*.yaml")
 	if err != nil {
 		return err
@@ -431,7 +436,16 @@ func createKind(name string) error {
 		return err
 	}
 	_ = cfg.Close()
-	return run("kind", "create", "cluster", "--name", name, "--wait", "2m", "--config", cfg.Name())
+	return run("kind", kindCreateArgs(name, image, cfg.Name())...)
+}
+
+// kindCreateArgs are the arguments of kind create cluster.
+func kindCreateArgs(name, image, config string) []string {
+	args := []string{"create", "cluster", "--name", name, "--wait", "2m", "--config", config}
+	if image != "" {
+		args = append(args, "--image", image)
+	}
+	return args
 }
 
 // applyClasses applies the add-on sets, then the cluster classes, unpacked

@@ -1,0 +1,21 @@
+[Unit]
+Description=kurnik appliance: network address, asked on the console when there is none
+After=kurnik-appliance-disk.service systemd-networkd.service cloud-init.service
+Before=getty@tty1.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Restores saved settings; with no address after 60 s, asks on tty1 (the
+# Proxmox console) before the login prompt appears there, and gives up after
+# 10 minutes without an answer. It does not hold up the rest of the boot.
+ExecStart=/usr/local/sbin/kurnik-appliance-network --boot --wait 60
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target
