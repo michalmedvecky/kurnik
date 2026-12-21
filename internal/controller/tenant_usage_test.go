@@ -314,27 +314,44 @@ func TestLowerReservationAfterShrink(t *testing.T) {
 			t.Fatalf("lowered although %s: %s", name, got)
 		}
 	}
-	// A machine of the old, larger size is left: looked at again later.
-	big := machineOf(c, "web-pool-1-old", 20, 8192, 60)
-	if err := cl.Create(ctx, big); err != nil {
-		t.Fatal(err)
-	}
-	res, err := r.lowerReservation(ctx, c.DeepCopy())
-	if err != nil || res.RequeueAfter == 0 {
-		t.Fatalf("result %+v, error %v; want another look later", res, err)
-	}
-	if got := reserved(); !strings.Contains(got, `"vcpus":24`) {
-		t.Fatalf("lowered while a larger machine is left: %s", got)
-	}
-	if err := cl.Delete(ctx, big); err != nil {
-		t.Fatal(err)
+	// Machines the smaller cluster does not reserve are left: looked at again
+	// later. Each alone is less than the cluster's whole reservation.
+	twoSockets := machineOf(c, "pool-1", "old", 4, 8192, 60)
+	_ = unstructured.SetNestedField(twoSockets.Object, int64(2), "spec", "numSockets")
+	for name, ms := range map[string][]*unstructured.Unstructured{
+		"more cores":             {machineOf(c, "pool-1", "old", 5, 8192, 60)},
+		"more sockets":           {twoSockets},
+		"more memory":            {machineOf(c, "pool-1", "old", 4, 8193, 60)},
+		"a larger disk":          {machineOf(c, "pool-1", "old", 4, 8192, 61)},
+		"a larger control plane": {machineOf(c, "", "old", 4, 4096, 40)},
+		"a removed pool":         {machineOf(c, "gone", "old", 1, 1024, 20)},
+		"too many": {machineOf(c, "pool-1", "a", 1, 1024, 20), machineOf(c, "pool-1", "b", 1, 1024, 20),
+			machineOf(c, "pool-1", "c", 1, 1024, 20), machineOf(c, "pool-1", "d", 1, 1024, 20)},
+	} {
+		for _, m := range ms {
+			if err := cl.Create(ctx, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res, err := r.lowerReservation(ctx, c.DeepCopy())
+		if err != nil || res.RequeueAfter == 0 {
+			t.Fatalf("%s: result %+v, error %v; want another look later", name, res, err)
+		}
+		if got := reserved(); !strings.Contains(got, `"vcpus":24`) {
+			t.Fatalf("%s: lowered while such a machine is left: %s", name, got)
+		}
+		for _, m := range ms {
+			if err := cl.Delete(ctx, m); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	// Machines of the new size do not hold it back, nor do another cluster's.
 	other := c.DeepCopy()
 	other.SetName("api")
-	for _, m := range []*unstructured.Unstructured{machineOf(c, "web-cp-1", 2, 4096, 40),
-		machineOf(c, "web-pool-1-a", 4, 8192, 60), machineOf(c, "web-pool-1-b", 4, 8192, 60),
-		machineOf(other, "api-cp-1", 64, 4096, 40)} {
+	for _, m := range []*unstructured.Unstructured{machineOf(c, "", "cp-1", 2, 4096, 40),
+		machineOf(c, "pool-1", "a", 4, 8192, 60), machineOf(c, "pool-1", "b", 4, 8192, 60),
+		machineOf(other, "", "cp-1", 64, 4096, 40)} {
 		if err := cl.Create(ctx, m); err != nil {
 			t.Fatal(err)
 		}
@@ -381,15 +398,20 @@ func setTopologyReconciled(c *unstructured.Unstructured, status string, generati
 		"status": status, "observedGeneration": generation}}, "status", "conditions")
 }
 
-// machineOf is a ProxmoxMachine of a cluster, with its size.
-func machineOf(c *unstructured.Unstructured, name string, cores, memoryMiB, diskGiB int64) *unstructured.Unstructured {
+// machineOf is a ProxmoxMachine of a cluster's pool (the control plane when
+// pool is empty), with its size.
+func machineOf(c *unstructured.Unstructured, pool, name string, cores, memoryMiB, diskGiB int64) *unstructured.Unstructured {
 	m := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
 		"numCores": cores, "memoryMiB": memoryMiB,
 		"disks": map[string]any{"bootVolume": map[string]any{"disk": "scsi0", "sizeGb": diskGiB}},
 	}}}
 	m.SetGroupVersionKind(gvkProxmoxMachine)
 	m.SetNamespace(c.GetNamespace())
-	m.SetName(name)
-	m.SetLabels(map[string]string{LabelClusterName: c.GetName()})
+	m.SetName(c.GetName() + "-" + pool + "-" + name)
+	labels := map[string]string{LabelClusterName: c.GetName()}
+	if pool != "" {
+		labels[labelDeploymentName] = pool
+	}
+	m.SetLabels(labels)
 	return m
 }
