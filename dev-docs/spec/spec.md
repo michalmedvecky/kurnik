@@ -445,7 +445,8 @@ Each phase ends with the end-to-end suite green on a real Proxmox and a second r
 | **P5 releases** | offline bundle, signed releases, upgrade tests release-to-release, docs site | install and upgrade with egress blocked; release N-1 → N upgrade job in CI |
 | **P6 public 0.1** | governance files, contribution guide, security policy, example GitOps repository, dashboards | an outsider installs it from the docs on their own Proxmox |
 | **0.2** | customer-oriented web console, managed monitoring per tenant (section 13a) | a tenant user who has never used `kubectl` creates a cluster, sees its health and gets an alert |
-| **Later** | volume snapshots, one shared address for hosted API servers, RKE2 flavour (CAPRKE2; names of classes and add-on sets leave room for it), Rancher Turtles and k0rdent integration | on demand |
+| **0.3 to 1.0** | Day-2 features, a stable API and the criteria for 1.0, as planned in `dev-docs/roadmap.md` (decided 2026-12-21); Rancher Turtles import moves there from "Later" | see the roadmap |
+| **Later** | volume snapshots, one shared address for hosted API servers, RKE2 flavour (CAPRKE2; names of classes and add-on sets leave room for it), k0rdent integration | on demand |
 
 ### Effort (rough estimate)
 
