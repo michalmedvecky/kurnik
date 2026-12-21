@@ -3,9 +3,9 @@ name: Console
 on:
   push:
     branches: [main]
-    paths: [console/**, classes/**, config/crd/**, internal/controller/tenant_controller.go, .github/workflows/console.yml]
+    paths: [console/**, classes/**, config/crd/**, internal/controller/tenant_controller.go, cmd/kurnik/console*.go, .github/workflows/console.yml]
   pull_request:
-    paths: [console/**, classes/**, config/crd/**, internal/controller/tenant_controller.go, .github/workflows/console.yml]
+    paths: [console/**, classes/**, config/crd/**, internal/controller/tenant_controller.go, cmd/kurnik/console*.go, .github/workflows/console.yml]
 
 permissions: {}
 
@@ -88,3 +88,9 @@ jobs:
 
       - name: An owner finds and reads only their tenant
         run: scripts/check-owner-view
+
+      - name: Build the console image
+        run: docker build -t kurnik-console:ci .
+
+      - name: kurnik console serves the plugin with each context's own rights
+        run: scripts/check-console-command kurnik-console:ci

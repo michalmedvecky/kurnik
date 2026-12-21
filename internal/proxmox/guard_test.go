@@ -307,3 +307,26 @@ func TestGuardFirewall(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardAppliance(t *testing.T) {
+	g := &Guard{ApplianceVMID: 7050}
+	cases := []struct {
+		name, method, path string
+		params             url.Values
+		allow              bool
+	}{
+		{"tag and note", "PUT", "/nodes/pve1/qemu/7050/config", v("tags", "kurnik-appliance", "description", "x"), true},
+		{"note only", "PUT", "/nodes/pve1/qemu/7050/config", v("description", "x"), true},
+		{"another VM", "PUT", "/nodes/pve1/qemu/7051/config", v("tags", "a"), false},
+		{"network", "PUT", "/nodes/pve1/qemu/7050/config", v("tags", "a", "net0", "x"), false},
+		{"nothing", "PUT", "/nodes/pve1/qemu/7050/config", nil, false},
+		{"stop", "POST", "/nodes/pve1/qemu/7050/status/stop", nil, false},
+		{"delete", "DELETE", "/nodes/pve1/qemu/7050", nil, false},
+		{"a pool", "POST", "/pools", v("poolid", "kurnik-x"), false},
+	}
+	for _, c := range cases {
+		if err := g.Check(c.method, c.path, c.params); (err == nil) != c.allow {
+			t.Errorf("%s: allow=%v, got %v", c.name, c.allow, err)
+		}
+	}
+}

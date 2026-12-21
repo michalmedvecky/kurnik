@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up kurnik</title>
+<style>
+  :root { color-scheme: light dark; --accent: #2f6fdf; --muted: #6b7280; --bad: #c0392b; --ok: #1e8449; }
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.4rem; margin-bottom: .2rem; }
+  h2 { font-size: 1.1rem; margin-top: 2rem; }
+  .muted { color: var(--muted); }
+  section { display: none; } section.on { display: block; }
+  label { display: block; margin: .8rem 0 .2rem; font-weight: 600; }
+  input[type=text], input[type=password], input[type=number], textarea, select {
+    width: 100%; box-sizing: border-box; padding: .45rem; font: inherit; border: 1px solid #9ca3af; border-radius: 4px; }
+  textarea { font-family: ui-monospace, monospace; font-size: 13px; }
+  fieldset { border: 1px solid #d1d5db; border-radius: 4px; margin-top: .8rem; }
+  fieldset label { font-weight: normal; margin: .2rem 0; }
+  button { margin-top: 1rem; padding: .5rem 1.1rem; font: inherit; border: 0; border-radius: 4px;
+    background: var(--accent); color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .err { color: var(--bad); white-space: pre-wrap; } .ok { color: var(--ok); }
+  .warn { border-left: 4px solid #d4a017; padding: .3rem .7rem; }
+  pre { background: #111827; color: #e5e7eb; padding: .8rem; border-radius: 4px; max-height: 26rem;
+    overflow: auto; font-size: 12.5px; white-space: pre-wrap; }
+  code { font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<h1>Set up kurnik</h1>
+<p class="muted">This appliance installs kurnik on your Proxmox VE cluster. You need a Proxmox API token with
+Administrator on <code>/</code> for the install; it stays in this appliance's memory and you delete it at the end.</p>
+
+<section id="s-code">
+  <h2>1. Setup code</h2>
+  <p>The VM's console in Proxmox shows a setup code under the address. Whoever can open that console can set
+  this appliance up.</p>
+  <form id="f-code">
+    <label for="code">Setup code</label>
+    <input id="code" type="text" autocomplete="off" spellcheck="false" placeholder="word-word-word-word-word-word" required>
+    <button>Continue</button>
+    <p class="err" id="e-code" role="alert"></p>
+  </form>
+</section>
+
+<section id="s-px">
+  <h2>2. Connect to Proxmox</h2>
+  <p>Make a token that expires in an hour, on a Proxmox node's shell:</p>
+  <pre id="pveum"></pre>
+  <form id="f-cert">
+    <label for="url">Address of a Proxmox node</label>
+    <input id="url" type="text" placeholder="pve1.example.com or https://pve1.example.com:8006" required>
+    <label for="ca">Cluster CA (optional): output of <code>cat /etc/pve/pve-root-ca.pem</code></label>
+    <textarea id="ca" rows="4" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+    <button>Check its certificate</button>
+    <p class="err" id="e-cert" role="alert"></p>
+  </form>
+  <form id="f-px" hidden>
+    <p id="certinfo"></p>
+    <label id="l-confirm"><input id="confirm" type="checkbox"> The fingerprint above is the one under the node's
+      System, Certificates in Proxmox</label>
+    <label for="token">Token: <code>user@realm!name=secret</code></label>
+    <input id="token" type="password" autocomplete="off" required>
+    <button>Connect</button>
+    <p class="err" id="e-px" role="alert"></p>
+  </form>
+</section>
+
+<section id="s-env">
+  <h2>3. What kurnik may use</h2>
+  <p id="pxinfo" class="muted"></p>
+  <p id="pxwarn" class="warn" hidden></p>
+  <form id="f-env">
+    <label for="name">Name of this Proxmox cluster in kurnik</label>
+    <input id="name" type="text" required>
+    <fieldset><legend>Nodes kurnik may place VMs on</legend><div id="nodes"></div></fieldset>
+    <fieldset><legend>Storages for VM disks (shared storages are listed first)</legend><div id="storages"></div></fieldset>
+    <label for="zone">SDN zone for tenant networks (type Simple)</label>
+    <select id="zone" required></select>
+    <label for="tpool">Pool for node templates</label>
+    <input id="tpool" type="text" required>
+    <label for="vstart">VMIDs for clusters, from</label>
+    <input id="vstart" type="number" required>
+    <label for="vend">to</label>
+    <input id="vend" type="number" required>
+    <p class="muted" id="vnote"></p>
+    <label for="dns">DNS servers for the clusters (comma-separated)</label>
+    <input id="dns" type="text" required>
+    <label for="series">Active metric series of all tenants together (optional; default 200000)</label>
+    <input id="series" type="number" min="0" placeholder="200000">
+    <label for="oidc">OpenID Connect issuer URL (optional)</label>
+    <input id="oidc" type="text" placeholder="https://idp.example.com">
+    <label for="oidcid">OpenID Connect client ID</label>
+    <input id="oidcid" type="text" placeholder="kubernetes">
+    <button>Install kurnik</button>
+    <p class="err" id="e-env" role="alert"></p>
+  </form>
+</section>
+
+<section id="s-run">
+  <h2>4. Installing</h2>
+  <p id="runstate" aria-live="polite">Running <code>kurnik init</code>…</p>
+  <pre id="log"></pre>
+  <button id="retry" hidden>Run kurnik init again</button>
+</section>
+
+<section id="s-done">
+  <h2>5. Delete the token</h2>
+  <p>kurnik is installed. Delete the administrator token now (and the user made for it), on a Proxmox node's shell:</p>
+  <pre id="delcmd"></pre>
+  <p id="marked" class="warn" hidden></p>
+  <button id="check">I deleted it, check</button>
+  <p id="e-done" class="err" role="alert"></p>
+</section>
+
+<section id="s-end">
+  <h2>Done</h2>
+  <p class="ok">The token no longer works, and this wizard has switched itself off for good.</p>
+  <p>Next: create a tenant and a cluster, as the kurnik docs describe.</p>
+</section>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const show = (id) => document.querySelectorAll("section").forEach((s) => s.classList.toggle("on", s.id === id));
+async function api(method, path, body) {
+  const r = await fetch(path, { method, credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-Kurnik-Setup": "1" },
+    body: body === undefined ? undefined : JSON.stringify(body) });
+  const j = await r.json().catch(() => ({ error: r.statusText }));
+  if (!r.ok) { const e = new Error(j.error || r.statusText); e.status = r.status; throw e; }
+  return j;
+}
+function boxes(el, name, items, checked) {
+  el.replaceChildren(...items.map((it) => {
+    const l = document.createElement("label"), c = document.createElement("input");
+    c.type = "checkbox"; c.name = name; c.value = it.value; c.checked = checked(it);
+    l.append(c, " " + it.text); return l;
+  }));
+}
+const values = (name) => [...document.querySelectorAll(`input[name=${name}]:checked`)].map((c) => c.value);
+
+$("pveum").textContent =
+  "pveum user add kurnik-setup@pve\n" +
+  "pveum acl modify / --users kurnik-setup@pve --roles Administrator\n" +
+  "pveum user token add kurnik-setup@pve setup --privsep 0 --expire $(( $(date +%s) + 3600 ))";
+
+$("f-code").onsubmit = async (ev) => {
+  ev.preventDefault(); $("e-code").textContent = "";
+  try { await api("POST", "/api/login", { code: $("code").value }); await resume(); }
+  catch (e) { $("e-code").textContent = e.message; }
+};
+
+let cert = null;
+$("f-cert").onsubmit = async (ev) => {
+  ev.preventDefault(); $("e-cert").textContent = "";
+  try {
+    cert = await api("POST", "/api/proxmox/certificate", { url: $("url").value, caBundle: $("ca").value });
+    $("certinfo").textContent = `${cert.url} presents a certificate with SHA-256 ${cert.fingerprint}` +
+      (cert.verified ? ", trusted by the CA." : ", which no CA here vouches for. Compare it before you send a token.");
+    $("l-confirm").hidden = cert.verified; $("confirm").checked = false; $("f-px").hidden = false;
+  } catch (e) { $("e-cert").textContent = e.message; }
+};
+
+$("f-px").onsubmit = async (ev) => {
+  ev.preventDefault(); $("e-px").textContent = "";
+  if (!cert.verified && !$("confirm").checked) { $("e-px").textContent = "Compare and confirm the fingerprint first."; return; }
+  try {
+    const px = await api("POST", "/api/proxmox", { url: cert.url, token: $("token").value,
+      caBundle: $("ca").value, fingerprint: cert.verified ? "" : cert.fingerprint });
+    $("token").value = "";
+    await loadEnv(px);
+  } catch (e) { $("e-px").textContent = e.message; }
+};
+
+async function loadEnv(px) {
+  $("pxinfo").textContent = `Proxmox VE ${px.version} at ${px.url}, token ${px.tokenID}, certificate SHA-256 ${px.fingerprint}` +
+    (px.insecure ? " (pinned, confirmed by you)" : "");
+  $("pxwarn").hidden = !px.warning; $("pxwarn").textContent = px.warning || "";
+  const d = await api("GET", "/api/discover");
+  $("name").value = d.defaults.name; $("tpool").value = d.defaults.templatePool;
+  boxes($("nodes"), "node", (d.nodes || []).map((n) => ({ value: n, text: n + ((d.offline || []).includes(n) ? " (offline)" : "") })),
+    (it) => !(d.offline || []).includes(it.value));
+  const st = (d.storages || []).sort((a, b) => b.shared - a.shared);
+  boxes($("storages"), "storage", st.map((s, i) => ({ value: s.id, text: `${s.id} (${s.type}${s.shared ? ", shared" : ""})`, first: i === 0 })),
+    (it) => it.first);
+  $("zone").replaceChildren(...(d.zones || []).map((z) => new Option(z, z)));
+  $("vstart").value = d.vmidRange.start; $("vend").value = d.vmidRange.end;
+  $("vnote").textContent = d.templateVMID ? `No VM uses ${d.vmidRange.start - 100}-${d.vmidRange.end}. ` +
+    `Keep node templates outside the range above, for example VMID ${d.templateVMID}.` : "";
+  show("s-env");
+}
+
+$("f-env").onsubmit = async (ev) => {
+  ev.preventDefault(); $("e-env").textContent = "";
+  try {
+    await api("POST", "/api/install", { name: $("name").value, nodes: values("node"), storage: values("storage"),
+      zone: $("zone").value, templatePool: $("tpool").value,
+      dnsServers: $("dns").value.split(",").map((s) => s.trim()).filter(Boolean),
+      vmidStart: +$("vstart").value, vmidEnd: +$("vend").value,
+      monitoringSeries: +$("series").value || 0,
+      oidcIssuerURL: $("oidc").value.trim(), oidcClientID: $("oidcid").value.trim() });
+    $("log").textContent = ""; next = 0; show("s-run"); follow();
+  } catch (e) { $("e-env").textContent = e.message; }
+};
+
+let next = 0;
+async function follow() {
+  try {
+    const r = await api("GET", "/api/install?from=" + next);
+    if (r.lines.length) { $("log").textContent += r.lines.join("\n") + "\n"; $("log").scrollTop = $("log").scrollHeight; }
+    next = r.next;
+    if (r.state === "running") { setTimeout(follow, 1500); return; }
+    if (r.state === "failed") {
+      $("runstate").innerHTML = ""; $("runstate").append(Object.assign(document.createElement("span"),
+        { className: "err", textContent: "kurnik init failed: " + r.error + ". The output says why; fix it and run it again (it is safe to repeat)." }));
+      $("retry").hidden = false; return;
+    }
+    if (r.state === "succeeded") await finish();
+  } catch (e) { $("runstate").textContent = e.message; setTimeout(follow, 4000); }
+}
+$("retry").onclick = () => { $("retry").hidden = true; show("s-env"); };
+
+async function finish() {
+  const r = await api("POST", "/api/finish");
+  if (r.marked) { $("marked").hidden = false; $("marked").textContent = r.marked; }
+  if (r.tokenDeleted) { show("s-end"); return; }
+  $("delcmd").textContent = r.deleteCommand; show("s-done");
+}
+$("check").onclick = async () => {
+  $("e-done").textContent = "";
+  try { const r = await api("POST", "/api/finish"); if (r.tokenDeleted) show("s-end"); else $("e-done").textContent = "Proxmox still accepts the token."; }
+  catch (e) { $("e-done").textContent = e.message; }
+};
+
+async function resume() {
+  try {
+    const st = await api("GET", "/api/state");
+    if (st.install === "running" || st.install === "failed") { show("s-run"); follow(); return; }
+    if (st.install === "succeeded") { show("s-run"); next = 0; follow(); return; }
+    if (st.connected) { await loadEnv(st.proxmox); return; }
+    show("s-px");
+  } catch (e) { show("s-code"); }
+}
+resume();
+</script>
+</body>
+</html>

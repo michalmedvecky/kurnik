@@ -12,3 +12,5 @@ this folder: if they have to read code, the page is wrong.
   each feature in depth.
 - [Sizing managed monitoring](monitoring-sizing.md): series, memory, disk and
   object store for managed monitoring.
+- [Install with the appliance](appliance.md): import the kurnik VM into
+  Proxmox and install from a web wizard.

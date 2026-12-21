@@ -1,0 +1,24 @@
+#!/bin/bash
+# Mounts the data disk at /var/lib/kurnik-data and binds onto it everything
+# that must outlive the OS disk: Docker's and containerd's state (Docker 29
+# keeps images and container file systems in containerd) and the
+# appliance's own state. Formats the disk only when it has no file system.
+set -uo pipefail
+log=/var/log/kurnik-appliance-firstboot.log
+say() { echo "$(date -u +%FT%T.%3NZ) $*" >>"$log"; }
+dev=""
+for d in /dev/sdb /dev/vdb; do [ -b "$d" ] && dev=$d && break; done
+if [ -z "$dev" ]; then say "disk: no data disk found, state stays on the OS disk"; exit 0; fi
+if ! blkid -L kurnik-data >/dev/null 2>&1; then
+  if blkid "$dev" >/dev/null 2>&1; then say "disk: $dev holds something not labelled kurnik-data, left alone"; exit 1; fi
+  mkfs.ext4 -q -L kurnik-data "$dev" && say "disk: formatted $dev as kurnik-data"
+else
+  say "disk: found existing kurnik-data on $(blkid -L kurnik-data), kept"
+fi
+mkdir -p /var/lib/kurnik-data
+mountpoint -q /var/lib/kurnik-data || mount -L kurnik-data /var/lib/kurnik-data || { say "disk: mount failed"; exit 1; }
+for d in docker containerd kurnik-appliance; do
+  mkdir -p /var/lib/kurnik-data/$d /var/lib/$d
+  mountpoint -q /var/lib/$d || mount --bind /var/lib/kurnik-data/$d /var/lib/$d
+done
+say "disk: docker, containerd and appliance state on the data disk"
