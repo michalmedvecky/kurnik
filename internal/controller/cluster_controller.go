@@ -119,7 +119,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		return ctrl.Result{}, r.releaseRefused(ctx, c)
 	}
 	if c.GetAnnotations()[AnnotationGranted] == valueTrue {
-		return ctrl.Result{}, r.keepGranted(ctx, c, tenantName)
+		return r.keepGranted(ctx, c, tenantName)
 	}
 	var t kurnikv1.Tenant
 	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
@@ -290,14 +290,23 @@ func setPlatformOIDC(c *unstructured.Unstructured, inst Installation) (bool, err
 // lowerReservation gives back quota after a shrink (console contract, C6):
 // once the cluster has reached its smaller size, its reservation drops to
 // its new worst case. Growth is raised by the admission webhook instead.
-func (r *ClusterReconciler) lowerReservation(ctx context.Context, c *unstructured.Unstructured) error {
+func (r *ClusterReconciler) lowerReservation(ctx context.Context, c *unstructured.Unstructured) (ctrl.Result, error) {
 	reserved, ok := Reservation(c)
 	if !ok || !settled(c) {
-		return nil
+		return ctrl.Result{}, nil
 	}
 	want, err := worstCase(c)
 	if err != nil || want == reserved || Exceeds(want, reserved) {
-		return nil
+		return ctrl.Result{}, nil
+	}
+	// The status counts machines, not their sizes, and may still be from
+	// before the shrink reached the worker pools: ask the machines.
+	have, err := r.machinesSize(ctx, c)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if Exceeds(have, want) {
+		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 	b, _ := json.Marshal(want)
 	// The optimistic lock fails the patch when the cluster changed since it
@@ -308,10 +317,10 @@ func (r *ClusterReconciler) lowerReservation(ctx context.Context, c *unstructure
 	ann[AnnotationReserved] = string(b)
 	c.SetAnnotations(ann)
 	if err := r.Patch(ctx, c, patch); err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
 	r.Recorder.Eventf(c, corev1.EventTypeNormal, "ReservationLowered", "quota reserved lowered to %s after the cluster shrank", b)
-	return nil
+	return ctrl.Result{}, nil
 }
 
 // settled reports whether Cluster API has brought the cluster to its
@@ -319,6 +328,12 @@ func (r *ClusterReconciler) lowerReservation(ctx context.Context, c *unstructure
 // them up to date, so no larger machine of the old spec is left.
 func settled(c *unstructured.Unstructured) bool {
 	if g, _, _ := unstructured.NestedInt64(c.Object, "status", "observedGeneration"); g != c.GetGeneration() {
+		return false
+	}
+	// The topology controller has written this generation to the control
+	// plane and the pools. It is not the controller that sets
+	// status.observedGeneration, and it does nothing on a paused cluster.
+	if paused, _, _ := unstructured.NestedBool(c.Object, "spec", "paused"); paused || !topologyReconciled(c) {
 		return false
 	}
 	if _, found, _ := unstructured.NestedMap(c.Object, "status", "controlPlane"); !found {
@@ -333,6 +348,46 @@ func settled(c *unstructured.Unstructured) bool {
 		}
 	}
 	return true
+}
+
+// topologyReconciled reports whether the Cluster's condition
+// TopologyReconciled is true for its current generation.
+func topologyReconciled(c *unstructured.Unstructured) bool {
+	conds, _, _ := unstructured.NestedSlice(c.Object, "status", "conditions")
+	for _, x := range conds {
+		if m, ok := x.(map[string]any); ok && m["type"] == "TopologyReconciled" {
+			g, _, _ := unstructured.NestedInt64(m, "observedGeneration")
+			return m["status"] == string(metav1.ConditionTrue) && g == c.GetGeneration()
+		}
+	}
+	return false
+}
+
+// machinesSize sums the sizes of the cluster's machines, those being deleted
+// included: their VMs still exist.
+func (r *ClusterReconciler) machinesSize(ctx context.Context, c *unstructured.Unstructured) (kurnikv1.Quota, error) {
+	var q kurnikv1.Quota
+	l := &unstructured.UnstructuredList{}
+	l.SetGroupVersionKind(gvkProxmoxMachine.GroupVersion().WithKind("ProxmoxMachineList"))
+	if err := uncached(r.APIReader, r.Client).List(ctx, l, client.InNamespace(c.GetNamespace()),
+		client.MatchingLabels{LabelClusterName: c.GetName()}); err != nil {
+		return q, fmt.Errorf("listing the machines of cluster %s: %w", c.GetName(), err)
+	}
+	for _, m := range l.Items {
+		// The class sets the cores, memory and boot disk of every machine;
+		// CAPMOX's default is one socket.
+		sockets, found, _ := unstructured.NestedInt64(m.Object, "spec", "numSockets")
+		if !found {
+			sockets = 1
+		}
+		cores, _, _ := unstructured.NestedInt64(m.Object, "spec", "numCores")
+		mem, _, _ := unstructured.NestedInt64(m.Object, "spec", "memoryMiB")
+		disk, _, _ := unstructured.NestedInt64(m.Object, "spec", "disks", "bootVolume", "sizeGb")
+		q.VCPUs += int(sockets * cores)
+		q.MemoryGiB += int((mem + 1023) / 1024)
+		q.DiskGiB += int(disk)
+	}
+	return q, nil
 }
 
 // releaseRefused unpauses a Cluster being deleted that the platform paused
@@ -518,9 +573,9 @@ func (r *ClusterReconciler) claimLoadBalancers(ctx context.Context, c *unstructu
 
 // keepGranted maintains a granted cluster: its node prefixes and its
 // reservation.
-func (r *ClusterReconciler) keepGranted(ctx context.Context, c *unstructured.Unstructured, tenantName string) error {
+func (r *ClusterReconciler) keepGranted(ctx context.Context, c *unstructured.Unstructured, tenantName string) (ctrl.Result, error) {
 	if err := r.refreshNodePrefixes(ctx, c, tenantName); err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
 	return r.lowerReservation(ctx, c)
 }
