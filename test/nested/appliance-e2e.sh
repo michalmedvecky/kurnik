@@ -206,8 +206,14 @@ platform() { vm "sudo -H kubectl get secrets -A --field-selector metadata.name=c
 platform_before="$(platform)"
 env_before="$(vm sudo sha256sum /var/lib/kurnik-appliance/environment.yaml)"
 vm "echo v0.0.1 | sudo tee /var/lib/kurnik-appliance/installed-version >/dev/null"
+# Shut down as the Proxmox UI does (guest agent, else ACPI). If it hangs,
+# show what the guest is still waiting for.
+if ! pve "qm shutdown $VMID --timeout 300"; then
+  vm "systemctl list-jobs --no-pager; sudo journalctl -b --no-pager -n 150" >"$LOG/a-shutdown.txt" 2>&1 || true
+  cat "$LOG/a-shutdown.txt"
+  fail "the appliance did not shut down in 300 s"
+fi
 pve "set -eu
-  qm shutdown $VMID --timeout 300
   qm set $VMID --delete scsi0
   unused=\$(qm config $VMID | sed -n 's/^\\(unused[0-9]*\\):.*/\\1/p')
   [ -n \"\$unused\" ]
