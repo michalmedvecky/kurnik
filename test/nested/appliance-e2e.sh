@@ -126,8 +126,9 @@ pve "set -eu
   ip link show kapp >/dev/null"
 
 step "Create the appliance VM as docs/appliance.md does"
-mkdir -p "$WORK/vz/import"
-cp "$IMAGE" "$WORK/vz/import/kurnik-appliance.qcow2" # /var/lib/vz of Proxmox is $WORK/vz
+# /var/lib/vz of Proxmox is $WORK/vz; Proxmox made import/ there as root.
+sudo mkdir -p "$WORK/vz/import"
+sudo cp "$IMAGE" "$WORK/vz/import/kurnik-appliance.qcow2"
 pve "set -eu
   qm create $VMID --name kurnik-appliance --ostype l26 --cores 4 --memory 6144 --scsihw virtio-scsi-single \
     --scsi0 ci-thin:0,import-from=local:import/kurnik-appliance.qcow2 --scsi1 ci-thin:40 --boot order=scsi0 \
