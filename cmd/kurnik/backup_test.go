@@ -217,6 +217,16 @@ func TestPodsNotBack(t *testing.T) {
 	}
 }
 
+func TestLocalVolumeDirs(t *testing.T) {
+	got := localVolumeDirs("/var/local-path-provisioner/pvc-1_kurnik-monitoring_mimir-data\n\n" +
+		"/var/local-path-provisioner/../../etc\n/srv/other\n/var/local-path-provisioner\n" +
+		"/var/local-path-provisioner/a'b\n")
+	want := []string{"'/var/local-path-provisioner/pvc-1_kurnik-monitoring_mimir-data'", `'/var/local-path-provisioner/a'\''b'`}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestRestoreKindConfig(t *testing.T) {
 	c := string(restoreKindConfig("/home/a/.kurnik/kurnik/pki"))
 	if !strings.HasPrefix(c, string(monitoringKind())) ||
