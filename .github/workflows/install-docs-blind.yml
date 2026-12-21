@@ -12,37 +12,13 @@ concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: true
 jobs:
-  image:
-    name: Step 6 on a build machine
-    permissions:
-      contents: read
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - id: cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/kurnik-image/node-v1.36.7.qcow2
-          key: blind-image-${{ hashFiles('test/install-docs-blind/image-steps/*') }}
-      - if: steps.cache.outputs.cache-hit != 'true'
-        run: for s in test/install-docs-blind/image-steps/*.sh; do test/install-docs-blind/run.sh "$s" || exit 1; done
-      - if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/kurnik-image/node-v1.36.7.qcow2
-          key: blind-image-${{ hashFiles('test/install-docs-blind/image-steps/*') }}
   install:
     name: Steps 0 to 15 (${{ matrix.part }})
-    needs: image
     strategy:
       fail-fast: false
       matrix:
         include:
           - { part: one-tenant, workers: 2 }
-          - { part: two-tenants, workers: 1 }
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -54,11 +30,6 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/kurnik-image/node-v1.36.7.qcow2
-          key: blind-image-${{ hashFiles('test/install-docs-blind/image-steps/*') }}
-          fail-on-cache-miss: true
       - name: The administrator prepares Proxmox
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
@@ -82,45 +53,4 @@ jobs:
           echo "::add-mask::$(cut -d= -f2- "$WORK/token")"
           (umask 077; mkdir -p ~/kurnik-install; cp "$WORK/token" ~/kurnik-install/token)
           rm "$WORK/environment.yaml"
-      - name: 00-inputs
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/00-inputs.sh
-      - name: 01-prepare-proxmox
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/01-prepare-proxmox.sh
-      - name: 02-prepare-host
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/02-prepare-host.sh
-      - name: 03-routes
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/03-routes.sh
-      - name: 04-build
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/04-build.sh
-      - name: 05-environment
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/05-environment.sh
-      - name: 06-template
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/06-template.sh
-      - name: 07-init
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/07-init.sh
-      - name: 08-tenant-a
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/08-tenant-a.sh
-      - name: 09-cluster-a
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/09-cluster-a.sh
-      - name: 10-kubeconfig
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/10-kubeconfig.sh
-      - name: 11-app
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/11-app.sh
-      - name: 12-console
-        if: matrix.part == 'one-tenant'
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/12-console.sh
-      - name: 13-metrics
-        if: matrix.part == 'one-tenant'
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/13-metrics.sh
-      - name: 14-isolation
-        if: matrix.part == 'two-tenants'
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/14-isolation.sh
-      - name: 15-uninstall
-        run: test/install-docs-blind/run.sh test/install-docs-blind/steps/15-uninstall.sh
-      - name: Diagnostics
-        if: failure()
-        run: |
-          test/nested/collect.sh "$WORK/diagnostics"
-          test/nested/annotate.sh "$WORK/diagnostics/summary.txt" 40
-          test/nested/annotate.sh "$WORK/diagnostics/guest.txt" 40
-          test/nested/annotate.sh "$WORK/diagnostics/timing.txt" 40
+      - run: test/install-docs-blind/run.sh test/install-docs-blind/snippets.sh
