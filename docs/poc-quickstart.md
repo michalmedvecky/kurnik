@@ -667,7 +667,11 @@ kurnik's VMs take of it in `kubectl get proxmoxenvironment -o yaml`, under
 - **Replacing a pool** by another, or its machines by others of a different
   size, needs quota for both for a while: old machines run on until the new
   ones have taken over. With too little left, remove or shrink the old pool
-  first, wait until its machines are gone, then add the new one.
+  first, wait until its machines are gone, then add the new one. The same
+  holds for growing back right after a shrink.
+- **`[ChangePending]`** refuses growth of a cluster with a pool that leaves
+  its replicas to the autoscaler, while Cluster API has not handled the
+  cluster's last change. Apply it again in a few seconds.
 - **Worker pools** are changed only through their `Cluster`. A
   `MachineDeployment` without the topology's labels, any `MachinePool`, and
   more replicas in a pool (all its `MachineDeployment`s together) than the

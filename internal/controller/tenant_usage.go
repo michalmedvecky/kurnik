@@ -141,23 +141,81 @@ func (r *ClusterReconciler) clustersOfTenant(ctx context.Context, o client.Objec
 }
 
 // WorstCase is the reservation a cluster needs at its largest; the
-// admission webhook decides growth with it.
-func WorstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) { return worstCase(c) }
+// admission webhook decides growth with it. live is what LiveReplicas returns.
+func WorstCase(c *unstructured.Unstructured, live map[string]int) (kurnikv1.Quota, error) {
+	return worstCase(c, live)
+}
+
+// LiveReplicas reads how many replicas the MachineDeployments of the stored
+// cluster c have, by pool, when c or a version that is to replace it has a
+// pool that leaves its replicas unset; otherwise it returns nil. Cluster API
+// lets such a pool keep the replicas it has, which can be more than its
+// autoscaler maximum, so the topology alone does not say how many machines it
+// has. Replicas that c sets count too: Cluster API may be about to write them.
+// A MachineDeployment being deleted does not count: its machines are not the
+// pool's any more. reader reads past the cache.
+func LiveReplicas(ctx context.Context, reader client.Reader, c *unstructured.Unstructured, next ...*unstructured.Unstructured) (map[string]int, error) {
+	if !leavesReplicasUnset(c) && !slices.ContainsFunc(next, leavesReplicasUnset) {
+		return nil, nil
+	}
+	mds := &unstructured.UnstructuredList{}
+	mds.SetGroupVersionKind(gvkMachineDeploymentList)
+	if err := reader.List(ctx, mds, client.InNamespace(c.GetNamespace()),
+		client.MatchingLabels{LabelClusterName: c.GetName()}); err != nil {
+		return nil, fmt.Errorf("listing the MachineDeployments of cluster %s: %w", c.GetName(), err)
+	}
+	live := map[string]int{}
+	for _, md := range mds.Items {
+		if !md.GetDeletionTimestamp().IsZero() {
+			continue
+		}
+		n, _, _ := unstructured.NestedInt64(md.Object, "spec", "replicas")
+		pool := md.GetLabels()[labelDeploymentName]
+		live[pool] = satAdd(live[pool], max(int(n), 0))
+	}
+	pools, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
+	for _, p := range pools {
+		md, _ := p.(map[string]any)
+		if n, set := poolReplicas(md); set {
+			name, _ := md["name"].(string)
+			live[name] = max(live[name], n)
+		}
+	}
+	return live, nil
+}
+
+// leavesReplicasUnset tells whether a pool of the cluster has no replicas.
+func leavesReplicasUnset(c *unstructured.Unstructured) bool {
+	mds, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
+	return slices.ContainsFunc(mds, func(m any) bool {
+		md, _ := m.(map[string]any)
+		_, set := poolReplicas(md)
+		return !set
+	})
+}
+
+// TopologySeen reports whether Cluster API has handled the cluster's current
+// generation, successfully or not: from then on it writes nothing of an older
+// one to the MachineDeployments, so LiveReplicas can be relied on.
+func TopologySeen(c *unstructured.Unstructured) bool {
+	_, seen := topologyCondition(c)
+	return seen
+}
 
 // Growth is what an update of a cluster from oldC to newC can add to the
 // machines it already has or may still have. A part (the control plane or a
 // pool, by name) that is removed or shrinks gives nothing back here: its
 // machines run on until they are deleted, and lowerReservation gives their
 // quota back then. A part that changes its size has, while it rolls, machines
-// of both.
-func Growth(oldC, newC *unstructured.Unstructured) (kurnikv1.Quota, error) {
+// of both. live is what LiveReplicas returns for both versions.
+func Growth(oldC, newC *unstructured.Unstructured, live map[string]int) (kurnikv1.Quota, error) {
 	var add kurnikv1.Quota
-	news, err := clusterParts(newC)
+	news, err := clusterParts(newC, live)
 	if err != nil {
 		return add, err
 	}
 	// Old parts that do not parse count as none, so everything is growth.
-	olds, _ := clusterParts(oldC)
+	olds, _ := clusterParts(oldC, live)
 	before := make(map[string]clusterPart, len(olds))
 	for _, p := range olds {
 		before[p.pool] = p

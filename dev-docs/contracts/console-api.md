@@ -192,7 +192,11 @@ The console asks before it writes: it sends the `Cluster` with
   of a removed, shrunk or resized pool run on until they are deleted, so a
   new or larger pool comes on top of what the cluster already reserves, even
   when its largest size stays the same (decided by the product owner on
-  2026-12-21).
+  2026-12-21). A pool that leaves its replicas unset counts at least the
+  replicas its `MachineDeployment` has, which can be above its autoscaler
+  maximum. Until Cluster API has handled the cluster's last change that
+  number is not final, and growth is refused with `[ChangePending]`; the
+  same request passes seconds later.
 - **Everything else is allowed:** deletion, a change that raises no
   part of the cluster (a shrink, also after an administrator lowered the
   quota), and changes by platform controllers, exempted by `matchConditions`

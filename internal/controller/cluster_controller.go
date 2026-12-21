@@ -140,8 +140,9 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	if msg := oidcRefusal(c, inst); msg != "" {
 		return r.refuse(ctx, c, "IdentityProviderInvalid", msg, time.Minute)
 	}
-	// Quota: the worst case of this cluster plus what is granted already.
-	want, err := worstCase(c)
+	// Quota: the worst case of this cluster plus what is granted already. A
+	// cluster not granted yet has no machines.
+	want, err := worstCase(c, nil)
 	if err != nil {
 		return r.refuse(ctx, c, "InvalidTopology", err.Error(), 0)
 	}
@@ -295,13 +296,17 @@ func (r *ClusterReconciler) lowerReservation(ctx context.Context, c *unstructure
 	if !ok || !settled(c) {
 		return ctrl.Result{}, nil
 	}
-	want, err := worstCase(c)
+	live, err := LiveReplicas(ctx, uncached(r.APIReader, r.Client), c)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	want, err := worstCase(c, live)
 	if err != nil || want == reserved || Exceeds(want, reserved) {
 		return ctrl.Result{}, nil
 	}
 	// The status counts machines, not their sizes, and may still be from
 	// before the shrink reached the worker pools: ask the machines.
-	fit, err := r.machinesFit(ctx, c)
+	fit, err := r.machinesFit(ctx, c, live)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -353,14 +358,22 @@ func settled(c *unstructured.Unstructured) bool {
 // topologyReconciled reports whether the Cluster's condition
 // TopologyReconciled is true for its current generation.
 func topologyReconciled(c *unstructured.Unstructured) bool {
+	status, current := topologyCondition(c)
+	return current && status == string(metav1.ConditionTrue)
+}
+
+// topologyCondition returns the status of the Cluster's condition
+// TopologyReconciled and whether it is of the current generation.
+func topologyCondition(c *unstructured.Unstructured) (status string, current bool) {
 	conds, _, _ := unstructured.NestedSlice(c.Object, "status", "conditions")
 	for _, x := range conds {
 		if m, ok := x.(map[string]any); ok && m["type"] == "TopologyReconciled" {
 			g, _, _ := unstructured.NestedInt64(m, "observedGeneration")
-			return m["status"] == string(metav1.ConditionTrue) && g == c.GetGeneration()
+			status, _ = m["status"].(string)
+			return status, g == c.GetGeneration()
 		}
 	}
-	return false
+	return "", false
 }
 
 // machinesFit reports whether every machine of the cluster, those being
@@ -368,8 +381,8 @@ func topologyReconciled(c *unstructured.Unstructured) bool {
 // part it still has, no larger than that part's size, and no more of them than
 // the part can have. A total over the cluster would not do: machines of a
 // removed pool would fit into what another pool reserves but does not use yet.
-func (r *ClusterReconciler) machinesFit(ctx context.Context, c *unstructured.Unstructured) (bool, error) {
-	parts, err := clusterParts(c)
+func (r *ClusterReconciler) machinesFit(ctx context.Context, c *unstructured.Unstructured, live map[string]int) (bool, error) {
+	parts, err := clusterParts(c, live)
 	if err != nil {
 		return false, err
 	}
@@ -767,9 +780,10 @@ func equalStrings(have []any, want []string) bool {
 
 // worstCase is the cluster's reservation (API contract, section 6): control
 // plane plus every pool at its maximum, plus the machines a rollout adds: one
-// for the control plane, maxSurge (at least one) for each pool.
-func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
-	parts, err := clusterParts(c)
+// for the control plane, maxSurge (at least one) for each pool. live is what
+// LiveReplicas returns.
+func worstCase(c *unstructured.Unstructured, live map[string]int) (kurnikv1.Quota, error) {
+	parts, err := clusterParts(c, live)
 	if err != nil {
 		return kurnikv1.Quota{}, err
 	}
@@ -807,7 +821,8 @@ type clusterPart struct {
 }
 
 // clusterParts lists the control plane and the worker pools at their largest.
-func clusterParts(c *unstructured.Unstructured) ([]clusterPart, error) {
+// live is what LiveReplicas returns.
+func clusterParts(c *unstructured.Unstructured, live map[string]int) ([]clusterPart, error) {
 	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
 	cp := Size{VCPUs: 2, MemoryGiB: 4, DiskGiB: 40}
 	wk := Size{VCPUs: 4, MemoryGiB: 8, DiskGiB: 60}
@@ -831,25 +846,28 @@ func clusterParts(c *unstructured.Unstructured) ([]clusterPart, error) {
 	mds, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
 	for _, m := range mds {
 		md, _ := m.(map[string]any)
-		n := 1
-		switch r := md["replicas"].(type) {
-		case int64:
-			n = int(r)
-		case float64: // decoded by encoding/json rather than the API machinery
-			n = int(r)
+		name, _ := md["name"].(string)
+		n, set := poolReplicas(md)
+		if !set {
+			n = max(1, live[name])
 		}
 		if n < 0 {
 			return nil, fmt.Errorf("pool %v: replicas must be at least 0", md["name"])
 		}
 		if meta, ok := md["metadata"].(map[string]any); ok {
 			if a, ok := meta["annotations"].(map[string]any); ok {
-				if s, ok := a["cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"].(string); ok {
+				// The quota covers whichever is larger: the replicas now or
+				// what the autoscaler may grow to. Cluster API starts a pool
+				// at its min-size, even when that is above its max-size.
+				for _, bound := range []string{"max-size", "min-size"} {
+					s, ok := a["cluster.x-k8s.io/cluster-api-autoscaler-node-group-"+bound].(string)
+					if !ok {
+						continue
+					}
 					v, err := strconv.Atoi(s)
 					if err != nil || v < 0 {
-						return nil, fmt.Errorf("pool %v: max-size %q is not a whole number of at least 0", md["name"], s)
+						return nil, fmt.Errorf("pool %v: %s %q is not a whole number of at least 0", md["name"], bound, s)
 					}
-					// The quota covers whichever is larger: the replicas now or
-					// what the autoscaler may grow to.
 					n = max(n, v)
 				}
 			}
@@ -858,7 +876,7 @@ func clusterParts(c *unstructured.Unstructured) ([]clusterPart, error) {
 			return nil, fmt.Errorf("pool %v: replicas must be at least 0", md["name"])
 		}
 		if n > maxReplicas {
-			return nil, fmt.Errorf("pool %v: %d replicas (the larger of replicas and the autoscaler max-size); at most %d are allowed", md["name"], n, maxReplicas)
+			return nil, fmt.Errorf("pool %v: %d replicas (the largest of replicas and the autoscaler's min-size and max-size); at most %d are allowed", md["name"], n, maxReplicas)
 		}
 		s := wk
 		if vs, ok := md["variables"].(map[string]any); ok {
@@ -877,10 +895,21 @@ func clusterParts(c *unstructured.Unstructured) ([]clusterPart, error) {
 			return nil, fmt.Errorf("pool %v: %d replicas and %d more during a rollout (maxSurge); at most %d are allowed",
 				md["name"], n, surge, maxReplicas)
 		}
-		name, _ := md["name"].(string)
 		parts = append(parts, clusterPart{pool: name, size: s, machines: n + surge})
 	}
 	return parts, nil
+}
+
+// poolReplicas is the replicas a pool of the topology sets, and whether it
+// sets them.
+func poolReplicas(md map[string]any) (int, bool) {
+	switch r := md["replicas"].(type) {
+	case int64:
+		return int(r), true
+	case float64: // decoded by encoding/json rather than the API machinery
+		return int(r), true
+	}
+	return 0, false
 }
 
 // OverQuota reports whether others plus want is more than quota, for
