@@ -105,13 +105,30 @@ func (s *setupServer) backup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{cmdBackup: setupBackupSkipped})
 		return
 	}
-	cfg, err := req.write(dir)
+	// Everything is written as *.new first and tried; only a backup that
+	// worked replaces what the timer uses.
+	const pendingSuffix = ".new"
+	pendingFiles := []string{setupBackupConfig, setupBackupRecipients, setupBackupS3Key}
+	removePending := func() {
+		for _, f := range pendingFiles {
+			_ = os.Remove(filepath.Join(dir, f+pendingSuffix))
+		}
+	}
+	pendingCfg, err := req.write(dir, pendingSuffix)
 	if err != nil {
+		removePending()
 		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	pending := filepath.Join(dir, setupBackupConfig+".new")
-	if err := os.WriteFile(pending, cfg, 0o600); err != nil {
+	finalCfg, err := req.config(dir, "")
+	if err != nil {
+		removePending()
+		jsonError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	pending := filepath.Join(dir, setupBackupConfig+pendingSuffix)
+	if err := os.WriteFile(pending, pendingCfg, 0o600); err != nil {
+		removePending()
 		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -119,8 +136,21 @@ func (s *setupServer) backup(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), setupBackupTimeout)
 	defer cancel()
 	if err := s.runBackup(ctx, []string{cmdBackup, "--config", pending}, &out); err != nil {
-		_ = os.Remove(pending)
+		removePending()
 		writeJSON(w, map[string]any{keyError: "the first backup failed: " + err.Error(), "log": out.String()})
+		return
+	}
+	for _, f := range []string{setupBackupRecipients, setupBackupS3Key} {
+		from := filepath.Join(dir, f+pendingSuffix)
+		if _, err := os.Stat(from); err == nil {
+			if err := os.Rename(from, filepath.Join(dir, f)); err != nil {
+				jsonError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+	}
+	if err := os.WriteFile(pending, finalCfg, 0o600); err != nil {
+		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if err := os.Rename(pending, filepath.Join(dir, setupBackupConfig)); err != nil {
@@ -132,8 +162,9 @@ func (s *setupServer) backup(w http.ResponseWriter, r *http.Request) {
 }
 
 // write checks the request and writes the recipients and the S3 key into
-// dir; it returns the configuration for kurnik backup --config.
-func (req setupBackupRequest) write(dir string) ([]byte, error) {
+// dir, with suffix after their names; it returns the configuration for
+// kurnik backup --config that uses those files.
+func (req setupBackupRequest) write(dir, suffix string) ([]byte, error) {
 	recipients := strings.TrimSpace(req.Recipients)
 	if recipients == "" {
 		return nil, errors.New("give at least one age public key (age1pq1...); its private key stays with you")
@@ -142,34 +173,50 @@ func (req setupBackupRequest) write(dir string) ([]byte, error) {
 		return nil, errors.New("that is a private key: give the public key (age-keygen -y prints it), " +
 			"and keep the private key away from this appliance")
 	}
-	recPath := filepath.Join(dir, setupBackupRecipients)
+	recPath := filepath.Join(dir, setupBackupRecipients+suffix)
 	if err := os.WriteFile(recPath, []byte(recipients+"\n"), 0o600); err != nil {
 		return nil, err
 	}
 	if _, err := readRecipients(nil, []string{recPath}); err != nil {
 		return nil, err
 	}
+	cfg, err := req.config(dir, suffix)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(req.To, "s3://") {
+		if err := os.WriteFile(filepath.Join(dir, setupBackupS3Key+suffix),
+			[]byte(req.S3AccessKey+":"+req.S3SecretKey+"\n"), 0o600); err != nil {
+			return nil, err
+		}
+	}
+	return cfg, nil
+}
+
+// config checks the location and returns the configuration for kurnik
+// backup --config, naming the files of dir with suffix.
+func (req setupBackupRequest) config(dir, suffix string) ([]byte, error) {
 	keep := req.Keep
 	if keep <= 0 {
 		keep = setupBackupKeep
 	}
-	cfg := backupConfig{To: strings.TrimSpace(req.To), Keep: keep, RecipientsFile: recPath}
+	cfg := backupConfig{To: strings.TrimSpace(req.To), Keep: keep,
+		RecipientsFile: filepath.Join(dir, setupBackupRecipients+suffix)}
 	switch {
 	case strings.HasPrefix(cfg.To, "s3://"):
 		if req.S3Endpoint == "" || req.S3AccessKey == "" || req.S3SecretKey == "" {
 			return nil, errors.New("an s3:// location needs the endpoint, an access key and its secret")
 		}
-		if strings.ContainsAny(req.S3AccessKey, ":\n") || strings.Contains(req.S3SecretKey, "\n") {
-			return nil, errors.New("the access key must not contain ':' or a line break, the secret no line break")
-		}
-		keyPath := filepath.Join(dir, setupBackupS3Key)
-		if err := os.WriteFile(keyPath, []byte(req.S3AccessKey+":"+req.S3SecretKey+"\n"), 0o600); err != nil {
-			return nil, err
+		if strings.ContainsAny(req.S3AccessKey, ": \t\r\n") || strings.ContainsAny(req.S3SecretKey, " \t\r\n") {
+			return nil, errors.New("the access key must not contain ':' or spaces, the secret no spaces or line breaks")
 		}
 		cfg.S3 = &backupS3Config{Endpoint: strings.TrimSpace(req.S3Endpoint), Region: strings.TrimSpace(req.S3Region),
-			CredentialsFile: keyPath, Insecure: req.S3Insecure}
-		if _, err := openStore(cfg.To, siteS3{endpoint: cfg.S3.Endpoint, credentialsFile: keyPath}); err != nil {
-			return nil, err
+			CredentialsFile: filepath.Join(dir, setupBackupS3Key+suffix), Insecure: req.S3Insecure}
+		if bucket, _, _ := strings.Cut(strings.TrimPrefix(cfg.To, "s3://"), "/"); bucket == "" {
+			return nil, fmt.Errorf("%q names no bucket; write s3://bucket[/prefix]", cfg.To)
+		}
+		if strings.Contains(cfg.S3.Endpoint, "/") {
+			return nil, fmt.Errorf("the S3 endpoint %q must be host[:port], without a scheme or path", cfg.S3.Endpoint)
 		}
 	case filepath.IsAbs(cfg.To):
 		network, err := isNetworkFS(cfg.To)

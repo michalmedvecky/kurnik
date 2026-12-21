@@ -142,7 +142,8 @@ OS disk), each mode 0600:
   }
   ```
 
-  For a mounted share, give its directory as `"to"` and leave out `"s3"`.
+  An `s3://` location needs the `"s3"` block; for a mounted share, give its
+  directory as `"to"` and leave out `"s3"`.
 
 Then try it once with `systemctl start kurnik-backup.service` and read
 `journalctl -u kurnik-backup.service`. The timer, `kurnik-backup.timer`,

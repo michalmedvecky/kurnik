@@ -108,6 +108,43 @@ func TestSetupBackupConfigured(t *testing.T) {
 	}
 }
 
+func TestSetupBackupReconfigureFails(t *testing.T) {
+	h, _ := backupHarness(t)
+	h.s.install.state = stateSucceeded
+	id, _ := age.GenerateHybridIdentity()
+	req := map[string]any{"recipients": id.Recipient().String(), "to": "s3://bucket", "s3Endpoint": "s3.example.com",
+		"s3AccessKey": "ak", "s3SecretKey": "sk"}
+	if code, m := h.do("POST", "/api/backup", req); code != 200 || m["backup"] != "configured" {
+		t.Fatalf("first: %d %v", code, m)
+	}
+	dir := filepath.Join(h.s.stateDir, setupBackupDir)
+	before := map[string]string{}
+	for _, f := range []string{setupBackupConfig, setupBackupRecipients, setupBackupS3Key} {
+		b, _ := os.ReadFile(filepath.Join(dir, f))
+		before[f] = string(b)
+	}
+	h.s.runBackup = func(context.Context, []string, io.Writer) error { return errors.New("exit status 1") }
+	other, _ := age.GenerateHybridIdentity()
+	req["recipients"], req["s3SecretKey"], req["to"] = other.Recipient().String(), "other", "s3://elsewhere"
+	if code, m := h.do("POST", "/api/backup", req); code != 200 || m["error"] == nil {
+		t.Fatalf("second: %d %v", code, m)
+	}
+	for f, want := range before {
+		if b, _ := os.ReadFile(filepath.Join(dir, f)); string(b) != want {
+			t.Errorf("%s changed by a failed reconfiguration", f)
+		}
+	}
+	if es, _ := filepath.Glob(filepath.Join(dir, "*.new")); len(es) > 0 {
+		t.Errorf("left behind: %v", es)
+	}
+	var c backupConfig
+	b, _ := os.ReadFile(filepath.Join(dir, setupBackupConfig))
+	_ = json.Unmarshal(b, &c)
+	if strings.Contains(string(b), ".new") || c.To != "s3://bucket" {
+		t.Errorf("config after failed reconfiguration: %s", b)
+	}
+}
+
 func TestSetupBackupFirstRunFails(t *testing.T) {
 	h, _ := backupHarness(t)
 	h.s.install.state = stateSucceeded
@@ -141,6 +178,8 @@ func TestSetupBackupRefuses(t *testing.T) {
 		"local disk":   {"recipients": pq, "to": t.TempDir()},
 		"s3 no secret": {"recipients": pq, "to": "s3://b", "s3Endpoint": "e", "s3AccessKey": "a"},
 		"colon in key": {"recipients": pq, "to": "s3://b", "s3Endpoint": "e", "s3AccessKey": "a:b", "s3SecretKey": "s"},
+		"space secret": {"recipients": pq, "to": "s3://b", "s3Endpoint": "e", "s3AccessKey": "a", "s3SecretKey": "s "},
+		"no bucket":    {"recipients": pq, "to": "s3://", "s3Endpoint": "e", "s3AccessKey": "a", "s3SecretKey": "s"},
 	} {
 		if code, m := h.do("POST", "/api/backup", req); code != 400 {
 			t.Errorf("%s: %d %v", name, code, m)
