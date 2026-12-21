@@ -134,7 +134,8 @@ sudo vgcreate -q ci "$loop"
 sudo lvcreate -q -l 95%FREE --thinpool data ci
 # From here only the container drives this VG: the host neither activates
 # nor monitors it.
-sudo vgchange -q --setautoactivation n --monitor n ci
+sudo vgchange -q --setautoactivation n ci
+sudo vgchange -q --monitor n ci
 sudo vgchange -q -an ci
 pve "set -eu
   vgscan -q; vgchange -q -ay ci
