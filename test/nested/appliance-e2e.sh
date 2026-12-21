@@ -4,7 +4,10 @@
 # docs/appliance.md, drives the setup wizard's API as a browser would
 # (setup code from the guest agent, certificate check, token, discovery,
 # kurnik init, token deletion), makes a tenant in the installed kurnik, then
-# runs the upgrade mode of the wizard. Usage:
+# upgrades it as docs/appliance.md says: the OS disk replaced (by the same
+# image, with an older version recorded on the data disk), the wizard in
+# upgrade mode, and a second tenant afterwards. Not covered here: a workload
+# cluster and uploading through the Proxmox API (see the README). Usage:
 #
 #   test/nested/appliance-e2e.sh IMAGE.qcow2
 #
@@ -62,7 +65,7 @@ sign_in() {
   code="$(pve "pvesh get /nodes/pve/qemu/$VMID/agent/file-read --file /var/lib/kurnik-appliance/code --output-format json" |
     jq -r .content | tr -d '\n')"
   [[ "$code" =~ ^[a-z]+(-[a-z]+){5}$ ]] || fail "no setup code on the appliance: '$code'"
-  ALLOW_FAIL=1 api POST /api/login '{"code":"wrong-wrong-wrong-wrong-wrong-wrong"}' | grep -q 'wrong setup code' ||
+  grep -q 'wrong setup code' <<<"$(ALLOW_FAIL=1 api POST /api/login '{"code":"wrong-wrong-wrong-wrong-wrong-wrong"}')" ||
     fail "a wrong code was not refused"
   sleep 1.1 # one try a second
   api POST /api/login "$(jq -nc --arg c "$code" '{code:$c}')" >/dev/null
@@ -73,11 +76,16 @@ connect() {
   local cert fp
   cert="$(api POST /api/proxmox/certificate "{\"url\":\"$PVE_IP\"}")"
   fp="$(jq -r .fingerprint <<<"$cert")"
+  # What the person compares: the fingerprint the wizard shows against the
+  # one Proxmox reports for its own certificate.
+  pve "pvesh get /nodes/pve/certificates/info --output-format json" |
+    jq -e --arg fp "$fp" 'map(.fingerprint | ascii_upcase) | index($fp | ascii_upcase)' >/dev/null ||
+    fail "the wizard shows fingerprint $fp, which no Proxmox certificate has"
   [ "$(jq -r .verified <<<"$cert")" = false ] || fail "the self-signed certificate was trusted: $cert"
-  ALLOW_FAIL=1 api POST /api/proxmox "$(jq -nc --rawfile t "$WORK/$1" '{url:"192.0.2.10",token:($t|rtrimstr("\n"))}')" |
-    grep -q 'neither trusted' || fail "the token was sent without a confirmed certificate"
-  api POST /api/proxmox "$(jq -nc --rawfile t "$WORK/$1" --arg fp "$fp" \
-    '{url:"192.0.2.10",token:($t|rtrimstr("\n")),fingerprint:$fp}')" | jq -c .
+  grep -q 'neither trusted' <<<"$(ALLOW_FAIL=1 api POST /api/proxmox \
+    "$(jq -nc --rawfile t "$WORK/$1" --arg u "$PVE_IP" '{url:$u,token:($t|rtrimstr("\n"))}')")" || fail "the token was sent without a confirmed certificate"
+  api POST /api/proxmox "$(jq -nc --rawfile t "$WORK/$1" --arg fp "$fp" --arg u "$PVE_IP" \
+    '{url:$u,token:($t|rtrimstr("\n")),fingerprint:$fp}')" | jq -c .
 }
 
 # run_init JSON LOGFILE: starts kurnik init and follows it to the end.
@@ -99,19 +107,20 @@ run_init() {
 
 # finish TOKEN-FILE: the token is refused for good, then setup ends.
 finish() {
-  local r user name
+  local r user name cmd
   r="$(api POST /api/finish)"
   [ "$(jq -r .tokenDeleted <<<"$r")" = false ] || fail "setup ended while the token still worked: $r"
   user="$(token_id "$1" | cut -d'!' -f1)"; name="$(token_id "$1" | cut -d'!' -f2)"
-  jq -r .deleteCommand <<<"$r" | grep -qx "pveum user token remove $user $name" ||
-    fail "unexpected delete command: $r"
-  pve "pveum user token remove $user $name"
+  cmd="$(jq -r .deleteCommand <<<"$r")"
+  grep -qx "pveum user token remove $user $name" <<<"$cmd" || fail "unexpected delete command: $r"
+  pve "set -eu; $cmd" # as printed, as the person runs it
   r="$(api POST /api/finish)"
   [ "$(jq -r .tokenDeleted <<<"$r")" = true ] || fail "setup did not see the token deleted: $r"
   sleep 5
   ! vm systemctl is-active --quiet kurnik-setup || fail "kurnik setup still runs after the end"
   vm sudo test -f /var/lib/kurnik-appliance/setup-done || fail "no setup-done"
   ! vm sudo test -e /var/lib/kurnik-appliance/code || fail "the setup code outlived setup"
+  ! vm sudo test -e /etc/issue.d/50-kurnik-setup.issue || fail "the setup banner outlived setup"
   vm sudo grep -rq "$(cut -d= -f2 "$WORK/$1")" /var/lib/kurnik-appliance /etc /root 2>/dev/null &&
     fail "the token's secret is on the appliance's disk"
   true
@@ -159,52 +168,74 @@ run_init "$(jq -nc --argjson r "$(jq .vmidRange <<<"$d")" '{name:"ci", nodes:["p
   zone:"kurnik", templatePool:"kurnik-images", dnsServers:["1.1.1.1"], vmidStart:$r.start, vmidEnd:$r.end,
   monitoringSeries:100000}')" "$LOG/a-init.log"
 finish setup1
-pve "qm config $VMID" | grep -q '^tags:.*kurnik-appliance' || fail "the appliance VM is not tagged"
-pve "pveum user token list kurnik-setup@pve --output-format json" | jq -e 'length == 0' >/dev/null ||
-  fail "a setup token is left"
+grep -q '^tags:.*kurnik-appliance' <<<"$(pve "qm config $VMID")" || fail "the appliance VM is not tagged"
+! pve "pveum user list --output-format json" | jq -e 'map(.userid) | index("kurnik-setup@pve")' >/dev/null ||
+  fail "the setup user is left, with Administrator on /"
 
 step "The installed kurnik makes a tenant"
 # ssh hands the remote shell one string: no shell syntax in these arguments.
 vm sudo -H kubectl wait proxmoxenvironment/ci --for=condition=Ready --timeout=1m ||
   fail "environment ci is not Ready"
-vm sudo -H kubectl apply -f - <<'EOF'
+# tenant NAME NET: a Tenant on NET.0/25 (NET is three octets and a dot
+# offset, e.g. 198.51.100 0), applied in the appliance, waited for.
+tenant() {
+  vm sudo -H kubectl apply -f - <<EOF
 apiVersion: kurnik.run/v1alpha1
 kind: Tenant
-metadata: {name: team-a}
+metadata: {name: $1}
 spec:
   environmentName: ci
-  quota: {vcpus: 4, memoryGiB: 8, diskGiB: 40, clusters: 1}
-  owners: ["group:team-a-admins"]
+  quota: {vcpus: 2, memoryGiB: 4, diskGiB: 20, clusters: 1}
+  owners: ["group:$1-admins"]
   network:
     subnets:
-    - cidr: 198.51.100.0/24
-      gateway: 198.51.100.1
-      addresses: [198.51.100.20-198.51.100.99]
+    - cidr: 198.51.100.$2/25
+      gateway: 198.51.100.$(($2 + 1))
+      addresses: [198.51.100.$(($2 + 20))-198.51.100.$(($2 + 99))]
     snat: true
   storage: [ci-thin]
 EOF
-vm sudo -H kubectl wait tenant/team-a --for=condition=Ready --timeout=5m
+  vm sudo -H kubectl wait "tenant/$1" --for=condition=Ready --timeout=5m
+}
+tenant team-a 0
 
-step "Upgrade mode: an older version recorded, a new token, kurnik init again"
-vm "echo v0.0.1 | sudo tee /var/lib/kurnik-appliance/installed-version >/dev/null; sudo systemctl restart kurnik-setup"
+step "Upgrade: a new OS disk as docs/appliance.md says, the wizard in upgrade mode"
+# The same image stands in for the new version: an older version recorded
+# on the data disk makes it one.
+platform() { vm "sudo -H kubectl get secrets -A --field-selector metadata.name=ci-platform-token -o 'jsonpath={.items[*].data}' | sha256sum"; }
+platform_before="$(platform)"
+env_before="$(vm sudo sha256sum /var/lib/kurnik-appliance/environment.yaml)"
+vm "echo v0.0.1 | sudo tee /var/lib/kurnik-appliance/installed-version >/dev/null"
+pve "set -eu
+  qm shutdown $VMID --timeout 300
+  qm set $VMID --delete scsi0
+  unused=\$(qm config $VMID | sed -n 's/^\\(unused[0-9]*\\):.*/\\1/p')
+  [ -n \"\$unused\" ]
+  qm disk unlink $VMID --idlist \"\$unused\" --force
+  qm set $VMID --scsi0 ci-thin:0,import-from=local:import/kurnik-appliance.qcow2 --boot order=scsi0
+  qm start $VMID"
 start=$SECONDS
-until vm sudo test -s /var/lib/kurnik-appliance/code; do
-  ((SECONDS - start < 120)) || fail "no setup code in upgrade mode"
-  sleep 2
+until vm sudo test -s /var/lib/kurnik-appliance/code 2>/dev/null; do
+  ((SECONDS - start < 600)) || fail "no setup code in upgrade mode 600 s after start"
+  sleep 5
 done
 sign_in
 st="$(api GET /api/state)"
-jq -e '.upgrade == true and .installedVersion == "v0.0.1" and .endpoint == "https://192.0.2.10:8006"' <<<"$st" >/dev/null ||
+jq -e --arg u "https://$PVE_IP:8006" '.upgrade == true and .installedVersion == "v0.0.1" and .endpoint == $u' <<<"$st" >/dev/null ||
   fail "not in upgrade mode: $st"
 new_token setup2
 connect setup2
-env_before="$(vm sudo sha256sum /var/lib/kurnik-appliance/environment.yaml)"
 run_init '{}' "$LOG/a-upgrade.log"
 [ "$(vm sudo sha256sum /var/lib/kurnik-appliance/environment.yaml)" = "$env_before" ] ||
   fail "the upgrade changed environment.yaml"
 finish setup2
 [ "$(vm sudo cat /var/lib/kurnik-appliance/installed-version)" = "$(vm kurnik version | cut -d' ' -f2)" ] ||
   fail "the upgrade did not record the version"
-vm sudo -H kubectl wait tenant/team-a --for=condition=Ready --timeout=5m
+[ "$(platform)" = "$platform_before" ] ||
+  fail "the upgrade changed the platform token: the operator may hold the deleted setup token"
+vm sudo -H kubectl wait proxmoxenvironment/ci --for=condition=Ready --timeout=2m
+# The operator still works on Proxmox with its own token: a new tenant.
+tenant team-b 128
+vm sudo -H kubectl wait tenant/team-a --for=condition=Ready --timeout=1m
 
 printf '\nAppliance end-to-end test passed.\n'

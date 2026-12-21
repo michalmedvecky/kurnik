@@ -173,7 +173,9 @@ supported.
 ## Security
 
 - **The appliance holds every tenant.** Whoever has `VM.Console`,
-  `VM.Monitor`, `VM.Config.*` or `VM.Backup` on the appliance VM, can read
+  `VM.Monitor`, `VM.Config.*`, `VM.Backup` or, with the guest agent on,
+  `VM.GuestAgent.*` (file read and write, commands as root) on the appliance
+  VM, can read
   its backups, or has `Sys.Console` or root on a node that holds its disk,
   can reach every tenant's Proxmox tokens. Keep it in an
   administrators-only pool, and encrypt its backups.
