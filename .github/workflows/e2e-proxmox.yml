@@ -170,6 +170,8 @@ jobs:
           KURNIK_LAB_SUBNET: 198.51.100.0/24
           KURNIK_LAB_STORAGE: ci-thin
           KURNIK_LAB_NODE_MEMORY_GIB: "3"
+          # Destroy and restore the management cluster mid-test (decision 0034).
+          KURNIK_LAB_RESTORE: "1"
           # Leave a failed run's objects for the diagnostics; the runner is thrown away.
           KURNIK_LAB_KEEP: "1"
         run: go test -tags=lab ./test/lab/ -timeout 100m -v -count=1 2>&1 | tee "$WORK/logs/80-lab.log"

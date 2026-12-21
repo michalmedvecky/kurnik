@@ -11,6 +11,12 @@ the tenant, and checks on Proxmox that nothing is left. It needs a
 management cluster made by `kurnik init`; the environment variables are in
 `lab/lab_test.go`.
 
+With `KURNIK_LAB_RESTORE=1` (set in CI) the lab test also destroys the kind
+management cluster after its workload checks and restores it with
+`kurnik backup` and `kurnik restore` (`lab/restore_test.go`); deleting the
+cluster and the tenant then runs against the restored cluster.
+`backup/kind.sh` checks backup and restore on kind alone, without Proxmox.
+
 `lab/upgrade_test.go` checks that `kurnik init` of a new version leaves a
 running cluster alone (decision 0033): run it with `KURNIK_LAB_UPGRADE=before`
 against the old installation, run `kurnik init` of the new version, then run
