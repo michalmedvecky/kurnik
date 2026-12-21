@@ -21,6 +21,19 @@ qemu-img info "$img"
 
 git clone -q --depth 1 --branch "$IMAGE_BUILDER_REF" https://github.com/kubernetes-sigs/image-builder "$BUILD/image-builder"
 cd "$BUILD/image-builder/images/capi"
+# Flatcar's Proxmox VE image runs afterburn, which leaves the cidata drive
+# mounted under /tmp; image-builder's cleanup of /tmp then fails (busy).
+python3 - <<'PY'
+p = "ansible/roles/sysprep/tasks/main.yml"
+s = open(p).read()
+a = "- name: Find temp files\n"
+assert s.count(a) == 1
+open(p, "w").write(s.replace(a, """- name: Unmount what afterburn left in /tmp
+  ansible.builtin.shell: findmnt -rno TARGET | grep '^/tmp/afterburn' | xargs -r umount
+  changed_when: true
+
+""" + a))
+PY
 python3 -m venv "$BUILD/venv"
 export PATH="$BUILD/venv/bin:$PWD/.local/bin:$HOME/.local/bin:$PATH"
 pip install -q "ansible-core==$(sed -n 's/^_version_ansible_core="\(.*\)"$/\1/p' hack/utils.sh)"
@@ -51,7 +64,7 @@ export PACKER_LOG=0 ANSIBLE_NOCOLOR=1 PACKER_NO_COLOR=1
 if ! PACKER_VAR_FILES="$BUILD/vars.json" make build-qemu-flatcar > "$BUILD/build.log" 2>&1; then
   # Only what the build itself said, without Packer's own crash dump.
   sed -e 's/\x1b\[[0-9;]*m//g' "$BUILD/build.log" | grep -vE 'packer-plugin|plugin process exited|machine readable' |
-    grep -E 'PLAY|TASK|fatal|UNREACHABLE|FAILED|unreachable=|msg|rror|qemu: (Provision|Connected|Waiting|Post-reboot|Build)|sshd|\+ ' | cut -c1-600 | tail -60
+    grep -E 'PLAY|TASK|fatal|UNREACHABLE|FAILED|unreachable=|msg|rror|qemu: (Provision|Connected|Waiting|Post-reboot|Build)|sshd|\+ ' | cut -c1-900 | tail -45
   exit 1
 fi
 tail -5 "$BUILD/build.log"
