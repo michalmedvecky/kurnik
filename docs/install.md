@@ -60,9 +60,11 @@ of this page uses.
 **Capacity.** The two clusters of this page are five VMs with 16 vCPUs, 32
 GiB of memory and 260 GiB of disk at the default sizes. The Proxmox
 provider does not place a VM on a node whose memory is already promised to
-other VMs (counted by their configured size, running or not), so check that
-the node has that much left; step 1 has the command. If it has less, make
-the machines smaller, see [machine sizes](#machine-sizes).
+other VMs and containers (counted by their configured size, running or not;
+templates do not count), so check that the node has that much left; step 1
+has the commands. A rolling update needs one more machine for a while, up
+to 8 GiB. If the node has less, make the machines smaller, see
+[machine sizes](#machine-sizes).
 
 Kubernetes version: this page builds `v1.36.7`, which the current class
 `standard-v0.3.0` offers.
@@ -89,8 +91,8 @@ node is filtered: an agent asks before doing it.
 
    ```shell
    mkdir -p ~/kurnik-install && cd ~/kurnik-install
-   umask 077; read -rsp 'token secret: ' s; echo
-   printf '%s\n' "kurnik-bootstrap@pve!install=$s" > token; unset s
+   ( umask 077; read -rsp 'token secret: ' s; echo
+     printf '%s\n' "kurnik-bootstrap@pve!install=$s" > token )
    ```
 
    `kurnik init` uses this token to create what kurnik needs, including a
@@ -120,9 +122,9 @@ node is filtered: an agent asks before doing it.
    host, you will open UDP and TCP 53 with `hostAccess` (step 5).
 
 **Check**, from the management host, with the token (it needs `curl` and
-`jq`, see step 2). This helper reads
-the token from the file, so it appears in no command line; later steps use
-it too (drop `-k` if the API has a trusted certificate):
+`jq`, see step 2). This helper reads the token from the file, so it appears
+in no command line; later steps use it too (drop `-k` if the API has a
+trusted certificate):
 
 ```shell
 cd ~/kurnik-install
@@ -140,7 +142,9 @@ pve cluster/firewall/options | jq '.data | {enable, policy_in}'   # enable 1; po
 pve 'cluster/sdn/zones?running=1' | jq -r '.data[] | select(.zone == "kurnik") | .type'   # simple (applied)
 pve storage/shared | jq -r .data.content                # contains images
 pve nodes/pve1/storage | jq -r '.data[] | select(.content | test("import")) | .storage'   # lists local
-pve nodes/pve1/status | jq '.data.memory.total / 1073741824 | floor'                       # GiB of the node; enough for step 0's capacity
+pve nodes/pve1/status | jq '.data.memory.total / 1073741824 | floor'                       # GiB of memory of the node in total
+pve 'cluster/resources?type=vm' |                       # GiB already promised; the total minus this holds step 0's 32
+  jq '[.data[] | select(.node == "pve1" and .template != 1) | .maxmem] | (add // 0) / 1073741824 | ceil'
 pve access/permissions | jq '.data["/"]["Permissions.Modify"]'                            # 1
 pve 'cluster/resources?type=vm' | jq '[.data[] | select(.vmid >= 7000 and .vmid <= 7999) | .vmid]'   # [] on a fresh block
 ```
@@ -162,7 +166,8 @@ Install:
   in the group `docker`;
 - [kind](https://kind.sigs.k8s.io) v0.33 or later,
   [clusterctl](https://cluster-api.sigs.k8s.io) v1.15 (any v1.15.x),
-  [Go](https://go.dev/doc/install) 1.26.12 or later, and `kubectl` 1.35 to 1.37;
+  [Go](https://go.dev/doc/install) 1.26.12 or later, and `kubectl` 1.36 or
+  1.37;
 - `git`, `make`, `curl`, `jq`, and `qemu-img`.
 
 On Ubuntu 24.04, what is not Docker or Go comes from:
@@ -193,7 +198,8 @@ sudo usermod -aG kvm "$USER"      # then log out and in, or run step 6's build w
 ```
 
 A kind cluster with many pods runs out of inotify instances. Raise them if
-they are lower than this (`sysctl fs.inotify`), and keep it across reboots:
+they are lower than this (`sysctl fs.inotify`; keep the higher value of
+each), also across reboots:
 
 ```shell
 printf 'fs.inotify.max_user_instances = 512\nfs.inotify.max_user_watches = 524288\n' |
@@ -230,7 +236,9 @@ sudo ip route replace 203.0.113.0/24 via 192.0.2.11
 
 These are gone after a reboot. To make them permanent, put the route on
 your network's router instead, or add it to the host's network
-configuration, or let systemd add it whatever manages the network:
+configuration (on Ubuntu Server, `routes:` of the interface in netplan). If
+neither suits, a systemd unit adds them at every boot; when a network
+change drops them, run `sudo systemctl restart kurnik-routes`:
 
 ```shell
 sudo tee /etc/systemd/system/kurnik-routes.service >/dev/null <<'EOF'
@@ -252,7 +260,8 @@ sudo systemctl daemon-reload && sudo systemctl enable --now kurnik-routes.servic
 The other direction matters too: with `--monitoring-address` (step 7),
 tenant nodes send metrics to this host on TCP port 30443, from the Proxmox
 node's address when the tenant has `snat: true`. Let that port through any
-firewall on this host (with ufw: `sudo ufw allow 30443/tcp`).
+firewall on this host (Docker publishes the port, and such ports usually
+bypass ufw's rules).
 
 **Check:** `ip route get 198.51.100.20` names `via 192.0.2.11`. The
 gateway answers only once the tenant exists (step 8).
@@ -367,8 +376,8 @@ kurnik image import --environment environment.yaml --token-file token \
 It uploads the image, creates the template `kurnik-ubuntu-2404-kube-v1.36.7`
 in the environment's template pool on its first storage, tags it
 `kurnik-node-image` and `kube-v1.36.7`, turns its firewall on with inbound
-traffic dropped, and deletes the upload. It refuses a VMID that is in use or inside `vmidRange`, and a
-second template for the same version.
+traffic dropped, and deletes the upload. It refuses a VMID that is in use or
+inside `vmidRange`, and a second template for the same version.
 
 **Check**, with the `pve` helper from step 1 (`. ~/kurnik-install/pve.sh`):
 
@@ -397,11 +406,11 @@ kurnik init --environment environment.yaml --token-file token \
 It takes 2 to 10 minutes and ends with
 `kurnik is installed (installation <ID>). Next: ...`. `<ID>` is five
 characters of `a-z` and `0-9`; the pools, users, roles, groups and storages
-kurnik makes on Proxmox are named `kurnik-<ID>...` (node VMs are named
-after their machines, tenant vnets get short generated names). Along the way it prints that it made the platform user
-`kurnik-<ID>-platform@pve` and that the token from `--token-file` is not
-kept. Running it again is safe: it keeps the installation ID and what
-exists.
+kurnik makes on Proxmox are named `kurnik-<ID>...` (node VMs are named after
+their machines, tenant vnets get short generated names). Along the way it
+prints that it made the platform user `kurnik-<ID>-platform@pve` and that
+the token from `--token-file` is not kept. Running it again is safe: it
+keeps the installation ID and what exists.
 
 | Option | Use |
 | --- | --- |
@@ -431,9 +440,10 @@ The environment shows `READY True` and the Proxmox version; its conditions
 include `FirewallOn=True` and `PackagesSupported=True`. The classes
 `standard-v0.1.0`, `standard-v0.2.0` and `standard-v0.3.0` are listed; use
 the newest. If the last command still prints pods, repeat it until it prints
-nothing; on a slow machine that can take up to 10 minutes. Warning events from the first minutes (probes of the API
-server, etcd or Mimir failing, a controller in `BackOff`) are startup
-noise while everything starts at once; only new ones matter.
+nothing; on a slow machine that can take up to 10 minutes. Warning events
+from the first minutes (probes of the API server, etcd or Mimir failing, a
+controller in `BackOff`) are startup noise while everything starts at once;
+only new ones matter.
 
 ## 8. Create the first tenant
 
@@ -498,8 +508,8 @@ each kind for rolling updates**:
   a pool that sets `rollout.strategy.rollingUpdate.maxSurge` reserves that
   many spare machines, and at least one
 
-<a id="machine-sizes"></a>Class `standard-v0.3.0` sizes, unless the cluster sets the variables
-`controlPlaneSize` or `workerSize`:
+<a id="machine-sizes"></a>Class `standard-v0.3.0` sizes, unless the cluster
+sets the variables `controlPlaneSize` or `workerSize`:
 
 | Machine | vCPUs | Memory GiB | Disk GiB |
 | --- | --- | --- | --- |
@@ -602,6 +612,7 @@ got `--oidc-*` options ([quick start](poc-quickstart.md#a-tenant-and-a-cluster))
 ```shell
 cd ~/kurnik-install
 kubectl -n tenant-team-a get secret web-kubeconfig -o jsonpath='{.data.value}' | (umask 077; base64 -d > web.kubeconfig)
+chmod 600 web.kubeconfig        # also when the file was there before
 KUBECONFIG=web.kubeconfig kubectl get nodes
 ```
 
@@ -628,11 +639,11 @@ load balancer address (`198.51.100.200`), and
 curl -s --retry 10 --retry-all-errors --retry-delay 3 http://198.51.100.200/
 ```
 
-answers `hello from kurnik, /dev/sd<x> ...` (the volume's device). The address answers a few
-seconds after it is assigned, once a node announces it; it does not answer
-ping. On Proxmox the volume `vm-<controller VMID>-pvc-...` is on the
-tenant's storage; the number is in the cluster's annotation
-`kurnik.run/controller-vmid`.
+answers `hello from kurnik, /dev/sd<x> ...` (the volume's device). The
+address answers a few seconds after it is assigned, once a node announces
+it; it does not answer ping. On Proxmox the volume
+`vm-<controller VMID>-pvc-...` is on the tenant's storage; the number is in
+the cluster's annotation `kurnik.run/controller-vmid`.
 
 ## 12. Open the web console
 
@@ -653,8 +664,9 @@ its quota and the cluster `web`.
 It listens on 127.0.0.1 only and asks nobody to sign in: anyone with an
 account on this machine acts as your kubeconfig, here the administrator,
 through it, and Docker starts it again after a reboot. On a machine others
-use, stop it when done: `kurnik console --stop`. After the management cluster is installed again, run `kurnik console`
-again. More: [quick start, Web console](poc-quickstart.md#web-console).
+use, stop it when done: `kurnik console --stop`. After the management
+cluster is installed again, run `kurnik console` again. More: [quick start,
+Web console](poc-quickstart.md#web-console).
 
 ## 13. Read the tenant's metrics
 
@@ -708,6 +720,7 @@ kubectl wait tenant/team-b --for=condition=Ready --timeout=5m
 kubectl apply -f cluster-b.yaml
 kubectl -n tenant-team-b wait cluster/shop --for=condition=Available --timeout=30m
 kubectl -n tenant-team-b get secret shop-kubeconfig -o jsonpath='{.data.value}' | (umask 077; base64 -d > shop.kubeconfig)
+chmod 600 shop.kubeconfig
 KUBECONFIG=shop.kubeconfig kubectl get nodes                  # 2 nodes Ready
 ```
 
@@ -779,9 +792,15 @@ pve cluster/sdn/vnets | jq -r '.data[] | select(.zone == "kurnik") | .vnet'   # 
 
 The templates and the template pool stay, and so do the files in
 `~/kurnik-install`: when you are done with kurnik, delete the administrator
-token in Proxmox and the files `token` and `*.kubeconfig` here. `kurnik console --stop` removes
-the console container. The routes from step 3 and the sysctl file from step 2
-stay until you remove them.
+token in Proxmox and the files `token` and `*.kubeconfig` here. `kurnik
+console --stop` removes the console container. The sysctl file from step 2
+stays until you remove it, and so do the routes from step 3; if you made the
+systemd unit, remove it first, or it adds them again at the next boot:
+
+```shell
+sudo systemctl disable --now kurnik-routes.service && sudo rm /etc/systemd/system/kurnik-routes.service
+sudo ip route del 198.51.100.0/24; sudo ip route del 203.0.113.0/24
+```
 
 Without `--all`, and what to delete by hand after that: [quick start,
 Uninstall](poc-quickstart.md#uninstall).

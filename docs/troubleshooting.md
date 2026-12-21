@@ -160,7 +160,9 @@ cluster smaller; it starts within about a minute once it fits.
 ### Machines are created but never become nodes
 
 Look at the VM's console in Proxmox and the Machine's conditions. Usual
-causes: no template for the version (step 6), nodes cannot reach the
+causes: no template for the version (step 6), too little memory left on the
+Proxmox node (`cannot reserve ... of memory on node`; free some, or use
+smaller [machine sizes](install.md#machine-sizes)), nodes cannot reach the
 internet to pull images (`snat: true`, IP forwarding on the Proxmox node),
 DNS not reachable from the tenant network, or a slow host. A node that
 never comes up is replaced after 15 minutes. The first configure attempt
@@ -180,9 +182,9 @@ In a cluster that has just become `Available`, `EXTERNAL-IP` stays
 can take a few minutes more. After that, or in an older cluster, look at the
 tenant's `loadBalancerAddresses`: all of them may be in use.
 
-The address answers a few seconds after it is assigned, once a node announces it,
-and never answers ping. Check the route (step 3) and that the address is
-in the tenant's `loadBalancerAddresses`.
+The address answers a few seconds after it is assigned, once a node
+announces it, and never answers ping. Check the route (step 3) and that the
+address is in the tenant's `loadBalancerAddresses`.
 
 ### A volume claim stays Pending
 
