@@ -1,0 +1,11 @@
+[Unit]
+Description=kurnik appliance data disk
+DefaultDependencies=no
+After=local-fs.target
+Before=docker.service containerd.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/kurnik-appliance-disk
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target
