@@ -47,7 +47,14 @@ cat > "$BUILD/vars.json" <<EOT
   "output_directory": "$BUILD/out"
 }
 EOT
-PACKER_VAR_FILES="$BUILD/vars.json" make build-qemu-flatcar 2>&1 | tee "$BUILD/build.log"
+export PACKER_LOG=0 ANSIBLE_NOCOLOR=1 PACKER_NO_COLOR=1
+if ! PACKER_VAR_FILES="$BUILD/vars.json" make build-qemu-flatcar > "$BUILD/build.log" 2>&1; then
+  # Only what the build itself said, without Packer's own crash dump.
+  sed -e 's/\x1b\[[0-9;]*m//g' "$BUILD/build.log" | grep -vE 'packer-plugin|plugin process exited|machine readable' |
+    grep -E 'PLAY|TASK|fatal|UNREACHABLE|FAILED|unreachable=|msg|rror|qemu: (Provision|Connected|Waiting|Post-reboot|Build)|sshd|\+ ' | cut -c1-600 | tail -60
+  exit 1
+fi
+tail -5 "$BUILD/build.log"
 disk="$(ls "$BUILD"/out/* | head -1)"
 
 echo "== what the build left for the first boot"

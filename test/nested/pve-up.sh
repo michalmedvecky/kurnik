@@ -131,7 +131,17 @@ loop="$(sudo losetup -f --show "$WORK/data.img")"
 # in the container then makes, activates and removes thin volumes in it.
 sudo pvcreate -q "$loop"
 sudo vgcreate -q ci "$loop"
-sudo lvcreate -q -l 95%FREE --thinpool data ci
+# udev on the host opens new volumes to probe them, and lvcreate then fails to
+# deactivate them ("Manual intervention required"): start again from an empty
+# VG. No spare metadata volume either; this pool never lives to be repaired.
+for try in 1 2 3; do
+  sudo udevadm settle || true
+  sudo lvcreate -q -l 95%FREE --poolmetadataspare n --thinpool data ci && break
+  [ "$try" -lt 3 ] || { echo "no thin pool after $try attempts" >&2; exit 1; }
+  sudo udevadm settle || true
+  sudo vgremove -q -f -y ci
+  sudo vgcreate -q ci "$loop"
+done
 # From here only the container drives this VG: the host neither activates
 # nor monitors it.
 sudo vgchange -q --setautoactivation n ci
