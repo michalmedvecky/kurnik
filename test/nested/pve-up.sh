@@ -62,7 +62,8 @@ step "Debian 13 container with systemd"
 mkdir -p image
 cp id_ed25519.pub image/authorized_keys
 cat > image/Dockerfile <<'EOT'
-FROM debian:trixie
+# trixie on 2026-12-21; Proxmox's packages come from its own repository.
+FROM debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
       systemd systemd-sysv dbus curl ca-certificates iproute2 iptables kmod openssh-server equivs \
     && rm -rf /var/lib/apt/lists/*
@@ -93,6 +94,9 @@ pve 'set -eu
   export DEBIAN_FRONTEND=noninteractive
   curl -fsSLo /usr/share/keyrings/proxmox-archive-keyring.gpg \
     https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.gpg
+  # The hash in Proxmox'"'"'s administration guide, "Secure Apt".
+  echo "136673be77aba35dcce385b28737689ad64fd785a797e57897589aed08db6e45  /usr/share/keyrings/proxmox-archive-keyring.gpg" |
+    sha256sum -c --quiet -
   cat > /etc/apt/sources.list.d/pve.sources <<EOT
 Types: deb
 URIs: http://download.proxmox.com/debian/pve
@@ -119,6 +123,12 @@ EOT
   lvmconfig activation/udev_rules | grep -qx "udev_rules=0"
   lvmconfig devices/obtain_device_list_from_udev | grep -qx "obtain_device_list_from_udev=0"
   for s in pve-cluster pvedaemon pveproxy pvestatd pve-firewall; do systemctl restart "$s"; done
+  # Proxmox starts QEMU with -no-shutdown: after a guest powers off, qmeventd
+  # ends QEMU. Without it a VM shut down from inside never stops.
+  systemctl enable --now qmeventd >/dev/null 2>&1 || true
+  if ! systemctl is-active --quiet qmeventd; then
+    systemctl status qmeventd --no-pager || true; journalctl -u qmeventd -n 30 --no-pager || true; exit 1
+  fi
   for _ in $(seq 30); do pvesh get /version >/dev/null 2>&1 && break; sleep 2; done
   pvesh get /version >/dev/null
   pveversion; test -e /dev/kvm

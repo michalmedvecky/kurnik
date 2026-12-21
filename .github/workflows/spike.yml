@@ -159,6 +159,12 @@ jobs:
           test/spikes/publish.sh "$WORK/results.txt" results
           test/spikes/publish.sh "$WORK/logs/80-spike.log" log 3
 
+      - name: Results, the start
+        if: always()
+        run: |
+          head -c 31500 "$WORK/results.txt" > "$WORK/first.txt"
+          test/spikes/publish.sh "$WORK/first.txt" start
+
       - name: Collect diagnostics
         if: failure()
         run: |

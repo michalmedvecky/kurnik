@@ -10,7 +10,7 @@ EOT
 qm clone 7001 7050 --name s7
 qm set 7050 --memory 3072 --cores 2 --ide2 ci-thin:cloudinit --citype nocloud --cicustom user=local:snippets/s7.ign --serial0 socket' 
 pve 'qm start 7050'
-gx() { local v=$1; shift; pve "qm guest exec $v --timeout 30 -- $*" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("out-data",""), d.get("err-data",""), "exit", d.get("exitcode"))'; }
+gx() { pve qm agent "$1" ping >/dev/null 2>&1 || { echo "no guest agent"; return 1; }; local v=$1; shift; pve "qm guest exec $v --timeout 30 -- $*" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("out-data",""), d.get("err-data",""), "exit", d.get("exitcode"))'; }
 ga() { gx 7050 "$@"; }
 until_ok 300 "guest agent answers" pve qm agent 7050 ping || { pve 'timeout 5 socat - UNIX-CONNECT:/var/run/qemu-server/7050.serial0 | tail -30'; exit 1; }
 show ga cat /etc/s7
@@ -38,7 +38,7 @@ diag() {
   note "$ describe of the Cilium pods, the end"; w -n kube-system describe pods -l k8s-app=cilium 2>&1 | tail -30 | cut -c1-300 | tee -a "$RESULTS"
   for c in mount-cgroup apply-sysctl-overwrites mount-bpf-fs clean-cilium-state install-cni-binaries config cilium-agent; do show w -n kube-system logs ds/cilium -c $c --tail=6; done
   show w -n kube-system get events --field-selector type=Warning
-  show pve qm list
+  show pve "qm list 2>/dev/null"
   vm="$(worker_vm)"; [ -n "$vm" ] || return
   show pve qm config "$vm"
   for c in "ip -4 addr" "systemctl --failed --no-legend" "systemctl status kubeadm.service --no-pager" "tail -c 2500 /var/log/kubeadm-service.log" \
@@ -234,9 +234,11 @@ show pve "qm config $vm"
 note "== reboot of the node"
 b="$(w get nodes -o jsonpath='{.items[0].status.nodeInfo.bootID}')"; pve qm reboot "$vm"
 until_ok 300 "the node is back after a reboot" sh -c "[ \"\$(kubectl --kubeconfig $WORK/s6.kubeconfig get nodes -o jsonpath='{.items[0].status.nodeInfo.bootID}')\" != $b ] && kubectl --kubeconfig $WORK/s6.kubeconfig get nodes | grep -q ' Ready '"
+show gx "$vm" systemctl --failed --no-legend
+show gx "$vm" uptime
 note "== scale to 2"
 k -n $NS scale machinedeployment s6-workers --replicas=2
 until_ok 600 "2 Flatcar workers Ready" sh -c "[ \$(kubectl --kubeconfig $WORK/s6.kubeconfig get nodes --no-headers | grep -c ' Ready ') = 2 ]" || diag
 k -n $NS delete cluster s6 --wait=true --timeout=10m && note "ok    deleted"
-show pve qm list
+show pve "qm list 2>/dev/null"
 note done
