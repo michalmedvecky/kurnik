@@ -35,7 +35,7 @@ cd "$WORK"
 step "kernel modules and network on this machine"
 # The container shares this machine's kernel: load what Proxmox's firewall,
 # SDN and VMs need here.
-for m in br_netfilter ip_set ip_set_hash_net ip_set_hash_ip tun vhost_net dm_thin_pool loop; do
+for m in br_netfilter ip_set ip_set_hash_net ip_set_hash_ip tun vhost_net dm_mod dm_snapshot dm_thin_pool loop; do
   sudo modprobe "$m"
 done
 uplink="$(ip -4 route show default | awk '{print $5; exit}')"
@@ -62,7 +62,7 @@ cp id_ed25519.pub image/authorized_keys
 cat > image/Dockerfile <<'EOT'
 FROM debian:trixie
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
-      systemd systemd-sysv dbus curl ca-certificates iproute2 iptables openssh-server equivs \
+      systemd systemd-sysv dbus curl ca-certificates iproute2 iptables kmod openssh-server equivs \
     && rm -rf /var/lib/apt/lists/*
 COPY authorized_keys /root/.ssh/authorized_keys
 # Modules are loaded on the host; the container cannot and need not.
