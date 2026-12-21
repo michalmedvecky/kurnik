@@ -15,6 +15,7 @@
 # Needs root (sudo), docker, curl, ssh, losetup. It is meant for throwaway CI
 # machines: it changes this machine's network and kernel settings.
 set -euo pipefail
+trap 'echo "pve-up.sh: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 
 WORK="${WORK:-/mnt/kurnik-ci}"
 PVE_DATA_GIB="${PVE_DATA_GIB:-200}"
@@ -64,6 +65,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-in
       systemd systemd-sysv dbus curl ca-certificates iproute2 iptables openssh-server equivs \
     && rm -rf /var/lib/apt/lists/*
 COPY authorized_keys /root/.ssh/authorized_keys
+# Modules are loaded on the host; the container cannot and need not.
+RUN systemctl mask systemd-modules-load.service
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 EOT
