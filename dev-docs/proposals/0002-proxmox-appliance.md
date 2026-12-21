@@ -3,8 +3,10 @@
 Status: **accepted in direction** by the product owner on 2026-12-21: the
 appliance becomes the default install path, work starts now with a short lab
 spike ([S10](../spikes/s10-appliance-import.md)), the appliance is only the
-seed of the management cluster, and it runs kind inside (section 10). Nothing
-is built yet. The temporary departure from spec section 11 (section 5) is
+seed of the management cluster, and it runs kind inside (section 10). The
+spike ran the same day ([report](../spikes/reports/s10-2026-12-21.md)); this
+version takes its results in: **qcow2, not OVA, is the documented path**.
+Nothing is built yet. The temporary departure from spec section 11 (section 5) is
 recorded in the spec only when the appliance ships.
 
 Date: 2026-12-21. Asked by the product owner: can installing kurnik be
@@ -18,9 +20,10 @@ and its developers have said they do not intend to add a generic one
 its web interface (since the 8.x series) downloads an OVA from a URL and
 imports it with a wizard, and PVE 9 imports qcow2 disks the same way.
 
-**Recommendation:** ship kurnik as a **VM appliance** (OVA and qcow2, built
-and signed in CI) that the administrator imports with the Proxmox wizard and
-starts. The VM's console shows an address and a one-time setup code; a small
+**Recommendation:** ship kurnik as a **VM appliance** (a qcow2 disk image,
+built and signed in CI) that the administrator imports with the Proxmox
+Create VM wizard, gives a cloud-init drive for its address, and starts. The
+VM's console shows an address and a one-time setup code; a small
 web wizard in the appliance asks for a short-lived Proxmox token, offers the
 nodes, storages, zones and free VMIDs it reads from Proxmox, and runs the same
 `kurnik init` as today. The appliance then holds the management cluster, as
@@ -46,19 +49,38 @@ So "integrated into the Proxmox interface" can honestly mean: imported and
 started from it, found in it by tag, and opened from it by a link. Nothing
 more without patching Proxmox.
 
+**What spike S10 found on PVE 9.3.1**
+([report](../spikes/reports/s10-2026-12-21.md)):
+
+- An OVA imported with only what Proxmox proposes does not boot: Proxmox
+  does not take the SCSI controller from the OVF, and its default controller
+  (LSI 53C895A) has no driver in the Ubuntu initramfs. Setting VirtIO SCSI by
+  hand fixes it. The OVA import also takes about 195 s against 9 s for qcow2.
+- The OVA brings no network configuration, and many management networks have
+  no DHCP. The qcow2 path takes a Proxmox cloud-init drive (address, gateway,
+  DNS, SSH key), which worked.
+- With qcow2, VirtIO SCSI and cloud-init, the console showed address,
+  fingerprint and setup code before login, and kind was Ready about 45 s
+  after start. The appliance is 1.4 GB without node templates.
+
 ## 3. How an install would look
 
 1. **Get the appliance.** Datacenter, Storage, a storage with content
    `Import`, *Download from URL*: paste the release URL of
-   `kurnik-appliance-<version>.ova`; in the dialog's checksum field pick
+   `kurnik-appliance-<version>.qcow2`; in the dialog's checksum field pick
    SHA-256 and paste the value from the release page.
-2. **Import it.** Select the OVA, *Import*: choose VMID (outside the range
-   kurnik will use), storage, bridge (one that reaches the Proxmox API and
-   will reach the tenant networks), and a pool that only Proxmox
-   administrators may see, **before** the first start (section 6). Start the
-   VM.
+2. **Create the VM.** Create VM: VMID (outside the range kurnik will use),
+   a pool that only Proxmox administrators may see, **before** the first
+   start (section 6); SCSI controller VirtIO SCSI single; Disks, Import, the
+   qcow2 as the first disk and an empty data disk (40 GiB) as the second;
+   a VirtIO network device on a bridge that reaches the Proxmox API and will
+   reach the tenant networks; then a cloud-init drive with the address,
+   gateway, DNS and, if wanted, an SSH key (none is needed with DHCP). Start
+   the VM. The docs give the same as one `qm create` command.
 3. **Open its console** (Proxmox, VM, Console). It shows the appliance's
-   address, the TLS certificate fingerprint and a one-time setup code.
+   address, the TLS certificate fingerprint and a one-time setup code. With
+   no address (no DHCP, no cloud-init), it says so and names a small
+   console dialog, `kurnik-appliance-network`, to set one.
 4. **Open the wizard** at `https://<address>`, enter the code. Paste a
    Proxmox API token; the wizard shows the exact `pveum` command to make one
    that expires in an hour, with `Administrator` on `/` (privilege separation
@@ -78,7 +100,8 @@ more without patching Proxmox.
    a separate question (section 6, Network).
 
 An administrator who prefers a shell does steps 1-2 with `qm` (`qm create
-... --scsi0 <storage>:0,import-from=<path>`) and steps 4-5 with `kurnik init`
+... --scsihw virtio-scsi-single --scsi0 <storage>:0,import-from=<path>
+--scsi1 <storage>:40 --ide2 <storage>:cloudinit --ipconfig0 ...`) and steps 4-5 with `kurnik init`
 over SSH into the appliance; the wizard is a front end, not a second install
 path. For that, the SSH key can also be given without the wizard: typed on the
 VM console at first boot, or through Proxmox cloud-init on the qcow2 path.
@@ -93,9 +116,20 @@ VM console at first boot, or through Proxmox cloud-init on the qcow2 path.
 | Node image | One template image per supported Kubernetes version | Removes the image-builder step, the slowest part of the quick start. |
 | Offline | Later: the appliance carries the `kurnik bundle` content (spec section 10; `bundle`/`load` are not built yet, a dependency) | An air-gapped install becomes the same install. |
 | Wizard | `kurnik setup --listen :443` (new): a small Go web server in the same binary | Calls the same init code; nothing to keep in step. Headlamp cannot be the wizard, it needs a cluster first. |
-| Data | A second disk for the kind state, registry and backups | OS disk can be replaced on upgrade. |
+| Data | A second disk mounted at `/var/lib/kurnik-data`, with bind mounts for `/var/lib/docker`, `/var/lib/containerd`, the appliance's own state (setup code, certificate, wizard state), the kubeconfig and the SSH host keys | OS disk can be replaced on upgrade. S10: with only `/var/lib/docker` there, the swap failed (Docker 29 keeps images and container file systems under containerd); with this layout kind was Ready 13 s after boot and kept its objects. |
+| Network | Cloud-init drive; else DHCP; else the console dialog `kurnik-appliance-network` | Many management networks have no DHCP. |
+| Shutdown | A unit that stops the kind node container cleanly before Docker stops | S10: Docker killed it at shutdown (exit 137); etcd recovered, but that is luck, not design. |
 
-Rough size: 6-10 GB compressed with one node image (to measure in the spike).
+Size (S10): 1.4 GB compressed without node templates; each node template
+adds its own compressed size, a few GB for an image-builder image. If that
+makes the download too large, templates can be a separate download that
+`kurnik image import` takes.
+
+**OVA** is not offered until it boots unchanged after the Proxmox import.
+Two candidates, both untested: add `sym53c8xx` and `virtio_scsi` to the
+initramfs so the image boots on Proxmox's default controller, or put the
+disks on a SATA controller in the OVF. Even then the OVA has no network
+configuration without DHCP and imports about twenty times slower.
 
 ## 5. Compared with today
 
@@ -160,7 +194,7 @@ section 11 even if the appliance is meant as a seed (decision 3 in section
   tenant's tokens widens what is exposed on that VM. Until the console has
   its own place (the later "console in the management cluster with OIDC"
   issue), recommended: console on the appliance for administrators only.
-- **Supply chain.** OVA and qcow2 are built in CI from pinned inputs, signed
+- **Supply chain.** The qcow2 is built in CI from pinned inputs, signed
   with cosign, with an SBOM (spec section 8); the release page lists the
   SHA-256 that step 1 checks.
 
@@ -177,8 +211,9 @@ section 11 even if the appliance is meant as a seed (decision 3 in section
   changes how init works; not proposed here. Offline: the same from an
   uploaded bundle, once `kurnik bundle` exists.
 - **OS:** unattended security updates; a new appliance version replaces the
-  OS disk and keeps the data disk. This needs the kind state on the data
-  disk, to be proven in the spike.
+  OS disk and keeps the data disk. Proven in S10 with the data-disk layout
+  of section 4: the kind cluster came back with its objects, and the setup
+  code and certificate were kept.
 - **After the move onto Proxmox** (spec section 11), upgrades are those of
   the management cluster itself, and the appliance only runs the upgrade.
 
@@ -201,18 +236,22 @@ section 11 even if the appliance is meant as a seed (decision 3 in section
 
 | Step | Team | Size |
 | --- | --- | --- |
-| Spike S10: build a qcow2/OVA by hand, import it with the wizard on PVE 9.3 (BIOS vs OVMF, SCSI controller, NIC), measure size and first-boot time | 5 | 2-3 days |
-| Appliance build in CI (image, preloaded images and node template, signing) | 5 | 1 week |
+| Spike S10 (done 2026-12-21) | 5 | |
+| Appliance build in CI from the S10 scripts (two-step build: one boot with a NoCloud seed to install packages, then offline `virt-customize`; preloaded images, node template, signing) | 5 | 1 week |
+| Console network dialog, clean kind shutdown, SSH host keys on the data disk | 4 | 2-3 days |
 | `kurnik setup` wizard (setup code, TLS, discovery from the Proxmox API, streaming `kurnik init`) | 4 | 1-2 weeks |
 | e2e: the nested-Proxmox CI imports the appliance through the API, drives the wizard's API, creates a tenant and a cluster | 5 | 3-4 days |
 | `kurnik upgrade` (signed fetch or uploaded bundle, token prompt, re-run of init) | 4 | 1 week |
 | Backup: etcd snapshots and objects off the appliance, and a restore test | 5 | 3-4 days |
-| Docs: install with the appliance, the shell path, security notes | 4 | 2 days |
+| Docs: install with the appliance (web wizard and `qm`), security notes | 4 | 2 days |
+| Later, optional: OVA that boots unchanged (initramfs or SATA), with its own S10-style test | 5 | 2-3 days |
 
 About six to seven person-weeks, without `kurnik bundle`/`load` (spec
 section 10), which the offline appliance depends on. The nested-Proxmox CI
 (`.github/workflows/e2e-proxmox.yml`, `test/nested/`) can run the
-import end to end, so the claim "imports and installs from the Proxmox
+import end to end (S10 notes for it: the upload task runs on the node that
+took the HTTP request, so read the node from the UPID; `import-metadata`
+wants the volume without the storage prefix), so the claim "imports and installs from the Proxmox
 interface" is tested on every release, not only in the lab.
 
 ## 10. Decisions for the product owner
