@@ -426,7 +426,13 @@ func (o restoreOptions) run() error {
 	}
 
 	step("Controllers of the restored cluster")
-	notReady := k.waitReady(o.timeout, m.UnreadyPods)
+	if err := k.remakeVolumes(); err != nil {
+		return err
+	}
+	notReady := k.remakeBucket(o.timeout, m.UnreadyPods)
+	if err := k.waitReady(o.timeout, m.UnreadyPods); err != nil {
+		notReady = errors.Join(notReady, err)
+	}
 	if notReady != nil {
 		fmt.Printf("  WARNING: %v\n", notReady)
 	}
@@ -889,6 +895,69 @@ func (k kindCluster) waitNoContainers(names []string, timeout time.Duration) err
 		}
 		time.Sleep(2 * time.Second)
 	}
+}
+
+// localVolumesJSONPath prints the directory of every volume kept in the kind
+// node, by kind's default StorageClass (hostPath or local, by its version).
+const localVolumesJSONPath = "jsonpath={range .items[*]}{.spec.hostPath.path}{.spec.local.path}{\"\\n\"}{end}"
+
+// localVolumesRoot is where kind's local-path provisioner keeps volumes.
+const localVolumesRoot = "/var/local-path-provisioner"
+
+// remakeVolumes makes the directories of the volumes that lived in the old
+// node. Their data is gone, but the snapshot has them bound, so the
+// provisioner does not make them again, and the kubelet makes a missing one
+// for root only: a pod that runs as another user cannot write there.
+func (k kindCluster) remakeVolumes() error {
+	out, err := k.kubectl("get", "persistentvolumes", "-o", localVolumesJSONPath)
+	if err != nil {
+		return err
+	}
+	dirs := localVolumeDirs(out)
+	if len(dirs) == 0 {
+		return nil
+	}
+	// The mode the provisioner gives them.
+	args := strings.Join(dirs, " ")
+	if _, err := k.exec("mkdir -p " + args + " && chmod 0777 " + args); err != nil {
+		return err
+	}
+	fmt.Printf("  %d volumes of the management cluster start empty: backups do not hold their data\n", len(dirs))
+	return nil
+}
+
+// localVolumeDirs returns the shell-quoted directories below
+// localVolumesRoot from localVolumesJSONPath's output.
+func localVolumeDirs(out string) []string {
+	var dirs []string
+	for l := range strings.SplitSeq(out, "\n") {
+		if d := path.Clean(strings.TrimSpace(l)); strings.HasPrefix(d, localVolumesRoot+"/") {
+			dirs = append(dirs, shellQuote(d))
+		}
+	}
+	return dirs
+}
+
+// remakeBucket makes Mimir's bucket again in the bundled object store,
+// which starts empty; Mimir does not run without it. It does nothing
+// without the bundled store, or when that did not run at backup time.
+func (k kindCluster) remakeBucket(timeout time.Duration, unready []string) error {
+	out, err := k.kubectl("get", "deployment", "-A", "--field-selector", "metadata.name=seaweedfs",
+		"-o", "jsonpath={.items[*].metadata.namespace}")
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(strings.Fields(out), monitoringNS) || slices.ContainsFunc(unready, func(p string) bool {
+		return strings.HasPrefix(p, monitoringNS+"/seaweedfs-")
+	}) {
+		return nil
+	}
+	if err := createBucket(k.context(), timeout); err != nil {
+		return err
+	}
+	fmt.Println("  managed monitoring starts with an empty object store: earlier metrics and the tenants' own\n" +
+		"  alert rules are gone")
+	return nil
 }
 
 // waitReady waits for the node, for every pod to run again in the new
