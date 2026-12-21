@@ -6,7 +6,8 @@ spike ([S10](../spikes/s10-appliance-import.md)), the appliance is only the
 seed of the management cluster, and it runs kind inside (section 10). The
 spike ran the same day ([report](../spikes/reports/s10-2026-12-21.md)); this
 version takes its results in: **qcow2, not OVA, is the documented path**.
-Nothing is built yet. The temporary departure from spec section 11 (section 5) is
+It ships in **0.2, qcow2 only** (decided after the spike). Nothing is built
+yet. The temporary departure from spec section 11 (section 5) is
 recorded in the spec only when the appliance ships.
 
 Date: 2026-12-21. Asked by the product owner: can installing kurnik be
@@ -258,7 +259,8 @@ interface" is tested on every release, not only in the lab.
 
 Answered on 2026-12-21: yes to 1 (default path, after the spike); 2:
 start now with a spike; whether it ships in 0.2 is decided after the
-spike; 3 seed; 4 kind.
+spike; 3 seed; 4 kind. After the spike, also on 2026-12-21: the appliance
+ships in 0.2, as qcow2 only; the OVA comes later.
 
 1. **Go or no go:** make the appliance the documented default install path
    (the jump host + kind path stays for development)? Recommended: yes, after
