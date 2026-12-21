@@ -119,7 +119,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		return ctrl.Result{}, r.releaseRefused(ctx, c)
 	}
 	if c.GetAnnotations()[AnnotationGranted] == valueTrue {
-		return ctrl.Result{}, r.keepGranted(ctx, c, tenantName)
+		return r.keepGranted(ctx, c, tenantName)
 	}
 	var t kurnikv1.Tenant
 	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
@@ -290,14 +290,23 @@ func setPlatformOIDC(c *unstructured.Unstructured, inst Installation) (bool, err
 // lowerReservation gives back quota after a shrink (console contract, C6):
 // once the cluster has reached its smaller size, its reservation drops to
 // its new worst case. Growth is raised by the admission webhook instead.
-func (r *ClusterReconciler) lowerReservation(ctx context.Context, c *unstructured.Unstructured) error {
+func (r *ClusterReconciler) lowerReservation(ctx context.Context, c *unstructured.Unstructured) (ctrl.Result, error) {
 	reserved, ok := Reservation(c)
 	if !ok || !settled(c) {
-		return nil
+		return ctrl.Result{}, nil
 	}
 	want, err := worstCase(c)
 	if err != nil || want == reserved || Exceeds(want, reserved) {
-		return nil
+		return ctrl.Result{}, nil
+	}
+	// The status counts machines, not their sizes, and may still be from
+	// before the shrink reached the worker pools: ask the machines.
+	fit, err := r.machinesFit(ctx, c)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !fit {
+		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 	b, _ := json.Marshal(want)
 	// The optimistic lock fails the patch when the cluster changed since it
@@ -308,10 +317,10 @@ func (r *ClusterReconciler) lowerReservation(ctx context.Context, c *unstructure
 	ann[AnnotationReserved] = string(b)
 	c.SetAnnotations(ann)
 	if err := r.Patch(ctx, c, patch); err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
 	r.Recorder.Eventf(c, corev1.EventTypeNormal, "ReservationLowered", "quota reserved lowered to %s after the cluster shrank", b)
-	return nil
+	return ctrl.Result{}, nil
 }
 
 // settled reports whether Cluster API has brought the cluster to its
@@ -319,6 +328,12 @@ func (r *ClusterReconciler) lowerReservation(ctx context.Context, c *unstructure
 // them up to date, so no larger machine of the old spec is left.
 func settled(c *unstructured.Unstructured) bool {
 	if g, _, _ := unstructured.NestedInt64(c.Object, "status", "observedGeneration"); g != c.GetGeneration() {
+		return false
+	}
+	// The topology controller has written this generation to the control
+	// plane and the pools. It is not the controller that sets
+	// status.observedGeneration, and it does nothing on a paused cluster.
+	if paused, _, _ := unstructured.NestedBool(c.Object, "spec", "paused"); paused || !topologyReconciled(c) {
 		return false
 	}
 	if _, found, _ := unstructured.NestedMap(c.Object, "status", "controlPlane"); !found {
@@ -333,6 +348,68 @@ func settled(c *unstructured.Unstructured) bool {
 		}
 	}
 	return true
+}
+
+// topologyReconciled reports whether the Cluster's condition
+// TopologyReconciled is true for its current generation.
+func topologyReconciled(c *unstructured.Unstructured) bool {
+	conds, _, _ := unstructured.NestedSlice(c.Object, "status", "conditions")
+	for _, x := range conds {
+		if m, ok := x.(map[string]any); ok && m["type"] == "TopologyReconciled" {
+			g, _, _ := unstructured.NestedInt64(m, "observedGeneration")
+			return m["status"] == string(metav1.ConditionTrue) && g == c.GetGeneration()
+		}
+	}
+	return false
+}
+
+// machinesFit reports whether every machine of the cluster, those being
+// deleted included as their VMs still exist, is one its Cluster reserves: of a
+// part it still has, no larger than that part's size, and no more of them than
+// the part can have. A total over the cluster would not do: machines of a
+// removed pool would fit into what another pool reserves but does not use yet.
+func (r *ClusterReconciler) machinesFit(ctx context.Context, c *unstructured.Unstructured) (bool, error) {
+	parts, err := clusterParts(c)
+	if err != nil {
+		return false, err
+	}
+	left := make(map[string]*clusterPart, len(parts))
+	for _, p := range parts {
+		left[p.pool] = &p
+	}
+	l := &unstructured.UnstructuredList{}
+	l.SetGroupVersionKind(gvkProxmoxMachine.GroupVersion().WithKind("ProxmoxMachineList"))
+	if err := uncached(r.APIReader, r.Client).List(ctx, l, client.InNamespace(c.GetNamespace()),
+		client.MatchingLabels{LabelClusterName: c.GetName()}); err != nil {
+		return false, fmt.Errorf("listing the machines of cluster %s: %w", c.GetName(), err)
+	}
+	for _, m := range l.Items {
+		// Cluster API labels a machine as the control plane's or a pool's.
+		// Labels of the topology's metadata reach the machines too, so one
+		// with both labels, or with neither, is of no part.
+		pool, worker := m.GetLabels()[labelDeploymentName]
+		if _, controlPlane := m.GetLabels()[labelControlPlane]; controlPlane == worker {
+			return false, nil
+		}
+		p := left[pool]
+		if p == nil || p.machines == 0 {
+			return false, nil
+		}
+		p.machines--
+		// The class sets the cores, memory and boot disk of every machine;
+		// CAPMOX's default is one socket.
+		sockets, found, _ := unstructured.NestedInt64(m.Object, "spec", "numSockets")
+		if !found {
+			sockets = 1
+		}
+		cores, _, _ := unstructured.NestedInt64(m.Object, "spec", "numCores")
+		mem, _, _ := unstructured.NestedInt64(m.Object, "spec", "memoryMiB")
+		disk, _, _ := unstructured.NestedInt64(m.Object, "spec", "disks", "bootVolume", "sizeGb")
+		if int(sockets*cores) > p.size.VCPUs || int((mem+1023)/1024) > p.size.MemoryGiB || int(disk) > p.size.DiskGiB {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // releaseRefused unpauses a Cluster being deleted that the platform paused
@@ -518,9 +595,9 @@ func (r *ClusterReconciler) claimLoadBalancers(ctx context.Context, c *unstructu
 
 // keepGranted maintains a granted cluster: its node prefixes and its
 // reservation.
-func (r *ClusterReconciler) keepGranted(ctx context.Context, c *unstructured.Unstructured, tenantName string) error {
+func (r *ClusterReconciler) keepGranted(ctx context.Context, c *unstructured.Unstructured, tenantName string) (ctrl.Result, error) {
 	if err := r.refreshNodePrefixes(ctx, c, tenantName); err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
 	return r.lowerReservation(ctx, c)
 }
@@ -692,6 +769,45 @@ func equalStrings(have []any, want []string) bool {
 // plane plus every pool at its maximum, plus the machines a rollout adds: one
 // for the control plane, maxSurge (at least one) for each pool.
 func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
+	parts, err := clusterParts(c)
+	if err != nil {
+		return kurnikv1.Quota{}, err
+	}
+	q := kurnikv1.Quota{Clusters: 1}
+	// Sizes and counts come from the user, before any schema has checked
+	// them at admission: an overflow would wrap to a reservation that fits.
+	tooLarge := false
+	mulAdd := func(acc *int, s, n int) {
+		if n > 0 && s > (math.MaxInt-*acc)/n {
+			tooLarge = true
+			return
+		}
+		*acc += s * n
+	}
+	for _, p := range parts {
+		mulAdd(&q.VCPUs, p.size.VCPUs, p.machines)
+		mulAdd(&q.MemoryGiB, p.size.MemoryGiB, p.machines)
+		mulAdd(&q.DiskGiB, p.size.DiskGiB, p.machines)
+	}
+	if tooLarge {
+		return kurnikv1.Quota{}, fmt.Errorf("the sizes times the replicas add up to more than %d of vCPUs, memory or disk; lower them", math.MaxInt)
+	}
+	return q, nil
+}
+
+// labelControlPlane is on every machine of a control plane.
+const labelControlPlane = "cluster.x-k8s.io/control-plane"
+
+// clusterPart is the control plane (pool "") or a worker pool: how many
+// machines it can have, those of a rollout included, and their size.
+type clusterPart struct {
+	pool     string
+	size     Size
+	machines int
+}
+
+// clusterParts lists the control plane and the worker pools at their largest.
+func clusterParts(c *unstructured.Unstructured) ([]clusterPart, error) {
 	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
 	cp := Size{VCPUs: 2, MemoryGiB: 4, DiskGiB: 40}
 	wk := Size{VCPUs: 4, MemoryGiB: 8, DiskGiB: 60}
@@ -705,29 +821,13 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 	if !found {
 		cpReplicas = 1
 	}
-	q := kurnikv1.Quota{}
-	// Sizes and counts come from the user, before any schema has checked
-	// them at admission: an overflow would wrap to a reservation that fits.
-	tooLarge := false
-	mulAdd := func(acc *int, s, n int) {
-		if n > 0 && s > (math.MaxInt-*acc)/n {
-			tooLarge = true
-			return
-		}
-		*acc += s * n
-	}
-	add := func(s Size, n int) {
-		mulAdd(&q.VCPUs, s.VCPUs, n)
-		mulAdd(&q.MemoryGiB, s.MemoryGiB, n)
-		mulAdd(&q.DiskGiB, s.DiskGiB, n)
-	}
 	if cpReplicas < 1 || cp.VCPUs < 1 || cp.MemoryGiB < 1 || cp.DiskGiB < 1 {
-		return kurnikv1.Quota{}, errors.New("the control plane needs at least 1 replica and at least 1 of each size")
+		return nil, errors.New("the control plane needs at least 1 replica and at least 1 of each size")
 	}
 	if cpReplicas > maxReplicas {
-		return kurnikv1.Quota{}, fmt.Errorf("the control plane has %d replicas; at most %d are allowed", cpReplicas, maxReplicas)
+		return nil, fmt.Errorf("the control plane has %d replicas; at most %d are allowed", cpReplicas, maxReplicas)
 	}
-	add(cp, int(cpReplicas)+1)
+	parts := []clusterPart{{size: cp, machines: int(cpReplicas) + 1}}
 	mds, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
 	for _, m := range mds {
 		md, _ := m.(map[string]any)
@@ -739,14 +839,14 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 			n = int(r)
 		}
 		if n < 0 {
-			return q, fmt.Errorf("pool %v: replicas must be at least 0", md["name"])
+			return nil, fmt.Errorf("pool %v: replicas must be at least 0", md["name"])
 		}
 		if meta, ok := md["metadata"].(map[string]any); ok {
 			if a, ok := meta["annotations"].(map[string]any); ok {
 				if s, ok := a["cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"].(string); ok {
 					v, err := strconv.Atoi(s)
 					if err != nil || v < 0 {
-						return q, fmt.Errorf("pool %v: max-size %q is not a whole number of at least 0", md["name"], s)
+						return nil, fmt.Errorf("pool %v: max-size %q is not a whole number of at least 0", md["name"], s)
 					}
 					// The quota covers whichever is larger: the replicas now or
 					// what the autoscaler may grow to.
@@ -755,10 +855,10 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 			}
 		}
 		if n < 0 {
-			return q, fmt.Errorf("pool %v: replicas must be at least 0", md["name"])
+			return nil, fmt.Errorf("pool %v: replicas must be at least 0", md["name"])
 		}
 		if n > maxReplicas {
-			return q, fmt.Errorf("pool %v: %d replicas (the larger of replicas and the autoscaler max-size); at most %d are allowed", md["name"], n, maxReplicas)
+			return nil, fmt.Errorf("pool %v: %d replicas (the larger of replicas and the autoscaler max-size); at most %d are allowed", md["name"], n, maxReplicas)
 		}
 		s := wk
 		if vs, ok := md["variables"].(map[string]any); ok {
@@ -767,23 +867,20 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 			}
 		}
 		if s.VCPUs < 1 || s.MemoryGiB < 1 || s.DiskGiB < 1 {
-			return q, fmt.Errorf("pool %v: workerSize must be at least 1 of each", md["name"])
+			return nil, fmt.Errorf("pool %v: workerSize must be at least 1 of each", md["name"])
 		}
 		surge, err := rolloutSurge(md, n)
 		if err != nil {
-			return q, fmt.Errorf("pool %v: %w", md["name"], err)
+			return nil, fmt.Errorf("pool %v: %w", md["name"], err)
 		}
 		if n > maxReplicas-surge {
-			return q, fmt.Errorf("pool %v: %d replicas and %d more during a rollout (maxSurge); at most %d are allowed",
+			return nil, fmt.Errorf("pool %v: %d replicas and %d more during a rollout (maxSurge); at most %d are allowed",
 				md["name"], n, surge, maxReplicas)
 		}
-		add(s, n+surge)
+		name, _ := md["name"].(string)
+		parts = append(parts, clusterPart{pool: name, size: s, machines: n + surge})
 	}
-	if tooLarge {
-		return kurnikv1.Quota{}, fmt.Errorf("the sizes times the replicas add up to more than %d of vCPUs, memory or disk; lower them", math.MaxInt)
-	}
-	q.Clusters = 1
-	return q, nil
+	return parts, nil
 }
 
 // OverQuota reports whether others plus want is more than quota, for
