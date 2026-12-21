@@ -10,9 +10,11 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['appliance/**', '.github/workflows/appliance.yml', 'cmd/kurnik/**', 'patches/**', 'Dockerfile']
+    paths: ['appliance/**', '.github/workflows/appliance.yml', 'cmd/kurnik/**', 'patches/**', 'Dockerfile',
+            'test/nested/pve-up.sh', 'test/nested/appliance-e2e.sh']
   pull_request:
-    paths: ['appliance/**', '.github/workflows/appliance.yml', 'cmd/kurnik/**', 'patches/**', 'Dockerfile']
+    paths: ['appliance/**', '.github/workflows/appliance.yml', 'cmd/kurnik/**', 'patches/**', 'Dockerfile',
+            'test/nested/pve-up.sh', 'test/nested/appliance-e2e.sh']
   workflow_dispatch:
 
 permissions: {}
@@ -89,14 +91,79 @@ jobs:
             /mnt/appliance/out/*.sha256
           if-no-files-found: ignore
 
-      - name: Keep the image (tags and manual runs)
-        if: github.event_name != 'pull_request'
+      - name: Keep the image
+        # Pull requests keep it a day, for the end-to-end job below.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: appliance
           path: /mnt/appliance/out/
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
           compression-level: 0
+
+  e2e:
+    name: Install with the appliance on nested Proxmox
+    # Imports the image into a throwaway Proxmox VE (test/nested/pve-up.sh),
+    # drives the setup wizard, makes a tenant and runs the upgrade mode
+    # (test/nested/appliance-e2e.sh, issue #134).
+    needs: appliance
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      WORK: /mnt/kurnik-ci
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af >/dev/null
+          sudo mkdir -p "$WORK/logs" && sudo chown -R "$USER" "$WORK" /mnt
+
+      - name: Get the image
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: appliance
+          path: /mnt/appliance-out
+
+      - name: Install tools
+        run: |
+          test/nested/enable-kvm.sh
+          sudo apt-get install -yq lvm2 thin-provisioning-tools jq >/dev/null
+
+      - name: Start Proxmox VE
+        run: test/nested/pve-up.sh 2>&1 | tee "$WORK/logs/40-pve.log"
+
+      - name: Install with the appliance
+        run: |
+          (cd /mnt/appliance-out && sha256sum -c ./*.qcow2.sha256)
+          test/nested/appliance-e2e.sh /mnt/appliance-out/*.qcow2 2>&1 | tee "$WORK/logs/50-appliance.log"
+
+      - name: Collect diagnostics
+        if: failure()
+        run: |
+          test/nested/annotate.sh "$WORK/logs/50-appliance.log" 60
+          d="$WORK/diagnostics" && mkdir -p "$d" && cp -r "$WORK/logs" "$d/"
+          k=(-q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -i "$WORK/id_ed25519")
+          ssh "${k[@]}" root@192.0.2.10 'qm config 7050; qm status 7050 --verbose; pvesh get /cluster/tasks --output-format json' \
+            > "$d/proxmox.txt" 2>&1 || true
+          ssh "${k[@]}" kurnik@203.0.113.10 'sudo journalctl --no-pager -u "kurnik-*" -n 400;
+            sudo cat /var/lib/kurnik-appliance/install.log; sudo -H kubectl get pods,proxmoxenvironment,tenant -A' \
+            > "$d/appliance.txt" 2>&1 || true
+          test/nested/annotate.sh "$d/appliance.txt" 60
+
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: appliance-e2e-diagnostics
+          path: ${{ env.WORK }}/diagnostics
+          retention-days: 7
 
   release:
     name: Sign and attach to the release

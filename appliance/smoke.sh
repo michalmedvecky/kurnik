@@ -148,13 +148,24 @@ GOBIN="$WORK" go install filippo.io/age/cmd/age-keygen@v1.4.0
 "$WORK/age-keygen" -pq -o "$WORK/backup.key" 2>/dev/null
 vm sudo mkdir -p -m 0700 /var/lib/kurnik-appliance/backup
 "$WORK/age-keygen" -y "$WORK/backup.key" | vm sudo tee /var/lib/kurnik-appliance/backup/recipients.txt >/dev/null
-printf '%s\n' '{"to": "/var/tmp/kurnik-smoke-backups", "keep": 2,' \
+printf '%s\n' '{"to": "/mnt/kurnik-smoke-share", "keep": 2,' \
   '"recipientsFile": "/var/lib/kurnik-appliance/backup/recipients.txt"}' |
   vm sudo tee /var/lib/kurnik-appliance/backup/config.json >/dev/null
+# The share is not mounted yet: an empty folder on the appliance's own disk
+# must be refused (issue #154), not written to.
+vm sudo mkdir -p /mnt/kurnik-smoke-share /var/tmp/kurnik-smoke-backups
+! vm sudo systemctl start kurnik-backup.service || fail "the backup wrote to the appliance's own disk"
+grep -q 'not on a network share' <<<"$(vm sudo journalctl -u kurnik-backup.service --no-pager)" ||
+  fail "the refused backup did not say why"
+# A FUSE mount stands in for the network share (kurnik counts FUSE as one:
+# it carries sshfs and S3 mounts).
+vm "sudo apt-get -o DPkg::Lock::Timeout=300 update -q >/dev/null && sudo apt-get install -yq bindfs >/dev/null
+  sudo bindfs /var/tmp/kurnik-smoke-backups /mnt/kurnik-smoke-share" || fail "no FUSE share for the backup"
 vm sudo systemctl start kurnik-backup.service ||
   { vm sudo journalctl -u kurnik-backup.service --no-pager | tail -50; fail "the backup service failed"; }
 vm sudo ls -l /var/tmp/kurnik-smoke-backups
 [ "$(vm sudo ls /var/tmp/kurnik-smoke-backups | grep -c '^kurnik-backup-.*\.tar\.gz\.age$')" = 1 ] ||
   fail "the backup service wrote no archive"
+vm sudo umount /mnt/kurnik-smoke-share
 shutdown_vm
 printf '\nAppliance smoke test passed.\n'

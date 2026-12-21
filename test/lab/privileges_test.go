@@ -1121,7 +1121,7 @@ func (l *lab) tenantClient(comp string) *proxmox.Client {
 func (l *lab) credentialChecks(cluster string) {
 	t := l.t
 	t.Helper()
-	owner := []string{"--as", "e2e-owner", "--as-group", l.tenant + "-owners"}
+	owner := []string{"--as", "e2e-owner", "--as-group", l.owners}
 	for _, verb := range []string{"create", "patch"} {
 		for _, r := range []string{"proxmoxclusters", "proxmoxclustertemplates",
 			"proxmoxmachines", "proxmoxmachinetemplates"} {

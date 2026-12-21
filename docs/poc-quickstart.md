@@ -639,8 +639,10 @@ kubectl get events -A --field-selector reason=ForeignGrantRemoved
 ## Quota
 
 A cluster reserves quota for its largest size: the control plane and every
-node pool at its replicas or its autoscaler maximum, whichever is larger,
-plus one extra machine of each for upgrades. See what a tenant has reserved:
+node pool at its replicas or its autoscaler maximum, whichever is larger
+(a pool without `replicas` at the nodes it has, when they are more),
+plus one extra machine of each for upgrades (or a pool's own `maxSurge`, when
+it is larger). See what a tenant has reserved:
 
 ```shell
 kubectl get tenant team-a
@@ -663,6 +665,14 @@ kurnik's VMs take of it in `kubectl get proxmoxenvironment -o yaml`, under
   larger nodes) is refused at once when it does not fit, with what is left.
 - **Shrinking** is always allowed. The quota comes back once the smaller
   cluster has replaced its machines.
+- **Replacing a pool** by another, or its machines by others of a different
+  size, needs quota for both for a while: old machines run on until the new
+  ones have taken over. With too little left, remove or shrink the old pool
+  first, wait until its machines are gone, then add the new one. The same
+  holds for growing back right after a shrink.
+- **`[ChangePending]`** refuses growth of a cluster with a pool that leaves
+  its replicas to the autoscaler, while Cluster API has not handled the
+  cluster's last change. Apply it again in a few seconds.
 - **Worker pools** are changed only through their `Cluster`. A
   `MachineDeployment` without the topology's labels, any `MachinePool`, and
   more replicas in a pool (all its `MachineDeployment`s together) than the

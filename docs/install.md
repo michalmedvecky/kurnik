@@ -421,7 +421,10 @@ A cluster reserves quota for its largest size, **plus one spare machine of
 each kind for rolling updates**:
 
 - control plane: (replicas + 1) x `controlPlaneSize`
-- each worker pool: (max(replicas, autoscaler maximum) + 1) x `workerSize`
+- each worker pool: (max(replicas, autoscaler maximum) + 1) x `workerSize`;
+  a pool without `replicas` counts the nodes it has when they are more;
+  a pool that sets `rollout.strategy.rollingUpdate.maxSurge` reserves that
+  many spare machines, and at least one
 
 Class `standard-v0.3.0` sizes, unless the cluster sets the variables
 `controlPlaneSize` or `workerSize`:
@@ -442,7 +445,9 @@ So the cluster `web` below (1 control plane node, 2 workers) reserves:
 and a cluster of 1 control plane node and 1 worker reserves 12 vCPUs, 24
 GiB and 200 GiB. A tenant's quota must hold the sum of its clusters, and
 `diskGiB` also its volumes. A cluster that does not fit is created but
-stays paused until the quota allows it. Details:
+stays paused until the quota allows it. Replacing a pool or changing the
+size of its machines needs quota for the old and the new machines together
+until the old ones are gone. Details:
 [quick start, Quota](poc-quickstart.md#quota).
 
 ## 9. Create a cluster

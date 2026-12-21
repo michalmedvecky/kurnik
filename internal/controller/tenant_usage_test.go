@@ -253,8 +253,10 @@ func TestLowerReservationAfterShrink(t *testing.T) {
 	status := func(observed, workers int64) {
 		_ = unstructured.SetNestedField(c.Object, map[string]any{
 			"observedGeneration": observed,
-			"controlPlane":       map[string]any{"desiredReplicas": int64(1), "replicas": int64(1), "upToDateReplicas": int64(1)},
-			"workers":            map[string]any{"desiredReplicas": int64(2), "replicas": workers, "upToDateReplicas": int64(2)},
+			"conditions": []any{map[string]any{"type": "TopologyReconciled", "status": "True",
+				"observedGeneration": observed}},
+			"controlPlane": map[string]any{"desiredReplicas": int64(1), "replicas": int64(1), "upToDateReplicas": int64(1)},
+			"workers":      map[string]any{"desiredReplicas": int64(2), "replicas": workers, "upToDateReplicas": int64(2)},
 		}, "status")
 	}
 	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(c).Build()
@@ -271,7 +273,7 @@ func TestLowerReservationAfterShrink(t *testing.T) {
 
 	// Still shrinking: an old machine is left.
 	status(4, 3)
-	if err := r.lowerReservation(ctx, c.DeepCopy()); err != nil {
+	if _, err := r.lowerReservation(ctx, c.DeepCopy()); err != nil {
 		t.Fatal(err)
 	}
 	if got := reserved(); !strings.Contains(got, `"vcpus":24`) {
@@ -279,11 +281,86 @@ func TestLowerReservationAfterShrink(t *testing.T) {
 	}
 	// Status of an older generation does not count either.
 	status(3, 2)
-	if err := r.lowerReservation(ctx, c.DeepCopy()); err != nil {
+	if _, err := r.lowerReservation(ctx, c.DeepCopy()); err != nil {
 		t.Fatal(err)
 	}
 	if got := reserved(); !strings.Contains(got, `"vcpus":24`) {
 		t.Fatalf("lowered on an old status: %s", got)
+	}
+	// Every machine counted by the status is up to date and at its number,
+	// but the shrink has not reached the worker pools yet.
+	notYet := map[string]func(*unstructured.Unstructured){
+		"the topology controller has not seen it": func(u *unstructured.Unstructured) {
+			setTopologyReconciled(u, "True", 3)
+		},
+		"the topology controller holds it back": func(u *unstructured.Unstructured) {
+			setTopologyReconciled(u, "False", 4)
+		},
+		"the condition is missing": func(u *unstructured.Unstructured) {
+			unstructured.RemoveNestedField(u.Object, "status", "conditions")
+		},
+		"the cluster is paused": func(u *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(u.Object, true, "spec", "paused")
+		},
+	}
+	status(4, 2)
+	for name, change := range notYet {
+		u := c.DeepCopy()
+		change(u)
+		if _, err := r.lowerReservation(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		if got := reserved(); !strings.Contains(got, `"vcpus":24`) {
+			t.Fatalf("lowered although %s: %s", name, got)
+		}
+	}
+	// Machines the smaller cluster does not reserve are left: looked at again
+	// later. Each alone is less than the cluster's whole reservation.
+	twoSockets := machineOf(c, "pool-1", "old", 4, 8192, 60)
+	_ = unstructured.SetNestedField(twoSockets.Object, int64(2), "spec", "numSockets")
+	disguised := machineOf(c, "", "old", 2, 4096, 40)
+	disguised.SetLabels(map[string]string{LabelClusterName: "web", labelControlPlane: "", labelDeploymentName: "pool-1"})
+	unlabelled := machineOf(c, "", "old", 2, 4096, 40)
+	unlabelled.SetLabels(map[string]string{LabelClusterName: "web"})
+	for name, ms := range map[string][]*unstructured.Unstructured{
+		"labelled as both":       {disguised},
+		"labelled as neither":    {unlabelled},
+		"more cores":             {machineOf(c, "pool-1", "old", 5, 8192, 60)},
+		"more sockets":           {twoSockets},
+		"more memory":            {machineOf(c, "pool-1", "old", 4, 8193, 60)},
+		"a larger disk":          {machineOf(c, "pool-1", "old", 4, 8192, 61)},
+		"a larger control plane": {machineOf(c, "", "old", 4, 4096, 40)},
+		"a removed pool":         {machineOf(c, "gone", "old", 1, 1024, 20)},
+		"too many": {machineOf(c, "pool-1", "a", 1, 1024, 20), machineOf(c, "pool-1", "b", 1, 1024, 20),
+			machineOf(c, "pool-1", "c", 1, 1024, 20), machineOf(c, "pool-1", "d", 1, 1024, 20)},
+	} {
+		for _, m := range ms {
+			if err := cl.Create(ctx, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res, err := r.lowerReservation(ctx, c.DeepCopy())
+		if err != nil || res.RequeueAfter == 0 {
+			t.Fatalf("%s: result %+v, error %v; want another look later", name, res, err)
+		}
+		if got := reserved(); !strings.Contains(got, `"vcpus":24`) {
+			t.Fatalf("%s: lowered while such a machine is left: %s", name, got)
+		}
+		for _, m := range ms {
+			if err := cl.Delete(ctx, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Machines of the new size do not hold it back, nor do another cluster's.
+	other := c.DeepCopy()
+	other.SetName("api")
+	for _, m := range []*unstructured.Unstructured{machineOf(c, "", "cp-1", 2, 4096, 40),
+		machineOf(c, "pool-1", "a", 4, 8192, 60), machineOf(c, "pool-1", "b", 4, 8192, 60),
+		machineOf(other, "", "cp-1", 64, 4096, 40)} {
+		if err := cl.Create(ctx, m); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Settled, but the cluster changed on the server since it was read (it
 	// grew back): the stale copy must not lower the reservation.
@@ -299,7 +376,7 @@ func TestLowerReservationAfterShrink(t *testing.T) {
 	if err := cl.Update(ctx, newer); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.lowerReservation(ctx, stale); err == nil {
+	if _, err := r.lowerReservation(ctx, stale); err == nil {
 		t.Fatal("a stale copy patched the reservation")
 	}
 	if got := reserved(); !strings.Contains(got, `"vcpus":24`) {
@@ -313,10 +390,121 @@ func TestLowerReservationAfterShrink(t *testing.T) {
 	}
 	_ = unstructured.SetNestedField(fresh.Object, c.Object["status"], "status")
 	fresh.SetGeneration(4)
-	if err := r.lowerReservation(ctx, fresh); err != nil {
+	if _, err := r.lowerReservation(ctx, fresh); err != nil {
 		t.Fatal(err)
 	}
 	if got := reserved(); !strings.Contains(got, `"vcpus":16`) {
 		t.Fatalf("not lowered after the shrink: %s", got)
+	}
+}
+
+// setTopologyReconciled sets the only condition of a Cluster.
+func setTopologyReconciled(c *unstructured.Unstructured, status string, generation int64) {
+	_ = unstructured.SetNestedSlice(c.Object, []any{map[string]any{"type": "TopologyReconciled",
+		"status": status, "observedGeneration": generation}}, "status", "conditions")
+}
+
+// machineOf is a ProxmoxMachine of a cluster's pool (the control plane when
+// pool is empty), with its size.
+func machineOf(c *unstructured.Unstructured, pool, name string, cores, memoryMiB, diskGiB int64) *unstructured.Unstructured {
+	m := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
+		"numCores": cores, "memoryMiB": memoryMiB,
+		"disks": map[string]any{"bootVolume": map[string]any{"disk": "scsi0", "sizeGb": diskGiB}},
+	}}}
+	m.SetGroupVersionKind(gvkProxmoxMachine)
+	m.SetNamespace(c.GetNamespace())
+	m.SetName(c.GetName() + "-" + pool + "-" + name)
+	labels := map[string]string{LabelClusterName: c.GetName()}
+	if pool == "" {
+		labels[labelControlPlane] = ""
+	} else {
+		labels[labelDeploymentName] = pool
+	}
+	m.SetLabels(labels)
+	return m
+}
+
+// A pool without replicas keeps machines above its lowered maximum: its
+// reservation stays until they are gone.
+func TestLowerReservationKeepsLiveReplicas(t *testing.T) {
+	c := quotaCluster(1, "1")
+	c.SetGroupVersionKind(gvkCluster)
+	c.SetNamespace(TenantNamespace("team-a"))
+	c.SetName("web")
+	c.SetGeneration(4)
+	c.SetAnnotations(map[string]string{AnnotationGranted: valueTrue,
+		AnnotationReserved: `{"vcpus":48,"memoryGiB":96,"diskGiB":740,"clusters":1}`})
+	mds, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
+	delete(mds[0].(map[string]any), "replicas")
+	_ = unstructured.SetNestedSlice(c.Object, mds, "spec", "topology", "workers", "machineDeployments")
+	part := func(n int64) map[string]any {
+		return map[string]any{"desiredReplicas": n, "replicas": n, "upToDateReplicas": n}
+	}
+	_ = unstructured.SetNestedField(c.Object, map[string]any{"observedGeneration": int64(4),
+		"controlPlane": part(1), "workers": part(10)}, "status")
+	setTopologyReconciled(c, "True", 4)
+
+	md := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"replicas": int64(10)}}}
+	md.SetGroupVersionKind(gvkMachineDeploymentList.GroupVersion().WithKind("MachineDeployment"))
+	md.SetNamespace(c.GetNamespace())
+	md.SetName("web-pool-1")
+	md.SetLabels(map[string]string{LabelClusterName: "web", labelDeploymentName: "pool-1"})
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(c, md).Build()
+	r := &ClusterReconciler{Client: cl, APIReader: cl, Recorder: record.NewFakeRecorder(10)}
+	ctx := context.Background()
+	lowered := func() string {
+		t.Helper()
+		got := &unstructured.Unstructured{}
+		got.SetGroupVersionKind(gvkCluster)
+		if err := cl.Get(ctx, client.ObjectKeyFromObject(c), got); err != nil {
+			t.Fatal(err)
+		}
+		got.Object["status"] = c.Object["status"]
+		got.SetGeneration(4)
+		if _, err := r.lowerReservation(ctx, got); err != nil {
+			t.Fatal(err)
+		}
+		return got.GetAnnotations()[AnnotationReserved]
+	}
+	if got := lowered(); !strings.Contains(got, `"vcpus":48`) {
+		t.Fatalf("lowered below the 10 replicas the pool has: %s", got)
+	}
+	_ = unstructured.SetNestedField(md.Object, int64(1), "spec", "replicas")
+	if err := cl.Update(ctx, md); err != nil {
+		t.Fatal(err)
+	}
+	if got := lowered(); !strings.Contains(got, `"vcpus":12`) {
+		t.Fatalf("not lowered after the pool shrank: %s", got)
+	}
+}
+
+func TestLiveReplicas(t *testing.T) {
+	c := quotaCluster(1, "")
+	c.SetNamespace(TenantNamespace("team-a"))
+	c.SetName("web")
+	mds, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
+	delete(mds[0].(map[string]any), "replicas")
+	_ = unstructured.SetNestedSlice(c.Object, mds, "spec", "topology", "workers", "machineDeployments")
+	md := func(name, cluster string, replicas int64) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"replicas": replicas}}}
+		u.SetGroupVersionKind(gvkMachineDeploymentList.GroupVersion().WithKind("MachineDeployment"))
+		u.SetNamespace(c.GetNamespace())
+		u.SetName(name)
+		u.SetLabels(map[string]string{LabelClusterName: cluster, labelDeploymentName: "pool-1"})
+		return u
+	}
+	deleting := md("deleting", "web", 50)
+	deleting.SetFinalizers([]string{"kurnik.run/test"})
+	now := metav1.Now()
+	deleting.SetDeletionTimestamp(&now)
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(
+		md("a", "web", 2), md("b", "web", 3), md("other", "api", 100), deleting).Build()
+	live, err := LiveReplicas(context.Background(), cl, c)
+	if err != nil || live["pool-1"] != 5 {
+		t.Fatalf("live = %v, error %v; want 5 in pool-1", live, err)
+	}
+	// Nothing to look up when every pool sets its replicas.
+	if live, err := LiveReplicas(context.Background(), nil, quotaCluster(1, "")); live != nil || err != nil {
+		t.Fatalf("live = %v, error %v; want none", live, err)
 	}
 }

@@ -19,9 +19,13 @@ One file, `kurnik-backup-<installation>-<time>.tar.gz.age`, with:
 - a list of the kurnik and Cluster API objects with their UIDs, which restore
   checks.
 
-It does **not** hold volumes inside the management cluster: after a restore,
-metrics that managed monitoring kept in its bundled object store are gone (a
-site's own S3 store keeps them).
+It does **not** hold volumes inside the management cluster. After a restore
+managed monitoring starts again with the platform's default alerts, and:
+
+- with the bundled object store, everything it kept is gone: the metrics so far
+  and the alert rules and Alertmanager configurations tenants made themselves;
+- with a site's own S3 store, only what was not uploaded there yet is gone:
+  about the last three hours of metrics.
 
 **The file is as sensitive as the management cluster**: with it and the key,
 anyone has every tenant's Proxmox token. It is always encrypted with
@@ -143,13 +147,31 @@ OS disk), each mode 0600:
   ```
 
   An `s3://` location needs the `"s3"` block; for a mounted share, give its
-  directory as `"to"` and leave out `"s3"`.
+  directory as `"to"` and leave out `"s3"`. A directory given this way
+  must be on a network share every time: when the share is not mounted
+  (after an upgrade replaced the OS disk, or a failed mount), the backup
+  fails and says so instead of writing to the appliance's own disk.
+
+  The image has no NFS or SMB client. Install one and mount the share, for
+  example for NFS (documentation address, use yours):
+
+  ```shell
+  sudo apt-get install nfs-common
+  echo '192.0.2.30:/backups /mnt/backups nfs defaults,_netdev 0 0' | sudo tee -a /etc/fstab
+  sudo mkdir -p /mnt/backups && sudo mount /mnt/backups
+  ```
+
+  The client and the fstab line live on the OS disk, which an upgrade
+  replaces: after every upgrade, do this again before the next hourly
+  backup. S3 needs none of it.
 
 Then try it once with `systemctl start kurnik-backup.service` and read
 `journalctl -u kurnik-backup.service`. The timer, `kurnik-backup.timer`,
 is on in every appliance; without `config.json` the service does nothing.
 `kurnik backup --config FILE` takes the same file anywhere; options on the
-command line win over it.
+command line win over it. A directory in the file must be on a network
+share on every host; `--to` on the command line is not checked, so a copy
+to a local or USB disk is still possible that way.
 
 ### Proxmox backups
 
