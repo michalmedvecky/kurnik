@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -142,6 +143,63 @@ func (r *ClusterReconciler) clustersOfTenant(ctx context.Context, o client.Objec
 // WorstCase is the reservation a cluster needs at its largest; the
 // admission webhook decides growth with it.
 func WorstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) { return worstCase(c) }
+
+// Growth is what an update of a cluster from oldC to newC can add to the
+// machines it already has or may still have. A part (the control plane or a
+// pool, by name) that is removed or shrinks gives nothing back here: its
+// machines run on until they are deleted, and lowerReservation gives their
+// quota back then. A part that changes its size has, while it rolls, machines
+// of both.
+func Growth(oldC, newC *unstructured.Unstructured) (kurnikv1.Quota, error) {
+	var add kurnikv1.Quota
+	news, err := clusterParts(newC)
+	if err != nil {
+		return add, err
+	}
+	// Old parts that do not parse count as none, so everything is growth.
+	olds, _ := clusterParts(oldC)
+	before := make(map[string]clusterPart, len(olds))
+	for _, p := range olds {
+		before[p.pool] = p
+	}
+	for _, n := range news {
+		o := before[n.pool]
+		grow := func(oldSize, newSize int) int {
+			had := satMul(oldSize, o.machines)
+			// At most this many machines of the larger size, and at most the
+			// old machines beside the new ones.
+			most := min(satMul(max(oldSize, newSize), max(o.machines, n.machines)), satAdd(had, satMul(newSize, n.machines)))
+			return most - had
+		}
+		add.VCPUs = satAdd(add.VCPUs, grow(o.size.VCPUs, n.size.VCPUs))
+		add.MemoryGiB = satAdd(add.MemoryGiB, grow(o.size.MemoryGiB, n.size.MemoryGiB))
+		add.DiskGiB = satAdd(add.DiskGiB, grow(o.size.DiskGiB, n.size.DiskGiB))
+	}
+	return add, nil
+}
+
+// AddQuota adds a growth to a reservation, stopping at the largest int
+// instead of wrapping.
+func AddQuota(q, add kurnikv1.Quota) kurnikv1.Quota {
+	return kurnikv1.Quota{VCPUs: satAdd(q.VCPUs, add.VCPUs), MemoryGiB: satAdd(q.MemoryGiB, add.MemoryGiB),
+		DiskGiB: satAdd(q.DiskGiB, add.DiskGiB), Clusters: q.Clusters}
+}
+
+// satAdd and satMul add and multiply numbers of at least 0, stopping at the
+// largest int.
+func satAdd(a, b int) int {
+	if a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	return a + b
+}
+
+func satMul(a, b int) int {
+	if b > 0 && a > math.MaxInt/b {
+		return math.MaxInt
+	}
+	return a * b
+}
 
 // ReservedByOthers sums the reservations of the granted clusters other than
 // the named one.

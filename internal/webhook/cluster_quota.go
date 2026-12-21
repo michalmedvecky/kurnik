@@ -97,7 +97,15 @@ func (p ClusterPause) checkGrowth(ctx context.Context, ns string, oldU, newU *un
 		return "", fmt.Sprintf("%s Cluster %q: %s. Correct spec.topology and apply it again.",
 			reasonInvalidTopology, newU.GetName(), err), nil
 	}
-	if !controller.Exceeds(want, reserved) {
+	add, err := controller.Growth(oldU, newU)
+	if err != nil {
+		return "", "", err // WorstCase has read the same topology
+	}
+	// Machines of a removed or changed pool run on beside those of a new one,
+	// so growth comes on top of the reservation even when the cluster's
+	// largest size stays the same.
+	raised := controller.Larger(controller.AddQuota(reserved, add), want)
+	if !controller.Exceeds(raised, reserved) {
 		return "", "", nil
 	}
 	t, err := p.tenantOf(ctx, ns)
@@ -119,7 +127,6 @@ func (p ClusterPause) checkGrowth(ctx context.Context, ns string, oldU, newU *un
 	if err != nil {
 		return "", "", err
 	}
-	raised := controller.Larger(reserved, want)
 	// Growth adds no cluster: only vCPUs, memory and disk are checked.
 	grown := raised
 	grown.Clusters = 0
@@ -127,7 +134,8 @@ func (p ClusterPause) checkGrowth(ctx context.Context, ns string, oldU, newU *un
 	if overQuota(others, grown, t.Spec.Quota.Quota) != "" {
 		return "", fmt.Sprintf("%s Cluster %q cannot grow: at its largest it would reserve %s, but tenant %q "+
 			"can give it at most %s. Lower the replicas, the node sizes, the autoscaler maximum or a pool's maxSurge, or ask a "+
-			"platform administrator to raise the tenant's quota.",
+			"platform administrator to raise the tenant's quota. After a shrink or the removal of a pool, its quota "+
+			"is free again once its machines are gone.",
 			reasonOverQuota, newU.GetName(), amounts(raised), t.Name, atMost(others, grown, t.Spec.Quota.Quota)), nil
 	}
 	b, err := json.Marshal(raised)

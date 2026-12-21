@@ -236,3 +236,62 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 	return b
 }
+
+// pools is sized("web") granted with the reservation, with these pools:
+// name, replicas, vCPUs of a machine.
+func pools(reserved kurnikv1.Quota, ps ...[3]any) map[string]any {
+	b, _ := json.Marshal(reserved)
+	c := sized("web", 1, string(b))
+	mds := make([]any, 0, len(ps))
+	for _, p := range ps {
+		mds = append(mds, map[string]any{"name": p[0], "class": "worker", "replicas": p[1],
+			"variables": map[string]any{"overrides": []any{map[string]any{"name": "workerSize",
+				"value": map[string]any{"vcpus": p[2], "memoryGiB": 8, "diskGiB": 60}}}}})
+	}
+	c["spec"].(map[string]any)["topology"].(map[string]any)["workers"] = map[string]any{"machineDeployments": mds}
+	return c
+}
+
+func TestReservationCoversOldAndNewMachines(t *testing.T) {
+	// The control plane reserves 4 vCPUs; a pool of n machines n+1 times its size.
+	cases := []struct {
+		name     string
+		reserved int
+		old, new [][3]any
+		want     int // vCPUs reserved after the update
+	}{
+		{"a swapped pool", 24, [][3]any{{"a", 4, 4}}, [][3]any{{"b", 4, 4}}, 44},
+		{"a pool added while a removed one is still reserved", 24, nil, [][3]any{{"b", 4, 4}}, 44},
+		{"a removed pool", 24, [][3]any{{"a", 4, 4}}, nil, 24},
+		{"fewer machines", 24, [][3]any{{"a", 4, 4}}, [][3]any{{"a", 2, 4}}, 24},
+		{"more machines", 24, [][3]any{{"a", 4, 4}}, [][3]any{{"a", 6, 4}}, 32},
+		{"larger machines", 24, [][3]any{{"a", 4, 4}}, [][3]any{{"a", 4, 8}}, 44},
+		{"smaller machines", 44, [][3]any{{"a", 4, 8}}, [][3]any{{"a", 4, 4}}, 44},
+		// Two of 64, or one of 64 beside 31 of 4, but never 32 of 64.
+		{"many small machines for one large", 132, [][3]any{{"a", 1, 64}}, [][3]any{{"a", 31, 4}}, 260},
+		{"one pool smaller, another larger", 44, [][3]any{{"a", 4, 4}, {"b", 4, 4}}, [][3]any{{"a", 0, 4}, {"b", 8, 4}}, 60},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			res := kurnikv1.Quota{VCPUs: c.reserved, MemoryGiB: 500, DiskGiB: 5000, Clusters: 1}
+			quota := kurnikv1.Quota{VCPUs: c.want, MemoryGiB: 100000, DiskGiB: 100000, Clusters: 1}
+			r := handle(t, quotaPause(t, quota, nil), admissionv1.Update, pools(res, c.old...), pools(res, c.new...))
+			got := res
+			if p := reservedPatch(r); p != "" {
+				if err := json.Unmarshal([]byte(p), &got); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !r.Allowed || got.VCPUs != c.want {
+				t.Fatalf("allowed %v (%v), reserved %d vCPUs, want %d", r.Allowed, r.Result, got.VCPUs, c.want)
+			}
+			if c.want == c.reserved {
+				return
+			}
+			quota.VCPUs--
+			if r = handle(t, quotaPause(t, quota, nil), admissionv1.Update, pools(res, c.old...), pools(res, c.new...)); r.Allowed {
+				t.Fatal("allowed with a quota one vCPU too small")
+			}
+		})
+	}
+}
