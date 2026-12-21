@@ -9,9 +9,9 @@ payload="${1:?usage: install.sh PAYLOAD-DIR}"
 export DEBIAN_FRONTEND=noninteractive
 
 # Runs from cloud-init's runcmd: never "cloud-init status --wait" here, it
-# waits for this very script. The seed asks for no packages, so apt is free.
-apt-get update -q
-apt-get install -yq --no-install-recommends docker.io qemu-guest-agent
+# waits for this very script. apt-daily may hold the lock for a while.
+apt-get -o DPkg::Lock::Timeout=600 update -q
+apt-get -o DPkg::Lock::Timeout=600 install -yq --no-install-recommends docker.io qemu-guest-agent
 # Unattended security updates are on in the Ubuntu cloud image; keep it so.
 systemctl is-enabled unattended-upgrades
 
