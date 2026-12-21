@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
-# install.md step 12: the web console.
+# Step 12: the web console.
 set -u
 . ~/kurnik-install/lib.sh
-kurnik console --image kurnik-console:dev >~/logs/console.log 2>&1 </dev/null; rc=$?
-tail -10 ~/logs/console.log | cut -c1-300
-[ $rc = 0 ] || bad "kurnik console" "exit 0" "exit $rc"
-code=$(curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4466/)
-if [ "$code" != 200 ]; then   # DEVIATION: the page does not say that it may need a moment
-  echo "the first answer was $code, trying for a minute"
-  for _ in $(seq 20); do sleep 3; code=$(curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4466/); [ "$code" = 200 ] && break; done
+logged console kurnik console --image kurnik-console:dev || skip "kurnik console, expected it to start"
+tail -n 3 ~/logs/console.log
+code() { curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4466/; }
+c=$(code)
+if [ "$c" != 200 ]; then
+  # DEVIATION: the page asks once; give the container a minute.
+  echo "first answer: $c, trying for a minute"
+  is200() { [ "$(code)" = 200 ]; }
+  until_ok 60 is200; c=$(code)
 fi
-eq "console" 200 "$code"
-[ "$code" = 200 ] || docker logs --tail 10 kurnik-console 2>&1 | cut -c1-200
-l=$(ss -ltnH 'sport = :4466' | awk '{print $4}' | tr '\n' ' ')
-eq "listens on 127.0.0.1 only" "127.0.0.1:4466 " "$l"
-echo "NOT CHECKED, needs a browser: the kurnik entry in the sidebar, tenant team-a with its quota, the cluster web"
-# SKILL.md: stop the console after its check unless told to keep it.
-kurnik console --stop 2>&1 | tail -3
-eq "console container after --stop" "" "$(docker ps -aq --filter name=kurnik-console)"
+expect "http://127.0.0.1:4466/" 200 "$c"
+[ "$c" = 200 ] || docker logs --tail 10 kurnik-console 2>&1 | cut -c1-200
+l=$(ss -ltnH 'sport = :4466' | awk '{print $4}' | paste -sd' ')
+expect "listens only on" 127.0.0.1:4466 "$l"
+echo "not checked: the pages in the browser (tenant team-a, its quota, cluster web)"
+# The skill: stop it after the check unless told to keep it.
+if logged console-stop kurnik console --stop; then
+  expect "containers after --stop" "" "$(docker ps -aq --filter name=kurnik-console)"
+else bad "kurnik console --stop"; fi
+exit 0

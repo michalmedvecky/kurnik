@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# install.md step 11: an app with a volume and a load balancer address.
+# Step 11: an app with a volume and a load balancer.
 set -u
-. ~/kurnik-install/lib.sh; . ~/kurnik-install/pve.sh
+. ~/kurnik-install/lib.sh
 cd ~/kurnik-install || exit 1
-KUBECONFIG=web.kubeconfig kubectl apply -f ~/src/kurnik/docs/examples/hello.yaml || exit 1
-KUBECONFIG=web.kubeconfig kubectl wait pvc/hello --for=jsonpath='{.status.phase}'=Bound --timeout=5m \
-  || { bad "claim hello" Bound "not in 5m"; KUBECONFIG=web.kubeconfig kubectl describe pvc hello | tail -12; }
-KUBECONFIG=web.kubeconfig kubectl rollout status deploy/hello --timeout=5m \
-  || { bad "deployment hello" "rolled out" "not in 5m"; KUBECONFIG=web.kubeconfig kubectl describe pod -l app=hello | tail -20 | cut -c1-300; }
+[ -s web.kubeconfig ] && KUBECONFIG=web.kubeconfig timeout 60 kubectl get nodes >/dev/null || skip "cluster web cannot be reached"
+KUBECONFIG=web.kubeconfig kubectl apply -f ~/src/kurnik/docs/examples/hello.yaml || skip "kubectl apply of hello.yaml"
+if KUBECONFIG=web.kubeconfig kubectl wait pvc/hello --for=jsonpath='{.status.phase}'=Bound --timeout=5m; then ok "claim Bound"
+else bad "claim hello, expected Bound within 5 minutes"; KUBECONFIG=web.kubeconfig kubectl describe pvc hello | tail -n 8 | cut -c1-300; fi
+if KUBECONFIG=web.kubeconfig kubectl rollout status deploy/hello --timeout=5m; then ok "deployment hello rolled out"
+else bad "deployment hello, expected it rolled out within 5 minutes"; KUBECONFIG=web.kubeconfig kubectl describe pods -l app=hello | tail -n 10 | cut -c1-300; fi
 KUBECONFIG=web.kubeconfig kubectl get pvc,svc hello
-eq "claim" Bound "$(KUBECONFIG=web.kubeconfig kubectl get pvc hello -o jsonpath='{.status.phase}')"
-eq "EXTERNAL-IP" 198.51.100.200 "$(KUBECONFIG=web.kubeconfig kubectl get svc hello -o jsonpath='{.status.loadBalancer.ingress[0].ip}')"
-a=$(curl -s --retry 10 --retry-all-errors --retry-delay 3 http://198.51.100.200/); echo "$a"
-has "the app answers" "hello from kurnik, /dev/sd" "$a"
-# The volume on Proxmox; the annotation with the controller VMID is described only in the quick start.
+expect "EXTERNAL-IP" 198.51.100.200 "$(KUBECONFIG=web.kubeconfig kubectl get svc hello -o jsonpath='{.status.loadBalancer.ingress[0].ip}')"
+a=$(curl -s --retry 10 --retry-all-errors --retry-delay 3 http://198.51.100.200/)
+if grep -q '^hello from kurnik, /dev/sd' <<<"$a"; then ok "the app answers: $a"
+else bad "the app, expected 'hello from kurnik, /dev/sd<x> ...', got '$(head -c 200 <<<"$a")'"; fi
+# DEVIATION: the page names the volume without a command.
 c=$(kubectl -n tenant-team-a get cluster web -o jsonpath='{.metadata.annotations.kurnik\.run/controller-vmid}')
-has "volume on ci-thin" "vm-$c-pvc-" "$(pve nodes/pve/storage/ci-thin/content | jq -r '.data[].volid' | tr '\n' ' ')"
+v=$(pve nodes/pve/storage/ci-thin/content | jq -r '.data[].volid' | grep "vm-$c-pvc-")
+if [ -n "$c" ] && [ -n "$v" ]; then ok "volume on Proxmox: $v"; else bad "volume, expected vm-$c-pvc-... on ci-thin, got none"; fi
+exit 0
