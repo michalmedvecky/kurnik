@@ -23,6 +23,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -198,5 +199,30 @@ func TestSetupBackupSkip(t *testing.T) {
 	}
 	if h.s.backupState() != setupBackupSkipped {
 		t.Fatal("skip not recorded")
+	}
+}
+
+// A backup directory from --config that is not (any more) on a network
+// share, as after an upgrade without the share mounted, is refused.
+func TestBackupConfigRefusesLocalDirectory(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("isNetworkFS tells only on Linux")
+	}
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "backup.json")
+	b, _ := json.Marshal(backupConfig{To: filepath.Join(dir, "share"), RecipientsFile: "/dev/null"})
+	if err := os.WriteFile(cfg, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Mkdir(filepath.Join(dir, "share"), 0o700)
+	o := backupOptions{config: cfg}
+	err := o.loadConfig(map[string]bool{})
+	if err == nil || !strings.Contains(err.Error(), "not on a network share") {
+		t.Fatalf("a local directory was accepted: %v", err)
+	}
+	// --to on the command line is the operator's own choice: not checked.
+	o = backupOptions{config: cfg, to: dir}
+	if err := o.loadConfig(map[string]bool{"to": true}); err != nil {
+		t.Fatal(err)
 	}
 }

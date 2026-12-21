@@ -151,6 +151,13 @@ func (o *backupOptions) loadConfig(set map[string]bool) error {
 	}
 	if !set["to"] {
 		o.to = c.To
+		// The wizard accepted this directory because it was on a network
+		// share. After an upgrade or a failed mount it is a plain folder on
+		// the appliance's own disk: refuse rather than keep backups that do
+		// not survive the appliance.
+		if err := requireNetworkShare(c.To); err != nil {
+			return fmt.Errorf("%s: %w", o.config, err)
+		}
 	}
 	if !set["keep"] {
 		o.keep = c.Keep
@@ -174,6 +181,23 @@ func (o *backupOptions) loadConfig(set map[string]bool) error {
 		if !set["s3-insecure"] {
 			o.s3.insecure = c.S3.Insecure
 		}
+	}
+	return nil
+}
+
+// requireNetworkShare refuses a directory location that is not on a
+// mounted network share; s3:// locations pass.
+func requireNetworkShare(to string) error {
+	if !filepath.IsAbs(to) {
+		return nil
+	}
+	network, err := isNetworkFS(to)
+	if err != nil {
+		return fmt.Errorf("%s: %w; mount the backup share", to, err)
+	}
+	if !network {
+		return fmt.Errorf("%s is not on a network share (is the share mounted?); "+
+			"backups there would not survive the appliance: mount the share and run again", to)
 	}
 	return nil
 }

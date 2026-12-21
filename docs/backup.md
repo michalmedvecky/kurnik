@@ -143,7 +143,11 @@ OS disk), each mode 0600:
   ```
 
   An `s3://` location needs the `"s3"` block; for a mounted share, give its
-  directory as `"to"` and leave out `"s3"`.
+  directory as `"to"` and leave out `"s3"`. A directory given this way
+  must be on a network share every time: when the share is not mounted
+  (after an upgrade replaced the OS disk, or a failed mount), the backup
+  fails and says so instead of writing to the appliance's own disk. Mount
+  the share again; the mount is set up on the OS disk.
 
 Then try it once with `systemctl start kurnik-backup.service` and read
 `journalctl -u kurnik-backup.service`. The timer, `kurnik-backup.timer`,
