@@ -28,6 +28,7 @@ env:
   CAPMOX_IMAGE: capmox:v0.9.2-kurnik.3
   KIND_VERSION: v0.33.0
   CLUSTERCTL_VERSION: v1.15.0
+  CLUSTERCTL_SHA256: 7294fd8af691a586a7b66c300afc8938ff27918ed5e53d95c97e778589b5617c
 
 jobs:
   node-image:
@@ -113,11 +114,15 @@ jobs:
           go install "sigs.k8s.io/kind@${KIND_VERSION}"
           curl -fsSLo /tmp/clusterctl \
             "https://github.com/kubernetes-sigs/cluster-api/releases/download/${CLUSTERCTL_VERSION}/clusterctl-linux-amd64"
+          echo "${CLUSTERCTL_SHA256}  /tmp/clusterctl" | sha256sum -c -
           sudo install /tmp/clusterctl /usr/local/bin/clusterctl
           kind version; clusterctl version; kubectl version --client
 
       - name: Start Proxmox VE
         run: test/nested/pve-up.sh 2>&1 | tee "$WORK/logs/40-pve.log"
+
+      - name: Start an identity provider
+        run: test/nested/idp.sh 2>&1 | tee "$WORK/logs/45-idp.log"
 
       - name: Restore the node image
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -148,9 +153,18 @@ jobs:
       - name: kurnik init
         run: |
           kurnik init --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
-            --operator-image kurnik-operator:dev --capmox-image "$CAPMOX_IMAGE" --load-images --monitoring=false 2>&1 |
+            --operator-image kurnik-operator:dev --capmox-image "$CAPMOX_IMAGE" --load-images \
+            --monitoring-address 192.0.2.1 --monitoring-series 20000 \
+            --oidc-issuer-url https://192.0.2.1:5556/dex --oidc-client-id kubernetes \
+            --oidc-ca-file "$WORK/idp-ca.crt" 2>&1 |
             tee "$WORK/logs/60-init.log"
           kubectl get proxmoxenvironment,clusterclass -A
+          # The operator works with the narrow platform token (decision 0030),
+          # not with the Administrator token given to kurnik init.
+          secret="$(kubectl get proxmoxenvironment ci -o jsonpath='{.spec.credentialsRef.name}')"
+          user="$(kubectl -n kurnik-system get secret "$secret" -o go-template='{{.data.token | base64decode}}')"
+          echo "The operator's token: $user"
+          [[ "$user" =~ ^kurnik-[a-z0-9]+-platform@pve! ]]
 
       - name: A service in another tenant
         run: |
@@ -167,6 +181,11 @@ jobs:
           KURNIK_LAB_SUBNET: 198.51.100.0/24
           KURNIK_LAB_STORAGE: ci-thin
           KURNIK_LAB_NODE_MEMORY_GIB: "3"
+          # Users of test/nested/idp.sh: sign in to the workload cluster.
+          KURNIK_LAB_OWNER_GROUP: ci-owners
+          KURNIK_LAB_OIDC_CLIENT: kubernetes:kubernetes
+          KURNIK_LAB_OIDC_OWNER: owner@example.com:password
+          KURNIK_LAB_OIDC_OTHER: other@example.com:password
           # Destroy and restore the management cluster mid-test (decision 0034).
           KURNIK_LAB_RESTORE: "1"
           # Rotate the CSI token away before the restore (issue #143). It waits
