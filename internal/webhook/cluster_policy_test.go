@@ -171,12 +171,60 @@ func TestPlatformLabels(t *testing.T) {
 	}{
 		"set on create":         {admissionv1.Create, nil, with("a", ""), false},
 		"changed":               {admissionv1.Update, with("a", granted), with("b", granted), false},
-		"removed":               {admissionv1.Update, with("a", granted), sized("web", 1, granted), false},
+		"added":                 {admissionv1.Update, sized("web", 1, granted), with("a", granted), false},
 		"another label changed": {admissionv1.Update, with("a", granted), own, true},
 	} {
 		r := handle(t, testPause(t), c.op, c.old, c.new)
 		if r.Allowed != c.allowed || !c.allowed && !strings.Contains(r.Result.Message, "label kurnik.run/addon-set") {
 			t.Errorf("%s: allowed %v, %v", name, r.Allowed, r.Result)
+		}
+	}
+}
+
+func TestLeftOutPlatformLabelIsPutBack(t *testing.T) {
+	old := sized("web", 1, reservation(1))
+	old["metadata"].(map[string]any)["labels"] = map[string]any{"kurnik.run/tenant": "a",
+		"kurnik.run/addon-set": "standard", "kurnik.run/monitoring-cluster": "web", "team": "x"}
+	r := handle(t, testPause(t), admissionv1.Update, old, sized("web", 1, reservation(1)))
+	patches := string(mustJSON(t, r.Patches))
+	if !r.Allowed || strings.Contains(patches, "team") {
+		t.Fatalf("allowed %v, %v, patches %s", r.Allowed, r.Result, patches)
+	}
+	for _, l := range []string{"tenant", "addon-set", "monitoring-cluster"} {
+		if !strings.Contains(patches, l) {
+			t.Errorf("label %s not put back: %s", l, patches)
+		}
+	}
+}
+
+func TestTopologyMetadata(t *testing.T) {
+	const paused, pool = "cluster.x-k8s.io/paused", "topology.cluster.x-k8s.io/deployment-name"
+	for name, c := range map[string]struct {
+		kind, key string
+		refused   bool
+	}{
+		"a pause":                   {"annotations", paused, true},
+		"a pool's label":            {"labels", pool, true},
+		"the control plane's label": {"labels", "cluster.x-k8s.io/control-plane", true},
+		"a label for the nodes":     {"labels", "node.cluster.x-k8s.io/disk", false},
+		"an upgrade held back":      {"annotations", "topology.cluster.x-k8s.io/defer-upgrade", false},
+		"the user's own":            {"annotations", "example.com/a", false},
+	} {
+		meta := func() map[string]any { return map[string]any{c.kind: map[string]any{c.key: ""}} }
+		cp, md := sized("web", 1, reservation(1)), sized("web", 1, reservation(1))
+		cp["spec"].(map[string]any)["topology"].(map[string]any)["controlPlane"].(map[string]any)["metadata"] = meta()
+		workers := md["spec"].(map[string]any)["topology"].(map[string]any)["workers"].(map[string]any)
+		workers["machineDeployments"].([]any)[0].(map[string]any)["metadata"] = meta()
+		for part, u := range map[string]map[string]any{"the control plane": cp, `worker pool "pool-1"`: md} {
+			r := handle(t, testPause(t), admissionv1.Update, sized("web", 1, reservation(1)), u)
+			if r.Allowed == c.refused || c.refused && (!strings.Contains(r.Result.Message, part) ||
+				!strings.Contains(r.Result.Message, c.key)) {
+				t.Errorf("%s on %s: allowed %v, %v", name, part, r.Allowed, r.Result)
+			}
+			delete(u["metadata"].(map[string]any), "annotations")
+			if r = handle(t, testPause(t), admissionv1.Create, nil, u); r.Allowed == c.refused {
+				t.Errorf("%s on %s at creation: allowed %v, %v", name, part, r.Allowed, r.Result)
+			}
 		}
 	}
 }

@@ -97,6 +97,7 @@ func createRules(u *unstructured.Unstructured) []string {
 			reasonNameTooLong, name, length, maxClusterName))
 	}
 	broken = append(broken, topologyRules(u)...)
+	broken = append(broken, topologyMetadataRules(u)...)
 	for _, f := range platformFields {
 		if platformField(u, f) != nil {
 			broken = append(broken, fmt.Sprintf("%s Cluster %q sets spec.%s, which the platform fills in from the "+
@@ -139,6 +140,46 @@ func topologyRules(u *unstructured.Unstructured) []string {
 	return nil
 }
 
+// machineLabels are the labels by which Cluster API, and the operator, tell
+// which cluster, control plane or pool a machine belongs to.
+var machineLabels = []string{labelClusterName, labelTopologyOwned, labelDeploymentName,
+	"cluster.x-k8s.io/control-plane", "cluster.x-k8s.io/control-plane-name",
+	"cluster.x-k8s.io/deployment-name", "cluster.x-k8s.io/set-name"}
+
+// annotationPaused stops Cluster API's controllers on the object that has it.
+const annotationPaused = "cluster.x-k8s.io/paused"
+
+// topologyMetadataRules refuses what must not reach the control plane, the
+// worker pools and their machines through the metadata of the topology:
+// Cluster API's own labels, and a pause of one part, after which that part no
+// longer follows the Cluster that reserves its quota.
+func topologyMetadataRules(u *unstructured.Unstructured) []string {
+	var broken []string
+	check := func(part string, obj map[string]any, path ...string) {
+		labels, _, _ := unstructured.NestedMap(obj, append(path, "labels")...)
+		for _, k := range machineLabels {
+			if _, found := labels[k]; found {
+				broken = append(broken, fmt.Sprintf("%s Cluster %q sets label %s in the metadata of %s, which only "+
+					"Cluster API sets. Remove it.", reasonPlatformField, u.GetName(), k, part))
+			}
+		}
+		annotations, _, _ := unstructured.NestedMap(obj, append(path, "annotations")...)
+		if _, found := annotations[annotationPaused]; found {
+			broken = append(broken, fmt.Sprintf("%s Cluster %q pauses %s with annotation %s; a part of a cluster "+
+				"cannot be paused. Remove it, or pause the whole cluster with spec.paused.",
+				reasonPlatformField, u.GetName(), part, annotationPaused))
+		}
+	}
+	check("the control plane", u.Object, "spec", "topology", "controlPlane", "metadata")
+	mds, _, _ := unstructured.NestedSlice(u.Object, "spec", "topology", "workers", "machineDeployments")
+	for _, x := range mds {
+		if md, ok := x.(map[string]any); ok {
+			check(fmt.Sprintf("worker pool %q", md["name"]), md, "metadata")
+		}
+	}
+	return broken
+}
+
 // updateRules lists every rule an update breaks that can be decided from the
 // old and new object alone: what only the platform may write. Without them a
 // tenant owner, who may update its Clusters, could grant itself, move its
@@ -151,13 +192,14 @@ func updateRules(oldU, newU *unstructured.Unstructured, restoreKurnik bool) []st
 			"Leave it as it is.", reasonPlatformField, name, k))
 	}
 	for _, k := range platformLabels {
-		o, had := oldU.GetLabels()[k]
-		if n, has := newU.GetLabels()[k]; had != has || o != n {
+		// One left out is put back, like the platform's fields.
+		if n, has := newU.GetLabels()[k]; has && oldU.GetLabels()[k] != n {
 			broken = append(broken, fmt.Sprintf("%s Cluster %q changes label %s, which only the platform sets. "+
 				"Leave it as it is.", reasonPlatformField, name, k))
 		}
 	}
 	broken = append(broken, topologyRules(newU)...)
+	broken = append(broken, topologyMetadataRules(newU)...)
 	for _, f := range platformFields {
 		// A field left out is put back (restorePlatformFields), as a
 		// client-side apply of the user's own file leaves it out.
@@ -183,14 +225,26 @@ func updateRules(oldU, newU *unstructured.Unstructured, restoreKurnik bool) []st
 	return broken
 }
 
-// restorePlatformFields puts back the references an update left out and reports
-// whether it did.
+// restorePlatformFields puts back the fields and labels of the platform that
+// an update left out, and reports whether it did.
 func restorePlatformFields(oldU, newU *unstructured.Unstructured) bool {
 	restored := false
 	for _, f := range platformFields {
 		if platformField(oldU, f) != nil && platformField(newU, f) == nil {
 			v, _, _ := unstructured.NestedFieldCopy(oldU.Object, "spec", f)
 			_ = unstructured.SetNestedField(newU.Object, v, "spec", f)
+			restored = true
+		}
+	}
+	for _, k := range platformLabels {
+		o, had := oldU.GetLabels()[k]
+		if _, has := newU.GetLabels()[k]; had && !has {
+			labels := newU.GetLabels()
+			if labels == nil {
+				labels = map[string]string{}
+			}
+			labels[k] = o
+			newU.SetLabels(labels)
 			restored = true
 		}
 	}
