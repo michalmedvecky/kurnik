@@ -31,13 +31,14 @@ pve 'id=$(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1; exit}")
   echo "== qemu-guest-agent"; journalctl -D /mnt/guest/var/log/journal --no-pager -u qemu-guest-agent 2>&1 | tail -5
   umount /mnt/guest; losetup -d "$loop"' > "$OUT/guest.txt" 2>&1
 docker logs pve > "$OUT/pve-container.log" 2>&1
+docker logs kurnik-idp > "$OUT/idp.log" 2>&1
 k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines,kubeadmcontrolplanes,machinedeployments \
   -A -o wide > "$OUT/objects.txt" 2>&1
 k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines -A -o yaml > "$OUT/objects.yaml" 2>&1
 k get events -A --sort-by=.lastTimestamp > "$OUT/events.txt" 2>&1
 k get pods -A -o wide > "$OUT/pods.txt" 2>&1
 for ns in kurnik-system capi-system capmox-system capi-kubeadm-bootstrap-system capi-kubeadm-control-plane-system \
-  caaph-system capi-ipam-in-cluster-system; do
+  caaph-system capi-ipam-in-cluster-system kurnik-monitoring; do
   for d in $(k -n "$ns" get deploy -o name 2>/dev/null); do
     k -n "$ns" logs "$d" --all-containers --tail=3000 > "$OUT/log-$ns-${d#*/}.txt" 2>&1
   done
