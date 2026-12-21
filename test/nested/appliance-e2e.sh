@@ -239,8 +239,9 @@ done
 # The shutdown stopped the kind node cleanly, with kurnik installed (#152).
 if ! grep -q 'node stopped, exit code 0' <<<"$(vm sudo tail -n 5 /var/lib/kurnik-appliance/appliance.log)"; then
   vm sudo tail -n 5 /var/lib/kurnik-appliance/appliance.log
-  # The node's own journal of its previous run: how its systemd ended.
-  vm "sudo docker exec kurnik-control-plane journalctl --no-pager -b -1 -n 120 -o short-monotonic" || true
+  # The node's console (its systemd's output, kept across restarts): how
+  # its previous run ended.
+  vm "sudo docker logs --timestamps kurnik-control-plane 2>&1 | grep -v '^\s*$' | tail -n 150" || true
   fail "the kind node was not stopped cleanly at shutdown"
 fi
 sign_in
