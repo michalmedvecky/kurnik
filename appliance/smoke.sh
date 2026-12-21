@@ -127,7 +127,7 @@ vm sudo test -f /etc/netplan/60-kurnik-appliance.yaml || fail "the network setti
 echo "SSH host key kept: $host_key"
 [ "$(vm cat /run/kurnik-appliance/disk)" = kept ] || fail "the data disk was not kept"
 vm sudo cat /var/lib/kurnik-appliance/appliance.log
-vm sudo grep -q 'node stopped, exit code 0' /var/lib/kurnik-appliance/appliance.log ||
+vm sudo grep -q 'node stopped cleanly' /var/lib/kurnik-appliance/appliance.log ||
   fail "the kind node was not stopped cleanly at shutdown"
 start=$SECONDS
 until grep -q ' Ready' <<<"$(vm sudo -H kubectl get nodes --no-headers 2>/dev/null)"; do

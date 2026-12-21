@@ -237,7 +237,7 @@ until vm sudo test -s /var/lib/kurnik-appliance/code 2>/dev/null; do
   sleep 5
 done
 # The shutdown stopped the kind node cleanly, with kurnik installed (#152).
-if ! grep -q 'node stopped, exit code 0' <<<"$(vm sudo tail -n 5 /var/lib/kurnik-appliance/appliance.log)"; then
+if ! grep -q 'node stopped cleanly' <<<"$(vm sudo tail -n 5 /var/lib/kurnik-appliance/appliance.log)"; then
   vm sudo tail -n 5 /var/lib/kurnik-appliance/appliance.log
   # The node's console (its systemd's output, kept across restarts): how
   # its previous run ended.
