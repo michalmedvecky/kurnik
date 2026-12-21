@@ -25,6 +25,9 @@ and those in `kurnik-system`) are exempt by `matchConditions`, so Cluster API
 and CAPMOX never wait on the operator. The scopes are set per webhook name in
 `config/webhook/`.
 
+A cluster autoscaler must not run as an exempt account: the check on
+`MachineDeployment` scaling is what keeps it within the reservation.
+
 ## Reasons
 
 | Reason | Refused or warned |
@@ -36,6 +39,7 @@ and CAPMOX never wait on the operator. The scopes are set per webhook name in
 | `[NotGranted]` | Unpausing a cluster the platform has not granted. |
 | `[Reservation]` (warning) | What a new cluster reserves and what the tenant has left. |
 | `[OverQuota]` | Warning on create when the cluster will wait; refusal of growth past the quota or while the tenant is over it. |
+| `[ChangePending]` | Growth of a cluster with a pool that leaves its replicas unset, before Cluster API has handled the cluster's last change: until then the pool's machines cannot be counted. |
 | `[OverPoolMaximum]` | A worker pool scaled past what its Cluster reserves. |
 | `[InvalidTopology]` | Sizes or replicas that cannot be counted, including amounts so large they would overflow. |
 | `[TenantNotFound]` | Growth of a cluster whose tenant is gone. |

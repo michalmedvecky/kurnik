@@ -71,6 +71,21 @@ separation on, a node name in `nodes` that does not exist, the SDN zone
 missing or not applied (Datacenter, SDN, Apply). Fix it and run `kurnik
 init` again with the same options; it keeps the installation.
 
+### `kurnik init` run again says cert-manager or the providers are not available
+
+A second `kurnik init` (to change options, or an appliance upgrade) first
+waits up to five minutes each for cert-manager and the Cluster API
+providers, because right after the management cluster restarts their
+webhooks do not answer yet. If one never becomes Available, see why:
+
+```shell
+kubectl --context kind-kurnik get pods -n cert-manager
+kubectl --context kind-kurnik get deploy -A -l clusterctl.cluster.x-k8s.io
+```
+
+A pod that crash-loops shows the cause in `kubectl logs`. Run
+`kurnik init` again once all of them are Available.
+
 ### `PackagesSupported` is False
 
 A node has `libpve-access-control` older than 9.2.3, which the narrow
@@ -135,6 +150,8 @@ cluster smaller; it starts within about a minute once it fits.
   installed, or a wrong namespace; use `standard-v0.3.0` in
   `kurnik-system`.
 - `[NameTooLong]`: cluster names are at most 32 characters.
+- `[PlatformField]`: the file sets a field, label or annotation that only the
+  platform or Cluster API sets; the message names it. Remove it.
 - `[ClassChange]`: a running cluster cannot move to another class release;
   create a new cluster.
 - `[NativeRoutingNotAllowed]`: `nativeRouting: true` needs an admin's
