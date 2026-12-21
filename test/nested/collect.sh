@@ -30,7 +30,7 @@ pve 'id=$(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1; exit}")
   echo "== boots"; journalctl -D /mnt/guest/var/log/journal --list-boots --no-pager 2>&1 | tail -3
   echo "== qemu-guest-agent"; journalctl -D /mnt/guest/var/log/journal --no-pager -u qemu-guest-agent 2>&1 | tail -5
   umount /mnt/guest; losetup -d "$loop"' > "$OUT/guest.txt" 2>&1
-sudo cat "$WORK/console.log" > "$OUT/pve-console.log" 2>/dev/null
+docker logs pve > "$OUT/pve-container.log" 2>&1
 k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines,kubeadmcontrolplanes,machinedeployments \
   -A -o wide > "$OUT/objects.txt" 2>&1
 k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines -A -o yaml > "$OUT/objects.yaml" 2>&1
