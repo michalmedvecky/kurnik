@@ -37,6 +37,8 @@ func main() {
 		err = runImage(os.Args[2:])
 	case "monitoring":
 		err = runMonitoring(os.Args[2:])
+	case "setup":
+		err = runSetup(os.Args[2:])
 	case "uninstall":
 		err = runUninstall(os.Args[2:])
 	case "version":
@@ -63,6 +65,8 @@ Commands:
   monitoring
             Install or update managed monitoring (Mimir, its object
             store and the monitoring gateway) in an installation.
+  setup     Serve the appliance's install wizard (HTTPS) until kurnik is
+            installed and the administrator token is deleted.
   uninstall Delete every cluster and tenant, their objects on Proxmox and
             the management cluster; with --all, also what the
             installation keeps on Proxmox.
