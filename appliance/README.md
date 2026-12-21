@@ -46,7 +46,7 @@ appliance version replaces the OS disk and keeps the data (S10 test T6).
 | `kurnik-appliance-images` | Loads `/opt/kurnik/images/*.tar` into Docker, once per appliance version. |
 | `kurnik-appliance-kind` | Starts the kind node `kurnik-control-plane` at boot, if `kurnik init` made it, and stops it cleanly before Docker stops (else Docker kills it, exit 137). Logs to `/var/lib/kurnik-appliance/appliance.log`. |
 | `kurnik-appliance-banner` | Writes the address part of the VM console banner, `/etc/issue.d/10-kurnik-address.issue`. |
-| `kurnik-setup` | The setup wizard, `kurnik setup --listen :443 --state-dir /var/lib/kurnik-appliance` (issue #132). Enabled only when the `kurnik` binary has the `setup` command; not started again once the wizard wrote `setup-done` in its state directory. It writes its own banner part, `50-kurnik-setup.issue`. |
+| `kurnik-setup` | The setup wizard, `kurnik setup --listen :443 --state-dir /var/lib/kurnik-appliance` (issue #132). Enabled only when the `kurnik` binary has the `setup` command. It runs at every boot and exits at once when there is nothing to do; after a new OS disk with a newer version it serves the upgrade wizard (#133). It writes its own banner part, `50-kurnik-setup.issue`. |
 
 The image does not create the kind cluster: `kurnik init` does, as
 everywhere else, with the shipped node image (`KIND_NODE_IMAGE`).

@@ -1,12 +1,12 @@
 # The setup wizard (kurnik setup, issue #132). Enabled by the image build only
-# when the kurnik binary has the setup command. The wizard writes
-# setup-done when it finishes, and is not started again after that.
+# when the kurnik binary has the setup command. kurnik setup decides itself
+# whether there is anything to do: it exits 0 at once when this version is
+# installed, and serves the upgrade wizard after a new OS disk (issue #133).
 [Unit]
 Description=kurnik setup wizard
 After=network-online.target docker.service kurnik-appliance-disk.service kurnik-appliance-images.service kurnik-appliance-banner.service
 Wants=network-online.target kurnik-appliance-images.service
 Requires=docker.service
-ConditionPathExists=!/var/lib/kurnik-appliance/setup-done
 
 [Service]
 Environment=HOME=/root
