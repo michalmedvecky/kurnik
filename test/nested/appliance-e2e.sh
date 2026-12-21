@@ -164,8 +164,9 @@ pve "pveum user token list kurnik-setup@pve --output-format json" | jq -e 'lengt
   fail "a setup token is left"
 
 step "The installed kurnik makes a tenant"
-vm sudo -H kubectl get proxmoxenvironment ci -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' |
-  grep -qx True || fail "environment ci is not Ready"
+# ssh hands the remote shell one string: no shell syntax in these arguments.
+vm sudo -H kubectl wait proxmoxenvironment/ci --for=condition=Ready --timeout=1m ||
+  fail "environment ci is not Ready"
 vm sudo -H kubectl apply -f - <<'EOF'
 apiVersion: kurnik.run/v1alpha1
 kind: Tenant
