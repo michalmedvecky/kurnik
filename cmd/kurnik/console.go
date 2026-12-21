@@ -152,7 +152,7 @@ func (o consoleOptions) run() error {
 	// Host networking lets Headlamp reach an API server on the loopback
 	// address, as kind's is. The container runs as the calling user, so it
 	// can read the kubeconfig copy, which only that user may read.
-	args := []string{"run", "--detach", "--name", o.name, "--restart", "unless-stopped",
+	args := []string{"run", "--detach", flagName, o.name, "--restart", "unless-stopped",
 		"--network=host", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 		"--env", "HOME=/tmp",
 		"--volume", file + ":" + consoleContainerPath + ":ro",

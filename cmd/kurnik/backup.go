@@ -346,7 +346,7 @@ func (o restoreOptions) run() error {
 		return err
 	}
 	for _, img := range images {
-		if err := run("kind", "load", "docker-image", "--name", o.kindName, img); err != nil {
+		if err := run("kind", "load", "docker-image", flagName, o.kindName, img); err != nil {
 			return err
 		}
 	}
@@ -432,11 +432,7 @@ func createKindFrom(name, image, pkiDir string) error {
 		return err
 	}
 	_ = cfg.Close()
-	args := []string{"create", "cluster", "--name", name, "--wait", "2m", "--config", cfg.Name()}
-	if image != "" {
-		args = append(args, "--image", image)
-	}
-	return run("kind", args...)
+	return run("kind", kindCreateArgs(name, image, cfg.Name())...)
 }
 
 // localImages picks the images present in the local Docker: restore loads
@@ -659,7 +655,7 @@ func parseEtcdManifest(b []byte) (etcdPod, error) {
 			continue
 		}
 		switch k {
-		case "--name":
+		case flagName:
 			e.name = v
 		case "--initial-cluster":
 			e.initialCluster = v

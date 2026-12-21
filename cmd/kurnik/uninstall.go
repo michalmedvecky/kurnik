@@ -256,7 +256,7 @@ func (o uninstallOptions) run() error {
 		}
 	}
 	step("Deleting the kind cluster %q", o.kindName)
-	if err := uninstallRun("kind", "delete", "cluster", "--name", o.kindName); err != nil {
+	if err := uninstallRun("kind", "delete", "cluster", flagName, o.kindName); err != nil {
 		return err
 	}
 	fmt.Println("\nkurnik is uninstalled. On Proxmox, the node templates and their pool stay.")

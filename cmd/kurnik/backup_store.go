@@ -114,7 +114,7 @@ type s3Store struct {
 func (s *s3Store) String() string { return "s3://" + s.site.bucket + "/" + s.prefix }
 
 func (s *s3Store) base() string {
-	scheme := "https"
+	scheme := schemeHTTPS
 	if s.site.insecure {
 		scheme = "http"
 	}

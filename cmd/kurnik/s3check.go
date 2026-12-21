@@ -34,7 +34,7 @@ import (
 // list, write and delete in the bucket, as Mimir will. It runs where
 // kurnik init runs; the management cluster must reach the store as well.
 func checkBucket(s siteS3, access, secret string) error {
-	scheme := "https"
+	scheme := schemeHTTPS
 	if s.insecure {
 		scheme = "http"
 	}
