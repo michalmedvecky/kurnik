@@ -119,9 +119,12 @@ func TestArchiveNamesAndRetention(t *testing.T) {
 		"kurnik-backup-abcde-20261219T100000Z.tar.gz.age",
 		"kurnik-backup-abcde-20261220T100000Z.tar.gz.age",
 		"kurnik-backup-zzzzz-20261201T100000Z.tar.gz.age",
+		"kurnik-backup-abcde-prod-20261101T100000Z.tar.gz.age",
+		"kurnik-backup-abcde-notatime.tar.gz.age",
 		"notes.txt",
 	}
 	old := expired(names, archivePrefix(m), 2)
+	// Not the archive of installation "abcde-prod", whose name starts the same.
 	if !slices.Equal(old, []string{"kurnik-backup-abcde-20261219T100000Z.tar.gz.age"}) {
 		t.Fatalf("expired %v", old)
 	}
@@ -137,6 +140,19 @@ func TestArchiveNamesAndRetention(t *testing.T) {
 	}
 	if _, err := newestArchive([]string{"x"}); err == nil {
 		t.Fatal("no archive must fail")
+	}
+}
+
+func TestAllowedMember(t *testing.T) {
+	for _, ok := range []string{"manifest.json", "etcd/snapshot.db", "inventory.json", "pki/etcd/ca.key"} {
+		if !allowedMember(ok) {
+			t.Errorf("%s refused", ok)
+		}
+	}
+	for _, bad := range []string{"..", ".", "../x", "/etc/passwd", "pki/../../x", "pki/apiserver.key", "pki/"} {
+		if allowedMember(bad) {
+			t.Errorf("%s allowed", bad)
+		}
 	}
 }
 
@@ -355,5 +371,16 @@ func TestRecipientsArePostQuantum(t *testing.T) {
 	rs, err := readRecipients([]string{pq.Recipient().String()}, []string{f})
 	if err != nil || len(rs) != 2 {
 		t.Fatalf("got %d recipients, %v", len(rs), err)
+	}
+}
+
+func TestEtcdRestoreScript(t *testing.T) {
+	s := etcdRestoreScript(etcdPod{image: "registry.k8s.io/etcd:3.6.4-0", name: "kurnik-control-plane",
+		initialCluster: "kurnik-control-plane=https://172.18.0.2:2380", peerURL: "https://172.18.0.2:2380"})
+	for _, want := range []string{"--bump-revision 1000000000 --mark-compacted", "'registry.k8s.io/etcd:3.6.4-0'",
+		"--data-dir /var/lib/kurnik-backup/etcd", `--snapshotter "${sn:-overlayfs}"`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("script lacks %q:\n%s", want, s)
+		}
 	}
 }

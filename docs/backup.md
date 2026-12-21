@@ -31,9 +31,9 @@ anyone has every tenant's Proxmox token. It is always encrypted with
 
 1. **Make a key pair away from the management cluster**, on an administrator's
    workstation, with `age-keygen` of [age](https://github.com/FiloSottile/age/releases)
-   1.3 or newer. kurnik takes only post-quantum keys (`age1pq1...`), the
-   default of those versions; older distribution packages make classic keys,
-   which kurnik refuses.
+   1.4 or newer (1.3 with `-pq`). kurnik takes only post-quantum keys
+   (`age1pq1...`), the default since 1.4; older distribution packages make
+   classic keys, which kurnik refuses.
 
    ```sh
    age-keygen -o kurnik-backup.key
@@ -52,6 +52,12 @@ anyone has every tenant's Proxmox token. It is always encrypted with
      list, write and delete there. Put the key in a file, one line
      `access-key:secret-key`, mode 0600;
    - a directory on a mounted network share (NFS, SMB).
+
+   Whoever can write there can plant an archive: age proves who can read a
+   file, not who wrote it, and the public key is on the host. Let only this
+   host write there (object lock or versioning on the bucket helps), and
+   check the SHA-256 that restore prints against the one in your backup logs
+   (`sha256sum` of the archive).
 
 ## Taking a backup
 
@@ -139,11 +145,14 @@ with the old one's address is the simplest.
    above.
 3. Delete the private key from the host again.
 
-Restore prints each step. It creates the kind cluster `kurnik` (the backed-up
-name) with the backed-up certificate authorities, which it keeps in
-`~/.kurnik/kurnik/pki` (or `--pki-dir`): **keep that directory** as long as
-the cluster runs, it is the cluster's CA. It then restores the etcd snapshot,
-waits until every pod runs again and checks that every kurnik and Cluster API
+Restore prints each step and the archive's SHA-256. It creates the kind
+cluster `kurnik` (the backed-up name) with the backed-up certificate
+authorities, which it keeps in `~/.kurnik/kurnik/pki` (or `--pki-dir`):
+**keep that directory** as long as the cluster runs, it is the cluster's CA.
+The cluster writes its own certificates there too, owned by root, so removing
+it needs `sudo`. It then restores the etcd snapshot,
+waits until every pod that ran at backup time runs again (it warns about
+those that do not) and checks that every kurnik and Cluster API
 object is back with its UID. Images that the local Docker has are loaded into
 the new cluster, so an appliance restores without network access to
 registries.
@@ -158,5 +167,9 @@ registries.
   has a token that Proxmox already deleted; until the operator re-makes it on
   its own (planned), the tenant's clusters cannot change.
 - Take a new backup.
-- Administrators' kubeconfigs of the management cluster keep working: the
-  restored cluster has the same certificate authority.
+- The API server has a new port on this host: `kind export kubeconfig --name
+  kurnik` writes the new address. Administrators' credentials stay valid,
+  since the cluster keeps its certificate authority; update the server
+  address in copies of the kubeconfig.
+- If restore stops halfway, it says what to delete before trying again
+  (`kind delete cluster --name kurnik` and the CA directory).

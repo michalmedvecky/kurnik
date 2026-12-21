@@ -27,8 +27,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -61,15 +61,18 @@ var pkiFiles = []string{
 
 // backupManifest describes an archive.
 type backupManifest struct {
-	Format            int               `json:"format"`
-	KurnikVersion     string            `json:"kurnikVersion"`
-	Created           time.Time         `json:"created"`
-	InstallationID    string            `json:"installationID,omitempty"`
-	KindCluster       string            `json:"kindCluster"`
-	NodeImage         string            `json:"nodeImage"`
-	KubernetesVersion string            `json:"kubernetesVersion"`
-	Images            []string          `json:"images,omitempty"`
-	SHA256            map[string]string `json:"sha256"`
+	Format            int       `json:"format"`
+	KurnikVersion     string    `json:"kurnikVersion"`
+	Created           time.Time `json:"created"`
+	InstallationID    string    `json:"installationID,omitempty"`
+	KindCluster       string    `json:"kindCluster"`
+	NodeImage         string    `json:"nodeImage"`
+	KubernetesVersion string    `json:"kubernetesVersion"`
+	Images            []string  `json:"images,omitempty"`
+	// UnreadyPods were not running and ready at backup time; restore does
+	// not wait for them.
+	UnreadyPods []string          `json:"unreadyPods,omitempty"`
+	SHA256      map[string]string `json:"sha256"`
 }
 
 // inventoryItem is one object that restore checks for, by UID.
@@ -174,6 +177,19 @@ func writeArchive(w io.Writer, dir string, m backupManifest, recipients []age.Re
 	return nil
 }
 
+// maxMember is the largest member restore reads: etcd's own limit on its
+// database is 8 GiB.
+const maxMember = 8 << 30
+
+// allowedMember tells whether name is one of the members an archive has.
+func allowedMember(name string) bool {
+	if name == memberManifest || name == memberSnapshot || name == memberInventory {
+		return true
+	}
+	f, ok := strings.CutPrefix(name, memberPKIDir)
+	return ok && slices.Contains(pkiFiles, f)
+}
+
 // readArchive decrypts an archive into dir (which must exist, mode 0700)
 // and checks every member against the manifest.
 func readArchive(r io.Reader, dir string, identities []age.Identity) (backupManifest, error) {
@@ -197,13 +213,16 @@ func readArchive(r io.Reader, dir string, identities []age.Identity) (backupMani
 		if err != nil {
 			return m, fmt.Errorf("the backup archive is damaged: %w", err)
 		}
-		name := path.Clean(h.Name)
-		if h.Typeflag != tar.TypeReg || name != h.Name || path.IsAbs(name) || strings.HasPrefix(name, "../") {
+		name := h.Name
+		if h.Typeflag != tar.TypeReg || !allowedMember(name) {
 			return m, fmt.Errorf("the backup archive holds an unexpected entry %q", h.Name)
 		}
-		b, err := io.ReadAll(tr)
+		b, err := io.ReadAll(io.LimitReader(tr, maxMember+1))
 		if err != nil {
 			return m, fmt.Errorf("the backup archive is damaged: %w", err)
+		}
+		if len(b) > maxMember {
+			return m, fmt.Errorf("%s in the backup is larger than %d bytes", name, maxMember)
 		}
 		if name == memberManifest {
 			manifest = b
@@ -258,7 +277,7 @@ func readRecipients(values, files []string) ([]age.Recipient, error) {
 		r, err := age.ParseHybridRecipient(strings.TrimSpace(v))
 		if err != nil {
 			return nil, fmt.Errorf("--recipient: %w (a post-quantum age key, age1pq1..., is needed: "+
-				"age-keygen of age 1.3 or newer makes one)", err)
+				"age-keygen of age 1.4 or newer makes one by default, 1.3 with -pq)", err)
 		}
 		out = append(out, r)
 	}
@@ -270,7 +289,7 @@ func readRecipients(values, files []string) ([]age.Recipient, error) {
 		rs, err := age.ParsePostQuantumRecipients(bytes.NewReader(b))
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w (post-quantum age keys, age1pq1..., are needed: "+
-				"age-keygen of age 1.3 or newer makes them)", f, err)
+				"age-keygen of age 1.4 or newer makes them by default, 1.3 with -pq)", f, err)
 		}
 		out = append(out, rs...)
 	}
@@ -304,9 +323,22 @@ func archivePrefix(m backupManifest) string {
 	return "kurnik-backup-" + who + "-"
 }
 
+// archiveNameRE matches the names archiveName makes; group 1 is the
+// prefix (installation), group 2 the time.
+var archiveNameRE = regexp.MustCompile(`^(kurnik-backup-.+-)(\d{8}T\d{6}Z)\.tar\.gz\.age$`)
+
 // isArchiveName tells whether name is an archive kurnik backup wrote.
-func isArchiveName(name string) bool {
-	return strings.HasPrefix(name, "kurnik-backup-") && strings.HasSuffix(name, ".tar.gz.age")
+func isArchiveName(name string) bool { return archiveNameRE.MatchString(name) }
+
+// archiveOwner is the prefix of an archive's name: whose it is. A prefix
+// that is itself the start of another installation's prefix does not
+// match it.
+func archiveOwner(name string) string {
+	m := archiveNameRE.FindStringSubmatch(name)
+	if m == nil {
+		return ""
+	}
+	return m[1]
 }
 
 // expired picks the archives beyond the newest keep, among names that
@@ -314,7 +346,7 @@ func isArchiveName(name string) bool {
 func expired(names []string, prefix string, keep int) []string {
 	var mine []string
 	for _, n := range names {
-		if strings.HasPrefix(n, prefix) && isArchiveName(n) {
+		if archiveOwner(n) == prefix {
 			mine = append(mine, n)
 		}
 	}

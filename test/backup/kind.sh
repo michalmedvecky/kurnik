@@ -28,7 +28,7 @@ trap 'rm -rf "$work"' EXIT
 kurnik=$work/kurnik
 (cd "$root" && go build -o "$kurnik" ./cmd/kurnik)
 GOBIN=$work go install filippo.io/age/cmd/age-keygen@v1.4.0
-"$work/age-keygen" -o "$work/key.txt" 2>/dev/null
+"$work/age-keygen" -pq -o "$work/key.txt" 2>/dev/null
 recipient=$("$work/age-keygen" -y "$work/key.txt")
 
 echo "== a cluster with objects to keep"
@@ -112,15 +112,23 @@ bound=$(k -n keep create token reader --duration=2h)
 widget_uid=$(k -n keep get widget w1 -o jsonpath='{.metadata.uid}')
 deploy_uid=$(k -n keep get deploy app -o jsonpath='{.metadata.uid}')
 server=$(k config view --minify -o jsonpath='{.clusters[0].cluster.server}')
-as_reader() { kubectl --server "$server" --insecure-skip-tls-verify --token "$1" -n keep get widgets -o name; }
+# --kubeconfig=/dev/null: no admin client certificate next to the token.
+as_reader() {
+  kubectl --kubeconfig=/dev/null --server "$server" --insecure-skip-tls-verify --token "$1" -n keep get widgets -o name
+}
+whoami_as() {
+  kubectl --kubeconfig=/dev/null --server "$server" --insecure-skip-tls-verify --token "$1" auth whoami \
+    -o jsonpath='{.status.userInfo.username}'
+}
 [[ $(as_reader "$legacy") == widget.test.kurnik.run/w1 ]] || fail "legacy token does not work before the backup"
+[[ $(whoami_as "$legacy") == system:serviceaccount:keep:reader ]] || fail "the token is not the service account's"
 
 echo "== kurnik backup"
 "$kurnik" backup --kind-cluster "$name" --to "$work/backups" --recipient "$recipient"
 archive=$(ls "$work/backups")
 [[ $(ls "$work/backups" | wc -l) == 1 ]] || fail "expected one archive, got: $archive"
 if grep -q kurnik-test-secret "$work/backups/$archive"; then fail "the archive is not encrypted"; fi
-"$work/age-keygen" -o "$work/other.txt" 2>/dev/null
+"$work/age-keygen" -pq -o "$work/other.txt" 2>/dev/null
 if "$kurnik" restore --from "$work/backups/$archive" --identity "$work/other.txt" --yes 2>"$work/err"; then
   fail "restore with another key succeeded"
 fi
@@ -151,6 +159,13 @@ for id in $pod_ids; do grep -q "${id#containerd://}" <<<"$running" || fail "pod 
 server=$(k config view --minify -o jsonpath='{.clusters[0].cluster.server}')
 [[ $(as_reader "$legacy") == widget.test.kurnik.run/w1 ]] || fail "legacy token issued before the backup is refused"
 [[ $(as_reader "$bound") == widget.test.kurnik.run/w1 ]] || fail "bound token issued before the backup is refused"
+[[ $(whoami_as "$bound") == system:serviceaccount:keep:reader ]] || fail "bound token is not the service account's"
+echo "== a write after the restore is seen by a watch (revision bumped)"
+k -n keep annotate widget w1 kurnik.run/after-restore=yes
+k -n keep get widget w1 -o jsonpath='{.metadata.annotations.kurnik\.run/after-restore}' | grep -q yes ||
+  fail "write after restore lost"
+k -n keep scale deploy app --replicas=2
+k -n keep rollout status deploy/app --timeout=120s
 
 echo "== a second backup with --keep 1"
 sleep 1

@@ -210,11 +210,7 @@ func newestArchive(names []string) (string, error) {
 			continue
 		}
 		mine = append(mine, n)
-		// kurnik-backup-<who>-<time>.tar.gz.age
-		trimmed := strings.TrimSuffix(n, ".tar.gz.age")
-		if i := strings.LastIndex(trimmed, "-"); i > 0 {
-			prefixes[trimmed[:i+1]] = true
-		}
+		prefixes[archiveOwner(n)] = true
 	}
 	if len(mine) == 0 {
 		return "", errors.New("there is no kurnik backup archive there")

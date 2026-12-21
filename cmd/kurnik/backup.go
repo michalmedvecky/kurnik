@@ -18,6 +18,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -148,6 +150,13 @@ func (o backupOptions) run() error {
 	}
 	if m.Images, err = k.podImages(); err != nil {
 		return err
+	}
+	if m.UnreadyPods, err = k.unreadyPods(); err != nil {
+		return err
+	}
+	if len(m.UnreadyPods) > 0 {
+		fmt.Printf("  not running and ready now, restore will not wait for them: %s\n",
+			strings.Join(m.UnreadyPods, ", "))
 	}
 	inv, err := k.inventory()
 	if err != nil {
@@ -296,6 +305,8 @@ func (o restoreOptions) run() error {
 	o.kindName = m.KindCluster
 	ago := time.Since(m.Created).Round(time.Minute)
 	step("Backup %s", name)
+	sum := sha256.Sum256(b)
+	fmt.Printf("  SHA-256 %s\n", hex.EncodeToString(sum[:]))
 	fmt.Printf("  installation %s, taken %s (%s ago) by kurnik %s, Kubernetes %s\n", noneIfEmpty(m.InstallationID),
 		m.Created.Format(time.RFC3339), ago, m.KurnikVersion, m.KubernetesVersion)
 	if m.KurnikVersion != version {
@@ -306,7 +317,8 @@ func (o restoreOptions) run() error {
 		fmt.Printf("\n  Before restoring, make sure that:\n" +
 			"  - the old management cluster is switched off for good (its VM stopped, or its kind cluster\n" +
 			"    deleted): two management clusters would fight over the same Proxmox objects;\n" +
-			"  - this host reaches the Proxmox API and the tenant networks, as the old one did.\n" +
+			"  - this host reaches the Proxmox API and the tenant networks, as the old one did;\n" +
+			"  - the archive is one you took: compare its SHA-256 above with your backup's log.\n" +
 			"  Proxmox may have changed since the backup: VMs made after it are unknown to the restored\n" +
 			"  cluster, and a tenant token rotated after it no longer works (docs/backup.md).\n\n" +
 			"  Run again with --yes to restore.\n")
@@ -341,12 +353,13 @@ func (o restoreOptions) run() error {
 
 	step("etcd from the snapshot")
 	if err := k.restoreSnapshot(filepath.Join(work, filepath.FromSlash(memberSnapshot)), o.timeout); err != nil {
-		return err
+		return fmt.Errorf("%w\n\nThe restore stopped halfway. To try again: kind delete cluster --name %s; "+
+			"sudo rm -rf %s", err, o.kindName, o.pkiDir)
 	}
 
 	step("Controllers of the restored cluster")
-	if err := k.waitReady(o.timeout); err != nil {
-		return err
+	if err := k.waitReady(o.timeout, m.UnreadyPods); err != nil {
+		fmt.Printf("  WARNING: %v\n", err)
 	}
 	var want []inventoryItem
 	ib, err := os.ReadFile(filepath.Join(work, memberInventory))
@@ -539,6 +552,26 @@ func (k kindCluster) podImages() ([]string, error) {
 	return imgs, nil
 }
 
+// unreadyPods lists the pods that are not finished and not running and
+// ready.
+func (k kindCluster) unreadyPods() ([]string, error) {
+	pods, err := k.kubectl("get", "pods", "-A", "-o", podStateJSONPath)
+	if err != nil {
+		return nil, err
+	}
+	// Containers count as live here: only readiness matters.
+	var ids []string
+	for l := range strings.SplitSeq(pods, "\n") {
+		if f := strings.Split(l, "\t"); len(f) == 4 {
+			for id := range strings.SplitSeq(strings.TrimSuffix(f[3], ","), ",") {
+				_, short, _ := strings.Cut(id, "://")
+				ids = append(ids, short)
+			}
+		}
+	}
+	return podsNotBack(pods, strings.Join(ids, "\n")), nil
+}
+
 // inventoryResources picks, from `kubectl api-resources -o name`, the
 // resources of inventoryGroups.
 func inventoryResources(apiResources string) []string {
@@ -683,8 +716,11 @@ func (k kindCluster) copyPKI(dir string) error {
 
 // restoreSnapshot stops the control plane, replaces etcd's data with the
 // snapshot, restored by etcdutl from the node's own etcd image (no
-// network needed), and starts the control plane again.
-func (k kindCluster) restoreSnapshot(snapshot string, timeout time.Duration) error {
+// network needed), and starts the control plane and the kubelet again.
+// The revision is bumped and marked compacted, so that every watch that
+// survived (the kubelet's, kube-proxy's) relists instead of missing
+// events (etcd's guidance for restoring under Kubernetes).
+func (k kindCluster) restoreSnapshot(snapshot string, timeout time.Duration) (err error) {
 	manifest, err := k.exec("cat " + nodeManifests + "/etcd.yaml")
 	if err != nil {
 		return err
@@ -697,10 +733,20 @@ func (k kindCluster) restoreSnapshot(snapshot string, timeout time.Duration) err
 	if _, err := k.exec("mkdir -p " + stopped + " && rm -rf " + nodeWork + "/etcd"); err != nil {
 		return err
 	}
+	moved := 0
+	defer func() {
+		if err != nil {
+			// Put the control plane back, so the node is not left without it.
+			for _, f := range controlPlaneManifests[:moved] {
+				_, _ = k.exec("mv " + stopped + "/" + f + " " + nodeManifests + "/")
+			}
+		}
+	}()
 	for _, f := range controlPlaneManifests {
 		if _, err := k.exec("mv " + nodeManifests + "/" + f + " " + stopped + "/"); err != nil {
 			return err
 		}
+		moved++
 	}
 	fmt.Println("  control plane stopped")
 	if err := k.waitNoContainers([]string{"etcd", "kube-apiserver"}, 3*time.Minute); err != nil {
@@ -709,11 +755,7 @@ func (k kindCluster) restoreSnapshot(snapshot string, timeout time.Duration) err
 	if err := run("docker", "cp", snapshot, k.node()+":"+nodeWork+"/snapshot.db"); err != nil {
 		return err
 	}
-	restore := fmt.Sprintf("ctr -n k8s.io run --rm --mount type=bind,src=%[1]s,dst=%[1]s,options=rbind:rw "+
-		"%[2]s kurnik-etcd-restore etcdutl snapshot restore %[1]s/snapshot.db --name %[3]s "+
-		"--initial-cluster %[4]s --initial-advertise-peer-urls %[5]s --data-dir %[1]s/etcd",
-		nodeWork, e.image, shellQuote(e.name), shellQuote(e.initialCluster), shellQuote(e.peerURL))
-	if out, err := k.exec(restore); err != nil {
+	if out, err := k.exec(etcdRestoreScript(e)); err != nil {
 		return fmt.Errorf("etcdutl snapshot restore: %w\n%s", err, out)
 	}
 	swap := fmt.Sprintf("rm -rf %[1]s/member && mv %[2]s/etcd/member %[1]s/member && rm -rf %[2]s/etcd %[2]s/snapshot.db",
@@ -726,8 +768,12 @@ func (k kindCluster) restoreSnapshot(snapshot string, timeout time.Duration) err
 		if _, err := k.exec("mv " + stopped + "/" + f + " " + nodeManifests + "/"); err != nil {
 			return err
 		}
+		moved--
 	}
-	fmt.Println("  control plane started")
+	if _, err := k.exec("systemctl restart kubelet"); err != nil {
+		return err
+	}
+	fmt.Println("  control plane and kubelet started")
 	deadline := time.Now().Add(timeout)
 	for {
 		if _, err := k.kubectl("get", "--raw", "/readyz"); err == nil {
@@ -737,6 +783,21 @@ func (k kindCluster) restoreSnapshot(snapshot string, timeout time.Duration) err
 		}
 		time.Sleep(5 * time.Second)
 	}
+}
+
+// etcdRestoreScript runs etcdutl from the node's etcd image through
+// containerd, with the snapshotter the node's containerd uses. A container
+// left by an earlier attempt is removed first.
+func etcdRestoreScript(e etcdPod) string {
+	return fmt.Sprintf("ctr -n k8s.io task kill -s KILL kurnik-etcd-restore >/dev/null 2>&1; "+
+		"ctr -n k8s.io container rm kurnik-etcd-restore >/dev/null 2>&1; "+
+		"sn=$(sed -n 's/^ *snapshotter *= *\"\\(.*\\)\"/\\1/p' /etc/containerd/config.toml | head -n1); "+
+		"ctr -n k8s.io run --rm --snapshotter \"${sn:-overlayfs}\" "+
+		"--mount type=bind,src=%[1]s,dst=%[1]s,options=rbind:rw "+
+		"%[2]s kurnik-etcd-restore etcdutl snapshot restore %[1]s/snapshot.db --name %[3]s "+
+		"--initial-cluster %[4]s --initial-advertise-peer-urls %[5]s --data-dir %[1]s/etcd "+
+		"--bump-revision 1000000000 --mark-compacted",
+		nodeWork, shellQuote(e.image), shellQuote(e.name), shellQuote(e.initialCluster), shellQuote(e.peerURL))
 }
 
 func (k kindCluster) waitNoContainers(names []string, timeout time.Duration) error {
@@ -767,7 +828,7 @@ func (k kindCluster) waitNoContainers(names []string, timeout time.Duration) err
 // node, and for every Deployment. The restored objects still carry the
 // old status, so a pod counts only once its containers are ones the new
 // node runs.
-func (k kindCluster) waitReady(timeout time.Duration) error {
+func (k kindCluster) waitReady(timeout time.Duration, skip []string) error {
 	t := fmt.Sprintf("--timeout=%ds", int(timeout.Seconds()))
 	if _, err := k.kubectl("wait", "--for=condition=Ready", "node", k.node(), t); err != nil {
 		return err
@@ -782,13 +843,13 @@ func (k kindCluster) waitReady(timeout time.Duration) error {
 		if err != nil {
 			return err
 		}
-		waiting := podsNotBack(pods, ids)
+		waiting := slices.DeleteFunc(podsNotBack(pods, ids), func(p string) bool { return slices.Contains(skip, p) })
 		if len(waiting) == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%d pods do not run again %s after the restore: %s", len(waiting), timeout,
-				strings.Join(waiting, ", "))
+			return fmt.Errorf("%d pods that ran at backup time do not run again %s after the restore: %s",
+				len(waiting), timeout, strings.Join(waiting, ", "))
 		}
 		time.Sleep(5 * time.Second)
 	}
