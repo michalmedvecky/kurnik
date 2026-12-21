@@ -14,7 +14,11 @@ management cluster made by `kurnik init`; the environment variables are in
 With `KURNIK_LAB_RESTORE=1` (set in CI) the lab test also destroys the kind
 management cluster after its workload checks and restores it with
 `kurnik backup` and `kurnik restore` (`lab/restore_test.go`); deleting the
-cluster and the tenant then runs against the restored cluster.
+cluster and the tenant then runs against the restored cluster. With
+`KURNIK_LAB_RESTORE_ROTATION=1` as well (CI on `main` and on manual runs),
+the CSI token is rotated after the backup and its old token deleted on
+Proxmox, so the restored cluster names a token Proxmox no longer knows and
+the operator must make a new one (issue #143); this adds about 17 minutes.
 `backup/kind.sh` checks backup and restore on kind alone, without Proxmox.
 
 `lab/upgrade_test.go` checks that `kurnik init` of a new version leaves a
