@@ -119,6 +119,12 @@ EOT
   lvmconfig activation/udev_rules | grep -qx "udev_rules=0"
   lvmconfig devices/obtain_device_list_from_udev | grep -qx "obtain_device_list_from_udev=0"
   for s in pve-cluster pvedaemon pveproxy pvestatd pve-firewall; do systemctl restart "$s"; done
+  # Proxmox starts QEMU with -no-shutdown: after a guest powers off, qmeventd
+  # ends QEMU. Without it a VM shut down from inside never stops.
+  systemctl enable --now qmeventd >/dev/null 2>&1 || true
+  if ! systemctl is-active --quiet qmeventd; then
+    systemctl status qmeventd --no-pager || true; journalctl -u qmeventd -n 30 --no-pager || true; exit 1
+  fi
   for _ in $(seq 30); do pvesh get /version >/dev/null 2>&1 && break; sleep 2; done
   pvesh get /version >/dev/null
   pveversion; test -e /dev/kvm
