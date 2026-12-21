@@ -36,19 +36,21 @@ var MinPackages = map[string]string{
 }
 
 // PackageVersions returns the version of each Proxmox package installed on
-// node. It needs Sys.Audit on /nodes/<node>.
+// node. Proxmox reports the installed version as OldVersion; Version is the
+// one apt would install, and packages that are only available have no
+// OldVersion. It needs Sys.Audit on /nodes/<node>.
 func (c *Client) PackageVersions(ctx context.Context, node string) (map[string]string, error) {
 	var pkgs []struct {
-		Package string `json:"Package"`
-		Version string `json:"Version"`
+		Package   string `json:"Package"`
+		Installed string `json:"OldVersion"`
 	}
 	if err := c.Get(ctx, "/nodes/"+url.PathEscape(node)+"/apt/versions", nil, &pkgs); err != nil {
 		return nil, err
 	}
 	out := make(map[string]string, len(pkgs))
 	for _, p := range pkgs {
-		if p.Package != "" && p.Version != "" {
-			out[p.Package] = p.Version
+		if p.Package != "" && p.Installed != "" {
+			out[p.Package] = p.Installed
 		}
 	}
 	return out, nil

@@ -88,9 +88,9 @@ A pod that crash-loops shows the cause in `kubectl logs`. Run
 
 ### `PackagesSupported` is False
 
-A node has `libpve-access-control` older than 9.2.3, which the narrow
-platform token needs. Upgrade the nodes. Until then, `--platform-token
-given` makes the operator use the administrator token; that gives the
+A node has a `libpve-access-control` older than 9.2.3 installed, which the
+narrow platform token needs; an update that is only available does not
+count. Upgrade the nodes. Until then, `--platform-token given` makes the operator use the administrator token; that gives the
 operator far more than it needs.
 
 ### `FirewallOn` is False, tenants are not `Isolated`
