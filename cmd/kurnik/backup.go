@@ -354,12 +354,13 @@ func (o restoreOptions) run() error {
 	step("etcd from the snapshot")
 	if err := k.restoreSnapshot(filepath.Join(work, filepath.FromSlash(memberSnapshot)), o.timeout); err != nil {
 		return fmt.Errorf("%w\n\nThe restore stopped halfway. To try again: kind delete cluster --name %s; "+
-			"sudo rm -rf %s", err, o.kindName, o.pkiDir)
+			"sudo rm -rf %s", err, o.kindName, shellQuote(o.pkiDir))
 	}
 
 	step("Controllers of the restored cluster")
-	if err := k.waitReady(o.timeout, m.UnreadyPods); err != nil {
-		fmt.Printf("  WARNING: %v\n", err)
+	notReady := k.waitReady(o.timeout, m.UnreadyPods)
+	if notReady != nil {
+		fmt.Printf("  WARNING: %v\n", notReady)
 	}
 	var want []inventoryItem
 	ib, err := os.ReadFile(filepath.Join(work, memberInventory))
@@ -382,6 +383,10 @@ func (o restoreOptions) run() error {
 			len(missing), len(want), strings.Join(s, ", "))
 	}
 	fmt.Printf("  all %d kurnik and Cluster API objects are back with their UIDs\n", len(want))
+	if notReady != nil {
+		return fmt.Errorf("the objects are restored, but the cluster is not ready: %w; look at "+
+			"kubectl --context kind-%s get pods -A", notReady, o.kindName)
+	}
 	fmt.Printf("\nThe management cluster is restored (kubectl context kind-%s). It keeps its CA in %s;\n"+
 		"keep that directory as long as the cluster runs. Check the tenants and clusters with\n"+
 		"kubectl get tenants,clusters -A, and take a new backup.\n", o.kindName, o.pkiDir)
@@ -733,12 +738,12 @@ func (k kindCluster) restoreSnapshot(snapshot string, timeout time.Duration) (er
 	if _, err := k.exec("mkdir -p " + stopped + " && rm -rf " + nodeWork + "/etcd"); err != nil {
 		return err
 	}
-	moved := 0
 	defer func() {
 		if err != nil {
-			// Put the control plane back, so the node is not left without it.
-			for _, f := range controlPlaneManifests[:moved] {
-				_, _ = k.exec("mv " + stopped + "/" + f + " " + nodeManifests + "/")
+			// Put back whatever is still stopped, so the node is not left
+			// without its control plane.
+			for _, f := range controlPlaneManifests {
+				_, _ = k.exec("test -e " + stopped + "/" + f + " && mv " + stopped + "/" + f + " " + nodeManifests + "/")
 			}
 		}
 	}()
@@ -746,7 +751,6 @@ func (k kindCluster) restoreSnapshot(snapshot string, timeout time.Duration) (er
 		if _, err := k.exec("mv " + nodeManifests + "/" + f + " " + stopped + "/"); err != nil {
 			return err
 		}
-		moved++
 	}
 	fmt.Println("  control plane stopped")
 	if err := k.waitNoContainers([]string{"etcd", "kube-apiserver"}, 3*time.Minute); err != nil {
@@ -768,7 +772,6 @@ func (k kindCluster) restoreSnapshot(snapshot string, timeout time.Duration) (er
 		if _, err := k.exec("mv " + stopped + "/" + f + " " + nodeManifests + "/"); err != nil {
 			return err
 		}
-		moved--
 	}
 	if _, err := k.exec("systemctl restart kubelet"); err != nil {
 		return err
