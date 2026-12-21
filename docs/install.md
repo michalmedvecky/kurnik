@@ -92,7 +92,7 @@ node is filtered: an agent asks before doing it.
    ```shell
    mkdir -p ~/kurnik-install && cd ~/kurnik-install
    ( umask 077; read -rsp 'token secret: ' s; echo
-     printf '%s\n' "kurnik-bootstrap@pve!install=$s" > token )
+     printf '%s\n' 'kurnik-bootstrap@pve!install='"$s" > token )
    ```
 
    `kurnik init` uses this token to create what kurnik needs, including a
@@ -197,13 +197,14 @@ sudo apt-get update && sudo apt-get install -y git make curl jq unzip qemu-syste
 sudo usermod -aG kvm "$USER"      # then log out and in, or run step 6's build with: sg kvm -c '...'
 ```
 
-A kind cluster with many pods runs out of inotify instances. Raise them if
-they are lower than this (`sysctl fs.inotify`; keep the higher value of
-each), also across reboots:
+A kind cluster with many pods runs out of inotify instances. Raise the
+limits, also across reboots; this keeps a value that is already higher:
 
 ```shell
-printf 'fs.inotify.max_user_instances = 512\nfs.inotify.max_user_watches = 524288\n' |
-  sudo tee /etc/sysctl.d/90-kurnik.conf && sudo sysctl --system
+for kv in max_user_instances=512 max_user_watches=524288; do
+  k=fs.inotify.${kv%=*}; want=${kv#*=}; now=$(sysctl -n "$k")
+  echo "$k = $(( now > want ? now : want ))"
+done | sudo tee /etc/sysctl.d/90-kurnik.conf && sudo sysctl --system
 ```
 
 **Check:**
