@@ -29,7 +29,8 @@
 </style>
 </head>
 <body>
-<h1>Set up kurnik</h1>
+<h1 id="title">Set up kurnik</h1>
+<p id="upgradeinfo" class="warn" hidden></p>
 <p class="muted">This appliance installs kurnik on your Proxmox VE cluster. You need a Proxmox API token with
 Administrator on <code>/</code> for the install; it stays in this appliance's memory and you delete it at the end.</p>
 
@@ -97,6 +98,14 @@ Administrator on <code>/</code> for the install; it stays in this appliance's me
     <button>Install kurnik</button>
     <p class="err" id="e-env" role="alert"></p>
   </form>
+</section>
+
+<section id="s-upg">
+  <h2>3. Upgrade</h2>
+  <p>kurnik runs <code>kurnik init</code> of the new version with the installation's environment. Existing clusters
+  keep their class releases; new releases are added.</p>
+  <button id="doupgrade">Upgrade kurnik</button>
+  <p class="err" id="e-upg" role="alert"></p>
 </section>
 
 <section id="s-run">
@@ -203,6 +212,7 @@ $("f-px").onsubmit = async (ev) => {
     const px = await api("POST", "/api/proxmox", { url: cert.url, token: $("token").value,
       caBundle: $("ca").value, fingerprint: cert.verified ? "" : cert.fingerprint });
     $("token").value = "";
+    if (upgrade) { show("s-upg"); return; }
     await loadEnv(px);
   } catch (e) { $("e-px").textContent = e.message; }
 };
@@ -238,6 +248,12 @@ $("f-env").onsubmit = async (ev) => {
   } catch (e) { $("e-env").textContent = e.message; }
 };
 
+$("doupgrade").onclick = async () => {
+  $("e-upg").textContent = "";
+  try { await api("POST", "/api/install", {}); $("log").textContent = ""; next = 0; show("s-run"); follow(); }
+  catch (e) { $("e-upg").textContent = e.message; }
+};
+
 let next = 0;
 async function follow() {
   try {
@@ -253,7 +269,7 @@ async function follow() {
     if (r.state === "succeeded") await afterInstall();
   } catch (e) { $("runstate").textContent = e.message; setTimeout(follow, 4000); }
 }
-$("retry").onclick = () => { $("retry").hidden = true; show("s-env"); };
+$("retry").onclick = () => { $("retry").hidden = true; show(upgrade ? "s-upg" : "s-env"); };
 
 async function afterInstall() {
   const st = await api("GET", "/api/state");
@@ -297,12 +313,21 @@ $("check").onclick = async () => {
   catch (e) { $("e-done").textContent = e.message; }
 };
 
+let upgrade = false;
 async function resume() {
   try {
     const st = await api("GET", "/api/state");
+    upgrade = st.upgrade;
+    if (upgrade) {
+      $("title").textContent = "Upgrade kurnik";
+      $("upgradeinfo").hidden = false;
+      $("upgradeinfo").textContent = `This appliance has kurnik ${st.installedVersion} installed and now runs ${st.version}.` +
+        " The upgrade needs a short-lived administrator token again, like the install.";
+      $("url").value = st.endpoint; $("url").readOnly = true;
+    }
     if (st.install === "running" || st.install === "failed") { show("s-run"); follow(); return; }
     if (st.install === "succeeded") { show("s-run"); next = 0; follow(); return; }
-    if (st.connected) { await loadEnv(st.proxmox); return; }
+    if (st.connected) { if (upgrade) show("s-upg"); else await loadEnv(st.proxmox); return; }
     show("s-px");
   } catch (e) { show("s-code"); }
 }
