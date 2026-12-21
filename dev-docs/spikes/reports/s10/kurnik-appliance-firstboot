@@ -1,0 +1,66 @@
+#!/bin/bash
+# First start of the kurnik appliance (spike S10): setup code, certificate,
+# console banner, and the kind cluster. Later starts refresh the banner and
+# bring the kind node back.
+set -uo pipefail
+log=/var/log/kurnik-appliance-firstboot.log
+say() { echo "$(date -u +%FT%T.%3NZ) $*" >>"$log"; }
+state=/var/lib/kurnik-appliance
+mkdir -p "$state"
+say "firstboot: start, uptime $(cut -d' ' -f1 /proc/uptime) s"
+addr=""
+for i in $(seq 1 30); do
+  addr=$(ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p') || true
+  [ -n "$addr" ] && break; sleep 2
+done
+say "firstboot: address ${addr:-none}"
+if [ ! -f "$state/code" ]; then
+  words=(acorn birch cedar daisy ember fjord grove heron iris juniper kestrel lilac maple nettle orchid pebble quartz raven sorrel tulip umber violet willow yarrow zephyr amber basil clover dune fern)
+  code=""
+  for i in 1 2 3 4 5 6; do code="$code${code:+-}${words[$(( $(od -An -N2 -tu2 /dev/urandom) % ${#words[@]} ))]}"; done
+  echo "$code" >"$state/code"; chmod 600 "$state/code"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=kurnik-appliance" \
+    -keyout "$state/tls.key" -out "$state/tls.crt" 2>/dev/null
+  say "firstboot: setup code and certificate made"
+else
+  say "firstboot: setup code and certificate kept"
+fi
+fp=$(openssl x509 -in "$state/tls.crt" -noout -fingerprint -sha256 | cut -d= -f2)
+cat >/etc/issue <<ISSUE
+kurnik appliance (spike S10)
+
+  Open https://${addr:-<no address: set one in the console with "sudo kurnik-appliance-network">}/ to set it up.
+  Certificate SHA-256: $fp
+  Setup code: $(cat "$state/code")
+
+ISSUE
+cp /etc/issue /etc/issue.net
+systemctl restart getty@tty1 2>/dev/null || true
+say "firstboot: console banner written"
+kctl() { docker exec kurnik-control-plane kubectl --kubeconfig /etc/kubernetes/admin.conf "$@"; }
+if ! docker ps -a --format '{{.Names}}' | grep -qx kurnik-control-plane; then
+  docker image inspect kindest/node:v1.37.0 >/dev/null 2>&1 || { docker load -i /opt/kurnik/kind-node.tar >/dev/null; say "firstboot: kind node image loaded"; }
+  cat >"$state/kind.yaml" <<KIND
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+  extraPortMappings:
+  - containerPort: 30443
+    hostPort: 30443
+    listenAddress: 0.0.0.0
+    protocol: TCP
+KIND
+  say "firstboot: kind create cluster"
+  kind create cluster --name kurnik --image kindest/node:v1.37.0 --config "$state/kind.yaml" --wait 10m >>"$log" 2>&1 && say "firstboot: kind node Ready"
+else
+  if [ "$(docker inspect -f '{{.State.Running}}' kurnik-control-plane)" != true ]; then
+    docker start kurnik-control-plane >/dev/null && say "firstboot: kind node container started"
+  else
+    say "firstboot: kind node container already running"
+  fi
+  for i in $(seq 1 90); do
+    if kctl get nodes --no-headers 2>/dev/null | grep -q ' Ready'; then say "firstboot: kind node Ready again"; break; fi
+    sleep 5
+  done
+fi
