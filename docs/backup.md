@@ -19,11 +19,13 @@ One file, `kurnik-backup-<installation>-<time>.tar.gz.age`, with:
 - a list of the kurnik and Cluster API objects with their UIDs, which restore
   checks.
 
-It does **not** hold volumes inside the management cluster: after a restore,
-everything managed monitoring kept in its bundled object store is gone: the
-metrics so far and the alert rules and Alertmanager configurations tenants made
-themselves (a site's own S3 store keeps them). Monitoring starts again empty,
-with the platform's default alerts.
+It does **not** hold volumes inside the management cluster. After a restore
+managed monitoring starts again with the platform's default alerts, and:
+
+- with the bundled object store, everything it kept is gone: the metrics so far
+  and the alert rules and Alertmanager configurations tenants made themselves;
+- with a site's own S3 store, only what was not uploaded there yet is gone:
+  about the last three hours of metrics.
 
 **The file is as sensitive as the management cluster**: with it and the key,
 anyone has every tenant's Proxmox token. It is always encrypted with
