@@ -1,6 +1,7 @@
 # S10 Appliance import: test plan
 
-Status: **not run yet**. Approved by the product owner on 2026-12-21 as the
+Status: **run on 2026-12-21**, report:
+[s10-2026-12-21](reports/s10-2026-12-21.md). Approved by the product owner on 2026-12-21 as the
 first step of [proposal 0002](../proposals/0002-proxmox-appliance.md). Owner:
 team 5, with team 4 for the image contents. Runs on the lab listed for the
 proof of concept, from its jump host, inside the lab's kurnik limits.
