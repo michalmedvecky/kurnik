@@ -4,6 +4,9 @@ This page installs the kurnik proof of concept and creates a first cluster.
 The PoC runs its management cluster in kind on your workstation; a release
 will move it onto Proxmox. Everything here may still change.
 
+To install from scratch, follow [Install kurnik, step by step](install.md),
+which has a check after every step; this page is the reference behind it.
+
 ## What you need
 
 On Proxmox VE 9.2 or later:
