@@ -87,6 +87,7 @@ type ClusterReconciler struct {
 }
 
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
 // Reconcile grants one Cluster, then writes what the tenant's clusters
@@ -204,6 +205,11 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		"storage":               toAny(t.Spec.Storage),
 		"tags":                  toAny([]string{installationTag(inst.ID)}),
 	}
+	// Before the Cluster changes locally: clearRefusal reads the platform's
+	// pause annotation and spec.paused.
+	if err := r.clearRefusal(ctx, c); err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := setVariable(c, variableKurnik, value); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -224,14 +230,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	}
 	delete(ann, AnnotationRefused)
 	c.SetAnnotations(ann)
-	labels := c.GetLabels()
-	if labels == nil {
-		labels = map[string]string{}
-	}
-	class, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "name")
-	labels[LabelAddonSet] = class
-	labels[LabelTenant] = t.Name
-	c.SetLabels(labels)
+	setGrantLabels(c, t.Name)
 	if ann[AnnotationPausedByPlatform] == valueTrue {
 		_ = unstructured.SetNestedField(c.Object, false, "spec", "paused")
 		delete(ann, AnnotationPausedByPlatform)
@@ -243,6 +242,19 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	r.Recorder.Eventf(c, corev1.EventTypeNormal, "Granted", "quota reserved (%s), API address %s, controller VMID %d", reserved, endpoint, controllerVMID)
 	log.Info("cluster granted", "cluster", req.NamespacedName, "endpoint", endpoint)
 	return ctrl.Result{}, nil
+}
+
+// setGrantLabels labels a granted Cluster with its tenant and its add-on
+// set, which is named like the Cluster's class.
+func setGrantLabels(c *unstructured.Unstructured, tenantName string) {
+	labels := c.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	class, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "name")
+	labels[LabelAddonSet] = class
+	labels[LabelTenant] = tenantName
+	c.SetLabels(labels)
 }
 
 // oidcRefusal says why a cluster that would get the installation's identity
@@ -400,10 +412,16 @@ func (r *ClusterReconciler) refuse(ctx context.Context, c *unstructured.Unstruct
 	if ann[AnnotationRefused] != reason+": "+msg {
 		ann[AnnotationRefused] = reason + ": " + msg
 		c.SetAnnotations(ann)
-		if err := r.Update(ctx, c); err != nil && !apierrors.IsConflict(err) {
+		if err := r.Update(ctx, c); err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
 			return ctrl.Result{}, err
 		}
 		r.Recorder.Event(c, corev1.EventTypeWarning, reason, msg)
+	}
+	if err := r.showRefusal(ctx, c, reason, msg); err != nil {
+		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: after}, nil
 }

@@ -69,6 +69,9 @@ type Guard struct {
 	// named with Prefix to a SharedStorage and delete it again, create this
 	// VMID in TemplatePool, tag it, close its firewall and make it a template.
 	TemplateVMID int
+	// ApplianceVMID, when set, switches the guard to what `kurnik setup`
+	// needs and nothing else: the tags and notes of the appliance's own VM.
+	ApplianceVMID int
 }
 
 // RefusedError is returned for a request the guard does not allow.
@@ -289,6 +292,9 @@ func (g *Guard) why(method, p string, params url.Values) string {
 	if g.TemplateVMID > 0 {
 		return g.whyImage(method, p, params)
 	}
+	if g.ApplianceVMID > 0 {
+		return g.whyAppliance(method, p, params)
+	}
 	if m := reQemu.FindStringSubmatch(p); m != nil {
 		return g.whyQemu(m[1], params)
 	}
@@ -398,6 +404,21 @@ func (g *Guard) whyStorageFile(method, p string, params url.Values) (why string,
 		return fmt.Sprintf("volume %q is not this installation's", vol), true
 	}
 	return "", false
+}
+
+// whyAppliance allows `kurnik setup` to set the tags and notes of the
+// appliance's own VM and refuses everything else.
+func (g *Guard) whyAppliance(method, p string, params url.Values) string {
+	vm := regexp.MustCompile(`^/nodes/[a-z0-9-]+/qemu/` + strconv.Itoa(g.ApplianceVMID) + `/config$`)
+	if method != http.MethodPut || !vm.MatchString(p) || len(params) == 0 {
+		return fmt.Sprintf("only the tags and notes of VMID %d may change", g.ApplianceVMID)
+	}
+	for k := range params {
+		if k != "tags" && k != "description" {
+			return fmt.Sprintf("only the tags and notes of VMID %d may change, not %s", g.ApplianceVMID, k)
+		}
+	}
+	return ""
 }
 
 // whyImage allows the few changes `kurnik image import` makes and refuses
