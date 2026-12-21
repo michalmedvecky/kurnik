@@ -486,19 +486,19 @@ func applyClasses(kubectl func(...string) error, dir string) error {
 	return nil
 }
 
-// installationObjects is the installation ConfigMap, with the identity
-// provider.
 // waitProviders waits until cert-manager and the Cluster API providers
 // that clusterctl installed are available.
 func waitProviders(kubectl func(...string) error) error {
 	fmt.Println("  waiting for cert-manager and the providers to be available")
 	if err := kubectl("-n", "cert-manager", "wait", "deploy", "--all",
 		"--for=condition=Available", "--timeout=5m"); err != nil {
-		return fmt.Errorf("cert-manager is not available: %w", err)
+		return fmt.Errorf("cert-manager is not available: %w; see why with kubectl get pods -n cert-manager, "+
+			"then run kurnik init again once its deployments are Available", err)
 	}
 	if err := kubectl("wait", "deploy", "-A", "-l", "clusterctl.cluster.x-k8s.io",
 		"--for=condition=Available", "--timeout=5m"); err != nil {
-		return fmt.Errorf("the Cluster API providers are not available: %w", err)
+		return fmt.Errorf("the Cluster API providers are not available: %w; see which with "+
+			"kubectl get deploy -A -l clusterctl.cluster.x-k8s.io, then run kurnik init again once they are Available", err)
 	}
 	return nil
 }
