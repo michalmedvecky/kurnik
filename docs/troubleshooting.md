@@ -116,7 +116,8 @@ later.
 
 ### A cluster shows no machines
 
-`clusterctl describe` shows the Cluster row and nothing under it. The
+`clusterctl describe` shows no machines under the Cluster, whose
+`Available` condition is `False` with a reason such as `OverQuota`. The
 cluster was refused and waits paused; the annotation `kurnik.run/refused`
 says why (see the table above). `OverQuota` lists what it asks and what is
 left: remember the spare machine for updates (install page, [the

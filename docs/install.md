@@ -58,6 +58,10 @@ of this page uses.
 Kubernetes version: this page builds `v1.36.7`, which the current class
 `standard-v0.3.0` offers.
 
+The [appliance](appliance.md) is another way in: a VM image with a web
+wizard instead of a management host. This page is the manual path, which
+the appliance runs for you.
+
 ## 1. Prepare Proxmox
 
 **Proxmox.** These are changes to the Proxmox cluster, made once by its
@@ -483,8 +487,9 @@ kubectl -n tenant-team-a get cluster web            # AVAILABLE True, PHASE Prov
 kubectl -n tenant-team-a get machines               # 3 machines Running on v1.36.7
 ```
 
-**If `clusterctl describe` shows only the Cluster row and no machines**,
-the cluster was probably refused and waits paused. This always says why:
+**If no machines appear**, the cluster was probably refused and waits
+paused: `clusterctl describe` shows its `Available` condition `False` with
+a reason such as `OverQuota`. These say why in full:
 
 ```shell
 kubectl -n tenant-team-a get cluster web -o jsonpath='{.metadata.annotations.kurnik\.run/refused}{"\n"}'
