@@ -186,6 +186,7 @@ jobs:
           test/nested/collect.sh "$WORK/diagnostics"
           test/nested/annotate.sh "$WORK/diagnostics/summary.txt" 30
           test/nested/annotate.sh "$WORK/diagnostics/guest.txt" 60
+          test/nested/annotate.sh "$WORK/diagnostics/timing.txt" 40
           cp -r "$WORK/logs" "$WORK/diagnostics/"
 
       - name: Upload diagnostics

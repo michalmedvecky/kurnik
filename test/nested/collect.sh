@@ -47,6 +47,22 @@ pve 'qm list; pvesm status; pvesh get /cluster/resources --output-format json-pr
 pve 'cat /etc/pve/firewall/cluster.fw /etc/pve/firewall/*.fw; cat /etc/pve/sdn/*.cfg; ip -br a; ip r' \
   > "$OUT/pve-network.txt" 2>&1
 pve 'free -m; journalctl -b --no-pager -n 3000' > "$OUT/pve-journal.txt" 2>&1
+# Where the time went: when the objects were made, and Proxmox's tasks.
+{
+  k get tenants,clusters,machines -A --no-headers \
+    -o custom-columns=KIND:.kind,NAME:.metadata.name,CREATED:.metadata.creationTimestamp 2>&1
+  python3 -I -c '
+import json, sys, time
+try:
+    tasks = json.load(open(sys.argv[1]))
+except ValueError:
+    sys.exit("no Proxmox task list")
+for t in sorted(tasks, key=lambda t: t["starttime"])[-20:]:
+    end = t.get("endtime")
+    took = "%ds" % (end - t["starttime"]) if end else "running"
+    print(time.strftime("%H:%M:%S", time.gmtime(t["starttime"])), t["type"], t.get("id", ""), took, t.get("status", ""))
+' "$OUT/pve-tasks.json"
+} > "$OUT/timing.txt" 2>&1
 # A short summary, for readers who see only the run's annotations.
 {
   k get clusters,machines,proxmoxmachines -A --no-headers 2>&1 | cut -c1-150
