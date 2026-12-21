@@ -71,11 +71,12 @@ STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 EOT
 docker build -q -t kurnik-pve image >/dev/null
-# The host's /dev: LVM and the loop device need the device nodes udev makes here.
-docker run -d --name pve --hostname pve --privileged --cgroupns=host --network none \
+# LVM in the container works with this machine's udev: its /dev, its udev
+# state and its IPC namespace (udev and LVM synchronise through semaphores).
+docker run -d --name pve --hostname pve --privileged --cgroupns=host --ipc=host --network none \
   --add-host "pve.ci.invalid pve:$PVE_IP" \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw -v /lib/modules:/lib/modules:ro -v /dev:/dev \
-  --tmpfs /run --tmpfs /run/lock -v "$WORK/vz:/var/lib/vz" kurnik-pve >/dev/null
+  --tmpfs /run --tmpfs /run/lock -v /run/udev:/run/udev -v "$WORK/vz:/var/lib/vz" kurnik-pve >/dev/null
 pid="$(docker inspect -f '{{.State.Pid}}' pve)"
 sudo ip link add veth-pve type veth peer name eth0 netns "$pid"
 sudo ip link set veth-pve master "$BRIDGE" up
@@ -109,9 +110,6 @@ EOT
       lvm2 thin-provisioning-tools postfix >/var/log/pve-install.log 2>&1; then
     tail -30 /var/log/pve-install.log; exit 1
   fi
-  # No udev in the container: LVM makes its own device nodes.
-  sed -i -e "s/^\(\s*\)# *udev_sync = .*/\1udev_sync = 0/" -e "s/^\(\s*\)# *udev_rules = .*/\1udev_rules = 0/" \
-    -e "s/^\(\s*\)# *obtain_device_list_from_udev = .*/\1obtain_device_list_from_udev = 0/" /etc/lvm/lvm.conf
   for s in pve-cluster pvedaemon pveproxy pvestatd pve-firewall; do systemctl restart "$s"; done
   sleep 3
   pveversion; test -e /dev/kvm
@@ -123,8 +121,7 @@ loop="$(sudo losetup -f --show "$WORK/data.img")"
 pve "set -eu
   pvcreate -q $loop
   vgcreate -q ci $loop
-  # No metadata spare: deactivating it needs udev, which the container lacks.
-  lvcreate -q -l 95%FREE --poolmetadataspare n --thinpool data ci
+  lvcreate -q -l 95%FREE --thinpool data ci
   pvesm add lvmthin ci-thin --vgname ci --thinpool data --content images,rootdir
   pvesm set local --content iso,vztmpl,backup,snippets,import
   pvesh create /cluster/sdn/zones --zone kurnik --type simple --ipam pve
