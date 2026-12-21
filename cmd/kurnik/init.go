@@ -58,6 +58,7 @@ type initOptions struct {
 	environment   string
 	tokenFile     string
 	kindName      string
+	kindImage     string
 	operatorImage string
 	capmoxImage   string
 	loadImages    bool
@@ -108,14 +109,26 @@ func (o oidcOptions) data() (map[string]string, error) {
 }
 
 func runInit(args []string) error {
+	o, help, err := parseInit(args)
+	if help || err != nil {
+		return err
+	}
+	return o.run()
+}
+
+// parseInit reads and checks init's options; help is true after -h.
+func parseInit(args []string) (initOptions, bool, error) {
 	o := initOptions{}
 	flags := flag.NewFlagSet("init", flag.ContinueOnError)
 	flags.StringVar(&o.environment, "environment", "",
 		"file with the ProxmoxEnvironment to create (required)")
 	flags.StringVar(&o.tokenFile, "token-file", "",
-		"file with the platform's Proxmox API token, one line: user@realm!name=secret (required)")
+		"file with the platform's Proxmox API token, one line: user@realm!name=secret, or - for standard input (required)")
 	flags.StringVar(&o.kindName, "kind-cluster", "kurnik",
 		"name of the local kind cluster; created when missing")
+	flags.StringVar(&o.kindImage, "kind-node-image", os.Getenv("KIND_NODE_IMAGE"),
+		"node image of the kind cluster when it is created (default: $KIND_NODE_IMAGE, else kind's own); "+
+			"the appliance sets it to the image it ships")
 	flags.StringVar(&o.operatorImage, "operator-image", "ghcr.io/michalmedvecky/kurnik-operator:"+version,
 		"image of the tenant operator")
 	flags.StringVar(&o.capmoxImage, "capmox-image", "",
@@ -143,33 +156,34 @@ func runInit(args []string) error {
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
-		return err
+		return o, errors.Is(err, flag.ErrHelp), ignoreHelp(err)
 	}
 	if o.bootstrap < 1 {
-		return fmt.Errorf("--bootstrap-storages must be at least 1")
+		return o, false, fmt.Errorf("--bootstrap-storages must be at least 1")
 	}
 	if o.platformToken != platformNarrow && o.platformToken != platformGiven {
-		return fmt.Errorf("--platform-token must be %s or %s", platformNarrow, platformGiven)
+		return o, false, fmt.Errorf("--platform-token must be %s or %s", platformNarrow, platformGiven)
 	}
 	if o.environment == "" || o.tokenFile == "" {
 		flags.Usage()
-		return errors.New("--environment and --token-file are required")
+		return o, false, errors.New("--environment and --token-file are required")
 	}
 	if o.capmoxImage != "" {
 		if _, _, _, err := splitImage(o.capmoxImage); err != nil {
-			return err
+			return o, false, err
 		}
 	}
 	if _, err := o.oidc.data(); err != nil {
-		return err
+		return o, false, err
 	}
-	if err := o.monitoring.validate(); err != nil {
-		return err
+	return o, false, o.monitoring.validate()
+}
+
+func ignoreHelp(err error) error {
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
 	}
-	return o.run()
+	return err
 }
 
 func (o initOptions) run() error {
@@ -190,7 +204,7 @@ func (o initOptions) run() error {
 	step("Local management cluster (kind %q)", o.kindName)
 	out, _ := output("kind", "get", "clusters")
 	if !containsLine(out, o.kindName) {
-		if err := createKind(o.kindName); err != nil {
+		if err := createKind(o.kindName, o.kindImage); err != nil {
 			return err
 		}
 	}
@@ -413,9 +427,10 @@ func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret 
 	return pid, psec, nil
 }
 
-// createKind creates the kind cluster. It publishes the monitoring
-// gateway's port on this host, also when monitoring comes later.
-func createKind(name string) error {
+// createKind creates the kind cluster, with the given node image or kind's
+// default when it is empty. It publishes the monitoring gateway's port on
+// this host, also when monitoring comes later.
+func createKind(name, image string) error {
 	cfg, err := os.CreateTemp("", "kind-*.yaml")
 	if err != nil {
 		return err
@@ -425,7 +440,16 @@ func createKind(name string) error {
 		return err
 	}
 	_ = cfg.Close()
-	return run("kind", "create", "cluster", "--name", name, "--wait", "2m", "--config", cfg.Name())
+	return run("kind", kindCreateArgs(name, image, cfg.Name())...)
+}
+
+// kindCreateArgs are the arguments of kind create cluster.
+func kindCreateArgs(name, image, config string) []string {
+	args := []string{"create", "cluster", "--name", name, "--wait", "2m", "--config", config}
+	if image != "" {
+		args = append(args, "--image", image)
+	}
+	return args
 }
 
 // applyClasses applies the add-on sets, then the cluster classes, unpacked
@@ -588,8 +612,19 @@ func readEnvironment(path string) (map[string]any, string, error) {
 	return env, name, nil
 }
 
+// readToken reads the token file; "-" reads one line from standard input,
+// so a caller such as kurnik setup never writes the token to disk.
 func readToken(path string) (string, string, error) {
-	b, err := os.ReadFile(path)
+	var b []byte
+	var err error
+	if path == "-" {
+		var line string
+		line, err = readTokenFrom(os.Stdin)
+		b = []byte(line)
+		path = "standard input"
+	} else {
+		b, err = os.ReadFile(path)
+	}
 	if err != nil {
 		return "", "", err
 	}

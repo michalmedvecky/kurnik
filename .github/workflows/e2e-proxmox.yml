@@ -1,7 +1,7 @@
 name: End-to-end on nested Proxmox
 
 # The lab suite (test/lab) against a throwaway Proxmox VE 9 that runs in a
-# KVM virtual machine on the runner; see test/nested/README.md.
+# privileged container on the runner; see test/nested/README.md.
 
 on:
   push:
@@ -87,9 +87,6 @@ jobs:
     timeout-minutes: 150
     env:
       WORK: /mnt/kurnik-ci
-      # Public repository runner: 4 vCPUs, 16 GB.
-      PVE_CPUS: "4"
-      PVE_MEMORY_MIB: "9216"
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -112,7 +109,7 @@ jobs:
       - name: Install tools
         run: |
           test/nested/enable-kvm.sh
-          sudo apt-get install -yq qemu-system-x86 qemu-utils cloud-image-utils >/dev/null
+          sudo apt-get install -yq qemu-utils lvm2 thin-provisioning-tools >/dev/null
           go install "sigs.k8s.io/kind@${KIND_VERSION}"
           curl -fsSLo /tmp/clusterctl \
             "https://github.com/kubernetes-sigs/cluster-api/releases/download/${CLUSTERCTL_VERSION}/clusterctl-linux-amd64"
@@ -188,6 +185,7 @@ jobs:
           test/nested/collect.sh "$WORK/diagnostics"
           test/nested/annotate.sh "$WORK/diagnostics/summary.txt" 30
           test/nested/annotate.sh "$WORK/diagnostics/guest.txt" 60
+          test/nested/annotate.sh "$WORK/diagnostics/timing.txt" 40
           cp -r "$WORK/logs" "$WORK/diagnostics/"
 
       - name: Upload diagnostics

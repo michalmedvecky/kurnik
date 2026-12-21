@@ -1,0 +1,14 @@
+[Unit]
+Description=kurnik appliance: state on the data disk
+DefaultDependencies=no
+After=local-fs.target
+Before=docker.service docker.socket containerd.service ssh.service ssh.socket cloud-init.service sysinit.target
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/kurnik-appliance-disk
+
+[Install]
+WantedBy=sysinit.target

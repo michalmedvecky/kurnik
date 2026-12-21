@@ -1,0 +1,34 @@
+#!/bin/bash
+# kurnik appliance: writes the address part of the VM console's banner
+# (/etc/issue.d/10-kurnik-address.issue). kurnik setup adds its own part
+# (address of the wizard, certificate fingerprint, setup code) in
+# 50-kurnik-setup.issue. Run at boot and after the address changes.
+#
+# With --wait SECONDS it waits that long for an address first.
+set -uo pipefail
+# shellcheck source=/dev/null
+. /etc/kurnik/appliance.env
+out=/etc/issue.d/10-kurnik-address.issue
+wait=0
+[ "${1:-}" = --wait ] && wait="${2:-60}"
+
+address() { ip -4 -o route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'; }
+addr=$(address)
+for ((i = 0; i < wait && ${#addr} == 0; i += 2)); do sleep 2; addr=$(address); done
+
+{
+  echo "kurnik appliance $KURNIK_VERSION"
+  echo
+  if [ -n "$addr" ]; then
+    echo "  Address: $addr"
+  else
+    echo "  No network address. Give the VM a cloud-init drive with an IP address"
+    echo "  (Proxmox: the VM, Cloud-Init, IP Config), then reboot it."
+  fi
+  case "$(cat /run/kurnik-appliance/disk 2>/dev/null)" in
+  missing) echo "  No data disk: all state is on the OS disk and is lost when it is replaced." ;;
+  failed) echo "  The data disk could not be used; see: journalctl -t kurnik-appliance" ;;
+  esac
+  echo
+} >"$out.tmp" && mv "$out.tmp" "$out"
+agetty --reload 2>/dev/null || true

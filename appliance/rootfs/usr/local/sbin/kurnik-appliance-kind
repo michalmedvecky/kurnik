@@ -1,0 +1,31 @@
+#!/bin/bash
+# kurnik appliance: starts the kind node of the management cluster at boot
+# and stops it cleanly before Docker stops at shutdown. kurnik init creates
+# the cluster (named kurnik); until then this does nothing.
+#
+# kind gives its node the restart policy on-failure, so Docker does not start
+# a node that was stopped cleanly; hence the start here. Without the stop,
+# Docker kills the node at shutdown (exit 137) and etcd has to recover.
+set -uo pipefail
+node=kurnik-control-plane
+log=/var/lib/kurnik-appliance/appliance.log
+say() { echo "kurnik-appliance-kind: $*"; echo "$(date -u +%FT%TZ) kind: $*" >>"$log" 2>/dev/null || true; }
+exists() { docker container inspect "$node" >/dev/null 2>&1; }
+running() { [ "$(docker container inspect -f '{{.State.Running}}' "$node" 2>/dev/null)" = true ]; }
+
+case "${1:-}" in
+start)
+  exists || exit 0
+  if running; then say "node already running"; exit 0; fi
+  docker start "$node" >/dev/null && say "node started"
+  ;;
+stop)
+  exists && running || exit 0
+  docker stop -t "${KIND_STOP_TIMEOUT:-90}" "$node" >/dev/null
+  say "node stopped, exit code $(docker container inspect -f '{{.State.ExitCode}}' "$node")"
+  ;;
+*)
+  echo "usage: $0 start|stop" >&2
+  exit 2
+  ;;
+esac
