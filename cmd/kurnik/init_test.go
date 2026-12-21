@@ -176,3 +176,15 @@ func TestApplyClassesOrderAndFailures(t *testing.T) {
 		t.Fatalf("error %v does not report the %d failed files", err, classes)
 	}
 }
+
+func TestKindCreateArgs(t *testing.T) {
+	got := kindCreateArgs("kurnik", "", "/tmp/k.yaml")
+	want := []string{"create", "cluster", "--name", "kurnik", "--wait", "2m", "--config", "/tmp/k.yaml"}
+	if !slices.Equal(got, want) {
+		t.Errorf("without an image: got %v, want %v", got, want)
+	}
+	got = kindCreateArgs("kurnik", "kindest/node:v1.37.0", "/tmp/k.yaml")
+	if want := append(want, "--image", "kindest/node:v1.37.0"); !slices.Equal(got, want) {
+		t.Errorf("with an image: got %v, want %v", got, want)
+	}
+}

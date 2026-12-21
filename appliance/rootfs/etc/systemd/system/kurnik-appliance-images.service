@@ -1,0 +1,13 @@
+[Unit]
+Description=kurnik appliance: load the shipped images into Docker
+After=docker.service kurnik-appliance-disk.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/kurnik-appliance-images
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,79 @@
+# appliance
+
+The kurnik appliance: a qcow2 disk image that an administrator imports into
+Proxmox VE and starts, to install kurnik from inside Proxmox
+([proposal 0002](../dev-docs/proposals/0002-proxmox-appliance.md); qcow2 only
+in 0.2). Built and tested in CI by
+[`.github/workflows/appliance.yml`](../.github/workflows/appliance.yml).
+Owned by team 5 (build, CI, signing); the console parts are team 4's.
+
+| Path | Does |
+| --- | --- |
+| `build.sh VERSION OUT` | Builds `kurnik-appliance-VERSION.qcow2`, its `.sha256`, the SBOMs and `.env` (what it ships). |
+| `smoke.sh IMAGE WORK` | Boots the image in QEMU as Proxmox would, checks it, replaces the OS disk, checks that state survived. |
+| `versions.env` | Every pinned input: Ubuntu cloud image (URL and SHA-256), kind, kubectl, clusterctl, CAPMOX. |
+| `guest/install.sh` | Runs once inside the build VM: packages, payload, units, clean-up. |
+| `rootfs/` | Files copied into the image as they are: units, scripts, cloud-init settings. |
+
+## What is in the image
+
+- Ubuntu 24.04 cloud image (pinned release), `docker.io`,
+  `qemu-guest-agent`, unattended security updates on.
+- `/usr/local/bin`: `kurnik` (built with the image's version), `kind`,
+  `kubectl`, `clusterctl`.
+- `/opt/kurnik/images`: the operator image
+  (`ghcr.io/michalmedvecky/kurnik-operator:VERSION`), the patched CAPMOX
+  image and kind's node image, as archives.
+- `/etc/kurnik/appliance.env`: `KURNIK_VERSION`, `KURNIK_OPERATOR_IMAGE`,
+  `KURNIK_CAPMOX_IMAGE`, `KIND_NODE_IMAGE`. `kurnik setup` and
+  `kurnik init` take their defaults from these.
+- Default user `kurnik` (sudo, no password; SSH key from the cloud-init
+  drive).
+
+No node template image yet: `kurnik image import` still needs one built with
+image-builder (docs/poc-quickstart.md).
+
+## The data disk and the units
+
+Everything that must outlive the OS disk is on the second disk, so a new
+appliance version replaces the OS disk and keeps the data (S10 test T6).
+
+| Unit | Does |
+| --- | --- |
+| `kurnik-appliance-disk` | Before Docker, SSH and cloud-init: finds the data disk (label `kurnik-data`, or the first empty non-OS disk, formatted then), mounts it at `/var/lib/kurnik-data` and binds `/var/lib/docker`, `/var/lib/containerd`, `/var/lib/kurnik-appliance` and `/root/.kube` from it. Restores the SSH host keys from it, or saves new ones to it. Writes `formatted`, `kept`, `missing` or `failed` to `/run/kurnik-appliance/disk`. |
+| `kurnik-appliance-images` | Loads `/opt/kurnik/images/*.tar` into Docker, once per appliance version. |
+| `kurnik-appliance-kind` | Starts the kind node `kurnik-control-plane` at boot, if `kurnik init` made it, and stops it cleanly before Docker stops (else Docker kills it, exit 137). Logs to `/var/lib/kurnik-appliance/appliance.log`. |
+| `kurnik-appliance-banner` | Writes the address part of the VM console banner, `/etc/issue.d/10-kurnik-address.issue`. |
+| `kurnik-setup` | The setup wizard, `kurnik setup --listen :443 --state-dir /var/lib/kurnik-appliance` (issue #132). Enabled only when the `kurnik` binary has the `setup` command; not started again once the wizard wrote `setup-done` in its state directory. It writes its own banner part, `50-kurnik-setup.issue`. |
+
+The image does not create the kind cluster: `kurnik init` does, as
+everywhere else, with the shipped node image (`KIND_NODE_IMAGE`).
+
+## Build it yourself
+
+On Linux with KVM:
+
+```sh
+sudo apt-get install qemu-system-x86 qemu-utils cloud-image-utils e2fsprogs
+appliance/build.sh dev-local /tmp/appliance-out
+appliance/smoke.sh /tmp/appliance-out/kurnik-appliance-dev-local.qcow2 /tmp/appliance-smoke
+```
+
+Docker and Go are needed too; `syft` on `PATH` adds the SBOMs. The build
+takes about 15 minutes, most of it the two image builds and compression.
+
+## Releases
+
+On a `v*` tag the workflow builds and smoke-tests the image, signs it with
+cosign (keyless, the workflow's GitHub identity) and attaches to the tag's
+release (made as a draft when missing): the qcow2, its `.sha256` (pasted into
+Proxmox's Download from URL dialog), the `.sigstore.json` bundle, the SBOMs
+(`.sbom.tar.gz`: SPDX for the OS and each shipped image) and the `.env`.
+Check a download:
+
+```sh
+cosign verify-blob --bundle kurnik-appliance-v0.2.0.qcow2.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/michalmedvecky/kurnik/.github/workflows/appliance.yml@refs/tags/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  kurnik-appliance-v0.2.0.qcow2
+```
