@@ -203,26 +203,48 @@ func TestSetupBackupSkip(t *testing.T) {
 }
 
 // A backup directory from --config that is not (any more) on a network
-// share, as after an upgrade without the share mounted, is refused.
+// share, as after an upgrade without the share mounted, is refused; so is
+// a relative one. An s3:// target loads.
 func TestBackupConfigRefusesLocalDirectory(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("isNetworkFS tells only on Linux")
 	}
 	dir := t.TempDir()
-	cfg := filepath.Join(dir, "backup.json")
-	b, _ := json.Marshal(backupConfig{To: filepath.Join(dir, "share"), RecipientsFile: "/dev/null"})
-	if err := os.WriteFile(cfg, b, 0o600); err != nil {
+	if network, err := isNetworkFS(dir); err != nil || network {
+		t.Skipf("the test's own directory is on a network file system (%v)", err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "share"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Mkdir(filepath.Join(dir, "share"), 0o700)
-	o := backupOptions{config: cfg}
-	err := o.loadConfig(map[string]bool{})
-	if err == nil || !strings.Contains(err.Error(), "not on a network share") {
-		t.Fatalf("a local directory was accepted: %v", err)
+	cfg := filepath.Join(dir, "backup.json")
+	write := func(c backupConfig) {
+		t.Helper()
+		b, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfg, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, to := range []string{filepath.Join(dir, "share"), "share", filepath.Join(dir, "missing")} {
+		write(backupConfig{To: to, RecipientsFile: "/dev/null"})
+		o := backupOptions{config: cfg}
+		err := o.loadConfig(map[string]bool{})
+		if err == nil || !strings.Contains(err.Error(), "mount the backup share") &&
+			!strings.Contains(err.Error(), "not on a network share") {
+			t.Errorf("%s was accepted: %v", to, err)
+		}
 	}
 	// --to on the command line is the operator's own choice: not checked.
-	o = backupOptions{config: cfg, to: dir}
+	o := backupOptions{config: cfg, to: dir}
 	if err := o.loadConfig(map[string]bool{"to": true}); err != nil {
 		t.Fatal(err)
+	}
+	write(backupConfig{To: "s3://bucket/appliance", RecipientsFile: "/dev/null",
+		S3: &backupS3Config{Endpoint: "s3.example.com", CredentialsFile: "/dev/null"}})
+	o = backupOptions{config: cfg}
+	if err := o.loadConfig(map[string]bool{}); err != nil || o.to != "s3://bucket/appliance" {
+		t.Fatalf("s3 config: %v %+v", err, o)
 	}
 }

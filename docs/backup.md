@@ -146,14 +146,28 @@ OS disk), each mode 0600:
   directory as `"to"` and leave out `"s3"`. A directory given this way
   must be on a network share every time: when the share is not mounted
   (after an upgrade replaced the OS disk, or a failed mount), the backup
-  fails and says so instead of writing to the appliance's own disk. Mount
-  the share again; the mount is set up on the OS disk.
+  fails and says so instead of writing to the appliance's own disk.
+
+  The image has no NFS or SMB client. Install one and mount the share, for
+  example for NFS (documentation address, use yours):
+
+  ```shell
+  sudo apt-get install nfs-common
+  echo '192.0.2.30:/backups /mnt/backups nfs defaults,_netdev 0 0' | sudo tee -a /etc/fstab
+  sudo mkdir -p /mnt/backups && sudo mount /mnt/backups
+  ```
+
+  The client and the fstab line live on the OS disk, which an upgrade
+  replaces: after every upgrade, do this again before the next hourly
+  backup. S3 needs none of it.
 
 Then try it once with `systemctl start kurnik-backup.service` and read
 `journalctl -u kurnik-backup.service`. The timer, `kurnik-backup.timer`,
 is on in every appliance; without `config.json` the service does nothing.
 `kurnik backup --config FILE` takes the same file anywhere; options on the
-command line win over it.
+command line win over it. A directory in the file must be on a network
+share on every host; `--to` on the command line is not checked, so a copy
+to a local or USB disk is still possible that way.
 
 ### Proxmox backups
 

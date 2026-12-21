@@ -186,18 +186,21 @@ func (o *backupOptions) loadConfig(set map[string]bool) error {
 }
 
 // requireNetworkShare refuses a directory location that is not on a
-// mounted network share; s3:// locations pass.
+// mounted network share; s3:// locations, and an empty one (refused later),
+// pass.
 func requireNetworkShare(to string) error {
-	if !filepath.IsAbs(to) {
+	if to == "" || strings.HasPrefix(to, "s3://") {
 		return nil
 	}
 	network, err := isNetworkFS(to)
 	if err != nil {
-		return fmt.Errorf("%s: %w; mount the backup share", to, err)
+		return fmt.Errorf("%s: %w; mount the backup share, then run again "+
+			"(on the appliance: systemctl start kurnik-backup.service)", to, err)
 	}
 	if !network {
-		return fmt.Errorf("%s is not on a network share (is the share mounted?); "+
-			"backups there would not survive the appliance: mount the share and run again", to)
+		return fmt.Errorf("%s is not on a network share (is the share mounted?); backups there would not "+
+			"survive the appliance: mount the share, then run again "+
+			"(on the appliance: systemctl start kurnik-backup.service)", to)
 	}
 	return nil
 }
