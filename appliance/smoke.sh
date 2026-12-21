@@ -7,7 +7,8 @@
 #
 #   appliance/smoke.sh IMAGE.qcow2 WORK-DIR
 #
-# Needs KVM, qemu-system-x86, qemu-utils, cloud-image-utils, openssh-client.
+# Needs KVM, qemu-system-x86, qemu-utils, cloud-image-utils, openssh-client,
+# and Go (to install age-keygen for the backup check).
 set -euo pipefail
 
 IMAGE="$(realpath "${1:?usage: smoke.sh IMAGE.qcow2 WORK-DIR}")"
@@ -137,5 +138,23 @@ done
 echo "kind node Ready $((SECONDS - start)) s after SSH answered"
 [ "$(vm sudo -H kubectl get configmap keep -n default -o 'jsonpath={.data.at}')" = before-swap ] ||
   fail "the cluster's objects did not survive"
+
+step "Hourly backup (issue #145): idle without its configuration, then one run"
+vm systemctl is-enabled --quiet kurnik-backup.timer || fail "the backup timer is not enabled"
+vm sudo systemctl start kurnik-backup.service
+[ "$(vm systemctl show -P ConditionResult kurnik-backup.service)" = no ] ||
+  fail "the backup ran without its configuration"
+GOBIN="$WORK" go install filippo.io/age/cmd/age-keygen@v1.4.0
+"$WORK/age-keygen" -pq -o "$WORK/backup.key" 2>/dev/null
+vm sudo mkdir -p -m 0700 /var/lib/kurnik-appliance/backup
+"$WORK/age-keygen" -y "$WORK/backup.key" | vm sudo tee /var/lib/kurnik-appliance/backup/recipients.txt >/dev/null
+printf '%s\n' '{"to": "/var/tmp/kurnik-smoke-backups", "keep": 2,' \
+  '"recipientsFile": "/var/lib/kurnik-appliance/backup/recipients.txt"}' |
+  vm sudo tee /var/lib/kurnik-appliance/backup/config.json >/dev/null
+vm sudo systemctl start kurnik-backup.service ||
+  { vm sudo journalctl -u kurnik-backup.service --no-pager | tail -50; fail "the backup service failed"; }
+vm sudo ls -l /var/tmp/kurnik-smoke-backups
+[ "$(vm sudo ls /var/tmp/kurnik-smoke-backups | grep -c '^kurnik-backup-.*\.tar\.gz\.age$')" = 1 ] ||
+  fail "the backup service wrote no archive"
 shutdown_vm
 printf '\nAppliance smoke test passed.\n'

@@ -78,7 +78,8 @@ kurnik backup --to /mnt/backups/kurnik --recipients-file /etc/kurnik/backup.pub 
 
 Back up **often**, at least hourly: a restore brings the management cluster
 back to the moment of the backup, and Proxmox moves on in the meantime (see
-"After a restore"). On a host with systemd:
+"After a restore"). On the appliance this is built in (next section). On another host with
+systemd:
 
 ```ini
 # /etc/systemd/system/kurnik-backup.service
@@ -115,6 +116,41 @@ journalctl -u kurnik-backup.service   # each run's output
 The service runs as root; it needs `docker`, `kind` and `kubectl` on its path
 and the kubeconfig of the management cluster (`kind export kubeconfig --name
 kurnik` once, as the same user).
+
+### On the appliance
+
+The appliance runs `kurnik backup` every hour by itself, once its
+configuration exists: the setup wizard writes it (step 5 of
+[Install with the appliance](appliance.md)). To set it up or change it later,
+as root on the appliance, put these files in
+`/var/lib/kurnik-appliance/backup/` (on the data disk, so they survive a new
+OS disk), each mode 0600:
+
+- `recipients.txt`: the public keys, one per line;
+- `s3-credentials` for an S3 location: one line `access-key:secret-key`;
+- `config.json`:
+
+  ```json
+  {
+    "to": "s3://kurnik-backups/appliance",
+    "keep": 48,
+    "recipientsFile": "/var/lib/kurnik-appliance/backup/recipients.txt",
+    "s3": {
+      "endpoint": "s3.example.org",
+      "credentialsFile": "/var/lib/kurnik-appliance/backup/s3-credentials"
+    }
+  }
+  ```
+
+  For a mounted share, give its directory as `"to"` and leave out `"s3"`.
+
+Then try it once with `systemctl start kurnik-backup.service` and read
+`journalctl -u kurnik-backup.service`. The timer, `kurnik-backup.timer`,
+is on in every appliance; without `config.json` the service does nothing.
+`kurnik backup --config FILE` takes the same file anywhere; options on the
+command line win over it.
+
+### Proxmox backups
 
 A Proxmox backup (vzdump or Proxmox Backup Server) of the appliance VM is a
 useful extra, not a replacement: it is only crash-consistent. If you take one,

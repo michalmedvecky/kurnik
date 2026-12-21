@@ -114,7 +114,33 @@ becomes the address where tenant clusters send their metrics.
 If `kurnik init` fails, the wizard shows its output. Fix the cause and run it
 again from the wizard: it is safe to repeat.
 
-## 5. Delete the token
+## 5. Set up backups
+
+The appliance holds every tenant's Proxmox token: back it up every hour, to
+a place that survives the appliance. Before this step, on your own computer,
+make a key pair with `age-keygen` of [age](https://github.com/FiloSottile/age/releases)
+1.4 or newer, and keep the private key safe, away from the appliance:
+
+```shell
+age-keygen -o kurnik-backup.key
+age-keygen -y kurnik-backup.key   # the public key, age1pq1...
+```
+
+In the wizard, paste the public key (several, one per line, if more than one
+administrator should be able to restore) and say where backups go:
+
+- `s3://bucket/prefix`, with the S3 endpoint and an access key that may
+  list, write and delete there; or
+- a directory on a network share mounted on the appliance (NFS, SMB). The
+  wizard refuses a directory on the appliance's own disks.
+
+The wizard takes a first backup right away and shows its output; only when
+that works does it switch on the hourly backup (the `kurnik-backup.timer`
+unit, 48 archives kept unless you choose another number). *Skip* leaves the
+appliance without a backup, and the wizard says so; set it up later as
+[Backing up and restoring](backup.md#on-the-appliance) describes.
+
+## 6. Delete the token
 
 When kurnik is installed, the wizard tags the appliance VM
 `kurnik-appliance` in Proxmox and adds a note to it. It then shows the
@@ -140,8 +166,8 @@ Next: a tenant and a cluster, as in the
   its backups, or has `Sys.Console` or root on a node that holds its disk,
   can reach every tenant's Proxmox tokens. Keep it in an
   administrators-only pool, and encrypt its backups.
-- **Back up the management cluster off the appliance.** A Proxmox backup
-  of the VM is only crash-consistent; set up `kurnik backup` as described in
+- **Back up the management cluster off the appliance** (step 5). A Proxmox
+  backup of the VM is only crash-consistent; see
   [Backing up and restoring the management cluster](backup.md).
 - **The setup code is on the console.** It is also in the console banner
   file, readable by any local user of the appliance. The appliance has no
