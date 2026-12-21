@@ -51,6 +51,8 @@ var providers = []string{
 
 const (
 	flagContext = "--context"
+	flagName    = "--name"
+	schemeHTTPS = "https"
 	keyName     = "name"
 )
 
@@ -213,7 +215,7 @@ func (o initOptions) run() error {
 	if o.loadImages {
 		for _, img := range []string{o.operatorImage, o.capmoxImage} {
 			if img != "" {
-				if err := run("kind", "load", "docker-image", "--name", o.kindName, img); err != nil {
+				if err := run("kind", "load", "docker-image", flagName, o.kindName, img); err != nil {
 					return err
 				}
 			}
@@ -445,7 +447,7 @@ func createKind(name, image string) error {
 
 // kindCreateArgs are the arguments of kind create cluster.
 func kindCreateArgs(name, image, config string) []string {
-	args := []string{"create", "cluster", "--name", name, "--wait", "2m", "--config", config}
+	args := []string{"create", "cluster", flagName, name, "--wait", "2m", "--config", config}
 	if image != "" {
 		args = append(args, "--image", image)
 	}

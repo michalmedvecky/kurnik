@@ -26,6 +26,10 @@ limitations under the License.
 //	                        load balancers .200-.219
 //	KURNIK_LAB_STORAGE      storage for disks, e.g. san
 //
+// Optional: KURNIK_LAB_RESTORE=1 destroys the kind management cluster after
+// step 4 and restores it with kurnik backup and kurnik restore (needs kurnik
+// on PATH); the rest of the test runs against the restored cluster.
+//
 // Optional: KURNIK_LAB_NODE_MEMORY_GIB gives every node that much memory
 // instead of the class defaults (4 and 8 GiB), for small test machines; the
 // vCPUs and disks, which the quota checks count, stay the class defaults.
@@ -372,6 +376,9 @@ spec:
 	// its class variables reaches it (contract monitoring.md, section 5),
 	// and the operator's figures reach the tenant's metrics (section 7a).
 	l.monitoringChecks("app", wl)
+	// 4f. The management cluster is destroyed and restored from a backup;
+	// steps 5 and 6 then run against the restored one (decision 0034).
+	l.restoreCheck("app", lb, wl)
 
 	// 5. Deleting the cluster leaves nothing in the tenant's pool or on the storage.
 	vmid := l.jsonpath("-n", l.ns, "get", "cluster", "app",

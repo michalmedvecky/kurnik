@@ -140,6 +140,9 @@ Next: a tenant and a cluster, as in the
   its backups, or has `Sys.Console` or root on a node that holds its disk,
   can reach every tenant's Proxmox tokens. Keep it in an
   administrators-only pool, and encrypt its backups.
+- **Back up the management cluster off the appliance.** A Proxmox backup
+  of the VM is only crash-consistent; set up `kurnik backup` as described in
+  [Backing up and restoring the management cluster](backup.md).
 - **The setup code is on the console.** It is also in the console banner
   file, readable by any local user of the appliance. The appliance has no
   local users other than the administrator's.

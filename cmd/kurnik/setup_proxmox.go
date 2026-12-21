@@ -143,7 +143,7 @@ func endpointURL(s string) (string, error) {
 		s = "https://" + s
 	}
 	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+	if err != nil || u.Scheme != schemeHTTPS || u.Hostname() == "" {
 		return "", fmt.Errorf("%q is not an https address of a Proxmox node", s)
 	}
 	port := u.Port()
