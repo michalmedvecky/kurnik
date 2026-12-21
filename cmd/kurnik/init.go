@@ -51,6 +51,8 @@ var providers = []string{
 
 const (
 	flagContext = "--context"
+	flagName    = "--name"
+	schemeHTTPS = "https"
 	keyName     = "name"
 )
 
@@ -213,7 +215,7 @@ func (o initOptions) run() error {
 	if o.loadImages {
 		for _, img := range []string{o.operatorImage, o.capmoxImage} {
 			if img != "" {
-				if err := run("kind", "load", "docker-image", "--name", o.kindName, img); err != nil {
+				if err := run("kind", "load", "docker-image", flagName, o.kindName, img); err != nil {
 					return err
 				}
 			}
@@ -283,11 +285,7 @@ func (o initOptions) run() error {
 	}
 	step("Installation, platform token and ProxmoxEnvironment %q", envName)
 	tokenSecret := envName + "-platform-token"
-	objs, err := o.installationObjects(id)
-	if err != nil {
-		return err
-	}
-	if err := apply(ctx, objs); err != nil {
+	if err := o.applyInstallation(ctx, id); err != nil {
 		return err
 	}
 	// After the ID is saved: a run that fails here keeps the ID next time.
@@ -445,7 +443,7 @@ func createKind(name, image string) error {
 
 // kindCreateArgs are the arguments of kind create cluster.
 func kindCreateArgs(name, image, config string) []string {
-	args := []string{"create", "cluster", "--name", name, "--wait", "2m", "--config", config}
+	args := []string{"create", "cluster", flagName, name, "--wait", "2m", "--config", config}
 	if image != "" {
 		args = append(args, "--image", image)
 	}
@@ -484,10 +482,22 @@ func applyClasses(kubectl func(...string) error, dir string) error {
 
 // installationObjects is the installation ConfigMap, with the identity
 // provider.
-func (o initOptions) installationObjects(id string) ([]byte, error) {
+// installationObjects is the installation ConfigMap. Without --oidc-*
+// options it keeps the provider an earlier run set (prev), so running
+// kurnik init again changes nothing; server-side apply would otherwise
+// drop those keys.
+func (o initOptions) installationObjects(id string, prev map[string]string) ([]byte, error) {
 	data, err := o.oidc.data()
 	if err != nil {
 		return nil, err
+	}
+	if o.oidc.issuerURL == "" && prev["oidcIssuerURL"] != "" {
+		for k, v := range prev {
+			if strings.HasPrefix(k, "oidc") {
+				data[k] = v
+			}
+		}
+		fmt.Printf("  Keeping the OpenID Connect provider %s\n", prev["oidcIssuerURL"])
 	}
 	data["id"] = id
 	installation, err := yaml.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
@@ -496,6 +506,38 @@ func (o initOptions) installationObjects(id string) ([]byte, error) {
 		return nil, err
 	}
 	return installation, nil
+}
+
+// applyInstallation writes the installation ConfigMap, keeping what an
+// earlier run set and this one does not change.
+func (o initOptions) applyInstallation(ctx, id string) error {
+	prev, err := installationData(ctx)
+	if err != nil {
+		return err
+	}
+	objs, err := o.installationObjects(id, prev)
+	if err != nil {
+		return err
+	}
+	return apply(ctx, objs)
+}
+
+// installationData reads the installation ConfigMap's data; empty when
+// there is none yet.
+func installationData(ctx string) (map[string]string, error) {
+	out, err := output("kubectl", flagContext, ctx, "-n", "kurnik-system",
+		"get", "configmap", "kurnik-installation", "--ignore-not-found", "-o", "jsonpath={.data}")
+	if err != nil {
+		return nil, fmt.Errorf("reading the installation ConfigMap: %w", err)
+	}
+	data := map[string]string{}
+	if strings.TrimSpace(out) == "" {
+		return data, nil
+	}
+	if err := json.Unmarshal([]byte(out), &data); err != nil {
+		return nil, fmt.Errorf("reading the installation ConfigMap: %w", err)
+	}
+	return data, nil
 }
 
 // proxmoxAndToken makes the installation's objects on Proxmox and stores

@@ -40,6 +40,7 @@ const (
 	keyAPIVersion = "apiVersion"
 	keyMetadata   = "metadata"
 	keyURL        = "url"
+	keyVersion    = "version"
 )
 
 type setupConnectRequest struct {
@@ -143,7 +144,7 @@ func endpointURL(s string) (string, error) {
 		s = "https://" + s
 	}
 	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+	if err != nil || u.Scheme != schemeHTTPS || u.Hostname() == "" {
 		return "", fmt.Errorf("%q is not an https address of a Proxmox node", s)
 	}
 	port := u.Port()
@@ -196,7 +197,7 @@ func pinnedTLS(fp string) *tls.Config {
 }
 
 func (px *setupProxmox) summary() map[string]any {
-	m := map[string]any{keyURL: px.url, "version": px.version, "tokenID": px.tokenID,
+	m := map[string]any{keyURL: px.url, keyVersion: px.version, "tokenID": px.tokenID,
 		"fingerprint": px.fingerprint, "insecure": px.insecure}
 	switch {
 	case px.expires == 0:

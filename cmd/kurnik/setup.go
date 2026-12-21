@@ -48,26 +48,33 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 //go:embed setup.html
 var setupPage []byte
 
 const (
-	setupCodeFile   = "code"
-	setupCertFile   = "tls.crt"
-	setupKeyFile    = "tls.key"
-	setupDoneFile   = "setup-done"
-	setupEnvFile    = "environment.yaml"
-	setupLogFile    = "install.log"
-	setupCodeTTL    = time.Hour
-	setupMaxFails   = 5
-	setupSessionTTL = 12 * time.Hour
-	setupMaxLines   = 20000 // the browser shows no more; install.log has all
-	setupCookie     = "kurnik-setup"
+	setupCodeFile = "code"
+	setupCertFile = "tls.crt"
+	setupKeyFile  = "tls.key"
+	setupDoneFile = "setup-done"
+	setupEnvFile  = "environment.yaml"
+	setupLogFile  = "install.log"
+	// setupVersionFile holds the kurnik version that setup last installed.
+	// An appliance whose OS disk was replaced by a newer one finds an older
+	// version there and serves the wizard again, to upgrade (issue #133).
+	setupVersionFile = "installed-version"
+	setupCodeTTL     = time.Hour
+	setupMaxFails    = 5
+	setupSessionTTL  = 12 * time.Hour
+	setupMaxLines    = 20000 // the browser shows no more; install.log has all
+	setupCookie      = "kurnik-setup"
 	// setupUser is the user the wizard suggests making for the token.
 	setupUser = "kurnik-setup@pve"
 	// setupHeader must be on every POST: a cross-site form cannot set it.
@@ -97,6 +104,11 @@ type setupServer struct {
 	address string
 	// exit is called once setup is done.
 	exit func()
+	// upgrade is set when kurnik was installed by another version: the
+	// wizard then runs init again with the environment it has.
+	upgrade          bool
+	installedVersion string
+	version          string
 
 	mu        sync.Mutex
 	code      string
@@ -120,7 +132,8 @@ type setupInstall struct {
 }
 
 func runSetup(args []string) error {
-	s := &setupServer{now: time.Now, runInit: execInit, uuid: readSMBIOSUUID, sessions: map[string]time.Time{}}
+	s := &setupServer{now: time.Now, runInit: execInit, uuid: readSMBIOSUUID, sessions: map[string]time.Time{},
+		version: version}
 	listen := ""
 	flags := flag.NewFlagSet("setup", flag.ContinueOnError)
 	flags.StringVar(&listen, "listen", ":443", "address to serve the wizard on, over HTTPS")
@@ -161,9 +174,8 @@ func runSetup(args []string) error {
 	if loadImages {
 		s.initArgs = append(s.initArgs, "--load-images")
 	}
-	if _, err := os.Stat(filepath.Join(s.stateDir, setupDoneFile)); err == nil {
-		fmt.Println("kurnik setup: this appliance is set up already; nothing to do")
-		return nil
+	if needed, err := s.decide(); err != nil || !needed {
+		return err
 	}
 	if err := os.MkdirAll(s.stateDir, 0o700); err != nil {
 		return err
@@ -386,7 +398,13 @@ func (s *setupServer) authed(h http.HandlerFunc) http.HandlerFunc {
 func (s *setupServer) state(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := map[string]any{"connected": s.px != nil, "install": s.install.state, "address": s.address}
+	st := map[string]any{"connected": s.px != nil, "install": s.install.state, "address": s.address,
+		"upgrade": s.upgrade, keyVersion: s.version, "installedVersion": orUnknown(s.installedVersion)}
+	if s.upgrade {
+		if urls := s.environmentURLs(); len(urls) > 0 {
+			st["endpoint"] = urls[0]
+		}
+	}
 	if s.px != nil {
 		st["proxmox"] = s.px.summary()
 	}
@@ -427,6 +445,13 @@ func (s *setupServer) connect(w http.ResponseWriter, r *http.Request) {
 	if st == stateRunning || st == stateSucceeded {
 		jsonError(w, http.StatusConflict, "kurnik init has run with this connection; it cannot change now")
 		return
+	}
+	if s.upgrade {
+		if u, err := endpointURL(req.URL); err != nil || !slices.Contains(s.environmentURLs(), u) {
+			jsonError(w, http.StatusBadRequest, "for an upgrade, connect to one of the installation's endpoints: "+
+				strings.Join(s.environmentURLs(), ", "))
+			return
+		}
 	}
 	px, err := connectProxmox(r.Context(), req)
 	if err != nil {
@@ -477,20 +502,26 @@ func (s *setupServer) startInstall(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusConflict, "kurnik init is running or has succeeded already")
 		return
 	}
-	env, err := req.yaml(s.px)
-	if err != nil {
-		jsonError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	envPath := filepath.Join(s.stateDir, setupEnvFile)
-	if err := os.WriteFile(envPath, env, 0o600); err != nil {
-		jsonError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
 	args := append([]string{"init", "--environment", envPath, "--token-file", "-",
 		"--platform-token", platformNarrow}, s.initArgs...)
-	if s.address != "" {
-		args = append(args, "--monitoring-address", s.address)
+	if s.upgrade {
+		// The environment, the monitoring address and the OpenID Connect
+		// provider stay as installed: init keeps what exists.
+		req = setupEnvironment{}
+	} else {
+		env, err := req.yaml(s.px)
+		if err != nil {
+			jsonError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := os.WriteFile(envPath, env, 0o600); err != nil {
+			jsonError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if s.address != "" {
+			args = append(args, "--monitoring-address", s.address)
+		}
 	}
 	if req.MonitoringSeries > 0 {
 		args = append(args, "--monitoring-series", fmt.Sprint(req.MonitoringSeries))
@@ -574,6 +605,10 @@ func (s *setupServer) finish(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, res)
 		return
 	}
+	if err := os.WriteFile(filepath.Join(s.stateDir, setupVersionFile), []byte(s.version+"\n"), 0o600); err != nil {
+		jsonError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	if err := os.WriteFile(filepath.Join(s.stateDir, setupDoneFile),
 		[]byte(s.now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
 		jsonError(w, http.StatusInternalServerError, err.Error())
@@ -594,7 +629,56 @@ func (s *setupServer) finish(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// decide tells whether setup has work: a first install, or an upgrade
+// when the installed version differs from this one.
+func (s *setupServer) decide() (bool, error) {
+	if _, err := os.Stat(filepath.Join(s.stateDir, setupDoneFile)); err == nil {
+		b, _ := os.ReadFile(filepath.Join(s.stateDir, setupVersionFile))
+		s.installedVersion = strings.TrimSpace(string(b))
+		if s.installedVersion == s.version {
+			fmt.Printf("kurnik setup: kurnik %s is installed; nothing to do\n", s.version)
+			return false, nil
+		}
+		if semver.IsValid(s.installedVersion) && semver.IsValid(s.version) &&
+			semver.Compare(s.installedVersion, s.version) > 0 {
+			return false, fmt.Errorf("kurnik %s is installed, newer than this appliance's %s; a downgrade is not "+
+				"supported: boot the appliance image of %s or newer", s.installedVersion, s.version, s.installedVersion)
+		}
+		if _, err := os.Stat(filepath.Join(s.stateDir, setupEnvFile)); err != nil {
+			return false, fmt.Errorf("kurnik %s was installed, but %s is missing, so it cannot be upgraded from here",
+				s.installedVersion, filepath.Join(s.stateDir, setupEnvFile))
+		}
+		s.upgrade = true
+		fmt.Printf("kurnik setup: upgrading kurnik %s to %s\n", orUnknown(s.installedVersion), s.version)
+	}
+	return true, nil
+}
+
 // --- helpers ---
+
+// environmentURLs are the endpoints of the installed environment.
+func (s *setupServer) environmentURLs() []string {
+	env, _, err := readEnvironment(filepath.Join(s.stateDir, setupEnvFile))
+	if err != nil {
+		return nil
+	}
+	spec, _ := env["spec"].(map[string]any)
+	ep, _ := spec["endpoint"].(map[string]any)
+	var urls []string
+	for _, raw := range strings_(ep["urls"]) {
+		if u, err := endpointURL(raw); err == nil {
+			urls = append(urls, u)
+		}
+	}
+	return urls
+}
+
+func orUnknown(v string) string {
+	if v == "" {
+		return "(unknown)"
+	}
+	return v
+}
 
 // certificate loads the TLS certificate and key from the state directory,
 // making a self-signed pair when there is none, and returns the

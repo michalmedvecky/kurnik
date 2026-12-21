@@ -101,9 +101,10 @@ func newSetupHarness(t *testing.T) *setupHarness {
 	t.Helper()
 	h := &setupHarness{t: t, now: time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC), initIn: make(chan string, 1)}
 	h.s = &setupServer{stateDir: t.TempDir(), sessions: map[string]time.Time{}, address: "192.0.2.10",
-		now:  func() time.Time { return h.now },
-		uuid: func() (string, error) { return "abcd-1234", nil },
-		exit: func() { h.exited = true },
+		version: version,
+		now:     func() time.Time { return h.now },
+		uuid:    func() (string, error) { return "abcd-1234", nil },
+		exit:    func() { h.exited = true },
 		runInit: func(_ context.Context, args []string, stdin string, out io.Writer) error {
 			h.initIn <- stdin
 			_, _ = fmt.Fprintf(out, "ran %s\nkurnik is installed", strings.Join(args, " "))
@@ -500,5 +501,84 @@ func checkDiscover(t *testing.T, h *setupHarness) {
 	}
 	if r := m["vmidRange"].(map[string]any); r["start"] != float64(2100) || r["end"] != float64(2999) {
 		t.Fatalf("suggested range %v", r)
+	}
+}
+
+func TestSetupUpgrade(t *testing.T) {
+	px := &setupFakePVE{privs: adminPrivs()}
+	pxs := newFakePVE(t, px)
+	h := newSetupHarness(t)
+	dir := h.s.stateDir
+	write := func(name, content string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := "apiVersion: kurnik.run/v1alpha1\nkind: ProxmoxEnvironment\nmetadata: {name: main}\n" +
+		"spec:\n  endpoint:\n    urls: [" + pxs.URL + "]\n    insecureSkipVerify: true\n"
+	write(setupEnvFile, env)
+	write(setupDoneFile, "2026-12-01T00:00:00Z\n")
+
+	write(setupVersionFile, version+"\n")
+	if needed, err := h.s.decide(); err != nil || needed {
+		t.Fatalf("same version: needed=%v %v", needed, err)
+	}
+	write(setupVersionFile, "v99.0.0\n")
+	h.s.version = "v0.2.0"
+	if _, err := h.s.decide(); err == nil || !strings.Contains(err.Error(), "downgrade") {
+		t.Fatalf("downgrade: %v", err)
+	}
+	h.s.version = version
+	_ = os.Remove(filepath.Join(dir, setupEnvFile))
+	write(setupVersionFile, "v0.0.1\n")
+	if _, err := h.s.decide(); err == nil {
+		t.Fatal("upgrade without environment.yaml")
+	}
+	write(setupEnvFile, env)
+	if needed, err := h.s.decide(); err != nil || !needed || !h.s.upgrade {
+		t.Fatalf("older version: needed=%v upgrade=%v %v", needed, h.s.upgrade, err)
+	}
+
+	h.login()
+	_, st := h.do("GET", "/api/state", nil)
+	if st["upgrade"] != true || st["installedVersion"] != "v0.0.1" || st["endpoint"] != pxs.URL {
+		t.Fatalf("state %v", st)
+	}
+	other := insecureConnect("https://192.0.2.99:8006")
+	if code, _ := h.do("POST", "/api/proxmox", other); code != 400 {
+		t.Fatal("upgrade connected to another endpoint")
+	}
+	if code, m := h.do("POST", "/api/proxmox", insecureConnect(pxs.URL)); code != 200 {
+		t.Fatalf("connect: %d %v", code, m)
+	}
+	inject := map[string]any{"name": "other", "monitoringSeries": 5, "oidcIssuerURL": "https://x.example.com",
+		"oidcClientID": "x"}
+	if code, m := h.do("POST", "/api/install", inject); code != 200 {
+		t.Fatalf("upgrade: %d %v", code, m)
+	}
+	<-h.initIn
+	var out map[string]any
+	for range 50 {
+		_, out = h.do("GET", "/api/install?from=0", nil)
+		if out["state"] == stateSucceeded {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	lines := fmt.Sprint(out["lines"])
+	if out["state"] != stateSucceeded || strings.Contains(lines, "--monitoring") || strings.Contains(lines, "--oidc") {
+		t.Fatalf("upgrade run %v", out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, setupEnvFile)); string(b) != env {
+		t.Fatalf("the upgrade changed the environment:\n%s", b)
+	}
+	px.mu.Lock()
+	px.deleted = true
+	px.mu.Unlock()
+	if code, m := h.do("POST", "/api/finish", nil); code != 200 || m["tokenDeleted"] != true {
+		t.Fatalf("finish: %d %v", code, m)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, setupVersionFile)); strings.TrimSpace(string(b)) != version {
+		t.Fatalf("installed version %q", b)
 	}
 }

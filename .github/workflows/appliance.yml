@@ -62,6 +62,9 @@ jobs:
           sudo tar -C /usr/local/bin -xzf "/tmp/$tgz" syft
           syft version
 
+      - name: Network dialog against a scratch root
+        run: appliance/test-network.sh
+
       - name: Version
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF#refs/tags/}"; else v="dev-${GITHUB_SHA::12}"; fi

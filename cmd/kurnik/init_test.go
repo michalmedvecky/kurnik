@@ -177,6 +177,30 @@ func TestApplyClassesOrderAndFailures(t *testing.T) {
 	}
 }
 
+func TestInstallationKeepsOIDC(t *testing.T) {
+	prev := map[string]string{"id": "abcde", "oidcIssuerURL": "https://idp.example.com", "oidcClientID": "k8s",
+		"oidcGroupsClaim": "roles"}
+	b, err := initOptions{}.installationObjects("abcde", prev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"oidcIssuerURL: https://idp.example.com", "oidcClientID: k8s",
+		"oidcGroupsClaim: roles"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("a run without --oidc-* lost %q:\n%s", want, b)
+		}
+	}
+	o := initOptions{oidc: oidcOptions{issuerURL: "https://new.example.com", clientID: "c"}}
+	b, err = o.installationObjects("abcde", prev)
+	if err != nil || strings.Contains(string(b), "idp.example.com") || strings.Contains(string(b), "roles") {
+		t.Fatalf("new provider mixed with the old one: %v\n%s", err, b)
+	}
+	b, _ = initOptions{}.installationObjects("abcde", map[string]string{})
+	if strings.Contains(string(b), "oidc") {
+		t.Fatalf("a provider appeared from nowhere:\n%s", b)
+	}
+}
+
 func TestKindCreateArgs(t *testing.T) {
 	got := kindCreateArgs("kurnik", "", "/tmp/k.yaml")
 	want := []string{"create", "cluster", "--name", "kurnik", "--wait", "2m", "--config", "/tmp/k.yaml"}

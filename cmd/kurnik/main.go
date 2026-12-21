@@ -39,6 +39,10 @@ func main() {
 		err = runConsole(os.Args[2:])
 	case "monitoring":
 		err = runMonitoring(os.Args[2:])
+	case "backup":
+		err = runBackup(os.Args[2:])
+	case "restore":
+		err = runRestore(os.Args[2:])
 	case "setup":
 		err = runSetup(os.Args[2:])
 	case "uninstall":
@@ -69,6 +73,9 @@ Commands:
   monitoring
             Install or update managed monitoring (Mimir, its object
             store and the monitoring gateway) in an installation.
+  backup    Save the management cluster (etcd snapshot, CA, object
+            inventory) in an encrypted archive off this host.
+  restore   Make the management cluster again from a backup.
   setup     Serve the appliance's install wizard (HTTPS) until kurnik is
             installed and the administrator token is deleted.
   uninstall Delete every cluster and tenant, their objects on Proxmox and
