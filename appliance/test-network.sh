@@ -30,6 +30,8 @@ for bad in "--address 192.0.2.10 --gateway 192.0.2.1 --dns 192.0.2.53" \
   if net $bad --yes 2>/dev/null; then fail "accepted: $bad"; fi
 done
 if net --address 192.0.2.10/24 --gateway 192.0.2.1 --dns 192.0.2.53 2>/dev/null; then fail "applied without --yes"; fi
+if net --address 192.0.2.10/24 --gateway 192.0.2.1 --dns 192.0.2.53 --yes \
+  --ssh-key "$(printf 'ssh-ed25519 AAAA a\ncommand="x" ssh-ed25519 AAAA b')" 2>/dev/null; then fail "accepted a key with a newline"; fi
 [ ! -e "$root/etc/netplan/60-kurnik-appliance.yaml" ] || fail "refused input wrote a file"
 
 # Set without asking, on the second device.
@@ -56,6 +58,10 @@ KURNIK_APPLIANCE_TEST_ADDRESS=192.0.2.10 net --boot --wait 0 </dev/null
 cmp -s "$np" "$root/var/lib/kurnik-data/network/60-kurnik-appliance.yaml" || fail "boot did not restore"
 grep -qxF "$key" "$root/home/kurnik/.ssh/authorized_keys" || fail "boot did not restore the SSH key"
 [ "$(grep -cxF "$key" "$root/home/kurnik/.ssh/authorized_keys")" = 1 ] || fail "key added twice"
+# A key removed later stays removed: boot restores only onto a new OS disk.
+: >"$root/home/kurnik/.ssh/authorized_keys"
+KURNIK_APPLIANCE_TEST_ADDRESS=192.0.2.10 net --boot --wait 0 </dev/null
+[ ! -s "$root/home/kurnik/.ssh/authorized_keys" ] || fail "a removed key came back"
 
 # The dialog: wrong answers are asked again.
 rm -r "$np" "$root/var/lib/kurnik-data/network"

@@ -12,7 +12,18 @@ out=/etc/issue.d/10-kurnik-address.issue
 wait=0
 [ "${1:-}" = --wait ] && wait="${2:-60}"
 
-address() { ip -4 -o route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'; }
+# address: the IPv4 source of the default route, else the first global
+# address on a network device of the VM (not Docker's or kind's bridges).
+address() {
+  local a d
+  a=$(ip -4 -o route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+  [ -n "$a" ] && { echo "$a"; return; }
+  for d in /sys/class/net/*; do
+    [ -e "$d/device" ] || continue
+    a=$(ip -o addr show dev "${d##*/}" scope global 2>/dev/null | awk '{split($4, p, "/"); print p[1]; exit}')
+    [ -n "$a" ] && { echo "$a"; return; }
+  done
+}
 addr=$(address)
 for ((i = 0; i < wait && ${#addr} == 0; i += 2)); do sleep 2; addr=$(address); done
 

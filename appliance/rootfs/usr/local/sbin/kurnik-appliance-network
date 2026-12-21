@@ -24,6 +24,7 @@ import ipaddress
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -36,7 +37,9 @@ SAVED = ROOT / "var/lib/kurnik-data/network"
 DATA_DISK = ROOT / "var/lib/kurnik-data"
 KURNIK_HOME = ROOT / "home/kurnik"
 BANNER = "/usr/local/sbin/kurnik-appliance-banner"
-TEST_ADDRESS = "192.0.2.1"  # any address: asks the kernel for the outbound one
+# At boot the console dialog gives up after this long without an answer, so
+# that a VM whose console nobody watches still finishes booting.
+BOOT_ANSWER_TIMEOUT = 600
 
 
 class Invalid(ValueError):
@@ -93,6 +96,8 @@ def parse_ssh_key(value):
     if not value:
         return ""
     parts = value.split()
+    if "\n" in value or "\r" in value:
+        raise Invalid("give one key, on one line")
     if len(parts) < 2 or not (parts[0].startswith("ssh-") or parts[0].startswith("ecdsa-")
                               or parts[0].startswith("sk-")):
         raise Invalid("that is not an SSH public key (it starts with ssh-ed25519, ssh-rsa, ...)")
@@ -164,11 +169,18 @@ def write(path, text, mode):
 
 
 def address():
+    """The first global address (IPv4 or IPv6) on a network device of the VM;
+    Docker's and kind's bridges do not count."""
     if ROOT != pathlib.Path("/"):
         return os.environ.get("KURNIK_APPLIANCE_TEST_ADDRESS", "")
-    r = subprocess.run(["ip", "-4", "-o", "route", "get", TEST_ADDRESS], capture_output=True, text=True)
-    words = r.stdout.split()
-    return words[words.index("src") + 1] if "src" in words else ""
+    for name, _ in interfaces():
+        r = subprocess.run(["ip", "-o", "addr", "show", "dev", name, "scope", "global"],
+                           capture_output=True, text=True)
+        for line in r.stdout.splitlines():
+            words = line.split()
+            if len(words) > 3 and words[2] in ("inet", "inet6"):
+                return words[3].split("/")[0]
+    return ""
 
 
 def refresh_banner():
@@ -176,13 +188,29 @@ def refresh_banner():
         subprocess.run([BANNER], check=False)
 
 
+class NoAnswer(Exception):
+    pass
+
+
+ANSWER_TIMEOUT = 0  # seconds; 0: wait for ever
+
+
+def _no_answer(signum, frame):
+    raise NoAnswer()
+
+
 def ask(prompt, parse, default=""):
     while True:
         shown = f" [{default}]" if default else ""
+        if ANSWER_TIMEOUT:
+            signal.signal(signal.SIGALRM, _no_answer)
+            signal.alarm(ANSWER_TIMEOUT)
         try:
             value = input(f"{prompt}{shown}: ") or default
         except EOFError:
             raise SystemExit(1)
+        finally:
+            signal.alarm(0)
         try:
             return parse(value)
         except Invalid as e:
@@ -248,25 +276,30 @@ def wait_for_address(seconds):
 
 def boot(wait):
     """At boot: restore saved settings, wait for an address, else ask."""
+    global ANSWER_TIMEOUT
     saved = SAVED / NETPLAN.name
+    # Only onto a new OS disk: a key removed from authorized_keys later must
+    # stay removed.
     if saved.exists() and not NETPLAN.exists():
         key_file = SAVED / "authorized_keys"
         key = key_file.read_text().strip() if key_file.exists() else ""
         install(saved.read_text(), key)
         print("kurnik-appliance-network: restored the network settings from the data disk")
-    elif (SAVED / "authorized_keys").exists():
-        add_ssh_key((SAVED / "authorized_keys").read_text().strip())
     if wait_for_address(wait):
+        refresh_banner()
         return 0
     if not sys.stdin.isatty() and ROOT == pathlib.Path("/"):
         print("kurnik-appliance-network: no address, and no console to ask on")
         return 0
+    ANSWER_TIMEOUT = BOOT_ANSWER_TIMEOUT
+    print(f"(No answer within {BOOT_ANSWER_TIMEOUT // 60} minutes, or Ctrl-C: the appliance boots on without an address.)")
     try:
         while dialog() != 0:
             if ask("Try again? (yes/no)", _yes_no, "yes") is False:
                 break
-    except KeyboardInterrupt:
-        print("\nSkipped. Set it later with: sudo kurnik-appliance-network")
+    except (KeyboardInterrupt, NoAnswer):
+        print("\nSkipped. Restart the VM to get this dialog again, or, signed in: sudo kurnik-appliance-network")
+    refresh_banner()
     return 0
 
 
@@ -274,8 +307,8 @@ def reset():
     for p in (NETPLAN, CLOUD_INIT_OFF, SAVED / NETPLAN.name):
         if p.exists():
             p.unlink()
-    print("The network settings of this dialog are removed. cloud-init (or DHCP) sets the\n"
-          "network at the next boot: sudo reboot")
+    print("The network settings of this dialog are removed. At the next boot (sudo reboot)\n"
+          "a cloud-init drive sets the network; without one, this dialog asks again.")
     # cloud-init applies network config to a new instance only.
     run("cloud-init", "clean", check=False)
     return 0

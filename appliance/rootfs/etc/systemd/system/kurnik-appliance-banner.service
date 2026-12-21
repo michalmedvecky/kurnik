@@ -1,6 +1,6 @@
 [Unit]
 Description=kurnik appliance: address on the VM console
-After=kurnik-appliance-disk.service kurnik-appliance-network.service
+After=kurnik-appliance-disk.service systemd-networkd.service
 Before=getty@tty1.service serial-getty@ttyS0.service
 
 [Service]
