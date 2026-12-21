@@ -71,6 +71,21 @@ separation on, a node name in `nodes` that does not exist, the SDN zone
 missing or not applied (Datacenter, SDN, Apply). Fix it and run `kurnik
 init` again with the same options; it keeps the installation.
 
+### `kurnik init` run again says cert-manager or the providers are not available
+
+A second `kurnik init` (to change options, or an appliance upgrade) first
+waits up to five minutes each for cert-manager and the Cluster API
+providers, because right after the management cluster restarts their
+webhooks do not answer yet. If one never becomes Available, see why:
+
+```shell
+kubectl --context kind-kurnik get pods -n cert-manager
+kubectl --context kind-kurnik get deploy -A -l clusterctl.cluster.x-k8s.io
+```
+
+A pod that crash-loops shows the cause in `kubectl logs`. Run
+`kurnik init` again once all of them are Available.
+
 ### `PackagesSupported` is False
 
 A node has `libpve-access-control` older than 9.2.3, which the narrow
