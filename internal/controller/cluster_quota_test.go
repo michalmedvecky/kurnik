@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"math"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -59,6 +60,50 @@ func TestWorstCase(t *testing.T) {
 			}
 			if !c.err && q.VCPUs != c.vcpus {
 				t.Fatalf("vcpus = %d, want %d", q.VCPUs, c.vcpus)
+			}
+		})
+	}
+}
+
+func TestWorstCaseRolloutSurge(t *testing.T) {
+	cases := []struct {
+		name    string
+		surge   any
+		maxSize string
+		workers int // machines of the pool reserved
+		err     bool
+	}{
+		{"a number", int64(3), "", 5 + 3, false},
+		{"a number decoded as float64", float64(3), "", 5 + 3, false},
+		{"0 still counts the machine being replaced", int64(0), "", 5 + 1, false},
+		{"negative counts as the least", int64(-4), "", 5 + 1, false},
+		{"100%", "100%", "", 5 + 5, false},
+		{"a percentage rounds up", "21%", "", 5 + 2, false},
+		{"0%", "0%", "", 5 + 1, false},
+		{"a percentage of the autoscaler maximum", "50%", "10", 10 + 5, false},
+		{"above 100%", "300%", "", 5 + 15, false},
+		{"not a percentage", "3", "", 0, true},
+		{"not a number", "many%", "", 0, true},
+		{"another type", true, "", 0, true},
+		{"too many", int64(math.MaxInt64), "", 0, true},
+		{"too many together", int64(math.MaxInt32), "", 0, true},
+		{"too many as a percentage", "2147483647%", "10000", 0, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			u := quotaCluster(5, c.maxSize)
+			mds, _, _ := unstructured.NestedSlice(u.Object, "spec", "topology", "workers", "machineDeployments")
+			mds[0].(map[string]any)["rollout"] = map[string]any{"strategy": map[string]any{
+				"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": c.surge}}}
+			if err := unstructured.SetNestedSlice(u.Object, mds, "spec", "topology", "workers", "machineDeployments"); err != nil {
+				t.Fatal(err)
+			}
+			q, err := worstCase(u)
+			if (err != nil) != c.err {
+				t.Fatalf("err = %v, want error %v", err, c.err)
+			}
+			if want := 2*2 + 4*c.workers; !c.err && q.VCPUs != want {
+				t.Fatalf("vcpus = %d, want %d", q.VCPUs, want)
 			}
 		})
 	}

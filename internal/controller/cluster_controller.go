@@ -689,8 +689,8 @@ func equalStrings(have []any, want []string) bool {
 }
 
 // worstCase is the cluster's reservation (API contract, section 6): control
-// plane plus every pool at its maximum, plus one surge machine per control
-// plane and per pool.
+// plane plus every pool at its maximum, plus the machines a rollout adds: one
+// for the control plane, maxSurge (at least one) for each pool.
 func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
 	cp := Size{VCPUs: 2, MemoryGiB: 4, DiskGiB: 40}
@@ -769,7 +769,15 @@ func worstCase(c *unstructured.Unstructured) (kurnikv1.Quota, error) {
 		if s.VCPUs < 1 || s.MemoryGiB < 1 || s.DiskGiB < 1 {
 			return q, fmt.Errorf("pool %v: workerSize must be at least 1 of each", md["name"])
 		}
-		add(s, n+1)
+		surge, err := rolloutSurge(md, n)
+		if err != nil {
+			return q, fmt.Errorf("pool %v: %w", md["name"], err)
+		}
+		if n > maxReplicas-surge {
+			return q, fmt.Errorf("pool %v: %d replicas and %d more during a rollout (maxSurge); at most %d are allowed",
+				md["name"], n, surge, maxReplicas)
+		}
+		add(s, n+surge)
 	}
 	if tooLarge {
 		return kurnikv1.Quota{}, fmt.Errorf("the sizes times the replicas add up to more than %d of vCPUs, memory or disk; lower them", math.MaxInt)
@@ -792,6 +800,42 @@ func addCapped(a, b int) int {
 		return math.MaxInt
 	}
 	return a + b
+}
+
+// rolloutSurge is how many machines above n a rollout of the pool may have at
+// the same time: its rollout strategy's maxSurge, a number or a percentage of
+// the replicas (rounded up, as Cluster API does), and at least one.
+func rolloutSurge(md map[string]any, n int) (int, error) {
+	v, found, _ := unstructured.NestedFieldNoCopy(md, "rollout", "strategy", "rollingUpdate", "maxSurge")
+	if !found || v == nil {
+		return 1, nil
+	}
+	tooMany := fmt.Errorf("maxSurge %v is too large; at most %d machines are allowed", v, maxReplicas)
+	switch s := v.(type) {
+	case int64:
+		if s > maxReplicas {
+			return 0, tooMany
+		}
+		return max(1, int(s)), nil
+	case float64: // decoded by encoding/json rather than the API machinery
+		if s > maxReplicas {
+			return 0, tooMany
+		}
+		return max(1, int(math.Ceil(s))), nil
+	case string:
+		digits, isPercent := strings.CutSuffix(s, "%")
+		p, err := strconv.ParseInt(digits, 10, 32)
+		if !isPercent || err != nil {
+			return 0, fmt.Errorf("maxSurge %q is neither a number nor a percentage such as 20%%", s)
+		}
+		// Neither factor is larger than MaxInt32, so this does not overflow.
+		surge := (p*int64(n) + 99) / 100
+		if surge > maxReplicas {
+			return 0, tooMany
+		}
+		return max(1, int(surge)), nil
+	}
+	return 0, fmt.Errorf("maxSurge %v is neither a number nor a percentage such as 20%%", v)
 }
 
 // maxReplicas is the most replicas a control plane or pool can have: Cluster
