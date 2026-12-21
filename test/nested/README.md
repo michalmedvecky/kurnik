@@ -14,21 +14,24 @@ stands in a dummy package for Proxmox's own kernel. GitHub's standard Linux
 runners have `/dev/kvm`; a public repository's runner has 4 vCPUs and 16 GB.
 Every node gets 3 GiB (`KURNIK_LAB_NODE_MEMORY_GIB`).
 
-CI installs without managed monitoring (`--monitoring=false`): its collector
-checks are skipped anyway, because no gateway address reachable from tenant
-networks is given (`--monitoring-address`).
+CI installs what a real installation has: managed monitoring at 192.0.2.1,
+sized for 20000 series; an identity provider (Dex, `idp.sh`), at which the
+suite signs in to the workload cluster as an owner and as a stranger; and
+the narrow platform token, which `kurnik init` makes with the setup token.
+Pinned here: the Debian and Dex images by digest, `clusterctl` and the
+Proxmox keyring by checksum, image-builder and CAPMOX by release tag. The
+images kurnik installs and the suite's own are pinned by tag. Proxmox's
+packages are not pinned: each run gets the current ones, on purpose.
 
-Not covered here yet (follow-ups): managed monitoring; OIDC, as no identity
-provider is installed; the narrow platform token, as the setup token is
-Administrator on `/`, like the quick start's. The workflow skips pull
-requests that change only documentation, so do not make its check required
-as it is.
+The workflow skips pull requests that change only documentation, so do not
+make its check required as it is.
 
 | Script | Does |
 | --- | --- |
 | `enable-kvm.sh` | Opens `/dev/kvm` to the runner user. |
 | `node-image.sh` | Builds the node image with image-builder, as the quick start does. The workflow caches it per Kubernetes version and image-builder release. |
 | `pve-up.sh` | Debian 13 container at 192.0.2.10 on bridge `kurnikbr0`, Proxmox VE installed in it; thin LVM `ci-thin` on a loop device, SDN zone `kurnik`, firewall on, token `kurnik@pve!ci`. Writes `environment.yaml` and `token` to `$WORK`. |
+| `idp.sh` | Dex in a container beside the management cluster, `https://192.0.2.1:5556/dex`, with an owner and a stranger. |
 | `foreign.sh` | Tenant `ci-foreign` and a VM answering HTTP on 203.0.113.20, behind the firewall kurnik writes for node VMs (`foreignfw/` calls the operator's own code): the other tenant the isolation check needs. |
 | `appliance-e2e.sh IMAGE` | The appliance end to end (issue #134), run by `.github/workflows/appliance.yml` after the image is built: vnet `kapp` (203.0.113.0/24) for it, the VM made with the `qm create` of `docs/appliance.md` (without a pool, with a cloud-init user and SSH key for the test), the setup wizard's API driven as its page does (setup code read through the guest agent, fingerprint compared with Proxmox's, a token that expires in an hour, discovery, `kurnik init`, the printed delete command run), a tenant in the installed kurnik, then the upgrade of `docs/appliance.md` (OS disk replaced, the wizard in upgrade mode, platform token unchanged, a second tenant). Not covered yet (issue #148): a workload cluster from the appliance, and uploading the image through the Proxmox API instead of copying it into `/var/lib/vz`. |
 | `collect.sh` | Diagnostics on failure, uploaded as the artifact `e2e-diagnostics`. |

@@ -64,7 +64,7 @@ func FuzzWorstCase(f *testing.F) {
 	f.Add(int64(math.MaxInt64), int64(1), "x", int64(1), int64(1), int64(1))
 	f.Fuzz(func(t *testing.T, cpReplicas, replicas int64, maxSize string, vcpus, mem, disk int64) {
 		u := fuzzCluster(cpReplicas, replicas, maxSize, vcpus, mem, disk)
-		q, err := controller.WorstCase(u)
+		q, err := controller.WorstCase(u, nil)
 		// Which inputs are invalid, and the exact worst case in arbitrary
 		// precision: control plane at the default size, the pool at the
 		// larger of replicas and max-size.

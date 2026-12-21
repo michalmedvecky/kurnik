@@ -62,7 +62,7 @@ Two ways to bring a cluster back were weighed:
   operator re-making a token that Proxmox no longer knows is a follow-up issue.
 - Not in the archive: volumes inside the management cluster (Mimir's working volume and the
   bundled object store of managed monitoring). After a restore, metrics history kept in the bundled
-  store is gone; a site's own S3 store keeps it. Hosted control-plane datastores (class `hosted`,
+  store is gone; a site's own S3 store keeps all but the last hours, not uploaded yet. Hosted control-plane datastores (class `hosted`,
   phase P4) get their own backup with that class.
 - A new Go dependency, `filippo.io/age` (BSD-3-Clause).
 - The archive holds every tenant's token: whoever has the age private key and the archive has the

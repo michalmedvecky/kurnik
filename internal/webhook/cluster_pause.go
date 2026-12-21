@@ -149,7 +149,7 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 			newU.SetAnnotations(ann)
 		}
 	}
-	refs := restoreRefs(oldU, newU)
+	refs := restorePlatformFields(oldU, newU)
 	if denied, err := p.checkTopology(ctx, req.Namespace, oldU, newU); err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
 	} else if denied != "" {

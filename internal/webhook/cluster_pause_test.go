@@ -148,7 +148,9 @@ func TestOverridesOfKurnikVariable(t *testing.T) {
 	}
 	t.Run("other overrides pass", func(t *testing.T) {
 		size := map[string]any{"name": "workerSize", "value": map[string]any{"vcpus": 8}}
-		r := update(t, cluster(granted, false), withOverride(cluster(granted, false), "worker", size))
+		old := cluster(granted, false)
+		old["status"] = topologySeen(0)
+		r := update(t, old, withOverride(cluster(granted, false), "worker", size))
 		if !r.Allowed {
 			t.Fatalf("refused: %v", r.Result)
 		}

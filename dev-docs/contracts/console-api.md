@@ -188,12 +188,22 @@ The console asks before it writes: it sends the `Cluster` with
   section 7. Today growth is never checked (PoC report, finding 6). When it
   fits, the mutating webhook raises the cluster's `kurnik.run/reserved` in
   the same request.
-- **Everything else is allowed:** deletion, a change that does not raise the
-  cluster's worst case (a shrink, also after an administrator lowered the
+  Growth counts per part, the control plane and each pool by name: machines
+  of a removed, shrunk or resized pool run on until they are deleted, so a
+  new or larger pool comes on top of what the cluster already reserves, even
+  when its largest size stays the same (decided by the product owner on
+  2026-12-21). A pool that leaves its replicas unset counts at least the
+  replicas its `MachineDeployment` has, which can be above its autoscaler
+  maximum. Until Cluster API has handled the cluster's last change that
+  number is not final, and growth is refused with `[ChangePending]`; the
+  same request can be decided seconds later.
+- **Everything else is allowed:** deletion, a change that raises no
+  part of the cluster (a shrink, also after an administrator lowered the
   quota), and changes by platform controllers, exempted by `matchConditions`
   as the pause webhook already does.
 - **Shrinks:** the operator lowers `kurnik.run/reserved` once the
-  `MachineDeployment`s have reached the smaller size, not at admission.
+  `MachineDeployment`s have reached the smaller size and the machines beyond
+  it are gone, not at admission.
 - **The race:** two growths admitted at the same moment may each fit and
   together exceed the quota. This is accepted and bounded (decided by the
   product owner on 2026-12-16): the operator sums `kurnik.run/reserved`

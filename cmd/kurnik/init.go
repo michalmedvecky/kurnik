@@ -226,6 +226,12 @@ func (o initOptions) run() error {
 	if _, err := output("kubectl", flagContext, ctx,
 		"get", "deploy", "-n", "capmox-system", "capmox-controller-manager"); err == nil {
 		fmt.Println("  already installed")
+		// After a restart of the management cluster (an appliance reboot or
+		// upgrade) the webhooks of cert-manager and the providers answer
+		// only once their deployments are ready again.
+		if err := waitProviders(kubectl); err != nil {
+			return err
+		}
 		if o.capmoxImage != "" {
 			fmt.Printf("  --capmox-image is not applied to an installed provider; to change it: "+
 				"kubectl --context %s -n capmox-system set image deploy/capmox-controller-manager manager=%s\n",
@@ -271,7 +277,10 @@ func (o initOptions) run() error {
 	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(overlay), 0o600); err != nil {
 		return err
 	}
-	if err := kubectl("apply", "--server-side", "-k", dir); err != nil {
+	// cert-manager's webhook validates the operator's Certificate; right
+	// after the management cluster restarts it may refuse for a while even
+	// though its deployment reports Available.
+	if err := kubectlUntilWebhooksAnswer(ctx, "apply", "--server-side", "-k", dir); err != nil {
 		return err
 	}
 	if err := kubectl("-n", "kurnik-system", "rollout", "status",
@@ -480,8 +489,23 @@ func applyClasses(kubectl func(...string) error, dir string) error {
 	return nil
 }
 
-// installationObjects is the installation ConfigMap, with the identity
-// provider.
+// waitProviders waits until cert-manager and the Cluster API providers
+// that clusterctl installed are available.
+func waitProviders(kubectl func(...string) error) error {
+	fmt.Println("  waiting for cert-manager and the providers to be available")
+	if err := kubectl("-n", "cert-manager", "wait", "deploy", "--all",
+		"--for=condition=Available", "--timeout=5m"); err != nil {
+		return fmt.Errorf("cert-manager is not available: %w; see why with kubectl get pods -n cert-manager, "+
+			"then run kurnik init again once its deployments are Available", err)
+	}
+	if err := kubectl("wait", "deploy", "-A", "-l", "clusterctl.cluster.x-k8s.io",
+		"--for=condition=Available", "--timeout=5m"); err != nil {
+		return fmt.Errorf("the Cluster API providers are not available: %w; see which with "+
+			"kubectl get deploy -A -l clusterctl.cluster.x-k8s.io, then run kurnik init again once they are Available", err)
+	}
+	return nil
+}
+
 // installationObjects is the installation ConfigMap. Without --oidc-*
 // options it keeps the provider an earlier run set (prev), so running
 // kurnik init again changes nothing; server-side apply would otherwise
@@ -818,14 +842,14 @@ func kubectlUntilWebhooksAnswer(ctx string, args ...string) error {
 			case err == nil:
 				return nil
 			case webhook:
-				return fmt.Errorf("the API server could not call a webhook for %s (above); check that "+
-					"deploy/kurnik-controller-manager in kurnik-system is ready and its logs, then run kurnik init again",
-					webhookWait)
+				return fmt.Errorf("the API server could not call a webhook for %s (above); check that the "+
+					"deployment serving it is ready (kurnik-controller-manager in kurnik-system, or cert-manager-webhook "+
+					"in cert-manager) and its logs, then run kurnik init again", webhookWait)
 			default:
 				return fmt.Errorf("kubectl %s: %w", strings.Join(args, " "), err)
 			}
 		}
-		fmt.Println("waiting for the operator's webhooks to answer...")
+		fmt.Println("waiting for the webhooks to answer...")
 		time.Sleep(webhookRetry)
 	}
 }

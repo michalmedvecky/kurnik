@@ -390,7 +390,7 @@ func (o monitoringOptions) install(ctx, dir, image string) error {
 		if err := kubectl("-n", monitoringNS, "rollout", "status", "deploy/seaweedfs", "--timeout=5m"); err != nil {
 			return err
 		}
-		if err := createBucket(ctx); err != nil {
+		if err := createBucket(ctx, bucketWait); err != nil {
 			return err
 		}
 	} else if prev.endpoint() == bundledEndpoint {
@@ -525,14 +525,14 @@ func createIfMissing(ctx, kind, name string, args ...string) error {
 	return nil
 }
 
-// bucketWait is how long createBucket tries: SeaweedFS's S3 port opens
-// before its filer is ready.
-var bucketWait = 3 * time.Minute
+// bucketWait is how long an installation tries createBucket: SeaweedFS's S3
+// port opens before its filer is ready.
+const bucketWait = 3 * time.Minute
 
 // createBucket creates Mimir's bucket in the bundled store, which Mimir
 // does not do itself.
-func createBucket(ctx string) error {
-	deadline := time.Now().Add(bucketWait)
+func createBucket(ctx string, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
 	for {
 		_, _ = output("kubectl", flagContext, ctx, "-n", monitoringNS, "exec", "deploy/seaweedfs", "--",
 			"sh", "-c", "echo 's3.bucket.create -name "+bundledBucket+"' | weed shell")
@@ -543,7 +543,7 @@ func createBucket(ctx string) error {
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("the bundled object store did not create bucket %s within %s; see "+
-				"kubectl -n %s logs deploy/seaweedfs", bundledBucket, bucketWait, monitoringNS)
+				"kubectl -n %s logs deploy/seaweedfs", bundledBucket, wait, monitoringNS)
 		}
 		time.Sleep(5 * time.Second)
 	}

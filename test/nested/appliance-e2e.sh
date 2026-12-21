@@ -146,6 +146,7 @@ pve "set -eu
 start=$SECONDS
 pve "qm start $VMID"
 # The serial console, for what the journal cannot show (the end of a shutdown).
+# Test-only: --serial0 above is the one difference from the documented VM.
 pve "command -v socat >/dev/null || apt-get install -y -qq socat >/dev/null
   nohup socat -u UNIX-CONNECT:/var/run/qemu-server/$VMID.serial0 OPEN:/root/serial-$VMID.log,creat,append \
     >/dev/null 2>&1 </dev/null &"
@@ -216,7 +217,7 @@ if ! pve "qm shutdown $VMID --timeout 300"; then
   # The guest is half down and unreachable: its serial console, then the
   # journal of the hung shutdown after a new boot.
   pve "tr -d '\\r' </root/serial-$VMID.log | grep -av '^\\s*\$' | tail -n 80" | tee "$LOG/a-shutdown-serial.txt" || true
-  pve "qm stop $VMID; qm start $VMID"
+  pve "qm stop $VMID; qm start $VMID" || true
   start=$SECONDS
   until vm true 2>/dev/null || ((SECONDS - start >= 300)); do sleep 5; done
   vm "sudo journalctl -b -1 --no-pager -o short-monotonic | tail -n 250" >"$LOG/a-shutdown.txt" 2>&1 || true
