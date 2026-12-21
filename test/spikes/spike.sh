@@ -200,11 +200,14 @@ until_ok 120 "workload API answers" sh -c "kubectl --context kind-kurnik -n $NS 
 note "endpoint: Cluster $(k -n $NS get cluster s6 -o jsonpath='{.spec.controlPlaneEndpoint}') ProxmoxCluster $(k -n $NS get proxmoxcluster s6 -o jsonpath='{.spec.controlPlaneEndpoint}')"
 # Konnectivity's port appears on the Service only with the control plane.
 expose s6 $LB $NS; show k -n $NS get svc s6
+# Kamaji binds its administrator to cluster-admin only after the control
+# plane reports itself initialized.
+until_ok 180 "the administrator's kubeconfig has its rights" w auth can-i '*' '*' --all-namespaces || fail "no rights"
 helm --kubeconfig "$WORK/s6.kubeconfig" install cilium cilium --repo https://helm.cilium.io/ --version $CILIUM -n kube-system \
   --set kubeProxyReplacement=true --set k8sServiceHost=$LB --set k8sServicePort=6443 --set operator.replicas=1 \
   --set 'ipam.operator.clusterPoolIPv4PodCIDRList={10.244.0.0/16}' --set l2announcements.enabled=true 2>&1 | tail -2
-show helm --kubeconfig "$WORK/s6.kubeconfig" list -A
-until_ok 420 "the CAPMOX worker joined and is Ready" sh -c "kubectl --kubeconfig $WORK/s6.kubeconfig get nodes | grep -q ' Ready '" || fail "worker does not join"
+until_ok 60 "Cilium installed" w -n kube-system get ds cilium || fail "no Cilium"
+until_ok 600 "the CAPMOX worker joined and is Ready" sh -c "kubectl --kubeconfig $WORK/s6.kubeconfig get nodes | grep -q ' Ready '" || fail "worker does not join"
 note "worker Ready $((SECONDS - T0))s after apply"
 show w get nodes -o wide
 until_ok 300 "CoreDNS and Konnectivity agents run" w -n kube-system wait pods --all --for=condition=Ready --timeout=10s || show w get pods -A
