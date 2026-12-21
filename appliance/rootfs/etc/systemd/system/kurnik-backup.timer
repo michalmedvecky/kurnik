@@ -1,0 +1,12 @@
+# Enabled in every image; kurnik-backup.service does nothing until its
+# configuration exists.
+[Unit]
+Description=Hourly kurnik backup of the management cluster
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

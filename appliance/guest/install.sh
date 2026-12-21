@@ -35,7 +35,8 @@ visudo -cf /etc/sudoers.d/90-kurnik
 systemctl daemon-reload
 systemctl enable docker.service qemu-guest-agent.service \
   kurnik-appliance-disk.service kurnik-appliance-images.service \
-  kurnik-appliance-kind.service kurnik-appliance-network.service kurnik-appliance-banner.service
+  kurnik-appliance-kind.service kurnik-appliance-network.service kurnik-appliance-banner.service \
+  kurnik-backup.timer
 if /usr/local/bin/kurnik setup --help >/dev/null 2>&1; then
   systemctl enable kurnik-setup.service
   echo "kurnik setup found: the setup wizard is enabled"

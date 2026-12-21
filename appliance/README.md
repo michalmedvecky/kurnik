@@ -48,6 +48,7 @@ appliance version replaces the OS disk and keeps the data (S10 test T6).
 | `kurnik-appliance-kind` | Starts the kind node `kurnik-control-plane` at boot, if `kurnik init` made it, and stops it cleanly before Docker stops (else Docker kills it, exit 137). Logs to `/var/lib/kurnik-appliance/appliance.log`. |
 | `kurnik-appliance-network` | Restores network settings saved on the data disk. With no address 60 s after boot (no DHCP, no cloud-init drive), runs the network dialog on the Proxmox console (tty1) before the login prompt. See below. |
 | `kurnik-appliance-banner` | Writes the address part of the VM console banner, `/etc/issue.d/10-kurnik-address.issue`. |
+| `kurnik-backup.timer` | Runs `kurnik-backup.service` hourly: `kurnik backup --config /var/lib/kurnik-appliance/backup/config.json` (decision 0034, issue #145). The service does nothing until that file exists; the setup wizard writes it after a first backup that works. Enabled in every image. |
 | `kurnik-setup` | The setup wizard, `kurnik setup --listen :443 --state-dir /var/lib/kurnik-appliance` (issue #132). Enabled only when the `kurnik` binary has the `setup` command. It runs at every boot and exits at once when there is nothing to do; after a new OS disk with a newer version it serves the upgrade wizard (#133). It writes its own banner part, `50-kurnik-setup.issue`. |
 
 ## Network without DHCP or cloud-init

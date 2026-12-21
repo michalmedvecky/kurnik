@@ -20,6 +20,7 @@
   button { margin-top: 1rem; padding: .5rem 1.1rem; font: inherit; border: 0; border-radius: 4px;
     background: var(--accent); color: #fff; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
+  button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
   .err { color: var(--bad); white-space: pre-wrap; } .ok { color: var(--ok); }
   .warn { border-left: 4px solid #d4a017; padding: .3rem .7rem; }
   pre { background: #111827; color: #e5e7eb; padding: .8rem; border-radius: 4px; max-height: 26rem;
@@ -114,11 +115,44 @@ Administrator on <code>/</code> for the install; it stays in this appliance's me
   <button id="retry" hidden>Run kurnik init again</button>
 </section>
 
+<section id="s-backup">
+  <h2>5. Backups</h2>
+  <p>The appliance holds every tenant's Proxmox token. Back it up every hour, encrypted, to a place that survives
+    the appliance. Make a key pair on your own computer with <code>age-keygen</code> (age 1.4 or newer); keep the
+    private key safe, away from here, and paste only the public key (<code>age1pq1…</code>, printed by
+    <code>age-keygen -y</code>).</p>
+  <form id="f-backup">
+    <label for="brec">Public keys, one per line</label>
+    <textarea id="brec" rows="3" spellcheck="false" placeholder="age1pq1…" required></textarea>
+    <label for="bto">Where to (an S3 bucket, or a mounted network share)</label>
+    <input id="bto" type="text" placeholder="s3://kurnik-backups/appliance or /mnt/backups" required>
+    <div id="bs3">
+      <label for="bend">S3 endpoint (host[:port])</label>
+      <input id="bend" type="text" placeholder="s3.example.com">
+      <label for="breg">S3 region (optional)</label>
+      <input id="breg" type="text" placeholder="us-east-1">
+      <label for="bak">Access key</label>
+      <input id="bak" type="text" autocomplete="off">
+      <label for="bsk">Secret key</label>
+      <input id="bsk" type="password" autocomplete="off">
+    </div>
+    <label for="bkeep">Archives to keep (hourly)</label>
+    <input id="bkeep" type="number" min="1" placeholder="48">
+    <button>Take the first backup and back up hourly</button>
+    <p id="bstate" aria-live="polite"></p>
+    <p class="err" id="e-backup" role="alert"></p>
+    <pre id="blog" hidden></pre>
+  </form>
+  <button id="bskip" class="secondary">Skip: no backup for now</button>
+</section>
+
 <section id="s-done">
-  <h2>5. Delete the token</h2>
+  <h2>6. Delete the token</h2>
   <p>kurnik is installed. Delete the administrator token now (and the user made for it), on a Proxmox node's shell:</p>
   <pre id="delcmd"></pre>
   <p id="marked" class="warn" hidden></p>
+  <p id="nobackup" class="warn" hidden>There is no backup of this appliance. If it is lost, every tenant's
+    clusters keep running but can no longer be changed. Set one up later as docs/backup.md describes.</p>
   <button id="check">I deleted it, check</button>
   <p id="e-done" class="err" role="alert"></p>
 </section>
@@ -232,13 +266,43 @@ async function follow() {
         { className: "err", textContent: "kurnik init failed: " + r.error + ". The output says why; fix it and run it again (it is safe to repeat)." }));
       $("retry").hidden = false; return;
     }
-    if (r.state === "succeeded") await finish();
+    if (r.state === "succeeded") await afterInstall();
   } catch (e) { $("runstate").textContent = e.message; setTimeout(follow, 4000); }
 }
 $("retry").onclick = () => { $("retry").hidden = true; show(upgrade ? "s-upg" : "s-env"); };
 
+async function afterInstall() {
+  const st = await api("GET", "/api/state");
+  if (st.backup) { await finish(); return; }
+  show("s-backup");
+}
+$("bto").oninput = () => { $("bs3").hidden = !$("bto").value.trim().startsWith("s3://"); };
+$("bto").oninput();
+$("f-backup").onsubmit = async (ev) => {
+  ev.preventDefault(); $("e-backup").textContent = ""; $("blog").hidden = true;
+  $("bstate").textContent = "Taking the first backup; keep this page open, it can take a few minutes…";
+  try {
+    const r = await api("POST", "/api/backup", { recipients: $("brec").value, to: $("bto").value.trim(),
+      keep: +$("bkeep").value || 0, s3Endpoint: $("bend").value.trim(), s3Region: $("breg").value.trim(),
+      s3AccessKey: $("bak").value.trim(), s3SecretKey: $("bsk").value });
+    $("bstate").textContent = "";
+    if (r.log) { $("blog").textContent = r.log; $("blog").hidden = false; }
+    if (r.error) { $("e-backup").textContent = r.error; return; }
+    $("bsk").value = "";
+  } catch (e) { $("bstate").textContent = ""; $("e-backup").textContent = e.message; return; }
+  // Configured: the next step must not take a second backup on an error.
+  $("f-backup").querySelector("button").disabled = true; $("bskip").hidden = true;
+  $("bstate").textContent = "Backups are on: every hour, kurnik backs this appliance up.";
+  try { await finish(); } catch (e) { $("e-backup").textContent = e.message; }
+};
+$("bskip").onclick = async () => {
+  try { await api("POST", "/api/backup", { skip: true }); await finish(); }
+  catch (e) { $("e-backup").textContent = e.message; }
+};
+
 async function finish() {
   const r = await api("POST", "/api/finish");
+  $("nobackup").hidden = r.backup === "configured";
   if (r.marked) { $("marked").hidden = false; $("marked").textContent = r.marked; }
   if (r.tokenDeleted) { show("s-end"); return; }
   $("delcmd").textContent = r.deleteCommand; show("s-done");
