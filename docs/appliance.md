@@ -21,9 +21,13 @@ datacenter firewall on), and also:
   upload the image to;
 - an address for the appliance on a network that reaches the Proxmox API
   (port 8006) and the tenant networks. DHCP works. Without it, give the
-  address in a cloud-init drive (below), or set it on the VM console: at
-  boot without an address the console offers a network dialog, and later
-  `sudo kurnik-appliance-network` opens it again;
+  address in a cloud-init drive (below), or set it on the VM console:
+  without DHCP or a cloud-init drive, the console (tty1) asks for an
+  address, gateway, DNS and optionally an SSH key about a minute after
+  boot. The appliance keeps them on its data disk, so they survive an
+  upgrade. `sudo kurnik-appliance-network` opens the dialog again, and
+  `sudo kurnik-appliance-network --reset` hands the network back to
+  cloud-init;
 - a pool that only Proxmox administrators may see, for the appliance VM.
 
 ## 1. Create the VM
@@ -170,7 +174,8 @@ in upgrade mode.
    as in [Create the VM](#1-create-the-vm).
 2. Back up the management cluster first. A backup of the VM taken while it
    runs is only crash-consistent.
-3. Shut the VM down and replace its OS disk, here VM 7050 on storage
+3. Shut the VM down (Shutdown in Proxmox; it can take two minutes while
+   the management cluster stops) and replace its OS disk, here VM 7050 on storage
    `shared` (documentation names, use yours):
 
    ```shell
@@ -188,7 +193,7 @@ in upgrade mode.
 5. Click *Upgrade kurnik*. The wizard runs `kurnik init` of the new version
    with the installation's environment, which keeps everything that exists
    and adds the new class releases; clusters keep theirs. Then delete the
-   token as in [step 5](#5-delete-the-token).
+   token as in [step 6](#6-delete-the-token).
 
 The monitoring address, the size of managed monitoring and the OpenID
 Connect provider stay as installed. When the versions match, the wizard
@@ -200,16 +205,48 @@ supported.
 
 - **The appliance holds every tenant.** Whoever has `VM.Console`,
   `VM.Monitor`, `VM.Config.*`, `VM.Backup` or, with the guest agent on,
-  `VM.GuestAgent.*` (file read and write, commands as root) on the appliance
-  VM, can read
-  its backups, or has `Sys.Console` or root on a node that holds its disk,
-  can reach every tenant's Proxmox tokens. Keep it in an
+  `VM.GuestAgent.*` (file read and write, commands as root) on the
+  appliance VM, can read its backups, or has `Sys.Console` or root on a
+  node that holds its disk, can reach every tenant's Proxmox tokens. Keep it in an
   administrators-only pool, and encrypt its backups.
 - **Back up the management cluster off the appliance** (step 5). A Proxmox
   backup of the VM is only crash-consistent; see
   [Backing up and restoring the management cluster](backup.md).
-- **The setup code is on the console.** It is also in the console banner
-  file, readable by any local user of the appliance. The appliance has no
-  local users other than the administrator's.
-- **Network.** Tenant VMs need to reach only the monitoring port (30443) of
-  the appliance. Allow nothing else from tenant networks.
+- **Who can read the setup code.** Anyone with `VM.Console` on the
+  appliance VM (directly or through its pool), with
+  `VM.GuestAgent.FileRead` or more (it is in a file on the appliance), and
+  any local user of the appliance (the banner file). The appliance has no
+  local users other than the administrator's. That is why the VM goes into
+  the administrators-only pool before its first start. The code works once
+  and for an hour, and it is deleted when the wizard switches itself off.
+- **What the appliance exposes.** The management cluster's API listens on
+  the appliance itself only (127.0.0.1); administrators reach it with SSH.
+  On the network:
+
+  | Port | Open | For whom |
+  | --- | --- | --- |
+  | 443 (TCP) | until the wizard switches itself off; again in upgrade mode | administrators: the wizard |
+  | 22 (TCP) | always; sign-in only with the SSH key given in cloud-init or the console dialog | administrators |
+  | 30443 (TCP) | always, once kurnik is installed | tenant cluster VMs: metrics to managed monitoring |
+
+  The appliance itself connects to the Proxmox API (8006) and to the API
+  servers of tenant clusters on the tenant networks. Nothing else needs to
+  reach it.
+- **Firewall.** The appliance has no firewall of its own. Use the Proxmox VM
+  firewall: tick *Firewall* on its network device and allow only the ports
+  above, here administrators on 192.0.2.0/24 and one tenant network
+  198.51.100.0/24 (documentation ranges, use yours), in
+  `/etc/pve/firewall/7050.fw`:
+
+  ```text
+  [OPTIONS]
+  enable: 1
+  policy_in: DROP
+
+  [RULES]
+  IN ACCEPT -source 192.0.2.0/24 -p tcp -dport 443
+  IN ACCEPT -source 192.0.2.0/24 -p tcp -dport 22
+  IN ACCEPT -source 198.51.100.0/24 -p tcp -dport 30443
+  ```
+
+  Add a line for port 30443 for each tenant network.
