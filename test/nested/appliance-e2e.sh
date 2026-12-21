@@ -236,6 +236,9 @@ until vm sudo test -s /var/lib/kurnik-appliance/code 2>/dev/null; do
   ((SECONDS - start < 600)) || fail "no setup code in upgrade mode 600 s after start"
   sleep 5
 done
+# The shutdown stopped the kind node cleanly, with kurnik installed (#152).
+grep -q 'node stopped, exit code 0' <<<"$(vm sudo tail -n 5 /var/lib/kurnik-appliance/appliance.log)" ||
+  fail "the kind node was not stopped cleanly at shutdown: $(vm sudo tail -n 5 /var/lib/kurnik-appliance/appliance.log)"
 sign_in
 st="$(api GET /api/state)"
 jq -e --arg u "https://$PVE_IP:8006" '.upgrade == true and .installedVersion == "v0.0.1" and .endpoint == $u' <<<"$st" >/dev/null ||

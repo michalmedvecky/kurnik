@@ -21,6 +21,13 @@ start)
   ;;
 stop)
   exists && running || exit 0
+  # Stop the kubelet, then every container in the node (etcd and the API
+  # server get SIGTERM and finish), so that the node's own systemd has
+  # nothing left to wait for. Without this, a node with kurnik installed
+  # did not stop within 90 s and Docker killed it (issue #152).
+  docker exec "$node" systemctl stop kubelet >/dev/null 2>&1 || say "could not stop the kubelet"
+  docker exec "$node" sh -c 'crictl ps -q | xargs -r crictl stop --timeout 20' >/dev/null 2>&1 ||
+    say "could not stop the node's containers"
   docker stop -t "${KIND_STOP_TIMEOUT:-90}" "$node" >/dev/null
   say "node stopped, exit code $(docker container inspect -f '{{.State.ExitCode}}' "$node")"
   ;;
