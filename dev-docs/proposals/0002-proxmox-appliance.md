@@ -1,7 +1,11 @@
 # Proposal 0002: installing kurnik from inside Proxmox, as an appliance
 
-Status: **draft**, for the product owner. Nothing here is decided, built or
-run. It changes no spec section; where an option would, it says so.
+Status: **accepted in direction** by the product owner on 2026-12-21: the
+appliance becomes the default install path, work starts now with a short lab
+spike ([S10](../spikes/s10-appliance-import.md)), the appliance is only the
+seed of the management cluster, and it runs kind inside (section 10). Nothing
+is built yet. The temporary departure from spec section 11 (section 5) is
+recorded in the spec only when the appliance ships.
 
 Date: 2026-12-21. Asked by the product owner: can installing kurnik be
 integrated into the Proxmox interface?
@@ -212,6 +216,10 @@ import end to end, so the claim "imports and installs from the Proxmox
 interface" is tested on every release, not only in the lab.
 
 ## 10. Decisions for the product owner
+
+Answered on 2026-12-21: yes to 1 (default path, after the spike); 2:
+start now with a spike; whether it ships in 0.2 is decided after the
+spike; 3 seed; 4 kind.
 
 1. **Go or no go:** make the appliance the documented default install path
    (the jump host + kind path stays for development)? Recommended: yes, after
