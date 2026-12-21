@@ -36,7 +36,7 @@ datacenter firewall on), and also:
      administrators-only pool. Put it in that pool **before the first
      start**: whoever can open the VM's console can install kurnik.
    - **OS:** Do not use any media.
-   - **System:** SCSI controller *VirtIO SCSI single*.
+   - **System:** SCSI controller *VirtIO SCSI single*; tick *Qemu Agent*.
    - **Disks:** delete the proposed disk. Add the first disk with *Import*
      from the Import storage, the uploaded qcow2. Add a second, empty disk of
      40 GiB. The appliance keeps all its state on the second disk.
@@ -53,7 +53,7 @@ The same from a node's shell (documentation addresses, use yours):
 qm create 7050 --name kurnik-appliance --pool kurnik-admin --ostype l26 \
   --cores 4 --memory 6144 --scsihw virtio-scsi-single \
   --scsi0 shared:0,import-from=local:import/kurnik-appliance-v0.2.0.qcow2 \
-  --scsi1 shared:40 --boot order=scsi0 --net0 virtio,bridge=vmbr0 \
+  --scsi1 shared:40 --boot order=scsi0 --net0 virtio,bridge=vmbr0 --agent 1 \
   --ide2 shared:cloudinit --ipconfig0 ip=192.0.2.10/24,gw=192.0.2.1 \
   --nameserver 192.0.2.53
 qm start 7050
