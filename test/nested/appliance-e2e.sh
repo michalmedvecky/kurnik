@@ -209,7 +209,12 @@ vm "echo v0.0.1 | sudo tee /var/lib/kurnik-appliance/installed-version >/dev/nul
 # Shut down as the Proxmox UI does (guest agent, else ACPI). If it hangs,
 # show what the guest is still waiting for.
 if ! pve "qm shutdown $VMID --timeout 300"; then
-  vm "systemctl list-jobs --no-pager; sudo journalctl -b --no-pager -n 150" >"$LOG/a-shutdown.txt" 2>&1 || true
+  # The guest is half down and unreachable: stop it, boot it again and read
+  # the journal of the hung shutdown.
+  pve "qm stop $VMID; qm start $VMID"
+  start=$SECONDS
+  until vm true 2>/dev/null || ((SECONDS - start >= 300)); do sleep 5; done
+  vm "sudo journalctl -b -1 --no-pager -o short-monotonic | tail -n 250" >"$LOG/a-shutdown.txt" 2>&1 || true
   cat "$LOG/a-shutdown.txt"
   fail "the appliance did not shut down in 300 s"
 fi
