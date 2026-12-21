@@ -9,6 +9,9 @@ if KUBECONFIG=web.kubeconfig kubectl wait pvc/hello --for=jsonpath='{.status.pha
 else bad "claim hello, expected Bound within 5 minutes"; KUBECONFIG=web.kubeconfig kubectl describe pvc hello | tail -n 8 | cut -c1-300; fi
 if KUBECONFIG=web.kubeconfig kubectl rollout status deploy/hello --timeout=5m; then ok "deployment hello rolled out"
 else bad "deployment hello, expected it rolled out within 5 minutes"; KUBECONFIG=web.kubeconfig kubectl describe pods -l app=hello | tail -n 10 | cut -c1-300; fi
+t=$SECONDS
+KUBECONFIG=web.kubeconfig kubectl wait svc/hello --for=jsonpath='{.status.loadBalancer.ingress[0].ip}' --timeout=10m; echo "address after $((SECONDS - t)) s"
+kubectl get helmreleaseproxies -A 2>&1 | cut -c1-160
 KUBECONFIG=web.kubeconfig kubectl get pvc,svc hello
 expect "EXTERNAL-IP" 198.51.100.200 "$(KUBECONFIG=web.kubeconfig kubectl get svc hello -o jsonpath='{.status.loadBalancer.ingress[0].ip}')"
 a=$(curl -s --retry 10 --retry-all-errors --retry-delay 3 http://198.51.100.200/)
