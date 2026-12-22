@@ -37,7 +37,8 @@ const etcdBucket = "kurnik-etcd"
 
 // etcdStore reads what an earlier run wrote for the operator, or nil.
 func etcdStore(ctx string) (map[string][]byte, error) {
-	out, err := output("kubectl", flagContext, ctx, "-n", controller.SystemNamespace, "get", "secret", controller.EtcdStoreSecret,
+	out, err := output("kubectl", flagContext, ctx, "-n", controller.SystemNamespace, "get", "secret",
+		controller.EtcdStoreSecret,
 		"--ignore-not-found", "-o", "jsonpath={.data}")
 	if err != nil {
 		return nil, fmt.Errorf("reading Secret %s/%s: %w", controller.SystemNamespace, controller.EtcdStoreSecret, err)
@@ -60,16 +61,26 @@ func bundledEtcdStore(prev map[string][]byte) (map[string]string, error) {
 		}
 		secret = hex.EncodeToString(b)
 	}
-	return map[string]string{controller.KeyStoreEndpoint: bundledEndpoint, controller.KeyStoreBucket: etcdBucket,
-		controller.KeyStoreAccessKey: etcdBucket, controller.KeyStoreSecretKey: secret, controller.KeyStoreInsecure: "true"}, nil
+	return map[string]string{
+		controller.KeyStoreEndpoint:  bundledEndpoint,
+		controller.KeyStoreBucket:    etcdBucket,
+		controller.KeyStoreAccessKey: etcdBucket,
+		controller.KeyStoreSecretKey: secret,
+		controller.KeyStoreInsecure:  "true",
+	}, nil
 }
 
 // siteEtcdStore is the backups' part of the site's store, from Mimir's
 // settings for it.
 func siteEtcdStore(env map[string]string) map[string]string {
-	return map[string]string{controller.KeyStoreEndpoint: env["MIMIR_S3_ENDPOINT"], controller.KeyStoreBucket: env["MIMIR_S3_BUCKET"],
-		controller.KeyStoreRegion: env["MIMIR_S3_REGION"], controller.KeyStoreAccessKey: env["MIMIR_S3_ACCESS_KEY_ID"],
-		controller.KeyStoreSecretKey: env["MIMIR_S3_SECRET_ACCESS_KEY"], controller.KeyStoreInsecure: env["MIMIR_S3_INSECURE"]}
+	return map[string]string{
+		controller.KeyStoreEndpoint:  env[mimirEndpoint],
+		controller.KeyStoreBucket:    env[mimirBucket],
+		controller.KeyStoreRegion:    env[mimirRegion],
+		controller.KeyStoreAccessKey: env[mimirAccessKey],
+		controller.KeyStoreSecretKey: env[mimirSecretKey],
+		controller.KeyStoreInsecure:  env[mimirInsecure],
+	}
 }
 
 // applyEtcdStore tells the operator where the backups go and who, besides the
@@ -85,8 +96,8 @@ func (o monitoringOptions) applyEtcdStore(ctx string, store map[string]string, p
 	case len(prev[controller.KeyStoreRecipients]) > 0:
 		store[controller.KeyStoreRecipients] = string(prev[controller.KeyStoreRecipients])
 	}
-	b, err := yaml.Marshal(map[string]any{"apiVersion": "v1", keyKind: "Secret", "stringData": store,
-		"metadata": map[string]any{keyName: controller.EtcdStoreSecret, "namespace": controller.SystemNamespace}})
+	b, err := yaml.Marshal(map[string]any{keyAPIVersion: "v1", keyKind: "Secret", "stringData": store,
+		keyMetadata: map[string]any{keyName: controller.EtcdStoreSecret, "namespace": controller.SystemNamespace}})
 	if err != nil {
 		return err
 	}
@@ -94,7 +105,7 @@ func (o monitoringOptions) applyEtcdStore(ctx string, store map[string]string, p
 		return err
 	}
 	if was := string(prev[controller.KeyStoreEndpoint]); was != "" && was != store[controller.KeyStoreEndpoint] {
-		fmt.Printf("  Backups of clusters' etcd now go to %s. Those at %s are no longer listed, and cannot be restored from.\n",
+		fmt.Printf("  Backups of clusters' etcd now go to %s. Those at %s are no longer listed and\n  cannot be restored.\n",
 			store[controller.KeyStoreEndpoint], was)
 	}
 	if store[controller.KeyStoreEndpoint] == bundledEndpoint {
@@ -102,8 +113,8 @@ func (o monitoringOptions) applyEtcdStore(ctx string, store map[string]string, p
 			"  management host. For production give your own S3 store: --monitoring-s3-endpoint and the options with it.")
 	}
 	if store[controller.KeyStoreRecipients] == "" {
-		fmt.Println("  Only this installation can open these backups. With --backup-recipients-file, the owner of an age key\n" +
-			"  can open them too when the installation is gone.")
+		fmt.Println("  Only this installation can open these backups. With --backup-recipients-file, the owner of an\n" +
+			"  age key can open them too when the installation is gone.")
 	}
 	return nil
 }

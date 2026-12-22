@@ -66,6 +66,10 @@ func (r *EtcdBackupReconciler) snapshot(ctx context.Context, b *tenantBackups, c
 	s := etcdarchive.Snapshot{Owner: b.owner, Time: r.now().UTC().Truncate(time.Second), Reason: reason,
 		KubernetesVersion: c.running, Class: runningClass(c.Unstructured)}
 	s.Cluster, s.ClusterUID = c.GetName(), string(c.GetUID())
+	// The time is in the EtcdSnapshot's name, so no two may have the same.
+	if last := lastOf(b.of(c)); !s.Time.After(last) {
+		s.Time = last.Add(time.Second)
+	}
 	room := backupQuota(b.tenant) - b.used()
 	if room <= 0 {
 		return s, errQuota
@@ -170,7 +174,7 @@ func (r *EtcdBackupReconciler) workloadConfig(ctx context.Context, c *unstructur
 func (r *EtcdBackupReconciler) clusterPKI(ctx context.Context, c *unstructured.Unstructured) (map[string][]byte, error) {
 	pki := map[string][]byte{}
 	for _, f := range []struct{ secret, cert, key string }{
-		{"-ca", "ca.crt", "ca.key"},
+		{"-ca", KeyCA, "ca.key"},
 		{"-etcd", "etcd/ca.crt", "etcd/ca.key"},
 		{"-proxy", "front-proxy-ca.crt", "front-proxy-ca.key"},
 		{"-sa", "sa.pub", "sa.key"},
@@ -194,15 +198,14 @@ func (r *EtcdBackupReconciler) recipients(ctx context.Context, b *tenantBackups)
 	if err != nil {
 		return nil, err
 	}
-	out := []age.Recipient{id.Recipient()}
 	if len(b.settings.Data[KeyStoreRecipients]) == 0 {
-		return out, nil
+		return []age.Recipient{id.Recipient()}, nil
 	}
 	admins, err := age.ParsePostQuantumRecipients(bytes.NewReader(b.settings.Data[KeyStoreRecipients]))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s in the Secret %s/%s: %w", errStore, KeyStoreRecipients, SystemNamespace, EtcdStoreSecret, err)
 	}
-	return append(out, admins...), nil
+	return append(admins, id.Recipient()), nil
 }
 
 // tenantKey returns the tenant's key and makes it the first time. It goes

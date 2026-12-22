@@ -97,9 +97,10 @@ func newBackupFixture(t *testing.T, clusters ...string) *backupFixture {
 	t.Helper()
 	f := &backupFixture{t: t, store: &memStore{objects: map[string][]byte{}}, now: backupStart, db: []byte("the database")}
 	tenant := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "team-a", UID: "t1"}}
-	objs := []client.Object{tenant,
+	objs := make([]client.Object, 0, 3+7*len(clusters))
+	objs = append(objs, tenant,
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: InstallationConfigMap}, Data: map[string]string{"id": "x7k2p"}},
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: EtcdStoreSecret}}}
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: EtcdStoreSecret}})
 	for _, name := range clusters {
 		c := usageCluster(name, map[string]string{AnnotationGranted: valueTrue})
 		c.SetUID(types.UID(name + "-uid"))
@@ -484,11 +485,80 @@ func TestBackupOfDeletedCluster(t *testing.T) {
 	}
 }
 
+func TestBackupGauges(t *testing.T) {
+	f := newBackupFixture(t, "api", "web")
+	f.settle()
+	f.annotate("api", AnnotationBackupKeep, "0")
+	f.settle()
+	gauges := func() map[string]float64 {
+		t.Helper()
+		var tenant kurnikv1.Tenant
+		if err := f.cl.Get(t.Context(), client.ObjectKey{Name: "team-a"}, &tenant); err != nil {
+			t.Fatal(err)
+		}
+		list, err := backupGauges(t.Context(), f.cl, &tenant, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]float64{}
+		for _, g := range list {
+			out[g.Name+g.Labels[labelCluster]] = g.Value
+		}
+		return out
+	}
+	got := gauges()
+	if got["kurnik_tenant_etcd_backup_bytes"] < 100 || got["kurnik_tenant_etcd_backup_quota_bytes"] != 10*float64(gib) ||
+		got["kurnik_cluster_etcd_backup_overdueweb"] != 0 || len(got) != 3 {
+		t.Errorf("gauges %v", got)
+	}
+	f.now = f.now.Add(12*time.Hour + time.Second)
+	if got := gauges(); got["kurnik_cluster_etcd_backup_overdueweb"] != 1 {
+		t.Errorf("after two intervals without one: %v", got)
+	}
+}
+
+// A move waits for the snapshot before it, but not for ever.
+func TestMoveWaitsForBackup(t *testing.T) {
+	f := newBackupFixture(t, "web")
+	f.settle()
+	r := &ClusterReconciler{Client: f.cl}
+	since := metav1.NewTime(time.Now().Truncate(time.Second))
+	f.now = since.Time
+	m := ClassMove{From: []string{"standard-v0.5.0"}, To: "standard-v0.6.0", Phase: MovePreparing, Since: since}
+	f.change("web", func(c *unstructured.Unstructured) { _ = m.Write(c) })
+	waits := func(m ClassMove) bool {
+		t.Helper()
+		waiting, err := r.backupBeforeMove(t.Context(), f.cluster("web"), &m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting != ""
+	}
+	late := m
+	late.Since = metav1.NewTime(since.Add(-moveBackupWait - time.Minute))
+	if !waits(m) || waits(late) {
+		t.Errorf("waits %v, and after a long time %v", waits(m), waits(late))
+	}
+	f.settle()
+	if n := len(f.snapshots()); n != 3 { // the scheduled one was due as well
+		t.Errorf("%d snapshots", n)
+	}
+	if waits(m) {
+		t.Error("waits although the snapshot is there")
+	}
+	f.setQuota(0)
+	m.To = "standard-v0.7.0"
+	f.settle()
+	if waits(m) {
+		t.Error("waits for a cluster without backups")
+	}
+}
+
 func TestBackupSweep(t *testing.T) {
 	f := newBackupFixture(t)
-	key := func(inst, tenantUID string, age time.Duration) string {
+	key := func(inst, tenantUID string, old time.Duration) string {
 		return etcdarchive.Snapshot{Owner: etcdarchive.Owner{Installation: inst, Tenant: "team-a", TenantUID: tenantUID, Cluster: "web", ClusterUID: "c"},
-			Time: f.now.Add(-age), Reason: "scheduled", KubernetesVersion: "v1.36.7", Class: "standard-v0.5.0"}.Key()
+			Time: f.now.Add(-old), Reason: "scheduled", KubernetesVersion: "v1.36.7", Class: "standard-v0.5.0"}.Key()
 	}
 	week := keepOrphans + time.Hour
 	stay := []string{key("x7k2p", "t1", week), key("x7k2p", "gone", time.Hour), key("other", "gone", week), "etcd/x7k2p/notes.txt"}

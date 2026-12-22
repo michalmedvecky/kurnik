@@ -49,6 +49,7 @@ import (
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 	"github.com/michalmedvecky/kurnik/internal/etcdarchive"
 	"github.com/michalmedvecky/kurnik/internal/etcdsnapshot"
+	"github.com/michalmedvecky/kurnik/internal/monitoring"
 	"github.com/michalmedvecky/kurnik/internal/objectstore"
 )
 
@@ -337,6 +338,54 @@ func BackupSchedule(c *unstructured.Unstructured) (every time.Duration, keep int
 	hours, err1 := read(AnnotationBackupHours, defaultBackupHours, 1, maxBackupHours)
 	keep, err2 := read(AnnotationBackupKeep, defaultBackupKeep, 0, maxBackupKeep)
 	return time.Duration(hours) * time.Hour, keep, errors.Join(err1, err2)
+}
+
+// backupsOff are the reasons of ConditionEtcdBackup for a cluster that gets no
+// snapshots at all.
+var backupsOff = []string{ReasonBackupNoStore, ReasonBackupTurnedOff, ReasonBackupUnsupported}
+
+// backupGauges report how much of its quota for backups a tenant uses, and for
+// each cluster that should have backups whether the last scheduled one is
+// older than twice the interval.
+func backupGauges(ctx context.Context, cl client.Client, t *kurnikv1.Tenant, now time.Time) ([]monitoring.Gauge, error) {
+	ns := client.InNamespace(TenantNamespace(t.Name))
+	var snapshots kurnikv1.EtcdSnapshotList
+	if err := cl.List(ctx, &snapshots, ns); err != nil {
+		return nil, err
+	}
+	var used int64
+	last := map[string]time.Time{}
+	for _, s := range snapshots.Items {
+		used += s.Spec.SizeBytes
+		if s.Spec.Reason == etcdarchive.ReasonScheduled && s.Spec.Time.After(last[s.Spec.ClusterUID]) {
+			last[s.Spec.ClusterUID] = s.Spec.Time.Time
+		}
+	}
+	out := []monitoring.Gauge{{Name: "kurnik_tenant_etcd_backup_bytes", Value: float64(used)},
+		{Name: "kurnik_tenant_etcd_backup_quota_bytes", Value: float64(backupQuota(t))}}
+	clusters := &unstructured.UnstructuredList{}
+	clusters.SetGroupVersionKind(gvkCluster)
+	if err := cl.List(ctx, clusters, ns); err != nil {
+		return out, err
+	}
+	for i := range clusters.Items {
+		c := &clusters.Items[i]
+		cond := meta.FindStatusCondition(clusterConditions(c), ConditionEtcdBackup)
+		if cond == nil || slices.Contains(backupsOff, cond.Reason) || !initialised(c) || !c.GetDeletionTimestamp().IsZero() {
+			continue
+		}
+		since, found := last[string(c.GetUID())]
+		if !found {
+			since = c.GetCreationTimestamp().Time
+		}
+		overdue := 0.0
+		if every, _, _ := BackupSchedule(c); now.Sub(since) > 2*every {
+			overdue = 1
+		}
+		out = append(out, monitoring.Gauge{Name: "kurnik_cluster_etcd_backup_overdue",
+			Labels: map[string]string{labelCluster: c.GetName()}, Value: overdue})
+	}
+	return out, nil
 }
 
 // notBackedUp says why a cluster gets no snapshots at all, or "".

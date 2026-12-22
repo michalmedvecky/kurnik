@@ -57,6 +57,16 @@ const (
 	keyPatch        = "patch"
 )
 
+// Mimir's settings for its object store, in the Secret mimir-s3.
+const (
+	mimirEndpoint  = "MIMIR_S3_ENDPOINT"
+	mimirBucket    = "MIMIR_S3_BUCKET"
+	mimirRegion    = "MIMIR_S3_REGION"
+	mimirAccessKey = "MIMIR_S3_ACCESS_KEY_ID"
+	mimirSecretKey = "MIMIR_S3_SECRET_ACCESS_KEY"
+	mimirInsecure  = "MIMIR_S3_INSECURE"
+)
+
 // object is a namespaced object of the monitoring namespace in YAML.
 func object(kind, name string, fields map[string]any) []byte {
 	o := map[string]any{"apiVersion": "v1", keyKind: kind,
@@ -205,8 +215,8 @@ func (o monitoringOptions) objectStoreOverlay(keyHash string) []byte {
 				o.storageSize),
 		}, map[string]any{
 			keyTarget: map[string]any{keyKind: "Deployment", keyName: "seaweedfs"},
-			keyPatch: fmt.Sprintf(`[{"op":"add","path":"/spec/template/metadata/annotations","value":{"kurnik.run/object-store":%q}}]`,
-				keyHash),
+			keyPatch: fmt.Sprintf(`[{"op":"add","path":"/spec/template/metadata/annotations",`+
+				`"value":{"kurnik.run/object-store":%q}}]`, keyHash),
 		}},
 	})
 	return b
@@ -347,7 +357,7 @@ func readPrevious(ctx string) (previous, error) {
 }
 
 // endpoint is the object store an earlier run configured, if any.
-func (p previous) endpoint() string { return string(p.s3["MIMIR_S3_ENDPOINT"]) }
+func (p previous) endpoint() string { return string(p.s3[mimirEndpoint]) }
 
 // fill takes what the options leave out from an earlier run, so running
 // kurnik init again without the --monitoring-* options changes nothing.
@@ -487,7 +497,8 @@ func hashEnv(env map[string]string) string {
 // bundled store its access key. An existing key is kept: Mimir's data is
 // under it. It returns the settings, and those of the backups of clusters'
 // etcd, which use the same store.
-func (o monitoringOptions) objectStoreSecrets(ctx string, prev previous, prevEtcd map[string][]byte) (env, etcd map[string]string, err error) {
+func (o monitoringOptions) objectStoreSecrets(ctx string, prev previous, prevEtcd map[string][]byte) (
+	env, etcd map[string]string, err error) {
 	if o.keepSiteS3 {
 		env = map[string]string{}
 		for k, v := range prev.s3 {
@@ -504,8 +515,8 @@ func (o monitoringOptions) objectStoreSecrets(ctx string, prev previous, prevEtc
 	} else {
 		env = map[string]string{}
 		access, secret := bundledBucket, ""
-		if prev.endpoint() == bundledEndpoint && len(prev.s3["MIMIR_S3_SECRET_ACCESS_KEY"]) > 0 {
-			access, secret = string(prev.s3["MIMIR_S3_ACCESS_KEY_ID"]), string(prev.s3["MIMIR_S3_SECRET_ACCESS_KEY"])
+		if prev.endpoint() == bundledEndpoint && len(prev.s3[mimirSecretKey]) > 0 {
+			access, secret = string(prev.s3[mimirAccessKey]), string(prev.s3[mimirSecretKey])
 		} else {
 			b := make([]byte, 20)
 			if _, err := rand.Read(b); err != nil {
@@ -513,8 +524,8 @@ func (o monitoringOptions) objectStoreSecrets(ctx string, prev previous, prevEtc
 			}
 			secret = hex.EncodeToString(b)
 		}
-		env["MIMIR_S3_ENDPOINT"], env["MIMIR_S3_BUCKET"], env["MIMIR_S3_INSECURE"] = bundledEndpoint, bundledBucket, "true"
-		env["MIMIR_S3_ACCESS_KEY_ID"], env["MIMIR_S3_SECRET_ACCESS_KEY"] = access, secret
+		env[mimirEndpoint], env[mimirBucket], env[mimirInsecure] = bundledEndpoint, bundledBucket, "true"
+		env[mimirAccessKey], env[mimirSecretKey] = access, secret
 		if etcd, err = bundledEtcdStore(prevEtcd); err != nil {
 			return nil, nil, err
 		}
@@ -539,9 +550,14 @@ func (o monitoringOptions) siteStore() (map[string]string, error) {
 	if err := checkBucket(o.s3, access, secret); err != nil {
 		return nil, err
 	}
-	return map[string]string{"MIMIR_S3_ENDPOINT": o.s3.endpoint, "MIMIR_S3_BUCKET": o.s3.bucket, "MIMIR_S3_REGION": o.s3.region,
-		"MIMIR_S3_ACCESS_KEY_ID": access, "MIMIR_S3_SECRET_ACCESS_KEY": secret,
-		"MIMIR_S3_INSECURE": strconv.FormatBool(o.s3.insecure)}, nil
+	return map[string]string{
+		mimirEndpoint:  o.s3.endpoint,
+		mimirBucket:    o.s3.bucket,
+		mimirRegion:    o.s3.region,
+		mimirAccessKey: access,
+		mimirSecretKey: secret,
+		mimirInsecure:  strconv.FormatBool(o.s3.insecure),
+	}, nil
 }
 
 // bundledEndpoint is the bundled store's S3 service.

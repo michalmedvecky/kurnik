@@ -148,6 +148,11 @@ func (e *MonitoringExporter) gauges(ctx context.Context, t *kurnikv1.Tenant, now
 				Labels: map[string]string{labelCluster: c.Name, "reason": c.Reason}, Value: 1})
 		}
 	}
+	backups, err := backupGauges(ctx, e.Client, t, now)
+	out = append(out, backups...)
+	if err != nil {
+		return out, err
+	}
 	ns := TenantNamespace(t.Name)
 	// The Proxmox controllers the operator runs per cluster (spec section 5).
 	var deps appsv1.DeploymentList

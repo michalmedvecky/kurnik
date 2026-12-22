@@ -163,7 +163,8 @@ func TestSeaweedS3Config(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(b)
-	for _, want := range []string{`"accessKey":"mimir"`, `"secretKey":"s3cret"`, `"Write:mimir"`, `"secretKey":"0ther"`, `"Write:kurnik-etcd"`} {
+	for _, want := range []string{`"accessKey":"mimir"`, `"secretKey":"s3cret"`, `"Write:mimir"`,
+		`"secretKey":"0ther"`, `"Write:kurnik-etcd"`} {
 		if !strings.Contains(s, want) {
 			t.Errorf("%s lacks %s", s, want)
 		}
