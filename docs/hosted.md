@@ -66,6 +66,11 @@ appears in the object. Names of hosted clusters cannot contain a dot.
 plane and `api-etcd-0` with `kubectl -n tenant-team-a get pods`. Get the
 kubeconfig as for [any other cluster](install.md).
 
+## Upgrade Kubernetes
+
+As for [any other cluster](upgrade-kubernetes.md). The control plane needs no
+template, the workers do.
+
 ## Quota
 
 A hosted control plane reserves a fixed 1 vCPU, 2 GiB of memory and 10 GiB of
