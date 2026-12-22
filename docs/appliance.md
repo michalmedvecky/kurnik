@@ -242,7 +242,9 @@ in upgrade mode.
    Do not touch `scsi1`, the data disk. If backups go to a network share,
    mount it again after the VM is up, as
    [backup.md](backup.md#on-the-appliance) describes: the mount lived on
-   the old OS disk, and backups fail until it is back.
+   the old OS disk, and backups fail until it is back. The same goes for
+   anything you kept in `/home/kurnik` or changed outside the management
+   cluster: only the data disk is kept, so copy such files off first.
 4. The console shows a new setup code. Open the wizard, enter the code and
    connect with a new short-lived administrator token, as for the install.
    The address of Proxmox must be one of the installation's endpoints.

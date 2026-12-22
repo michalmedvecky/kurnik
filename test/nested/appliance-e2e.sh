@@ -307,7 +307,12 @@ done
 echo "cluster web is Available $((SECONDS - start)) s after it was applied"
 # wl ARGS...: kubectl against cluster web, in the appliance (which reaches
 # the tenant network, as the management cluster must).
-vm "sudo -H kubectl -n tenant-team-a get secret web-kubeconfig -o jsonpath={.data.value} | base64 -d >web.kubeconfig"
+# Kept in the kurnik user's home, which is on the OS disk: fetched again
+# after the upgrade.
+wl_config() {
+  vm "sudo -H kubectl -n tenant-team-a get secret web-kubeconfig -o jsonpath={.data.value} | base64 -d >web.kubeconfig"
+}
+wl_config
 wl() { vm kubectl --kubeconfig web.kubeconfig "$@"; }
 wl wait nodes --all --for=condition=Ready --timeout=10m
 wl get nodes -o wide
@@ -397,6 +402,7 @@ tenant team-b 128 '{vcpus: 2, memoryGiB: 4, diskGiB: 20, clusters: 1}'
 vm sudo -H kubectl wait tenant/team-a --for=condition=Ready --timeout=1m
 # The cluster outlived the upgrade, and the new appliance takes its metrics.
 [ "$(available | cut -d' ' -f1)" = True ] || fail "cluster web is not Available after the upgrade: $(available)"
+wl_config
 wl wait nodes --all --for=condition=Ready --timeout=2m
 metrics_after "$(date +%s)"
 
