@@ -159,6 +159,10 @@ func (l *lab) etcdLossCheck(cluster string, wl func(stdin string, args ...string
 	if out, err := wl("", "wait", "pod", "-l", "app=lose-etcd", "--for=condition=Ready", "--timeout=50s"); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
+	endpoint := l.jsonpath("-n", l.ns, "get", "cluster", cluster, "-o", "jsonpath={.spec.controlPlaneEndpoint.host}")
+	stop, app, api := make(chan struct{}), make(chan []silence), make(chan []silence)
+	go func() { app <- silencesOf(newConnections(), "http://"+address, stop) }()
+	go func() { api <- silencesOf(apiConnections(), "https://"+endpoint+":6443/readyz", stop) }()
 	silent := 0
 	l.eventually("the API is dead", 10*time.Minute, func() string {
 		if _, err := wl("", "get", "namespace", "default", "--request-timeout=5s"); err == nil {
@@ -172,8 +176,6 @@ func (l *lab) etcdLossCheck(cluster string, wl func(stdin string, args ...string
 	})
 	t.Logf("etcd is gone from %s", strings.Join(lost, ", "))
 
-	stop, app := make(chan struct{}), make(chan time.Duration)
-	go func() { app <- longestSilence("http://"+address, stop) }()
 	start := time.Now()
 	b, err := exec.CommandContext(t.Context(), "timeout", "40m", "kurnik", "cluster", "restore", cluster, "--tenant", l.tenant,
 		"--snapshot", newest.Name, "--yes", "--context", l.context).CombinedOutput()
@@ -193,6 +195,8 @@ func (l *lab) etcdLossCheck(cluster string, wl func(stdin string, args ...string
 	l.eventually("every node is Ready and has a machine", 20*time.Minute, func() string {
 		return l.nodesAndMachines(cluster, len(names)+1, wl)
 	})
+	close(stop)
+	measured(t, "silent from the loss to the end of the restore: API %s; application %s", silences(<-api), silences(<-app))
 	l.eventually("a pod starts with the data of its volume", 10*time.Minute, func() string {
 		if out, err := wl("", "rollout", "restart", "deploy/smoke"); err != nil {
 			return out
@@ -206,8 +210,6 @@ func (l *lab) etcdLossCheck(cluster string, wl func(stdin string, args ...string
 		}
 		return ""
 	})
-	close(stop)
-	measured(t, "an application on the worker was silent for at most %s meanwhile, its own restart included", (<-app).Round(time.Second))
 }
 
 // nodesAndMachines says what is missing until the cluster has want machines,
