@@ -47,12 +47,16 @@ const (
 	addressHandover = 10 * time.Second
 )
 
+// annotationCAPIPaused stops Cluster API's controllers on the object that has it.
+const annotationCAPIPaused = "cluster.x-k8s.io/paused"
+
 var gvkMachine = gvkCluster.GroupVersion().WithKind("Machine")
 
 // AddressHandoverReconciler moves LoadBalancer addresses off a node before it
 // is removed. One node announces an address; when that node just goes, the
-// address is silent until the lease runs out. It never keeps a Machine longer
-// than addressHandover, also when the node is dead and gives nothing up.
+// address is silent until the lease runs out. It waits a fixed time and does
+// not ask the node, so a dead node is held no longer than a living one. Only a
+// paused cluster waits longer: nothing moves there.
 type AddressHandoverReconciler struct {
 	client.Client
 	Recorder record.EventRecorder
@@ -70,6 +74,10 @@ func (r *AddressHandoverReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 	if !awaitsHandover(m) {
 		return ctrl.Result{}, nil
+	}
+	// Cluster API copies no label to the node of a paused cluster.
+	if paused, err := r.paused(ctx, m); err != nil || paused {
+		return ctrl.Result{RequeueAfter: addressHandover}, err
 	}
 	now := time.Now
 	if r.Now != nil {
@@ -101,9 +109,23 @@ func (r *AddressHandoverReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if err := r.Patch(ctx, m, base); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(fmt.Errorf("letting the drain of machine %s begin: %w", m.GetName(), err))
 	}
-	r.Recorder.Event(m, corev1.EventTypeNormal, "AddressesMoved",
-		"The node no longer announces LoadBalancer addresses; its drain can begin")
+	r.Recorder.Eventf(m, corev1.EventTypeNormal, "AddressHandoverDone",
+		"The node had %s to give up the LoadBalancer addresses it announces; its drain can begin", addressHandover)
 	return ctrl.Result{}, nil
+}
+
+// paused tells whether the Machine or its Cluster is paused.
+func (r *AddressHandoverReconciler) paused(ctx context.Context, m *unstructured.Unstructured) (bool, error) {
+	if _, found := m.GetAnnotations()[annotationCAPIPaused]; found {
+		return true, nil
+	}
+	c := &unstructured.Unstructured{}
+	c.SetGroupVersionKind(gvkCluster)
+	key := client.ObjectKey{Namespace: m.GetNamespace(), Name: m.GetLabels()[LabelClusterName]}
+	if err := r.Get(ctx, key, c); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return clusterPaused(c), nil
 }
 
 // awaitsHandover tells whether the Machine is being deleted and still holds

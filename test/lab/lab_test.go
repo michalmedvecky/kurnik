@@ -361,6 +361,8 @@ spec:
 	}
 	l.volumeGuardCheck(wl)
 	l.releasedVolumeCheck(wl)
+	// 4'. An address outlives the node that announces it (issue #176).
+	l.addressHandoverCheck("app", lb, wl)
 
 	// 4a. Tenant isolation: every node holds its tenant's firewall rules,
 	// the tenant reaches itself and not another tenant.

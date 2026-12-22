@@ -103,6 +103,47 @@ func TestAddressHandover(t *testing.T) {
 	}
 }
 
+// Nothing happens while the cluster or the machine is paused: Cluster API
+// would not copy the label to the node, and the time would pass unused.
+func TestAddressHandoverPaused(t *testing.T) {
+	cluster := func(paused bool) *unstructured.Unstructured {
+		c := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"paused": paused}}}
+		c.SetGroupVersionKind(gvkCluster)
+		c.SetNamespace("tenant-a")
+		c.SetName("web")
+		return c
+	}
+	pausedMachine := handoverMachine("", true, true)
+	ann := pausedMachine.GetAnnotations()
+	ann[annotationCAPIPaused] = ""
+	pausedMachine.SetAnnotations(ann)
+	for name, tc := range map[string]struct {
+		cluster, machine *unstructured.Unstructured
+		wantLabel        bool
+	}{
+		"paused cluster":  {cluster(true), handoverMachine("", true, true), false},
+		"paused machine":  {cluster(false), pausedMachine, false},
+		"running cluster": {cluster(false), handoverMachine("", true, true), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := fake.NewClientBuilder().WithObjects(tc.cluster, tc.machine).Build()
+			r := &AddressHandoverReconciler{Client: c, Recorder: record.NewFakeRecorder(1)}
+			key := client.ObjectKeyFromObject(tc.machine)
+			res, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+			if err != nil || res.RequeueAfter == 0 {
+				t.Fatalf("got %v %v, want to look again later", res, err)
+			}
+			got := newMachine()
+			if err := c.Get(t.Context(), key, got); err != nil {
+				t.Fatal(err)
+			}
+			if _, found := got.GetLabels()[LabelNodeLeaving]; found != tc.wantLabel {
+				t.Errorf("labelled: %t, want %t", found, tc.wantLabel)
+			}
+		})
+	}
+}
+
 // A machine that is gone, for example after a forced deletion, is no error.
 func TestAddressHandoverMachineGone(t *testing.T) {
 	r := &AddressHandoverReconciler{Client: fake.NewClientBuilder().Build(), Recorder: record.NewFakeRecorder(1)}

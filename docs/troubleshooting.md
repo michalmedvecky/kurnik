@@ -191,7 +191,19 @@ One node announces each address. When a node is replaced, for example in a
 Kubernetes upgrade, a cluster of class `standard-v0.3.1` or newer first moves
 its addresses to another node. In a cluster of an older class an address can
 stay silent for up to about 40 seconds then. A node that dies takes its
-addresses with it for about as long in every class.
+addresses with it for about as long in every class. A service with
+`externalTrafficPolicy: Local` is announced only from nodes that run its pods:
+give it two or more replicas on different nodes.
+
+From class `standard-v0.3.1` on, control-plane nodes announce no addresses, so
+a cluster needs a worker for its `LoadBalancer` services.
+
+### A worker is not removed: "Waiting for pre-drain hooks"
+
+`kubectl -n tenant-<tenant> describe machine <machine>` shows this for about
+10 seconds while the node's `LoadBalancer` addresses move to another node. If
+it stays, the kurnik operator is not running (`kubectl -n kurnik-system get
+pods`) or the cluster is paused. The worker goes on once that is put right.
 
 ### A volume claim stays Pending
 
