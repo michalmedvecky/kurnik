@@ -35,7 +35,14 @@ import {
 } from '@mui/material';
 import { useEffect, useState } from 'react';
 import { AdmissionAnswer, clearRestore, restoreCluster } from '../api';
-import { EtcdRestore, restoreMarked, restoreQuestion } from '../lib/etcdRestore';
+import {
+  EtcdRestore,
+  etcdRestore,
+  restoreMarked,
+  restoreQuestion,
+  restoreSituation,
+  sameLoss,
+} from '../lib/etcdRestore';
 import { parseReason } from '../lib/reasons';
 import { ClusterObject, Condition, EtcdSnapshotObject } from '../resources/types';
 import { ReasonAlert } from './common';
@@ -54,36 +61,61 @@ export function RestoreClusterDialog({
   const { t } = useTranslation();
   const { name, namespace = '', resourceVersion } = cluster.metadata;
   const snapshotName = snapshot.metadata.name;
-  // Asked once per dialog: the watch may bring the marks back for a moment.
-  const [marked, setMarked] = useState(() => restoreMarked(cluster, snapshotName));
-  const [check, setCheck] = useState<AdmissionAnswer | null>(null);
+  const situation = restoreSituation(cluster);
+  // Someone's restore that can still be cancelled: removing the mark would
+  // cancel it, and the webhook lets no other begin.
+  const blocked = !!etcdRestore(cluster)?.cancellable;
+  // In which situation the mark was taken off; the watch shows it later.
+  const [clearedIn, setClearedIn] = useState<string | null>(null);
+  const marked = clearedIn !== situation && restoreMarked(cluster, snapshotName);
+  // The answer belongs to the situation it was given in.
+  const [asked, setAsked] = useState<{ situation: string; answer: AdmissionAnswer } | null>(null);
+  const check = asked?.situation === situation ? asked.answer : null;
+  const [changed, setChanged] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (marked) {
+    if (marked || blocked) {
       return;
     }
     let live = true;
-    restoreCluster(namespace, name, snapshotName, false).then(a => live && setCheck(a));
+    setTyped('');
+    restoreCluster(namespace, name, snapshotName, false).then(
+      answer => live && setAsked({ situation, answer })
+    );
     return () => {
       live = false;
     };
-  }, [marked, namespace, name, snapshotName]);
+  }, [marked, blocked, situation, namespace, name, snapshotName]);
 
-  const loss = restoreQuestion(check?.error ?? null);
+  const loss = marked || blocked ? null : restoreQuestion(check?.error ?? null);
 
   async function clear() {
     setBusy(true);
+    // The version of the object in which the mark, and no restore, was seen.
     const answer = await clearRestore(namespace, name, resourceVersion);
     setBusy(false);
     setFailure(answer.error);
-    setMarked(!!answer.error);
+    if (!answer.error) {
+      setClearedIn(situation);
+    }
   }
 
   async function restore() {
     setBusy(true);
+    setFailure(null);
+    // What is confirmed has to be what is true now: the page does not see
+    // everything that the answer depends on.
+    const now = await restoreCluster(namespace, name, snapshotName, false);
+    if (!sameLoss(restoreQuestion(now.error), loss)) {
+      setBusy(false);
+      setTyped('');
+      setChanged(true);
+      setAsked({ situation, answer: now });
+      return;
+    }
     const answer = await restoreCluster(namespace, name, snapshotName, true);
     setBusy(false);
     setFailure(answer.error);
@@ -102,7 +134,14 @@ export function RestoreClusterDialog({
             time: new Date(snapshot.spec.time).toLocaleString(),
           })}
         </Typography>
-        {marked && (
+        {blocked && (
+          <Alert severity="info">
+            {t(
+              'A restore of this cluster has just begun. Cancel that one first if you want another.'
+            )}
+          </Alert>
+        )}
+        {marked && !blocked && (
           <Alert
             severity="info"
             action={
@@ -116,7 +155,7 @@ export function RestoreClusterDialog({
             )}
           </Alert>
         )}
-        {!marked && !check && <LinearProgress sx={{ mb: 2 }} />}
+        {!marked && !blocked && !check && <LinearProgress sx={{ mb: 2 }} />}
         {check?.unreachable && (
           <Alert severity="warning">
             {t('Could not ask the platform whether the cluster can be restored: {{error}}', {
@@ -132,6 +171,11 @@ export function RestoreClusterDialog({
             {t(
               'The platform did not say what would be lost, so the console does not start the restore. Its kurnik may be older than this console.'
             )}
+          </Alert>
+        )}
+        {loss && changed && (
+          <Alert severity="info" sx={{ mb: 2 }}>
+            {t('The cluster has changed meanwhile. Read again what a restore would do.')}
           </Alert>
         )}
         {loss && (
@@ -181,11 +225,16 @@ export function RestoreClusterDialog({
 }
 
 /** The phases of a restore, as docs/cluster-backup.md describes them. */
-function restorePhaseText(t: T, phase: string): string {
+function restorePhaseText(t: T, { phase, cancellable }: EtcdRestore): string {
   switch (phase) {
     case 'SavingPresentState':
       return t('A backup of the present state is taken. Nothing has changed yet.');
     case 'PreparingSnapshot':
+      if (!cancellable) {
+        return t(
+          'The backup is made ready for the new node. This restore took the place of an earlier one that had already replaced or removed the control plane, so it cannot be cancelled.'
+        );
+      }
       return t('The backup is made ready for the new node. Nothing has changed yet.');
     case 'RemovingControlPlane':
       return t('The old control-plane nodes are being deleted.');
@@ -221,9 +270,7 @@ export function RestoreSection({
     <SectionBox title={t('Restore from backup {{name}}', { name: restore.snapshot })}>
       <LinearProgress sx={{ mb: 2 }} />
       <Typography paragraph>
-        {restore.cancelling
-          ? t('The restore is being cancelled.')
-          : restorePhaseText(t, restore.phase)}
+        {restore.cancelling ? t('The restore is being cancelled.') : restorePhaseText(t, restore)}
       </Typography>
       {restore.message && (
         <Alert severity="info" sx={{ whiteSpace: 'pre-wrap', mb: 1 }}>

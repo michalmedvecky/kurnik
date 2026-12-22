@@ -19,6 +19,7 @@
 // and the condition EtcdRestore say of a restore.
 
 import { ClusterObject, Condition } from '../resources/types';
+import { annotationClassMove } from './classMove';
 import { findCondition } from './clusterState';
 import { parseReason } from './reasons';
 
@@ -92,4 +93,31 @@ export function lastRestore(c: ClusterObject): Condition | null {
 export function restoreMarked(c: ClusterObject, snapshot: string): boolean {
   const ann = c.metadata.annotations ?? {};
   return ann[annotationRestoreSnapshot] === snapshot || !!ann[annotationRestoreConfirm];
+}
+
+/**
+ * What the answer to a restore depends on, as far as the page sees it: the
+ * webhook is asked again when it changes, because someone else may start a
+ * restore, move the cluster or fill the quota while a dialog is open.
+ */
+export function restoreSituation(c: ClusterObject): string {
+  const ann = c.metadata.annotations ?? {};
+  const restore = etcdRestore(c);
+  return JSON.stringify([
+    ann[annotationRestoreSnapshot],
+    ann[annotationRestoreConfirm],
+    restore && [restore.snapshot, restore.phase, restore.cancellable],
+    ann[annotationClassMove],
+    c.spec.topology?.classRef.name,
+    c.spec.topology?.version,
+    c.spec.paused === true,
+    findCondition(c.status?.conditions, 'EtcdBackup')?.reason,
+  ]);
+}
+
+/** Whether two answers say the same but for the age of the snapshot. */
+export function sameLoss(a: string[] | null, b: string[] | null): boolean {
+  const ageless = (loss: string[] | null) =>
+    JSON.stringify(loss?.map(s => s.replace(/, [0-9dhmin ]+ ago \(/, ' (')));
+  return ageless(a) === ageless(b);
 }

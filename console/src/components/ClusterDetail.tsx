@@ -464,7 +464,7 @@ export function ClusterDetail() {
         }
         onDelete={() => setDeleting(true)}
       />
-      {moving && newerClasses.length > 0 && (
+      {moving && (
         <MoveClusterDialog
           cluster={cluster.jsonData}
           targets={newerClasses}

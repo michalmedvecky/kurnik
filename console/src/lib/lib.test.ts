@@ -47,7 +47,14 @@ import {
   poolSizes,
   workerCountLabel,
 } from './clusterState';
-import { etcdRestore, lastRestore, restoreMarked, restoreQuestion } from './etcdRestore';
+import {
+  etcdRestore,
+  lastRestore,
+  restoreMarked,
+  restoreQuestion,
+  restoreSituation,
+  sameLoss,
+} from './etcdRestore';
 import {
   accessProblem,
   buildKubeconfig,
@@ -799,5 +806,27 @@ describe('restores', () => {
     expect(restoreMarked(c, 'web-1')).toBe(true);
     expect(restoreMarked(c, 'web-2')).toBe(false);
     expect(restoreMarked(cluster({}), 'web-1')).toBe(false);
+  });
+  it('compares answers without the age of the snapshot', () => {
+    const at = (age: string, rest = 'Volumes stay.') => [
+      `Cluster "web" would go back to its state of 2026-12-22 00:00 UTC, ${age} ago (snapshot web-1).`,
+      rest,
+    ];
+    expect(sameLoss(at('59 min'), at('1 h 0 min'))).toBe(true);
+    expect(sameLoss(at('59 min'), at('2 d 3 h'))).toBe(true);
+    expect(sameLoss(at('59 min'), at('59 min', 'The present state is NOT saved first.'))).toBe(
+      false
+    );
+    expect(sameLoss(at('59 min'), null)).toBe(false);
+  });
+  it('notices what changes the answer', () => {
+    const before = restoreSituation(cluster({}));
+    expect(restoreSituation(cluster({ other: 'x' }))).toBe(before);
+    expect(restoreSituation(state('{"snapshot":"web-1","phase":"SavingPresentState"}'))).not.toBe(
+      before
+    );
+    const full = cluster({});
+    full.status!.conditions!.push({ type: 'EtcdBackup', status: 'False', reason: 'QuotaUsedUp' });
+    expect(restoreSituation(full)).not.toBe(before);
   });
 });
