@@ -1,0 +1,79 @@
+name: Node image
+
+# Builds the node image of test/nested/node-image.sh once per Kubernetes
+# version, image-builder release and script, and keeps it in the Actions
+# cache. Called by the workflows that make clusters on nested Proxmox
+# (e2e-proxmox.yml, appliance.yml); they restore it with the key this
+# returns.
+
+on:
+  workflow_call:
+    outputs:
+      key:
+        description: Cache key of /mnt/node-image.qcow2.
+        value: ${{ jobs.node-image.outputs.key }}
+      kubernetes-version:
+        description: The image's Kubernetes version.
+        value: ${{ jobs.node-image.outputs.kubernetes-version }}
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  KUBERNETES_VERSION: v1.36.7
+  IMAGE_BUILDER_REF: v0.1.55
+
+jobs:
+  node-image:
+    name: Build or find
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      kubernetes-version: ${{ steps.key.outputs.kubernetes-version }}
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Cache key
+        id: key
+        run: |
+          echo "key=node-image-${KUBERNETES_VERSION}-${IMAGE_BUILDER_REF}-${{ hashFiles('test/nested/node-image.sh') }}" >> "$GITHUB_OUTPUT"
+          echo "kubernetes-version=$KUBERNETES_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the image
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/node-image.qcow2
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - name: Enable KVM
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: test/nested/enable-kvm.sh
+
+      - name: Build the image
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -yq python3-venv qemu-system-x86 qemu-utils xorriso >/dev/null
+          sudo chown "$USER" /mnt
+          test/nested/node-image.sh /mnt/node-image.qcow2 2>&1 | tee /mnt/node-image.log
+
+      - name: Show the end of the log
+        if: failure()
+        run: test/nested/annotate.sh /mnt/node-image.log 60
+
+      - name: Save the image
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/node-image.qcow2
+          key: ${{ steps.key.outputs.key }}

@@ -11,10 +11,12 @@ on:
     branches: [main]
     tags: ['v*']
     paths: ['appliance/**', '.github/workflows/appliance.yml', 'cmd/kurnik/**', 'patches/**', 'Dockerfile',
-            'test/nested/pve-up.sh', 'test/nested/appliance-e2e.sh']
+            'test/nested/pve-up.sh', 'test/nested/appliance-e2e.sh',
+            'test/nested/node-image.sh', '.github/workflows/node-image.yml']
   pull_request:
     paths: ['appliance/**', '.github/workflows/appliance.yml', 'cmd/kurnik/**', 'patches/**', 'Dockerfile',
-            'test/nested/pve-up.sh', 'test/nested/appliance-e2e.sh']
+            'test/nested/pve-up.sh', 'test/nested/appliance-e2e.sh',
+            'test/nested/node-image.sh', '.github/workflows/node-image.yml']
   workflow_dispatch:
 
 permissions: {}
@@ -100,18 +102,26 @@ jobs:
           retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
           compression-level: 0
 
+  node-image:
+    name: Node image
+    permissions:
+      contents: read
+    uses: ./.github/workflows/node-image.yml
+
   e2e:
     name: Install with the appliance on nested Proxmox
-    # Imports the image into a throwaway Proxmox VE (test/nested/pve-up.sh),
-    # drives the setup wizard, makes a tenant and runs the upgrade mode
-    # (test/nested/appliance-e2e.sh, issue #134).
-    needs: appliance
+    # Downloads the image into a throwaway Proxmox VE (test/nested/pve-up.sh)
+    # through its API, drives the setup wizard, makes a tenant and a cluster
+    # of it, and runs the upgrade mode (test/nested/appliance-e2e.sh, issues
+    # #134 and #148).
+    needs: [appliance, node-image]
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       WORK: /mnt/kurnik-ci
+      KUBERNETES_VERSION: ${{ needs.node-image.outputs.kubernetes-version }}
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -131,10 +141,24 @@ jobs:
           name: appliance
           path: /mnt/appliance-out
 
+      - name: Restore the node image
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/node-image.qcow2
+          key: ${{ needs.node-image.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
       - name: Install tools
         run: |
           test/nested/enable-kvm.sh
-          sudo apt-get install -yq lvm2 thin-provisioning-tools jq >/dev/null
+          sudo apt-get install -yq lvm2 thin-provisioning-tools jq qemu-utils >/dev/null
+          # kurnik on the workstation, for the node template (docs/appliance.md).
+          go build -o "$HOME/go/bin/kurnik" ./cmd/kurnik
 
       - name: Start Proxmox VE
         run: test/nested/pve-up.sh 2>&1 | tee "$WORK/logs/40-pve.log"
@@ -142,7 +166,8 @@ jobs:
       - name: Install with the appliance
         run: |
           (cd /mnt/appliance-out && sha256sum -c ./*.qcow2.sha256)
-          test/nested/appliance-e2e.sh /mnt/appliance-out/*.qcow2 2>&1 | tee "$WORK/logs/50-appliance.log"
+          test/nested/appliance-e2e.sh /mnt/appliance-out/*.qcow2 /mnt/node-image.qcow2 "$KUBERNETES_VERSION" 2>&1 |
+            tee "$WORK/logs/50-appliance.log"
 
       - name: Collect diagnostics
         if: failure()
@@ -153,8 +178,11 @@ jobs:
           ssh "${k[@]}" root@192.0.2.10 'qm config 7050; qm status 7050 --verbose; pvesh get /cluster/tasks --output-format json' \
             > "$d/proxmox.txt" 2>&1 || true
           ssh "${k[@]}" kurnik@203.0.113.10 'sudo journalctl --no-pager -u "kurnik-*" -n 400;
-            sudo cat /var/lib/kurnik-appliance/install.log; sudo -H kubectl get pods,proxmoxenvironment,tenant -A' \
+            sudo cat /var/lib/kurnik-appliance/install.log; sudo -H kubectl get pods,proxmoxenvironment,tenant -A;
+            sudo -H kubectl get clusters,machines,proxmoxmachines -A -o wide;
+            sudo -H kubectl get events -n tenant-team-a --sort-by=.lastTimestamp | tail -n 60' \
             > "$d/appliance.txt" 2>&1 || true
+          cat "$d/appliance.txt"
           test/nested/annotate.sh "$d/appliance.txt" 60
 
       - name: Upload diagnostics

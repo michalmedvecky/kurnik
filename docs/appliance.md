@@ -26,7 +26,8 @@ every node:
 - a node template per Kubernetes version, in a pool such as
   `kurnik-images`. The appliance does not make one yet: build and import it
   from a workstation as [Node templates](poc-quickstart.md#node-templates)
-  describes. Without one, kurnik installs but cannot make clusters;
+  describes, after the install (see [the end of step 6](#node-template)).
+  Without one, kurnik installs but cannot make clusters;
 - a storage with the content type Import (Datacenter, Storage, the storage,
   Content), to upload the image to;
 - an address for the appliance on a network that reaches the Proxmox API
@@ -194,6 +195,19 @@ Run them and click *I deleted it, check*. Once Proxmox refuses the token,
 the wizard forgets it, deletes the setup code and switches itself off for
 good. kurnik's operator works with the narrow platform token that
 `kurnik init` made.
+
+<a id="node-template"></a>For the node template, `kurnik image import` on
+your workstation takes the appliance's environment file and a token with
+`Administrator` on `/` (make one as in step 3, and delete it afterwards). As
+`--vmid`, use the template VMID the wizard suggested, outside the range of
+cluster VMIDs:
+
+```shell
+ssh kurnik@<address> sudo cat /var/lib/kurnik-appliance/environment.yaml > environment.yaml
+kurnik image import --environment environment.yaml --token-file token \
+  --file ~/images/kube-v1.36.7/ubuntu-2404-kube-v1.36.7 --kubernetes-version v1.36.7 \
+  --vmid 1000 --import-storage local
+```
 
 To work with the management cluster, sign in with `ssh kurnik@<address>` and
 use `sudo kubectl ...` (the kubeconfig is root's). Next: a tenant and a
