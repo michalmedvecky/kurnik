@@ -40,13 +40,19 @@ const (
 )
 
 // moveStart is the release the cluster starts on, and its file: the oldest, or
-// the first one with Flatcar nodes. The older ones have no variable nodeOS.
+// the first one that does for Flatcar nodes or for several control-plane nodes.
+// Those before standard-v0.4.0 have no variable nodeOS.
 func (l *lab) moveStart() (release, file string) {
 	file = l.clusterFile(moveName, 1)
 	release = oldestClass
 	if nodeOS() == "flatcar" {
 		release = "standard-v0.4.0"
 	} else {
+		if controlPlanes(l.t) > 1 {
+			// The first with kubeadm timeouts that nodes on a slow machine
+			// meet when they join (issue #108).
+			release = "standard-v0.3.0"
+		}
 		file = strings.Replace(file, "    - {name: nodeOS, value: "+nodeOS()+"}\n", "", 1)
 	}
 	return release, strings.Replace(file, newestClass, release, 1)
@@ -129,7 +135,7 @@ spec:
 		})
 	}
 	l.eventually("add-ons and machines settled", 15*time.Minute, func() string {
-		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != 2 {
+		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != controlPlanes(t)+1 {
 			return fmt.Sprintf("machines %v (%v)", m, err)
 		}
 		if out := l.chartsNotReady(from, 5); out != "" {
@@ -215,7 +221,7 @@ spec:
 
 	// 4. All of it is new, and nothing was uninstalled on the way.
 	now, all, err := l.machines(moveName)
-	if err != nil || !all || len(now) != 2 {
+	if err != nil || !all || len(now) != controlPlanes(t)+1 {
 		t.Errorf("machines after the move: %v, all Running: %v (%v)", now, all, err)
 	}
 	for _, m := range now {
@@ -364,6 +370,12 @@ func (l *lab) notSettled() string {
 // longestAPISilence is longestSilence for a workload cluster's API, whose
 // certificate the runner does not know.
 func longestAPISilence(url string, stop <-chan struct{}) time.Duration {
-	return longestSilenceOf(http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true,
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}, url, stop) //nolint:gosec // only whether it answers
+	return longestSilenceOf(apiConnections(), url, stop)
+}
+
+// apiConnections is newConnections for an API server, whose certificate it
+// does not check.
+func apiConnections() http.Client {
+	return http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true,
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // only whether it answers
 }

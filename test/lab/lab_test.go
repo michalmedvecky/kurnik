@@ -34,6 +34,10 @@ limitations under the License.
 // instead of the class defaults (4 and 8 GiB), for small test machines; the
 // vCPUs and disks, which the quota checks count, stay the class defaults.
 //
+// Optional: KURNIK_LAB_CONTROL_PLANES=3 gives the clusters of TestClassMove
+// (KURNIK_LAB_MOVE=1) and TestEtcdRestore (KURNIK_LAB_ETCD_RESTORE=1) three
+// control-plane nodes; run those tests alone (-run) then.
+//
 // Optional: KURNIK_LAB_NODE_OS=flatcar makes the nodes Flatcar instead of
 // Ubuntu (class variable nodeOS); its node template must be imported.
 //
@@ -840,7 +844,7 @@ spec:
   topology:
     classRef: {name: standard-v0.6.0, namespace: kurnik-system}
     version: v1.36.7
-    controlPlane: {replicas: 1}
+    controlPlane: {replicas: %d}
     workers:
       machineDeployments:
       - {class: worker, name: pool-1, replicas: %d}
@@ -854,13 +858,28 @@ func nodeOS() string {
 	return "ubuntu"
 }
 
+// controlPlanes is how many control-plane nodes the clusters of TestClassMove
+// and TestEtcdRestore have, KURNIK_LAB_CONTROL_PLANES: 1, or 3. The other
+// tests count on 1.
+func controlPlanes(t *testing.T) int {
+	switch v := os.Getenv("KURNIK_LAB_CONTROL_PLANES"); v {
+	case "", "1":
+		return 1
+	case "3":
+		return 3
+	default:
+		t.Fatalf("KURNIK_LAB_CONTROL_PLANES %q: want 1 or 3", v)
+		return 0
+	}
+}
+
 // clusterFile is the test's cluster with the given workers, with
 // KURNIK_LAB_KUBERNETES_VERSION (default v1.36.7), KURNIK_LAB_NODE_OS and
 // KURNIK_LAB_NODE_MEMORY_GIB applied. The override repeats the class's
 // default vCPUs and disks, which the quota checks count on: keep them equal
 // to the class's defaults.
 func (l *lab) clusterFile(name string, workers int) string {
-	f := fmt.Sprintf(clusterYAML, name, l.ns, workers) + fmt.Sprintf(`    variables:
+	f := fmt.Sprintf(clusterYAML, name, l.ns, controlPlanes(l.t), workers) + fmt.Sprintf(`    variables:
     - {name: nodeOS, value: %s}
 `, nodeOS())
 	if m := os.Getenv("KURNIK_LAB_NODE_MEMORY_GIB"); m != "" {

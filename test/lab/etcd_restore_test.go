@@ -90,11 +90,8 @@ func (l *lab) etcdRestoreCheck(cluster string, wl func(stdin string, args ...str
 	if err != nil {
 		t.Fatal(err)
 	}
-	controlPlane := func() string {
-		return l.jsonpath("-n", l.ns, "get", "machines", "-l", "cluster.x-k8s.io/cluster-name="+cluster+",cluster.x-k8s.io/control-plane",
-			"-o", "jsonpath={.items[*].metadata.name}")
-	}
-	oldControlPlane := controlPlane()
+	oldControlPlane := l.jsonpath("-n", l.ns, "get", "machines", "-l", "cluster.x-k8s.io/cluster-name="+cluster+",cluster.x-k8s.io/control-plane",
+		"-o", "jsonpath={.items[*].metadata.name}")
 
 	// The owner is told what is lost, and may do it.
 	out, err := l.kubectl("", "-n", l.ns, "annotate", "cluster", cluster, "kurnik.run/etcd-restore-snapshot="+snapshot,
@@ -105,9 +102,9 @@ func (l *lab) etcdRestoreCheck(cluster string, wl func(stdin string, args ...str
 
 	address := must("get", "svc", "smoke", "-o", "jsonpath={.status.loadBalancer.ingress[0].ip}")
 	endpoint := l.jsonpath("-n", l.ns, "get", "cluster", cluster, "-o", "jsonpath={.spec.controlPlaneEndpoint.host}")
-	done, app, api := make(chan struct{}), make(chan time.Duration), make(chan time.Duration)
-	go func() { app <- longestSilence("http://"+address, done) }()
-	go func() { api <- longestAPISilence("https://"+endpoint+":6443/readyz", done) }()
+	done, app, api := make(chan struct{}), make(chan []silence), make(chan []silence)
+	go func() { app <- silencesOf(newConnections(), "http://"+address, done) }()
+	go func() { api <- silencesOf(apiConnections(), "https://"+endpoint+":6443/readyz", done) }()
 	restore := func(snapshot string) {
 		t.Helper()
 		start := time.Now()
@@ -123,21 +120,13 @@ func (l *lab) etcdRestoreCheck(cluster string, wl func(stdin string, args ...str
 	if out := must("get", "configmaps", "-o", "name"); !strings.Contains(out, "configmap/deleted-later") || strings.Contains(out, "made-later") {
 		t.Errorf("the cluster did not go back to the snapshot; it has %s", out)
 	}
-	settled := func() string {
-		machines, all, err := l.machines(cluster)
-		if err != nil || !all || len(machines) != len(before) {
-			return "machines " + strings.Join(machines, " ") + " " + errText(err)
-		}
-		nodes, err := wl("", "get", "nodes", "-o", `jsonpath={range .items[*]}{.metadata.name}={range .status.conditions[?(@.type=="Ready")]}{.status}{end} {end}`)
-		if ready := strings.Fields(nodes); err != nil || len(ready) != len(machines) || strings.Count(nodes, "=True") != len(ready) {
-			return nodes + " " + errText(err)
-		}
-		return ""
-	}
+	settled := func() string { return l.nodesAndMachines(cluster, len(before), wl) }
 	l.eventually("every node is Ready and has a machine", 20*time.Minute, settled)
 	after, _, _ := l.machines(cluster)
-	if controlPlane() == oldControlPlane {
-		t.Errorf("the control plane %s was not replaced", oldControlPlane)
+	for _, m := range strings.Fields(oldControlPlane) {
+		if slices.Contains(after, m) {
+			t.Errorf("control-plane machine %s was not replaced", m)
+		}
 	}
 	for _, m := range before {
 		if !strings.Contains(oldControlPlane, m) && !slices.Contains(after, m) {
@@ -152,7 +141,7 @@ func (l *lab) etcdRestoreCheck(cluster string, wl func(stdin string, args ...str
 		return ""
 	})
 	close(done)
-	t.Logf("longest silence during the restore: application %s, API %s", (<-app).Round(time.Second), (<-api).Round(time.Second))
+	measured(t, "silent during the restore: API %s; application %s", silences(<-api), silences(<-app))
 
 	saved := slices.IndexFunc(snapshots(), func(s kurnikv1.EtcdSnapshot) bool { return s.Spec.Reason == etcdarchive.ReasonRestore })
 	if saved < 0 {

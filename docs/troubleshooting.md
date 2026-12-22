@@ -200,6 +200,15 @@ addresses with it for about as long in every class. A service with
 `externalTrafficPolicy: Local` is announced only from nodes that run its pods:
 give it two or more replicas on different nodes.
 
+<a id="load-balancer-without-api"></a>All addresses of a cluster can go silent when
+its API is away for longer than about a minute: a node may announce an address
+only while it can renew its claim with the API, and after that the address
+answers only as long as your router remembers the node. The applications still
+run and answer inside the cluster. The addresses come back by themselves some
+seconds after the API does. Three control-plane nodes keep the API up when one
+of them is lost; [a restore](cluster-backup.md#restore-a-cluster) takes it away
+for two to three minutes, and for longer when the control plane was dead before.
+
 From class `standard-v0.3.1` on, control-plane nodes announce no addresses, so
 a cluster needs a worker for its `LoadBalancer` services.
 

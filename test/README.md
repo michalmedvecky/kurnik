@@ -28,10 +28,19 @@ the cluster, restore it with `kurnik cluster restore` and check that the old
 state is back, that the worker and the volume's data stayed and that the
 download is closed. Then they restore the state from before that restore.
 
+`lab/etcd_loss_test.go` (`KURNIK_LAB_ETCD_RESTORE=1`, a leg of its own in CI)
+does the same with a cluster of its own, then deletes the data of most of its
+etcd members and brings the dead cluster back from the newest snapshot. CI
+gives it three control-plane nodes (`KURNIK_LAB_CONTROL_PLANES=3`) and an S3
+store outside the installation.
+
 `lab/move_test.go` (`KURNIK_LAB_MOVE=1`, a leg of its own in CI) moves a
 running cluster from the oldest class release to a copy of the newest one:
 first to a copy with a broken chart, where no node may change, then on to a
-good one. An application and the API are asked all the while.
+good one. An application and the API are asked all the while. CI runs it with
+one control-plane node and with three; three start from `standard-v0.3.0`, the
+first class whose kubeadm waits long enough for a slow machine, so a move of
+three from an older class is not tested.
 
 `lab/upgrade_test.go` checks that `kurnik init` of a new version leaves a
 running cluster alone (decision 0033): run it with `KURNIK_LAB_UPGRADE=before`
