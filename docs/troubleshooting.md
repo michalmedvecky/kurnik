@@ -139,6 +139,8 @@ says why (see the table above). `OverQuota` lists what it asks and what is
 left: remember the spare machine for updates (install page, [the
 quota](install.md#the-quota)). Raise the tenant's quota or make the
 cluster smaller; it starts within about a minute once it fits.
+`TenantNotReady` goes away by itself once the tenant is `Ready`; if it stays,
+see [above](#a-tenant-stays-not-ready).
 
 ### A cluster is refused at once
 

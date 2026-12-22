@@ -712,9 +712,10 @@ A cluster on a version its class does not offer is refused with
 `[UnsupportedVersion]` when it is created or upgraded. A cluster on a
 version its class no longer offers can still be scaled; moving it to
 another version needs an offered version. A running cluster keeps its
-class: no release takes running clusters yet, so moving one to another class is
-refused with `[ClassChange]`; create a cluster of the new class and move the
-workloads to it.
+class until its owner [moves it to a newer release](class-moves.md);
+`standard-v0.5.0` and newer take running clusters. Any other change of the
+class, such as to an older release or between `standard-*` and `hosted-*`, is
+refused with `[ClassChange]`.
 Each version needs its node image on Proxmox: this guide builds v1.36.7.
 [Upgrade a cluster](upgrade-kubernetes.md) says how to move to a newer one.
 
