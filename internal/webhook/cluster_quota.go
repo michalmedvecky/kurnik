@@ -86,9 +86,11 @@ const minWaiting = 10
 // checkWaiting refuses a new cluster of a tenant that has too many clusters
 // waiting for its quota already: twice as many as it may have running, or
 // minWaiting when that is more. A waiting cluster reserves nothing, so without
-// a limit a tenant could fill the management cluster with them. Clusters
-// created at the same moment may each fit and together pass the limit by a
-// few; the next one is refused.
+// a limit a tenant could fill the management cluster with them. A waiting
+// cluster being deleted counts until it is gone: its owner can hold it with a
+// finalizer. Clusters created at the same moment may each fit and together
+// pass the limit; every later one is refused. name exists already when a
+// create of it is about to fail with AlreadyExists, which says more.
 func (p ClusterPause) checkWaiting(ctx context.Context, ns, name string) (string, error) {
 	t, err := p.tenantOf(ctx, ns)
 	if err != nil || t == nil {
@@ -102,6 +104,9 @@ func (p ClusterPause) checkWaiting(ctx context.Context, ns, name string) (string
 	}
 	waiting := 0
 	for _, c := range all.Items {
+		if name != "" && c.GetName() == name {
+			return "", nil
+		}
 		if c.GetAnnotations()[controller.AnnotationGranted] != annotationTrue {
 			waiting++
 		}
@@ -111,8 +116,8 @@ func (p ClusterPause) checkWaiting(ctx context.Context, ns, name string) (string
 		return "", nil
 	}
 	return fmt.Sprintf("%s Cluster %q was not created: tenant %q has %d clusters waiting already, and at most %d may "+
-		"wait. Delete clusters that wait (kubectl get tenant %s -o jsonpath='{.status.clusters}' lists them), or ask "+
-		"a platform administrator to raise the tenant's quota.",
+		"wait. Delete some that wait (those without granted: true in kubectl get tenant %s -o "+
+		"jsonpath='{.status.clusters}'), or ask a platform administrator to raise the tenant's quota so that they start.",
 		reasonTooManyWaiting, name, t.Name, waiting, limit, t.Name), nil
 }
 

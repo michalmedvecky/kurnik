@@ -410,6 +410,19 @@ func TestWaitingClustersAreLimited(t *testing.T) {
 			}
 		})
 	}
+	// Clusters being deleted count, and a create of a name that exists is
+	// left to fail as such.
+	objs := existing(10, 0)
+	now := metav1.Now()
+	objs[0].SetDeletionTimestamp(&now)
+	objs[0].SetFinalizers([]string{"kurnik.run/test"})
+	least := quotaPause(t, kurnikv1.Quota{VCPUs: 1000, MemoryGiB: 1000, DiskGiB: 10000, Clusters: 1}, nil, objs...)
+	if r := handle(t, least, admissionv1.Create, nil, sized("web", 1, "")); r.Allowed {
+		t.Fatal("clusters being deleted do not count")
+	}
+	if r := handle(t, least, admissionv1.Create, nil, sized("waiting-1", 1, "")); !r.Allowed {
+		t.Fatalf("a create of an existing name was refused: %v", r.Result)
+	}
 	// A tenant at the limit can still change and shrink what it has.
 	p := quotaPause(t, kurnikv1.Quota{VCPUs: 1000, MemoryGiB: 1000, DiskGiB: 10000, Clusters: 1}, nil, existing(10, 0)...)
 	if r := handle(t, p, admissionv1.Update, sized("waiting-0", 2, ""), sized("waiting-0", 1, "")); !r.Allowed {

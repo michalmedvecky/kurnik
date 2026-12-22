@@ -144,6 +144,8 @@ cluster smaller; it starts within about a minute once it fits.
 
 `kubectl apply` fails with a reason in brackets:
 
+- `[TooManyWaiting]`: too many of the tenant's clusters wait for quota
+  already. Delete some of them, or raise the quota so that they start.
 - `[UnsupportedVersion]`: the class does not offer that Kubernetes
   version. `kubectl get clusterclass -n kurnik-system <class> -o
   jsonpath='{.metadata.annotations.kurnik\.run/kubernetes-versions}'`.

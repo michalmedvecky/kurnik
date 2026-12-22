@@ -287,6 +287,25 @@ spec:
 	})
 	l.must("", "-n", l.ns, "delete", "cluster", "too-big", "--wait=true")
 
+	// 2a. At most 10 clusters of so small a quota may wait. One that its owner
+	// paused is deleted like the others.
+	var waiting strings.Builder
+	names := make([]string, 0, 10)
+	for i := range 10 {
+		names = append(names, fmt.Sprintf("waiting-%d", i))
+		c := l.clusterFile(names[i], 3)
+		if i == 0 {
+			c = strings.Replace(c, "\nspec:\n", "\nspec:\n  paused: true\n", 1)
+		}
+		waiting.WriteString("---\n" + c)
+	}
+	l.must(waiting.String(), "apply", "-f", "-")
+	if out, err := l.kubectl(l.clusterFile("one-more", 1), "apply", "--dry-run=server", "-f", "-"); err == nil ||
+		!strings.Contains(out, "[TooManyWaiting]") {
+		t.Errorf("a cluster beside 10 waiting ones: want [TooManyWaiting], got %v\n%s", err, out)
+	}
+	l.must("", append([]string{"-n", l.ns, "delete", "cluster", "--wait=true", "--timeout=3m"}, names...)...)
+
 	// 3. A cluster that fits.
 	l.must(l.clusterFile("app", 1), "apply", "-f", "-")
 	dir := t.TempDir()
