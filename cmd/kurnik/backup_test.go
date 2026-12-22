@@ -237,6 +237,12 @@ func TestRestoreKindConfig(t *testing.T) {
 	}
 }
 
+func TestRestoreKindConfigHosted(t *testing.T) {
+	if c := string(restoreKindConfig("/p", true)); !strings.HasPrefix(c, string(kindConfig(true))) {
+		t.Fatalf("config:\n%s", c)
+	}
+}
+
 func TestPlacePKIRefusesNonEmpty(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "ca.crt"), []byte("x"), 0o600); err != nil {

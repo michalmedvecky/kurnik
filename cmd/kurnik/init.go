@@ -216,7 +216,7 @@ func (o initOptions) run() error {
 		}
 	}
 	ctx := "kind-" + o.kindName
-	if err := o.prepareHosted(ctx); err != nil {
+	if err := o.prepareHosted(); err != nil {
 		return err
 	}
 	kubectl := func(args ...string) error { return run("kubectl", append([]string{flagContext, ctx}, args...)...) }

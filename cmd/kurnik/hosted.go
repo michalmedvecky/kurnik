@@ -24,14 +24,18 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 // Hosted control planes (proposal 0003, decision 0037): Kamaji and its
 // Cluster API provider in the management cluster, and ports of this host at
 // which tenant networks reach the hosted API servers.
 const (
-	kamajiNS       = "kamaji-system"
-	kamajiProvider = "kamaji:v0.22.0"
+	kamajiNS             = "kamaji-system"
+	kamajiProvider       = "v0.22.0"
+	kamajiProviderImage  = "docker.io/clastix/cluster-api-control-plane-provider-kamaji"
+	kamajiProviderDigest = "sha256:5226f8beb5574d28eb4fa78934ceefee594d36b5583dff0a0ff2d72023a9cea4"
+	kamajiProviderDeploy = "deploy/capi-kamaji-controller-manager"
 	// hostedFirstPort is the first of the published node ports, two per
 	// cluster: API server and Konnectivity. Kubernetes gives nobody a node
 	// port below 30086 by itself, so these stay free for hosted clusters.
@@ -84,50 +88,65 @@ func hostedPortsIn(bindings string) (bool, error) {
 	return true, nil
 }
 
-// hostedInstalled is true when an earlier run installed Kamaji.
-func hostedInstalled(ctx string) bool {
-	_, err := output("kubectl", flagContext, ctx, "-n", kamajiNS, "get", "deploy", "kamaji")
-	return err == nil
-}
-
-// checkHostedPorts refuses hosted control planes in a kind cluster made
-// without their ports: kind cannot add ports later.
-func checkHostedPorts(kindName string) error {
-	ok, err := kindCluster(kindName).publishesHosted()
-	if err != nil || ok {
+// prepareHosted turns hosted on where the kind cluster has the ports: an
+// earlier run made it so. Asked for in a kind cluster without them, it
+// refuses, because kind cannot add ports later.
+func (o *initOptions) prepareHosted() error {
+	published, err := kindCluster(o.kindName).publishesHosted()
+	if err != nil {
 		return err
 	}
-	return fmt.Errorf("the kind cluster %q was made without the ports of hosted clusters (%d to %d), and kind cannot "+
-		"add them later. Make it again from a backup (docs/backup.md): kurnik backup, delete the kind cluster, then "+
-		"kurnik restore --hosted, and run this again", kindName, hostedFirstPort, hostedFirstPort+2*hostedClusters-1)
+	o.hosted, err = hostedOrRefuse(o.kindName, o.hosted, published)
+	return err
 }
 
-// prepareHosted turns hosted on where an earlier run did, and checks that
-// the kind cluster has the ports.
-func (o *initOptions) prepareHosted(ctx string) error {
-	o.hosted = o.hosted || hostedInstalled(ctx)
-	if !o.hosted {
-		return nil
+func hostedOrRefuse(kindName string, asked, published bool) (bool, error) {
+	if asked && !published {
+		return false, fmt.Errorf("the kind cluster %q was made without the ports of hosted clusters (%d to %d), and "+
+			"kind cannot add them later. Make it again from a backup, as docs/backup.md says under \"Adding hosted "+
+			"control planes\", and run this again", kindName, hostedFirstPort, hostedFirstPort+2*hostedClusters-1)
 	}
-	return checkHostedPorts(o.kindName)
+	return published, nil
 }
 
-// installHosted installs or updates Kamaji and its Cluster API provider from
-// the manifests in dir.
+// installHosted installs or updates Kamaji from the manifests in dir, then
+// its Cluster API provider. In this order: the provider looks for Kamaji's
+// CRDs only when it starts, and without them never watches control planes.
 func installHosted(ctx, dir string, kubectl func(...string) error) error {
 	step("Hosted control planes (Kamaji)")
-	if _, err := output("kubectl", flagContext, ctx, "-n", kamajiNS, "get", "deploy",
-		"capi-kamaji-controller-manager"); err != nil {
-		cmd := exec.Command("clusterctl", "init", "--kubeconfig-context", ctx, "--control-plane", kamajiProvider,
-			"--wait-providers")
+	manifests := filepath.Join(dir, "config", "hosted")
+	if err := kubectl("apply", "--server-side", "-f", filepath.Join(manifests, "namespace.yaml")); err != nil {
+		return err
+	}
+	if err := kubectlUntilWebhooksAnswer(ctx, "apply", "--server-side", "-n", kamajiNS, "-f",
+		filepath.Join(manifests, "kamaji.yaml")); err != nil {
+		return err
+	}
+	if err := kubectl("-n", kamajiNS, "rollout", "status", "deploy/kamaji", "--timeout=5m"); err != nil {
+		return err
+	}
+	image, err := output("kubectl", flagContext, ctx, "-n", kamajiNS, "get", kamajiProviderDeploy,
+		"--ignore-not-found", "-o", "jsonpath={.spec.template.spec.containers[0].image}")
+	if err != nil {
+		return fmt.Errorf("cannot look for the Kamaji provider: %w", err)
+	}
+	image = strings.TrimSpace(image)
+	if image == "" {
+		cmd := exec.Command("clusterctl", "init", "--kubeconfig-context", ctx, "--control-plane",
+			"kamaji:"+kamajiProvider, "--wait-providers")
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("clusterctl init of the Kamaji provider: %w", err)
 		}
+	} else if !strings.HasPrefix(image+"@", kamajiProviderImage+":"+kamajiProvider+"@") {
+		return fmt.Errorf("the installed Kamaji provider runs %s, this kurnik needs %s; run "+
+			"clusterctl upgrade apply --kubeconfig-context %s --control-plane %s/kamaji:%s, then this again",
+			image, kamajiProvider, ctx, kamajiNS, kamajiProvider)
 	}
-	if err := kubectlUntilWebhooksAnswer(ctx, "apply", "--server-side", "-n", kamajiNS, "-f",
-		filepath.Join(dir, "config", "hosted", "kamaji.yaml")); err != nil {
+	// clusterctl installs the image by tag; the digest pins it.
+	if err := kubectl("-n", kamajiNS, "set", "image", kamajiProviderDeploy,
+		"*="+kamajiProviderImage+":"+kamajiProvider+"@"+kamajiProviderDigest); err != nil {
 		return err
 	}
-	return kubectl("-n", kamajiNS, "rollout", "status", "deploy/kamaji", "--timeout=5m")
+	return kubectl("-n", kamajiNS, "rollout", "status", kamajiProviderDeploy, "--timeout=5m")
 }

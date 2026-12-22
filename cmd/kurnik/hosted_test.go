@@ -58,6 +58,20 @@ func TestKindConfigPorts(t *testing.T) {
 	}
 }
 
+func TestHostedOrRefuse(t *testing.T) {
+	for _, c := range []struct{ asked, published, want, refused bool }{
+		{false, false, false, false},
+		{false, true, true, false}, // an earlier run asked for it
+		{true, true, true, false},
+		{true, false, false, true},
+	} {
+		got, err := hostedOrRefuse("kurnik", c.asked, c.published)
+		if got != c.want || (err != nil) != c.refused {
+			t.Errorf("%+v: %t, %v", c, got, err)
+		}
+	}
+}
+
 // What kurnik asks of the rendered Kamaji manifests.
 func TestKamajiManifests(t *testing.T) {
 	b, err := kurnik.Manifests.ReadFile("config/hosted/kamaji.yaml")
