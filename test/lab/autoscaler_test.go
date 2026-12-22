@@ -137,6 +137,16 @@ func (l *lab) autoscalerCheck(cluster string, wl func(string, ...string) (string
 	})
 
 	lacksNoRight()
+	// The pod and its restarts: another pod starts a log of its own.
+	pod := func() string {
+		return l.jsonpath("-n", l.ns, "get", "pods",
+			"-l", "app.kubernetes.io/name=cluster-autoscaler,app.kubernetes.io/instance="+cluster,
+			"-o", `jsonpath={range .items[*]}{.metadata.uid} restarts {.status.containerStatuses[*].restartCount}{"\n"}{end}`)
+	}
+	first := pod()
+	if first == "" {
+		t.Error("the autoscaler has no pod")
+	}
 
 	// A change of the topology leaves the autoscaler's size alone.
 	path := ""
@@ -193,9 +203,8 @@ func (l *lab) autoscalerCheck(cluster string, wl func(string, ...string) (string
 	})
 
 	lacksNoRight()
-	if n := l.jsonpath("-n", l.ns, "get", "pods", "-l", "app.kubernetes.io/name=cluster-autoscaler",
-		"-o", "jsonpath={.items[*].status.containerStatuses[*].restartCount}"); strings.Trim(n, "0 ") != "" || n == "" {
-		t.Errorf("the autoscaler restarted, so its log is not whole: restarts %q", n)
+	if last := pod(); last != first {
+		t.Errorf("the autoscaler was replaced or restarted, so its log is not whole: %q, was %q", last, first)
 	}
 
 	// Without the pool the autoscaler goes too.
