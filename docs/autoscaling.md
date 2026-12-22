@@ -36,7 +36,8 @@ spec:
   it back.
 - The quota counts the pool at its maximum from the start (see
   [the quota](install.md#the-quota)), so scaling up never meets the quota. A
-  maximum the quota cannot hold is refused when you apply the file.
+  new cluster whose maximum does not fit waits, and raising the maximum of a
+  running one past the quota is refused, each with the reason.
 - To turn it off, remove both annotations and set `replicas`.
 
 Check it from the management cluster and from the workload cluster:
