@@ -175,6 +175,13 @@ A cluster can set its own `oidc`; the console marks an issuer in
 The console asks before it writes: it sends the `Cluster` with
 `dryRun=All` and shows the warnings or the refusal it gets back.
 
+A class release also lists the releases a running cluster may move from, in the
+annotation `kurnik.run/moves-from` (comma-separated; missing means none). While
+a cluster moves it has the annotation `kurnik.run/class-move` (JSON: `from`,
+`to`, `phase`, `since`) and the condition `ClassMove`, whose message says what
+the move is doing or waiting for; both go when it is done. Refusals start with
+`[ClassChange]` ([decision 0038](../decisions/0038-class-moves.md)).
+
 **C6 Quota at admission (team 2, W8).**
 
 - **Create** keeps today's behaviour: an over-quota `Cluster` is admitted,

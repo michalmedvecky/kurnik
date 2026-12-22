@@ -713,8 +713,9 @@ A cluster on a version its class does not offer is refused with
 `[UnsupportedVersion]` when it is created or upgraded. A cluster on a
 version its class no longer offers can still be scaled; moving it to
 another version needs an offered version. A running cluster keeps its
-class: moving it to another class is refused with `[ClassChange]`; create a
-cluster of the new class and move the workloads to it.
+class: no release takes running clusters yet, so moving one to another class is
+refused with `[ClassChange]`; create a cluster of the new class and move the
+workloads to it.
 Each version needs its node image on Proxmox: this guide builds v1.36.7.
 
 ## Web console

@@ -53,5 +53,24 @@ cluster of the release would roll or lose its add-ons. A change goes into a
 new release: copy both files to the next release name, change the copy, and
 add both to `released.sha256` (`sha256sum <files> >> classes/released.sha256`).
 `TestReleasedClassesUnchanged` fails when a listed file changes or a class or
-add-on file is not listed. A granted cluster cannot move to another class
-yet: the webhook refuses it with `[ClassChange]`.
+add-on file is not listed.
+
+## Moving a cluster to a newer release
+
+A running cluster moves when its owner changes
+`spec.topology.classRef.name`
+([decision 0038](../dev-docs/decisions/0038-class-moves.md)). A class takes
+clusters only from the releases in its annotation `kurnik.run/moves-from`
+(comma-separated); without it the webhook refuses the move with
+`[ClassChange]`. No release has the annotation yet. A release may list another
+one only when:
+
+- its add-ons work on nodes of that release, because the add-ons change
+  first and the nodes after them;
+- its charts have the same release names and namespaces; a renamed chart is
+  uninstalled and installed again;
+- the end-to-end suite has moved a cluster between the two.
+
+The webhook pauses the cluster and records the move in the annotation
+`kurnik.run/class-move`; the operator does the rest
+(`internal/controller/class_move.go`).
