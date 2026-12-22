@@ -97,6 +97,10 @@ func createRules(u *unstructured.Unstructured) []string {
 			"because VM names and tags are derived from it. Choose a shorter name.",
 			reasonNameTooLong, name, length, maxClusterName))
 	}
+	if controller.Hosted(u) && strings.Contains(name, ".") {
+		broken = append(broken, fmt.Sprintf("%s Cluster %q: a hosted cluster's name cannot contain a dot, because "+
+			"Services are named after it. Choose another name.", reasonReservedName, name))
+	}
 	broken = append(broken, topologyRules(u)...)
 	broken = append(broken, topologyMetadataRules(u)...)
 	broken = append(broken, poolBoundsRules(nil, u)...)
@@ -154,6 +158,11 @@ var machineLabels = []string{labelClusterName, labelTopologyOwned, labelDeployme
 // LoadBalancer address. On a whole pool it would silence the addresses.
 const labelNodeLeaving = "node.cluster.x-k8s.io/kurnik-leaving"
 
+// kamajiPrefix starts the labels and annotations Kamaji acts on. Its Cluster
+// API provider copies those of a control plane to Kamaji's object, where one
+// pauses it, also its deletion.
+const kamajiPrefix = "kamaji.clastix.io/"
+
 // annotationPaused stops Cluster API's controllers on the object that has it.
 const annotationPaused = "cluster.x-k8s.io/paused"
 
@@ -177,6 +186,12 @@ func topologyMetadataRules(u *unstructured.Unstructured) []string {
 					"the platform and Cluster API set. Remove it.", reasonPlatformField, u.GetName(), k, part))
 			}
 		}
+		for _, k := range slices.Sorted(maps.Keys(labels)) {
+			if strings.HasPrefix(k, kamajiPrefix) {
+				broken = append(broken, fmt.Sprintf("%s Cluster %q sets label %s in the metadata of %s, which only "+
+					"the platform sets. Remove it.", reasonPlatformField, u.GetName(), k, part))
+			}
+		}
 		annotations, _, _ := unstructured.NestedMap(obj, append(path, "annotations")...)
 		if _, found := annotations[annotationPaused]; found {
 			broken = append(broken, fmt.Sprintf("%s Cluster %q pauses %s with annotation %s; a part of a cluster "+
@@ -184,6 +199,10 @@ func topologyMetadataRules(u *unstructured.Unstructured) []string {
 				reasonPlatformField, u.GetName(), part, annotationPaused))
 		}
 		for _, k := range slices.Sorted(maps.Keys(annotations)) {
+			if strings.HasPrefix(k, kamajiPrefix) {
+				broken = append(broken, fmt.Sprintf("%s Cluster %q sets annotation %s in the metadata of %s, which "+
+					"only the platform sets. Remove it.", reasonPlatformField, u.GetName(), k, part))
+			}
 			if slices.ContainsFunc(deletionHooks, func(h string) bool { return strings.HasPrefix(k, h) }) {
 				broken = append(broken, fmt.Sprintf("%s Cluster %q sets annotation %s in the metadata of %s; its "+
 					"machines could then never be deleted. Remove it.", reasonPlatformField, u.GetName(), k, part))
@@ -295,6 +314,10 @@ func updateRules(oldU, newU *unstructured.Unstructured, restoreKurnik bool) []st
 				"the class. Leave it as it is.", reasonPlatformField, name, f))
 		}
 	}
+	if had, has := hostedAPIPort(oldU), hostedAPIPort(newU); had != 0 && has != 0 && had != has {
+		broken = append(broken, fmt.Sprintf("%s Cluster %q changes spec.clusterNetwork.apiServerPort, which the "+
+			"platform gives a hosted cluster. Leave it out, or at %d.", reasonPlatformField, name, had))
+	}
 	if !restoreKurnik && !reflect.DeepEqual(kurnikVariable(oldU), kurnikVariable(newU)) {
 		broken = append(broken, fmt.Sprintf("%s Cluster %q changes the topology variable kurnik, which only the "+
 			"platform sets. Leave it as it is.", reasonPlatformField, name))
@@ -323,6 +346,10 @@ func restorePlatformFields(oldU, newU *unstructured.Unstructured) bool {
 			restored = true
 		}
 	}
+	if had := hostedAPIPort(oldU); had != 0 && hostedAPIPort(newU) == 0 {
+		_ = unstructured.SetNestedField(newU.Object, had, "spec", "clusterNetwork", "apiServerPort")
+		restored = true
+	}
 	for _, k := range platformLabels {
 		o, had := oldU.GetLabels()[k]
 		if _, has := newU.GetLabels()[k]; had && !has {
@@ -336,6 +363,16 @@ func restorePlatformFields(oldU, newU *unstructured.Unstructured) bool {
 		}
 	}
 	return restored
+}
+
+// hostedAPIPort is the API server port the platform gave a granted hosted
+// cluster, or 0. Other clusters may set the field, which changes nothing.
+func hostedAPIPort(u *unstructured.Unstructured) int64 {
+	if !controller.Hosted(u) || u.GetAnnotations()[controller.AnnotationGranted] != annotationTrue {
+		return 0
+	}
+	p, _, _ := unstructured.NestedInt64(u.Object, "spec", "clusterNetwork", "apiServerPort")
+	return p
 }
 
 // sortedKeys returns the keys of m in order, so a refusal reads the same
