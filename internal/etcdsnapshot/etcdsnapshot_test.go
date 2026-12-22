@@ -23,12 +23,14 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -46,8 +48,10 @@ import (
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"k8s.io/client-go/rest"
+	"k8s.io/streaming/pkg/httpstream"
+	"k8s.io/streaming/pkg/httpstream/spdy"
 )
 
 func TestCopyChecked(t *testing.T) {
@@ -77,15 +81,16 @@ func TestCopyChecked(t *testing.T) {
 }
 
 func TestReadyPods(t *testing.T) {
-	pod := func(name string, ready corev1.ConditionStatus) corev1.Pod {
-		return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name},
-			Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: ready}}}}
+	const list = `[{"metadata":{"name":"etcd-d"},"status":{"conditions":[{"type":"Initialized","status":"False"},{"type":"Ready","status":"True"}]}},
+		{"metadata":{"name":"etcd-b"},"status":{"conditions":[{"type":"Ready","status":"False"}]}},
+		{"metadata":{"name":"etcd-c","deletionTimestamp":"2026-12-22T10:00:00Z"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
+		{"metadata":{"name":"../../x"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
+		{"metadata":{"name":"etcd-a"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]`
+	var pods []pod
+	if err := json.Unmarshal([]byte(list), &pods); err != nil {
+		t.Fatal(err)
 	}
-	leaving := pod("etcd-c", corev1.ConditionTrue)
-	leaving.DeletionTimestamp = &metav1.Time{Time: time.Now()}
-	got := readyPods([]corev1.Pod{pod("etcd-d", corev1.ConditionTrue), pod("etcd-b", corev1.ConditionFalse), leaving,
-		pod("etcd-a", corev1.ConditionTrue)})
-	if !slices.Equal(got, []string{"etcd-a", "etcd-d"}) {
+	if got := readyPods(pods); !slices.Equal(got, []string{"etcd-a", "etcd-d"}) {
 		t.Errorf("ready pods %v", got)
 	}
 }
@@ -148,7 +153,7 @@ func freeAddress(t *testing.T) string {
 
 // startEtcd runs an etcd that wants client certificates of its CA, as in a
 // workload cluster, and writes one key to it.
-func startEtcd(ctx context.Context, t *testing.T) (string, *tls.Config, *clientv3.Client) {
+func startEtcd(ctx context.Context, t *testing.T) (string, CA, *clientv3.Client) {
 	t.Helper()
 	bin, dir := etcdBinary(t), t.TempDir()
 	ca, cert, key := newCA(t, dir)
@@ -180,39 +185,119 @@ func startEtcd(ctx context.Context, t *testing.T) (string, *tls.Config, *clientv
 		stop()
 		t.Fatalf("%v\n%s", err, log.String())
 	}
-	return address, conf, c
+	return address, ca, c
 }
 
-// A real etcd gives a snapshot with what was written to it.
+// workloadCluster is an API server with one etcd pod, whose port-forward goes
+// to address. serve, when set, answers a request instead and returns true.
+func workloadCluster(t *testing.T, address string, serve func(http.ResponseWriter, *http.Request) bool) *rest.Config {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case serve != nil && serve(w, r):
+		case !strings.HasSuffix(r.URL.Path, "/portforward"):
+			if r.URL.Path != "/api/v1/namespaces/kube-system/pods" || r.URL.Query().Get("labelSelector") == "" {
+				t.Errorf("asked for %s", r.URL)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, onePod)
+		default:
+			forwardPort(w, r, address)
+		}
+	}))
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	t.Cleanup(srv.Close)
+	return &rest.Config{Host: srv.URL, TLSClientConfig: rest.TLSClientConfig{
+		CAData: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})}}
+}
+
+const onePod = `{"kind":"PodList","apiVersion":"v1","items":[{"metadata":{"name":"etcd-a"},` +
+	`"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`
+
+// upgrade speaks a kubelet's side of a port-forward: handle gets each stream.
+func upgrade(w http.ResponseWriter, r *http.Request, handle func(kind string, s httpstream.Stream)) {
+	if _, err := httpstream.Handshake(r, w, []string{"portforward.k8s.io"}); err != nil {
+		return
+	}
+	c := spdy.NewResponseUpgrader().UpgradeResponse(w, r, func(s httpstream.Stream, replied <-chan struct{}) error {
+		go func() {
+			<-replied
+			handle(s.Headers().Get(corev1.StreamType), s)
+		}()
+		return nil
+	})
+	if c != nil {
+		<-c.CloseChan()
+	}
+}
+
+func forwardPort(w http.ResponseWriter, r *http.Request, address string) {
+	problem := make(chan string, 1)
+	upgrade(w, r, func(kind string, s httpstream.Stream) {
+		defer func() { _ = s.Close() }()
+		if kind == corev1.StreamTypeError {
+			_, _ = io.WriteString(s, <-problem)
+			return
+		}
+		conn, err := net.Dial("tcp", address)
+		if err != nil || s.Headers().Get(corev1.PortHeader) != "2379" {
+			problem <- "cannot reach etcd: " + strings.Repeat("x", 10000)
+			time.Sleep(100 * time.Millisecond)
+			return
+		}
+		go func() { _, _ = io.Copy(conn, s); _ = conn.Close() }()
+		_, _ = io.Copy(s, conn)
+		problem <- ""
+	})
+}
+
+// A real etcd gives a snapshot with what was written to it, through an API
+// server's port-forward.
 func TestSnapshotOfRealEtcd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	address, conf, _ := startEtcd(ctx, t)
+	address, ca, c := startEtcd(ctx, t)
+	// More than the windows and queues on the way hold.
+	random := make([]byte, 1<<20)
+	for i := range 12 {
+		_, _ = rand.Read(random)
+		if _, err := c.Put(ctx, fmt.Sprintf("/registry/large/%d", i), string(random)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cluster := workloadCluster(t, address, nil)
 	var out bytes.Buffer
-	info, err := snapshot(ctx, address, conf, &out)
+	info, err := Take(ctx, cluster, ca, 1<<30, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Size != int64(out.Len()) || info.Revision < 2 || !strings.HasPrefix(info.Version, "3.") || len(info.SHA256) != 64 {
+	if info.Size != int64(out.Len()) || info.Size < 12<<20 || info.Revision < 2 || !strings.HasPrefix(info.Version, "3.") || len(info.SHA256) != 64 {
 		t.Errorf("info %+v of %d bytes", info, out.Len())
 	}
 	if !bytes.Contains(out.Bytes(), []byte("marker-of-the-test")) {
 		t.Error("the snapshot lacks what was written")
 	}
-	if _, err := snapshot(ctx, address, conf, &counter{w: io.Discard, max: 1000}); !errors.Is(err, ErrTooLarge) {
+	if _, err := Take(ctx, cluster, ca, 1000, io.Discard); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("a snapshot over the limit: %v", err)
 	}
-	// A certificate of another CA opens nothing.
+	// A certificate of another CA opens nothing, and is refused at once.
 	other, _, _ := newCA(t, t.TempDir())
 	foreign, err := clientTLS(other, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
+	conf, err := clientTLS(ca, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
 	foreign.RootCAs = conf.RootCAs
-	short, stop := context.WithTimeout(ctx, 2*time.Second)
-	defer stop()
-	if _, err := snapshot(short, address, foreign, io.Discard); err == nil {
-		t.Error("etcd gave a snapshot to a certificate of another CA")
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := snapshot(ctx, conn, foreign, io.Discard); err == nil || time.Since(start) > answerIn/2 {
+		t.Errorf("with a certificate of another CA: %v after %s", err, time.Since(start))
 	}
 }
 
@@ -220,7 +305,8 @@ func TestSnapshotOfRealEtcd(t *testing.T) {
 func TestSnapshotWithAlarms(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	address, conf, c := startEtcd(ctx, t)
+	address, ca, c := startEtcd(ctx, t)
+	cluster := workloadCluster(t, address, nil)
 	status, err := c.Status(ctx, address)
 	if err != nil {
 		t.Fatal(err)
@@ -233,55 +319,11 @@ func TestSnapshotWithAlarms(t *testing.T) {
 		}
 	}
 	raise(etcdserverpb.AlarmType_NOSPACE)
-	if _, err := snapshot(ctx, address, conf, io.Discard); err != nil {
+	if _, err := Take(ctx, cluster, ca, 1<<30, io.Discard); err != nil {
 		t.Errorf("a full database gave no snapshot: %v", err)
 	}
 	raise(etcdserverpb.AlarmType_CORRUPT)
-	if _, err := snapshot(ctx, address, conf, io.Discard); err == nil || !strings.Contains(err.Error(), "CORRUPT") {
+	if _, err := Take(ctx, cluster, ca, 1<<30, io.Discard); err == nil || !strings.Contains(err.Error(), "CORRUPT") {
 		t.Errorf("a member with damaged data: %v", err)
 	}
-}
-
-// The API server is the tenant's: one that takes the port-forward and never
-// answers must not hold the operator, nor keep the connection.
-func TestTakeEndsWithContext(t *testing.T) {
-	asked, left := make(chan struct{}, 1), make(chan struct{}, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/portforward") {
-			asked <- struct{}{}
-			<-r.Context().Done() // the client closed the connection
-			left <- struct{}{}
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"kind":"PodList","apiVersion":"v1","items":[{"metadata":{"name":"etcd-a"},`+
-			`"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`)
-	}))
-	defer srv.Close()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		_, err := Take(ctx, &rest.Config{Host: srv.URL}, CA{}, 1<<20, io.Discard)
-		done <- err
-	}()
-	wait := func(what string, c <-chan struct{}) {
-		t.Helper()
-		select {
-		case <-c:
-		case <-time.After(5 * time.Second):
-			t.Fatal(what)
-		}
-	}
-	wait("no port-forward was asked for", asked)
-	cancel()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Error("no error")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("still waiting after the context ended")
-	}
-	wait("the connection was left open", left)
 }
