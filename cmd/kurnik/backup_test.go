@@ -229,10 +229,16 @@ func TestLocalVolumeDirs(t *testing.T) {
 }
 
 func TestRestoreKindConfig(t *testing.T) {
-	c := string(restoreKindConfig("/home/a/.kurnik/kurnik/pki"))
-	if !strings.HasPrefix(c, string(monitoringKind())) ||
+	c := string(restoreKindConfig("/home/a/.kurnik/kurnik/pki", false))
+	if !strings.HasPrefix(c, string(kindConfig(false))) ||
 		!strings.HasSuffix(c, "  extraMounts:\n  - hostPath: \"/home/a/.kurnik/kurnik/pki\"\n"+
 			"    containerPath: /etc/kubernetes/pki\n") {
+		t.Fatalf("config:\n%s", c)
+	}
+}
+
+func TestRestoreKindConfigHosted(t *testing.T) {
+	if c := string(restoreKindConfig("/p", true)); !strings.HasPrefix(c, string(kindConfig(true))) {
 		t.Fatalf("config:\n%s", c)
 	}
 }

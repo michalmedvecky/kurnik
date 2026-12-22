@@ -134,7 +134,7 @@ metadata:
   name: team-a
 spec:
   environmentName: main                 # a ProxmoxEnvironment
-  quota: { vcpus: 64, memoryGiB: 256, diskGiB: 2000, clusters: 3 }
+  quota: { vcpus: 64, memoryGiB: 256, diskGiB: 2000, clusters: 3, etcdBackups: { storageGiB: 10 } }
   network:                              # one network per tenant (decided 2026-12-09)
     cidr: 10.20.30.0/24                 # the operator creates an SDN vnet for it in the environment's zone
     gateway: 10.20.30.1                 # the site's router; kurnik does not route
@@ -234,6 +234,8 @@ Tenant status shows used and reserved amounts; the same numbers are Prometheus m
 | Upgrade Kubernetes | change `topology.version` | rolling replacement: new machine from the new image joins, old one is drained and deleted; control plane first, then pools; one minor version per step |
 | Upgrade the node OS or add-ons | move the cluster to a new release of the class | add-ons first, by Helm upgrade in place, then the same rolling replacement; only to a newer release, started by the cluster's owner or an administrator, never by itself (decided 2026-12-22, decision 0038). Moving to another class family, such as the management cluster to `standard-ha` (section 11), is not covered yet |
 | Repair | automatic | `MachineHealthCheck` replaces a node that stays unhealthy; Proxmox HA restarts VMs of a failed host first |
+| Back up etcd | automatic for every cluster with control-plane machines, if the installation has a store; every 6 hours, kept for a week; the owner can change both | the operator takes the snapshot from the management cluster, encrypts it and writes it to the store the installation uses for metrics; it is listed as a read-only `EtcdSnapshot`; a tenant's snapshots are bounded by its quota (decided 2026-12-22, decision 0039) |
+| Restore etcd | `kurnik cluster restore`, by the cluster's owner or an administrator | the control plane is made again from a snapshot of the same cluster; address, certificates, workers and volumes stay, objects go back in time. kurnik first shows what will be lost and asks for a confirmation. Needs a class release with the restore hook (decision 0039) |
 | Delete | delete the `Cluster` | volumes are deleted or retained according to their reclaim policy; the webhook refuses while retained volumes exist unless an explicit annotation is set |
 
 Nodes are immutable: nothing is patched in place, nobody logs in. Cluster API's in-place update feature (added in 1.12) is

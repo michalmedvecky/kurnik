@@ -1,13 +1,18 @@
 name: Node image
 
-# Builds the node image of test/nested/node-image.sh once per Kubernetes
-# version, image-builder release and script, and keeps it in the Actions
-# cache. Called by the workflows that make clusters on nested Proxmox
-# (e2e-proxmox.yml, appliance.yml); they restore it with the key this
-# returns.
+# Builds a node image, Ubuntu's with test/nested/node-image.sh or Flatcar's
+# with node-image-flatcar.sh, once per Kubernetes version, image-builder
+# release and script, and keeps it in the Actions cache. Called by the
+# workflows that make clusters on nested Proxmox (e2e-proxmox.yml,
+# appliance.yml); they restore it with the key this returns.
 
 on:
   workflow_call:
+    inputs:
+      node-os:
+        description: The image's operating system, ubuntu or flatcar.
+        type: string
+        default: ubuntu
     outputs:
       key:
         description: Cache key of /mnt/node-image.qcow2.
@@ -25,6 +30,7 @@ defaults:
 env:
   KUBERNETES_VERSION: v1.36.7
   IMAGE_BUILDER_REF: v0.1.55
+  SCRIPT: test/nested/node-image${{ inputs.node-os == 'flatcar' && '-flatcar' || '' }}.sh
 
 jobs:
   node-image:
@@ -45,7 +51,7 @@ jobs:
       - name: Cache key
         id: key
         run: |
-          echo "key=node-image-${KUBERNETES_VERSION}-${IMAGE_BUILDER_REF}-${{ hashFiles('test/nested/node-image.sh') }}" >> "$GITHUB_OUTPUT"
+          echo "key=node-image-${KUBERNETES_VERSION}-${IMAGE_BUILDER_REF}-${{ hashFiles(env.SCRIPT) }}" >> "$GITHUB_OUTPUT"
           echo "kubernetes-version=$KUBERNETES_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Restore the image
@@ -65,7 +71,9 @@ jobs:
         run: |
           sudo apt-get install -yq python3-venv qemu-system-x86 qemu-utils xorriso >/dev/null
           sudo chown "$USER" /mnt
-          test/nested/node-image.sh /mnt/node-image.qcow2 2>&1 | tee /mnt/node-image.log
+          "$SCRIPT" /mnt/node-image.qcow2 2>&1 | tee /mnt/node-image.log
+          # The base image's checksum, to pin a new release (node-image-flatcar.sh).
+          sed -n 's/^\(Flatcar .*sha256 .*\)/::notice::\1/p' /mnt/node-image.log
 
       - name: Show the end of the log
         if: failure()

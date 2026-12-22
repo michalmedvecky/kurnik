@@ -14,6 +14,8 @@ this folder: if they have to read code, the page is wrong.
   load, from zero.
 - [Sizing managed monitoring](monitoring-sizing.md): series, memory, disk and
   object store for managed monitoring.
+- [Flatcar nodes](flatcar.md): nodes on an operating system that is replaced,
+  never patched, instead of Ubuntu.
 - [Backing up and restoring the management cluster](backup.md): encrypted
   etcd backups off the host, and how to restore them.
 - [Install with the appliance](appliance.md): import the kurnik VM into
