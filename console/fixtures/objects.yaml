@@ -172,6 +172,7 @@ status:
   - { type: ControlPlaneInitialized, status: "True", reason: Initialized, message: "", lastTransitionTime: "2026-12-16T08:40:00Z" }
   - { type: ControlPlaneAvailable, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-16T08:50:00Z" }
   - { type: WorkersAvailable, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-16T09:00:00Z" }
+  - { type: EtcdBackup, status: "True", reason: Stored, message: "Last snapshot at 2026-12-22 06:00 UTC", lastTransitionTime: "2026-12-16T09:00:00Z" }
 ---
 # Granted, with an autoscaled pool that is growing: one worker is still
 # being created.
@@ -205,6 +206,7 @@ status:
   - { type: ControlPlaneInitialized, status: "True", reason: Initialized, message: "", lastTransitionTime: "2026-12-16T10:40:00Z" }
   - { type: ControlPlaneAvailable, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-16T10:50:00Z" }
   - { type: WorkersAvailable, status: "False", reason: NotAvailable, message: "1 of 2 workers available", lastTransitionTime: "2026-12-17T09:30:00Z" }
+  - { type: EtcdBackup, status: "False", reason: QuotaUsedUp, message: "The last snapshot did not fit in the tenant's quota for backups, 10 GiB, and was not stored. Nothing was deleted to make room", lastTransitionTime: "2026-12-22T06:00:00Z" }
 ---
 # Admitted and paused, waiting for quota.
 apiVersion: cluster.x-k8s.io/v1beta2
@@ -456,3 +458,55 @@ status:
   conditions:
   - { type: Available, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-22T09:00:00Z" }
   - { type: ControlPlaneInitialized, status: "True", reason: Initialized, message: "", lastTransitionTime: "2026-12-22T08:40:00Z" }
+  - { type: EtcdBackup, status: "False", reason: Unsupported, message: "A cluster with a hosted control plane has no backup of its own yet. Its data is in the management cluster and in that cluster's backup.", lastTransitionTime: "2026-12-22T08:40:00Z" }
+---
+# Backups (decision 0039). fixtures/load.mjs puts in the clusters' UIDs. The
+# last one is of a deleted cluster; it nearly fills team-a's quota.
+apiVersion: kurnik.run/v1alpha1
+kind: EtcdSnapshot
+metadata: { name: web-20261221-180005, namespace: tenant-team-a }
+spec:
+  clusterName: web
+  clusterUID: UID of the cluster
+  time: "2026-12-21T18:00:05Z"
+  reason: scheduled
+  kubernetesVersion: v1.36.7
+  class: standard-v0.1.0
+  sizeBytes: 2811904
+---
+apiVersion: kurnik.run/v1alpha1
+kind: EtcdSnapshot
+metadata: { name: web-20261222-000011, namespace: tenant-team-a }
+spec:
+  clusterName: web
+  clusterUID: UID of the cluster
+  time: "2026-12-22T00:00:11Z"
+  reason: scheduled
+  kubernetesVersion: v1.36.7
+  class: standard-v0.1.0
+  sizeBytes: 2830336
+---
+apiVersion: kurnik.run/v1alpha1
+kind: EtcdSnapshot
+metadata: { name: web-20261222-071530, namespace: tenant-team-a }
+spec:
+  clusterName: web
+  clusterUID: UID of the cluster
+  time: "2026-12-22T07:15:30Z"
+  reason: before-v1.36.8
+  kubernetesVersion: v1.36.7
+  class: standard-v0.1.0
+  sizeBytes: 2830912
+---
+apiVersion: kurnik.run/v1alpha1
+kind: EtcdSnapshot
+metadata: { name: old-20261219-060002, namespace: tenant-team-a }
+spec:
+  clusterName: old
+  clusterUID: 00000000-0000-4000-8000-000000000001
+  time: "2026-12-19T06:00:02Z"
+  reason: scheduled
+  kubernetesVersion: v1.36.7
+  class: standard-v0.1.0
+  sizeBytes: 10520000000
+  expires: "2026-12-27T10:00:00Z"

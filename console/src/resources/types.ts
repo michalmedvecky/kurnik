@@ -45,9 +45,11 @@ export interface Quota {
   memoryGiB: number;
   diskGiB: number;
   clusters: number;
+  /** Backups of the clusters' etcd; 10 GiB when unset, 0 turns them off. */
+  etcdBackups?: { storageGiB?: number };
 }
 
-export type MeasuredUsage = Omit<Quota, 'clusters'>;
+export type MeasuredUsage = Omit<Quota, 'clusters' | 'etcdBackups'>;
 
 export interface Range {
   start: number;
@@ -106,6 +108,25 @@ export interface TenantObject {
   metadata: ObjectMeta;
   spec: TenantSpec;
   status?: TenantStatus;
+}
+
+/** A stored snapshot of a cluster's etcd (decision 0039); read only. */
+export interface EtcdSnapshotObject {
+  apiVersion?: string;
+  kind?: string;
+  metadata: ObjectMeta;
+  spec: {
+    clusterName: string;
+    clusterUID: string;
+    time: string;
+    /** scheduled, before-restore, or before-<version or class release>. */
+    reason: string;
+    kubernetesVersion: string;
+    class: string;
+    sizeBytes: number;
+    /** Set once the cluster is deleted: the snapshot goes then. */
+    expires?: string;
+  };
 }
 
 export interface NodeResources {

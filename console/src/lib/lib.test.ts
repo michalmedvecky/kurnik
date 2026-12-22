@@ -15,7 +15,19 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { ClusterClassObject, ClusterObject, TenantObject } from '../resources/types';
+import {
+  ClusterClassObject,
+  ClusterObject,
+  EtcdSnapshotObject,
+  TenantObject,
+} from '../resources/types';
+import {
+  backupSchedule,
+  backupUsage,
+  formatBytes,
+  snapshotsOf,
+  snapshotsOfDeleted,
+} from './backups';
 import {
   compareReleases,
   newestReleases,
@@ -613,6 +625,61 @@ describe('hosted classes and node operating systems', () => {
     expect(poolSizes(c)).toEqual([
       { name: 'a', class: 'worker', min: 0, max: 3 },
       { name: 'b', class: 'worker', replicas: 2 },
+    ]);
+  });
+});
+
+describe('backups', () => {
+  const snap = (name: string, uid: string, time: string, expires?: string): EtcdSnapshotObject => ({
+    metadata: { name },
+    spec: {
+      clusterName: 'web',
+      clusterUID: uid,
+      time,
+      reason: 'scheduled',
+      kubernetesVersion: 'v1.36.7',
+      class: 'standard-v0.5.0',
+      sizeBytes: 1024 ** 3,
+      expires,
+    },
+  });
+  const all = [
+    snap('web-1', 'new', '2026-12-21T18:00:05Z'),
+    snap('web-2', 'new', '2026-12-22T00:00:11Z'),
+    snap('web-0', 'old', '2026-12-20T00:00:00Z', '2026-12-28T00:00:00Z'),
+  ];
+  const cluster = (annotations?: Record<string, string>): ClusterObject => ({
+    metadata: { name: 'web', uid: 'new', annotations },
+    spec: {},
+  });
+  it('lists the snapshots of this very cluster, newest first', () => {
+    expect(snapshotsOf(cluster(), all).map(s => s.metadata.name)).toEqual(['web-2', 'web-1']);
+    expect(snapshotsOfDeleted(all).map(s => s.metadata.name)).toEqual(['web-0']);
+  });
+  it('counts all of them, those of deleted clusters too, in the quota', () => {
+    expect(backupUsage(tenant, all)).toMatchObject({ quotaGiB: 10, count: 3, percent: 30 });
+    const off = { ...tenant.spec.quota, etcdBackups: { storageGiB: 0 } };
+    const t = { ...tenant, spec: { ...tenant.spec, quota: off } };
+    expect(backupUsage(t, all)).toMatchObject({ quotaGiB: 0, percent: 0 });
+  });
+  it('reads the schedule, with the defaults of the operator', () => {
+    expect(backupSchedule(cluster())).toEqual({ hours: 6, keep: 28 });
+    expect(
+      backupSchedule(
+        cluster({
+          'kurnik.run/etcd-backup-every-hours': '12',
+          'kurnik.run/etcd-backup-keep': '0',
+        })
+      )
+    ).toEqual({ hours: 12, keep: 0 });
+  });
+  it('writes sizes for people', () => {
+    expect([0, 900, 2811904, 10 * 1024 ** 3, 150 * 1024 ** 2].map(formatBytes)).toEqual([
+      '0 B',
+      '900 B',
+      '2.7 MiB',
+      '10.0 GiB',
+      '150 MiB',
     ]);
   });
 });

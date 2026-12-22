@@ -27,6 +27,7 @@ import {
   rulesReviewRequest,
   Viewer,
 } from './lib/whoami';
+import { Quota } from './resources/types';
 
 function post(path: string, body: object) {
   return ApiProxy.request(path, {
@@ -143,7 +144,7 @@ export async function createCluster(
  */
 export async function patchTenantQuota(
   name: string,
-  quota: { vcpus: number; memoryGiB: number; diskGiB: number; clusters: number },
+  quota: Quota,
   dryRun: boolean
 ): Promise<AdmissionAnswer> {
   const path =

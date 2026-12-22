@@ -56,7 +56,14 @@ function yamlFiles(dir) {
   });
 }
 
+// A snapshot belongs to one Cluster by its UID, which only the API server knows.
+const ofPresentCluster = 'UID of the cluster';
+
 function apply(obj) {
+  if (obj.kind === 'EtcdSnapshot' && obj.spec.clusterUID === ofPresentCluster) {
+    const get = ['get', 'clusters.cluster.x-k8s.io', obj.spec.clusterName];
+    obj.spec.clusterUID = run([...get, '-n', obj.metadata.namespace, '-o', 'jsonpath={.metadata.uid}']);
+  }
   const { status, ...rest } = obj;
   process.stdout.write(run(['apply', '--server-side', '--force-conflicts', '-f', '-'], JSON.stringify(rest)));
   if (status && Object.keys(status).length > 0) {
