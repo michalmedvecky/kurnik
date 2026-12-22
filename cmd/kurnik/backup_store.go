@@ -112,7 +112,7 @@ type s3Store struct {
 func (s *s3Store) String() string { return "s3://" + s.bucket.Name + "/" + s.prefix }
 
 func (s *s3Store) put(name string, b []byte) error {
-	return s.bucket.Put(context.Background(), s.prefix+name, bytes.NewReader(b))
+	return s.bucket.Put(context.Background(), s.prefix+name, bytes.NewReader(b), int64(len(b)))
 }
 
 func (s *s3Store) get(name string) ([]byte, error) {
