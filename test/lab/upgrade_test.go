@@ -60,7 +60,9 @@ func TestInstallationUpgrade(t *testing.T) {
 }
 
 const (
-	oldestClass   = "standard-v0.1.0"
+	oldestClass = "standard-v0.1.0"
+	// The newest release that takes clusters of the oldest one.
+	oldestMovesTo = "standard-v0.6.0"
 	newestClass   = "standard-v0.7.0"
 	upgradeRecord = "kurnik-lab-upgrade"
 	upgradeName   = "old"
@@ -206,12 +208,18 @@ func (l *lab) upgradeAfter() {
 		return ""
 	})
 
-	// 4. Its owner can move it to the new release (decision 0038).
-	// TestClassMove does that; here the webhook only says that it would.
-	out, err := l.kubectl("", "-n", l.ns, "patch", "cluster", upgradeName, "--type=merge", "--dry-run=server",
-		"-p", `{"spec":{"topology":{"classRef":{"name":"`+newestClass+`"}}}}`)
-	if err != nil {
-		t.Errorf("cluster %s cannot move to %s: %s", upgradeName, newestClass, out)
+	// 4. Its owner can move it to a newer release (decision 0038), but not
+	// straight to the newest, which does not take it. TestClassMove moves a
+	// cluster; here the webhook only says what it would do.
+	move := func(to string) (string, error) {
+		return l.kubectl("", "-n", l.ns, "patch", "cluster", upgradeName, "--type=merge", "--dry-run=server",
+			"-p", `{"spec":{"topology":{"classRef":{"name":"`+to+`"}}}}`)
+	}
+	if out, err := move(oldestMovesTo); err != nil {
+		t.Errorf("cluster %s cannot move to %s: %s", upgradeName, oldestMovesTo, out)
+	}
+	if out, err := move(newestClass); err == nil || !refusesMove(out, "[ClassChange]") {
+		t.Errorf("a move of cluster %s to %s was not refused: %v %s", upgradeName, newestClass, err, out)
 	}
 }
 

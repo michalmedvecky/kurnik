@@ -39,12 +39,13 @@ const (
 	moveName   = "mover"
 )
 
-// moveStart is the release the cluster starts on, and its file: the oldest, or
-// the first one that does for Flatcar nodes or for several control-plane nodes.
+// moveStart is the release the cluster starts on, and its file: the oldest the
+// newest one takes, or the first one that does for Flatcar nodes or for several
+// control-plane nodes.
 // Those before standard-v0.4.0 have no variable nodeOS.
 func (l *lab) moveStart() (release, file string) {
 	file = l.clusterFile(moveName, 1)
-	release = oldestClass
+	release = "standard-v0.2.0"
 	if nodeOS() == "flatcar" {
 		release = "standard-v0.4.0"
 	} else {
@@ -159,7 +160,7 @@ spec:
 	go func() { api <- longestAPISilence("https://"+endpoint+":6443/readyz", stop) }()
 
 	// 1. A release that does not take the cluster refuses it.
-	if out, err := l.moveTo("standard-v0.2.0"); err == nil || !refusesMove(out, "[ClassChange]") {
+	if out, err := l.moveTo(oldestClass); err == nil || !refusesMove(out, "[ClassChange]") {
 		t.Errorf("a move to a release that does not take it was not refused: %v %s", err, out)
 	}
 
