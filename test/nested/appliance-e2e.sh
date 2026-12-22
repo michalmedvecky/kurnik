@@ -216,7 +216,12 @@ step "Sign in and connect to Proxmox"
 [ "$(ALLOW_FAIL=1 api GET /api/state | jq -r .error)" != null ] || fail "the wizard answered without a session"
 sign_in
 new_token setup1
-connect setup1
+# No CA pasted, the fingerprint confirmed: the wizard reads the cluster's
+# CA from Proxmox, and the installation verifies Proxmox with it.
+px="$(connect setup1)"
+echo "$px"
+jq -e '.caFromProxmox == true and .insecure == false' <<<"$px" >/dev/null ||
+  fail "the wizard did not take the cluster's CA: $px"
 
 step "Discover and install"
 d="$(api GET /api/discover)"
@@ -227,6 +232,10 @@ run_init "$(jq -nc --argjson r "$(jq .vmidRange <<<"$d")" '{name:"ci", nodes:["p
   zone:"kurnik", templatePool:"kurnik-images", dnsServers:["1.1.1.1"], vmidStart:$r.start, vmidEnd:$r.end,
   monitoringSeries:100000}')" "$LOG/a-init.log"
 finish setup1
+envfile="$(vm sudo cat /var/lib/kurnik-appliance/environment.yaml)"
+if ! grep -q 'BEGIN CERTIFICATE' <<<"$envfile" || grep -q insecureSkipVerify <<<"$envfile"; then
+  fail "the environment does not verify Proxmox with its CA: $envfile"
+fi
 grep -q '^tags:.*kurnik-appliance' <<<"$(pve "qm config $VMID")" || fail "the appliance VM is not tagged"
 ! pve "pveum user list --output-format json" | jq -e 'map(.userid) | index("kurnik-setup@pve")' >/dev/null ||
   fail "the setup user is left, with Administrator on /"
@@ -312,6 +321,9 @@ until [ "$(available | cut -d' ' -f1)" = True ]; do
   sleep 20
 done
 echo "cluster web is Available $((SECONDS - start)) s after it was applied"
+# The cluster's controllers in the appliance talk to Proxmox with the CA.
+vm sudo -H kubectl -n tenant-team-a wait deploy/web-proxmox-ccm deploy/web-proxmox-csi \
+  --for=condition=Available --timeout=5m
 # wl ARGS...: kubectl against cluster web, in the appliance (which reaches
 # the tenant network, as the management cluster must).
 # Kept in the kurnik user's home, which is on the OS disk: fetched again
