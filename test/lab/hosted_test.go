@@ -158,6 +158,8 @@ spec:
 	}
 	l.isolationChecks(ctx, px, installPrefix(pool, l.tenant), pool, lb, wl)
 	l.hostedOther(wl)
+	l.hostedLossChecks(wl)
+	l.hostedLoadCheck(wl)
 
 	// The cluster's own state survives the management cluster.
 	if out, err := wl("", "create", "configmap", "before-restore"); err != nil {
@@ -174,6 +176,8 @@ spec:
 		}
 		return ""
 	})
+
+	l.hostedUpgradeCheck(lb, wl)
 
 	// Nothing stays: VMs, DataStore, etcd and its volume.
 	l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
