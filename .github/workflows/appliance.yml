@@ -197,6 +197,9 @@ jobs:
     name: Sign and attach to the release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: appliance
+    # release.yml writes to the same draft.
+    concurrency:
+      group: draft-release-${{ github.ref }}
     permissions:
       contents: write
       id-token: write

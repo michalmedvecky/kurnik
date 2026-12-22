@@ -11,6 +11,7 @@ Written and maintained by the teams (see [AGENTS.md](../AGENTS.md)).
   Name files `NNNN-short-title.md`.
 - `proposals/`: longer write-ups that put options before the product owner;
   the outcome is recorded in `decisions/`.
+- `releasing.md`: how a release is built, signed and published.
 - `resources.md`: infrastructure and resources available to the teams.
 
 Each team may add its own folder, for example `dev-docs/tenancy/`.

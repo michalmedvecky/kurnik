@@ -60,7 +60,13 @@ func main() {
 	}
 }
 
-var version = "dev"
+// Set by the release build (scripts/release.sh).
+var (
+	version = "dev"
+	// capmoxImage is the default of --capmox-image: the Proxmox provider
+	// with kurnik's patches. A development build has none.
+	capmoxImage = ""
+)
 
 const usage = `kurnik runs Kubernetes clusters on Proxmox VE.
 
