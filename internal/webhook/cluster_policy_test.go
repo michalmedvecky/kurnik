@@ -22,7 +22,10 @@ import (
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
 func TestClusterWithoutManagedTopologyIsRefused(t *testing.T) {
@@ -195,6 +198,34 @@ func TestLeftOutPlatformLabelIsPutBack(t *testing.T) {
 	for _, l := range []string{"tenant", "addon-set", "monitoring-cluster"} {
 		if !strings.Contains(patches, l) {
 			t.Errorf("label %s not put back: %s", l, patches)
+		}
+	}
+}
+
+// An owner who drops the finalizers of a deleted Cluster would leave behind
+// what it has on Proxmox and its hosted etcd.
+func TestOwnerKeepsPlatformFinalizers(t *testing.T) {
+	for name, c := range map[string]struct {
+		had, kept []any
+		groups    []string
+		refused   bool
+	}{
+		"the operator's":      {[]any{"kurnik.run/datastore"}, nil, nil, true},
+		"one of two":          {[]any{"kurnik.run/datastore", "kurnik.run/volumes"}, []any{"kurnik.run/volumes"}, nil, true},
+		"Cluster API's":       {[]any{"cluster.cluster.x-k8s.io"}, nil, nil, true},
+		"all kept":            {[]any{"kurnik.run/datastore"}, []any{"kurnik.run/datastore"}, nil, false},
+		"the owner's":         {[]any{"example.com/a"}, nil, nil, false},
+		"by an administrator": {[]any{"kurnik.run/datastore"}, nil, []string{"kubeadm:cluster-admins"}, false},
+		"by some other group": {[]any{"kurnik.run/datastore"}, nil, []string{"system:authenticated"}, true},
+	} {
+		oldC, newC := sized("web", 1, reservation(1)), sized("web", 1, reservation(1))
+		oldC["metadata"].(map[string]any)["finalizers"] = c.had
+		newC["metadata"].(map[string]any)["finalizers"] = c.kept
+		r := testPause(t).Handle(t.Context(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			Operation: admissionv1.Update, Namespace: "tenant-a", UserInfo: authenticationv1.UserInfo{Groups: c.groups},
+			OldObject: runtime.RawExtension{Raw: mustJSON(t, oldC)}, Object: runtime.RawExtension{Raw: mustJSON(t, newC)}}})
+		if r.Allowed == c.refused {
+			t.Errorf("%s: allowed %v, %v", name, r.Allowed, r.Result)
 		}
 	}
 }

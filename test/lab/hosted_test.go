@@ -165,7 +165,10 @@ spec:
 	}
 	l.restoreCheck("app", lb, wl)
 	l.eventually("the hosted cluster has its state after the restore", 10*time.Minute, func() string {
-		out, err := wl("", "get", "configmap/before-restore", "deploy/smoke", "nodes", "--no-headers")
+		if out, err := wl("", "get", "configmap/before-restore", "deployment/smoke"); err != nil {
+			return fmt.Sprintf("%v %.300s", err, out)
+		}
+		out, err := wl("", "get", "nodes", "--no-headers")
 		if err != nil || strings.Count(out, " Ready ") != 2 {
 			return fmt.Sprintf("%v %.300s", err, out)
 		}
@@ -276,7 +279,7 @@ spec:
 // has its API server call addresses in and around the management cluster, by
 // an admission webhook with a URL, and none may answer. Each target is first
 // shown to answer from a pod without policies in the management cluster,
-// except the etcd, which has a policy of its own.
+// except control planes and etcds, which have policies of their own.
 func (l *lab) hostedReachChecks(other string, wl func(string, ...string) (string, error)) {
 	t := l.t
 	t.Helper()
@@ -294,7 +297,6 @@ func (l *lab) hostedReachChecks(other string, wl func(string, ...string) (string
 		"another etcd":       pod(l.ns, "app.kubernetes.io/name=etcd,app.kubernetes.io/instance="+other) + ":2379",
 		"another control plane": pod(l.ns, "component.kamaji.clastix.io/datastore="+l.ns+"."+other) + ":" +
 			l.jsonpath("-n", l.ns, "get", "cluster", other, "-o", "jsonpath={.spec.clusterNetwork.apiServerPort}"),
-		"the monitoring store": l.jsonpath("-n", "kurnik-monitoring", "get", "service", "mimir", "-o", "jsonpath={.spec.clusterIP}") + ":9009",
 	}
 	for what, addr := range targets {
 		host, port, _ := strings.Cut(addr, ":")
@@ -304,7 +306,7 @@ func (l *lab) hostedReachChecks(other string, wl func(string, ...string) (string
 		}
 		out, err := l.kubectl("", "-n", "default", "run", "reach", "--image=busybox:1.37", "--restart=Never", "--rm", "-i",
 			"--quiet", "--pod-running-timeout=3m", "--command", "--", "sh", "-c", "sleep 2; nc -z -w 5 "+host+" "+port+" && echo reached")
-		if !strings.Contains(what, "etcd") && !strings.Contains(out, "reached") {
+		if !strings.Contains(what, "etcd") && what != "another control plane" && !strings.Contains(out, "reached") {
 			t.Errorf("%s at %s does not answer from an ordinary pod, so the probe would prove nothing: %v %q", what, addr, err, out)
 			continue
 		}

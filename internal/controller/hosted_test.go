@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -166,7 +167,19 @@ func TestHostedPolicies(t *testing.T) {
 			t.Errorf("open egress rule %+v", e)
 		}
 	}
+	own := map[string]string{labelKamajiDataStore: ns + ".web"}
+	if !maps.Equal(cp.Spec.PodSelector.MatchLabels, own) {
+		t.Errorf("control plane policy selects %+v", cp.Spec.PodSelector)
+	}
+	// Closed even without that label.
+	if deny := get("web-control-plane-deny").Spec; len(deny.Ingress)+len(deny.Egress) != 0 ||
+		len(deny.PodSelector.MatchExpressions) != 1 || deny.PodSelector.MatchExpressions[0].Key != labelKamajiName {
+		t.Errorf("deny policy %+v", deny)
+	}
 	etcd := get("web-etcd")
+	if from := etcd.Spec.Ingress[0].From[0].PodSelector; from == nil || !maps.Equal(from.MatchLabels, own) {
+		t.Errorf("another cluster's control plane reaches the etcd: %+v", from)
+	}
 	if len(etcd.Spec.Egress) != 0 || len(etcd.Spec.Ingress) != 1 || len(etcd.Spec.Ingress[0].From) != 2 {
 		t.Errorf("etcd policy %+v", etcd.Spec)
 	}
@@ -266,7 +279,7 @@ func TestHostedNoDependents(t *testing.T) {
 			return nil
 		})
 	}
-	if n != 5 {
+	if n != 6 {
 		t.Errorf("%d objects", n)
 	}
 }

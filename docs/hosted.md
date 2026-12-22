@@ -57,8 +57,9 @@ class. The control plane has two replicas; there is no size to choose. The
 platform picks the ports, which is why `spec.clusterNetwork.apiServerPort`
 appears in the object. Names of hosted clusters cannot contain a dot.
 
-**Check:** `kubectl -n tenant-team-a get cluster,pods` shows the cluster
-`Provisioned` and pods of the control plane and `api-etcd-0` running. Get the
+**Check:** `kubectl -n tenant-team-a get cluster` shows the cluster
+`Provisioned`. A platform administrator also sees the pods of the control
+plane and `api-etcd-0` with `kubectl -n tenant-team-a get pods`. Get the
 kubeconfig as for [any other cluster](install.md).
 
 ## Quota
@@ -79,3 +80,9 @@ If the control plane runs but nodes do not join, a node cannot reach the
 management host: from a VM in the tenant's network, try
 `curl -k https://192.0.2.1:30000/livez` with the port of
 `spec.controlPlaneEndpoint`.
+
+**A deleted cluster does not go.** Kamaji empties the cluster's etcd before
+its control plane goes, so the etcd must run for that. As an administrator,
+look at the pod `<cluster>-etcd-0` in the tenant's namespace, for example for
+a full disk of the management host. The deletion goes on once it runs. Do not
+remove the Cluster's finalizers: the etcd and its volume would stay behind.

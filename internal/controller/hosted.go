@@ -77,6 +77,8 @@ const (
 	// maxHostedReplicas is what the fixed quota amount is meant for.
 	maxHostedReplicas  = 2
 	hostedPolicySuffix = "-control-plane"
+	// hostedDenySuffix names the policy that closes all control plane pods.
+	hostedDenySuffix = "-control-plane-deny"
 	// hostedAuthSuffix names the ConfigMap with the API server's
 	// authentication configuration, which the class mounts.
 	hostedAuthSuffix = "-authentication"
@@ -239,6 +241,7 @@ func (r *HostedReconciler) release(ctx context.Context, c *unstructured.Unstruct
 		&corev1.ConfigMap{ObjectMeta: hostedMeta(c, hostedAuthSuffix)},
 		&networkingv1.NetworkPolicy{ObjectMeta: hostedMeta(c, HostedEtcdSuffix)},
 		&networkingv1.NetworkPolicy{ObjectMeta: hostedMeta(c, hostedPolicySuffix)},
+		&networkingv1.NetworkPolicy{ObjectMeta: hostedMeta(c, hostedDenySuffix)},
 	}
 	for _, o := range objects {
 		// One after the other: Kamaji reads the Secret for the DataStore's
@@ -305,12 +308,16 @@ func etcdSelector(c *unstructured.Unstructured) map[string]string {
 
 // ensurePolicies closes the network around the control plane: its API server
 // takes orders from the tenant's administrators, who can make it connect
-// where they like. They hold for every control plane pod in the namespace, by
-// a label Kamaji sets and nobody has to remember. Everything in the tenant's
-// network is reached through Konnectivity, whose agents connect inwards.
+// where they like. One policy closes every control plane pod in the namespace,
+// by a label Kamaji always sets; another opens what this cluster's own pods
+// need, by the DataStore they use, so clusters of a tenant do not reach each
+// other's etcd either. Everything in the tenant's network is reached through
+// Konnectivity, whose agents connect inwards.
 func (r *HostedReconciler) ensurePolicies(ctx context.Context, c *unstructured.Unstructured, tenantName string) error {
-	controlPlane := metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+	anyControlPlane := metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
 		{Key: labelKamajiName, Operator: metav1.LabelSelectorOpExists}}}
+	controlPlane := metav1.LabelSelector{MatchLabels: map[string]string{
+		labelKamajiDataStore: HostedDataStore(c.GetNamespace(), c.GetName())}}
 	inNamespace := func(name string) *metav1.LabelSelector {
 		return &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: name}}
 	}
@@ -326,6 +333,7 @@ func (r *HostedReconciler) ensurePolicies(ctx context.Context, c *unstructured.U
 		apiPorts = append(apiPorts, port(p, corev1.ProtocolTCP))
 	}
 	specs := map[string]networkingv1.NetworkPolicySpec{
+		hostedDenySuffix: {PodSelector: anyControlPlane, PolicyTypes: both},
 		hostedPolicySuffix: {
 			PodSelector: controlPlane, PolicyTypes: both,
 			Ingress: ingressOn(apiPorts),
@@ -707,7 +715,8 @@ func (r *HostedReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	u.SetGroupVersionKind(gvkCluster)
 	toCluster := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []ctrl.Request {
 		name := o.GetLabels()[LabelClusterName]
-		if name == "" || (o.GetName() != name+HostedEtcdSuffix && o.GetName() != name+hostedPolicySuffix) {
+		if name == "" || (o.GetName() != name+HostedEtcdSuffix && o.GetName() != name+hostedPolicySuffix &&
+			o.GetName() != name+hostedDenySuffix) {
 			return nil
 		}
 		return []ctrl.Request{{NamespacedName: client.ObjectKey{Namespace: o.GetNamespace(), Name: name}}}
