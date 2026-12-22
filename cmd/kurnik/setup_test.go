@@ -486,7 +486,8 @@ func TestSetupReadsClusterCA(t *testing.T) {
 			if code != 200 || m["insecure"] == tc.wantCA || m["caFromProxmox"] != tc.wantCA {
 				t.Fatalf("connect: %d %v", code, m)
 			}
-			if note, _ := m["note"].(string); tc.wantCA != (note == "") || (!tc.wantCA && !strings.Contains(note, "not signed")) {
+			note, _ := m["note"].(string)
+			if tc.wantCA != (note == "") || (!tc.wantCA && !strings.Contains(note, "not signed")) {
 				t.Fatalf("note %q", note)
 			}
 			env, err := setupEnvironment{Name: "main", Nodes: []string{"pve1"}, Storage: []string{"shared"}, Zone: "z",
