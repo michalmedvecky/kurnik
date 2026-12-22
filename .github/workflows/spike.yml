@@ -32,14 +32,18 @@ jobs:
     uses: ./.github/workflows/node-image.yml
 
   e2e:
-    name: Spike
+    name: Spike ${{ matrix.part }}
     needs: node-image
+    strategy:
+      fail-fast: false
+      matrix: {part: [a, b]}
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 170
     env:
       WORK: /mnt/kurnik-ci
+      PART: ${{ matrix.part }}
       KUBERNETES_VERSION: ${{ needs.node-image.outputs.kubernetes-version }}
     steps:
       - name: Clone the code
@@ -108,16 +112,36 @@ jobs:
           kubectl get proxmoxenvironment,clusterclass -A
 
       - name: Spike
-        timeout-minutes: 100
+        timeout-minutes: 125
         run: test/spikes/spike.sh 2>&1 | tee "$WORK/logs/80-spike.log"
 
-      - name: Results
+      - name: Results 1
         if: always()
-        run: test/spikes/publish.sh "$WORK/results.txt" results
+        run: |
+          split -n l/1/4 "$WORK/results.txt" > /tmp/results-1
+          test/spikes/publish.sh /tmp/results-1 results-1
+
+      - name: Results 2
+        if: always()
+        run: |
+          split -n l/2/4 "$WORK/results.txt" > /tmp/results-2
+          test/spikes/publish.sh /tmp/results-2 results-2
+
+      - name: Results 3
+        if: always()
+        run: |
+          split -n l/3/4 "$WORK/results.txt" > /tmp/results-3
+          test/spikes/publish.sh /tmp/results-3 results-3
+
+      - name: Results 4
+        if: always()
+        run: |
+          split -n l/4/4 "$WORK/results.txt" > /tmp/results-4
+          test/spikes/publish.sh /tmp/results-4 results-4
 
       - name: Log
         if: always()
-        run: test/spikes/publish.sh "$WORK/logs/80-spike.log" log 4
+        run: test/spikes/publish.sh "$WORK/logs/80-spike.log" log 2
 
       - name: Diagnostics
         if: failure()

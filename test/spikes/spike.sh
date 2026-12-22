@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rancher 2.16 with Turtles beside kurnik: is a tenant's cluster imported, does
-# it stay healthy, and what do the two do to each other? Part A keeps kurnik's
-# Cluster API core; part B lets Turtles install its own, which is its default.
+# it stay healthy, and what do the two do to each other? PART=a keeps kurnik's
+# Cluster API core; PART=b lets Turtles install its own, which is its default.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 RANCHER=2.16.0
@@ -11,7 +11,20 @@ KIND_IP="$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddre
 PASS="$(openssl rand -hex 16)"
 owner() { k --as=alice --as-group=rk-owners --as-group=system:authenticated "$@"; }
 w() { kubectl --kubeconfig "$WORK/web.kubeconfig" "$@"; }
-errs() { k -n "$1" logs "$2" --tail=2000 2>/dev/null | grep -iE 'error|denied|forbidden|refus' | cut -c1-330 | sort -u -k5 | tail -"${3:-6}"; }
+# The distinct errors of a deployment, the last ones, without what varies.
+errs() { k -n "$1" logs "$2" --tail=3000 2>/dev/null | grep -oE '(err|error)"?[=:] ?"?.*' | sed -E 's/(controller|reconcileID|controllerGroup)="[^"]*"//g' |
+  cut -c1-380 | awk '!seen[$0]++' | tail -"${3:-5}"; }
+why_not_ready() {
+  show k -n cattle-turtles-system logs deploy/rancher-turtles-controller-manager --tail=14
+  show k get clusters.management.cattle.io -l "$sel" -o jsonpath='{range .items[0].status.conditions[*]}{.type}={.status} {.message}{"\n"}{end}'
+  show w -n cattle-system get deploy,rs,pods -o wide --no-headers
+  show w -n cattle-system get events --sort-by=.lastTimestamp --no-headers
+  show w -n cattle-system logs deploy/cattle-cluster-agent --tail=15
+  show w run ping --image=nginx:1.29 --restart=Never --rm -i --quiet --command -- curl -sk -m 8 "https://$LB/ping"
+  show docker exec kurnik-control-plane curl -sk -m 8 "https://$LB/ping"
+  show k get settings.management.cattle.io server-url agent-tls-mode -o custom-columns=NAME:.metadata.name,VALUE:.value,DEFAULT:.default
+  show sh -c "echo | openssl s_client -connect $LB:443 2>/dev/null | openssl x509 -noout -subject -issuer -ext subjectAltName"
+}
 diag() {
   show k -n $NS get clusters,machines,machinedeployments,kubeadmcontrolplanes
   show k get clusters.management.cattle.io -o wide
@@ -70,12 +83,12 @@ k -n $NS get secret web-kubeconfig -o jsonpath='{.data.value}' | base64 -d > "$W
 show free -m
 CLUSTER_GEN="$(k -n $NS get machines -o name | sort | tr '\n' ' ')"
 
-note "== part A: Rancher $RANCHER, Turtles without its Cluster API core"
+note "== Rancher $RANCHER, part $PART (a: Turtles without its Cluster API core, b: defaults)"
 helm repo add rancher-latest https://releases.rancher.com/server-charts/latest >/dev/null
 # The chart has no value for Turtles' values: a rancher-config that Helm
 # adopts has them there before Rancher starts.
 k create namespace cattle-system
-k apply -f - <<'EOT'
+[ "$PART" = b ] || k apply -f - <<'EOT'
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -101,6 +114,15 @@ until_ok 600 "Rancher's webhook runs" k -n cattle-system rollout status deploy/r
 note "Rancher and Turtles installed after $((SECONDS - T0))s"
 show k -n cattle-system get cm rancher-config -o jsonpath='{.data}'
 capi_state
+if [ "$PART" = b ]; then
+  until_ok 900 "a second Cluster API core exists" k -n cattle-capi-system get deploy capi-controller-manager
+  until_ok 300 "and runs" k -n cattle-capi-system rollout status deploy/capi-controller-manager --timeout=5s
+  sleep 120
+  show k -n cattle-capi-system get capiprovider cluster-api -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason} {.message}{"\n"}{end}'
+  capi_state
+  show k -n $NS get clusters,machines
+  show cond web
+fi
 until_ok 120 "the address answers from the runner" curl -skf "https://$LB/ping"
 
 note "== what Rancher does to the tenant's namespace, without any import"
@@ -119,8 +141,9 @@ if until_ok 300 "Turtles made a Rancher cluster" has_rc; then
   C="$(rc)"
   until_ok 300 "the agent is in the workload cluster" w -n cattle-system get deploy cattle-cluster-agent
   until_ok 900 "the Rancher cluster is Ready" k wait "clusters.management.cattle.io/$C" --for=condition=Ready --timeout=5s ||
-    { show w -n cattle-system get pods -o wide; show w -n cattle-system logs deploy/cattle-cluster-agent --tail=12; }
+    why_not_ready
   note "imported $((SECONDS - T0))s after the label"
+elif [ "$PART" = b ]; then C=none; why_not_ready
 else fail "not imported"; fi
 show k get clusters.management.cattle.io "$C" -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.message}{"\n"}{end}'
 show k get clusters.management.cattle.io "$C" -o jsonpath='labels {.metadata.labels} provider {.status.provider} driver {.status.driver}'
@@ -137,10 +160,11 @@ done
 api "/k8s/clusters/$C/api/v1/nodes" | jq -r '.items[]? | .metadata.name + " " + .status.nodeInfo.kubeletVersion' > /tmp/nodes
 note "nodes through Rancher's proxy: $(tr '\n' ' ' < /tmp/nodes)"
 
+if [ "$PART" = a ]; then
 note "== what runs in the workload cluster now"
 sleep 90
 show w get pods -A --no-headers
-show w get clusterrolebindings -o custom-columns='NAME:.metadata.name,ROLE:.roleRef.name,SUBJECT:.subjects[*].name' --no-headers
+show sh -c "kubectl --kubeconfig $WORK/web.kubeconfig get clusterrolebindings -o custom-columns='NAME:.metadata.name,ROLE:.roleRef.name,SUBJECT:.subjects[*].name' --no-headers | grep -E 'cattle|fleet'"
 show w get validatingwebhookconfigurations,mutatingwebhookconfigurations --no-headers
 show w top pods -n cattle-system
 
@@ -188,29 +212,38 @@ show w -n cattle-system get pods --no-headers
 has_rc && note "FAIL  imported again" || note "ok    not imported again"
 owner -n $NS annotate cluster web imported- && note "ok    the owner may ask again"
 until_ok 600 "imported again" sh -c "kubectl --context kind-kurnik wait clusters.management.cattle.io -l '$sel' --for=condition=Ready --timeout=5s | grep -q met"
+k get clusters.management.cattle.io -l "$sel" -o jsonpath='{.items[*].status.conditions[?(@.type=="Ready")].status}' | grep -q True || why_not_ready
 show k -n $NS get machines
 show free -m
 
-note "== part B: Turtles with its own Cluster API core (its default)"
-k -n cattle-system patch cm rancher-config --type=json -p '[{"op":"remove","path":"/data/rancher-turtles"}]'
-until_ok 600 "Turtles' CAPIProvider exists" k -n cattle-capi-system get capiprovider cluster-api
-sleep 240
-show k get capiproviders -A
-show k -n cattle-capi-system get capiprovider cluster-api -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason} {.message}{"\n"}{end}'
-capi_state
+fi
+if [ "$PART" = b ]; then
+note "== a cluster under two cores"
 show k -n $NS get clusters,machines
 show errs capi-system deploy/capi-controller-manager
 show errs cattle-capi-system deploy/capi-controller-manager
 show k -n capi-system get lease
 show k -n cattle-capi-system get lease
-owner apply -f /tmp/web2.yaml || note "FAIL  scaling refused"
+cluster web 2 > /tmp/web2.yaml; owner apply -f /tmp/web2.yaml || note "FAIL  scaling refused"
 until_ok 600 "a second worker is Ready" sh -c "[ \$(kubectl --kubeconfig $WORK/web.kubeconfig get nodes --no-headers | grep -c ' Ready ') = 3 ]" ||
   { show cond web; show k -n $NS get machinedeployments,machinesets,machines; }
 show errs kurnik-system deploy/kurnik-controller-manager
 
+note "== back: Turtles without its core, and kurnik init again"
+k -n cattle-system patch cm rancher-config --type=merge -p '{"data":{"rancher-turtles":"cluster-api-operator: {cluster-api: {enabled: false}}"}}'
+k -n cattle-system rollout restart deploy/rancher
+until_ok 900 "the second core is gone" sh -c "! kubectl --context kind-kurnik -n cattle-capi-system get deploy capi-controller-manager"
+capi_state
+if kurnik init --environment "$WORK/environment.yaml" --token-file "$WORK/token" --operator-image kurnik-operator:dev \
+  --capmox-image "$CAPMOX_IMAGE" --load-images --monitoring=false > "$WORK/logs/70-init-again.log" 2>&1; then note "ok    kurnik init"; else
+  note "FAIL  kurnik init"; show tail -8 "$WORK/logs/70-init-again.log"; fi
+capi_state
+show k -n $NS get clusters,machines
+
+fi
 note "== deletion of an imported cluster"
-t=$SECONDS; owner -n $NS delete cluster web --timeout=15m && note "ok    cluster web deleted in $((SECONDS - t))s" || show k -n $NS get clusters,machines -o wide
+t=$SECONDS; owner -n $NS delete cluster web --timeout=10m && note "ok    cluster web deleted in $((SECONDS - t))s" ||
+  { show k -n $NS get clusters,machines; show k -n $NS get cluster web -o jsonpath='{.metadata.finalizers}'; show errs capi-system deploy/capi-controller-manager; }
 show k get clusters.management.cattle.io
-show errs cattle-capi-system deploy/capi-controller-manager
-show pve qm list
+show sh -c "ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i $WORK/id_ed25519 root@192.0.2.10 qm list 2>/dev/null | awk '{print \$1, \$2, \$3}'"
 note done
