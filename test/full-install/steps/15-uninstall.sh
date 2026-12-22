@@ -39,5 +39,9 @@ none "roles" access/roles '.data[].roleid' "^kurnik-$ID"
 none "storages" storage '.data[].storage' "^kurnik-$ID"
 expect "VMs in 7000-7999 (the template only)" "7001 kurnik-ubuntu-2404-kube-v1.36.7" \
   "$(pve 'cluster/resources?type=vm' | jq -r '.data[] | select(.vmid >= 7000 and .vmid <= 7999) | "\(.vmid) \(.name)"')"
+echo "--- disks left on ci-thin:"; pve nodes/pve/storage/ci-thin/content | jq -r '.data[].volid'
+none "disks of the installation (VMIDs from 7100)" nodes/pve/storage/ci-thin/content '.data[] | select(.vmid >= 7100) | .volid' .
+none "firewall groups" cluster/firewall/groups '.data[].group' "^kurnik-$ID"
+none "firewall IP sets" cluster/firewall/ipset '.data[].name' "^kurnik-$ID"
 expect "template pool stays" kurnik-images "$(pve pools | jq -r '.data[].poolid' | grep -x kurnik-images)"
 exit 0

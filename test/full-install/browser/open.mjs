@@ -49,7 +49,7 @@ if (process.env.OWNER) await click('kind-kurnik');
 await settle(['kurnik'], 20000);
 await look('2-cluster', ['kurnik']);
 await click('kurnik');
-await look('3-admin-home', ['team-a', 'team-b', 'web', 'shop', 'lab', 'Ready', 'standard-v0.6.0']);
+await look('3-admin-home', ['team-a', 'team-b', 'web', 'shop', 'lab', 'Ready', 'standard-v0.6.0', 'one node without a cluster']);
 await click('team-a');
 await look('4-tenant', ['Tenant team-a', 'web', 'standard-v0.6.0'], ['shop']);
 await click('web');
@@ -66,7 +66,7 @@ if (process.env.OWNER) {
   await go('/c/team-a-owner/kurnik/clusters/tenant-team-a/web');
   await look('9-owner-cluster', ['Node pools', 'Access', '198.51.100.20'], []);
   await go('/c/team-a-owner/kurnik/clusters/tenant-team-b/shop');
-  await look('10-owner-foreign', [], ['pool-1', '203.0.113.20']);
+  await look('10-owner-foreign', ['Could not read cluster shop'], ['pool-1', '203.0.113.20']);
 }
 await browser.close();
 process.exit(failed ? 1 : 0);
