@@ -230,3 +230,23 @@ func TestWaitProviders(t *testing.T) {
 		t.Fatalf("error %v", err)
 	}
 }
+
+func TestIgnitionPatch(t *testing.T) {
+	const off = `["--leader-elect","--feature-gates=A=true,KubeadmBootstrapFormatIgnition=false,B=true"]`
+	for name, c := range map[string]struct{ args, want string }{
+		"off":     {off, `"value":"--feature-gates=A=true,KubeadmBootstrapFormatIgnition=true,B=true"`},
+		"unnamed": {`["--feature-gates=A=true"]`, `"value":"--feature-gates=A=true,KubeadmBootstrapFormatIgnition=true"`},
+		"on":      {`["--feature-gates=KubeadmBootstrapFormatIgnition=true"]`, ""},
+	} {
+		got, err := ignitionPatch(c.args)
+		if err != nil || (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q, %v, want %q", name, got, err, c.want)
+		}
+	}
+	if got, _ := ignitionPatch(off); !strings.Contains(got, "/args/1") {
+		t.Errorf("patches another argument: %s", got)
+	}
+	if _, err := ignitionPatch(`["--leader-elect"]`); err == nil {
+		t.Error("no error without feature gates")
+	}
+}

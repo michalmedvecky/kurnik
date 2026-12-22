@@ -69,6 +69,8 @@ type backupManifest struct {
 	NodeImage         string    `json:"nodeImage"`
 	KubernetesVersion string    `json:"kubernetesVersion"`
 	Images            []string  `json:"images,omitempty"`
+	// HostedPorts: the kind cluster published the ports of hosted clusters.
+	HostedPorts bool `json:"hostedPorts,omitempty"`
 	// UnreadyPods were not running and ready at backup time; restore does
 	// not wait for them.
 	UnreadyPods []string          `json:"unreadyPods,omitempty"`

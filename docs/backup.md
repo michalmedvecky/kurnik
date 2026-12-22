@@ -216,6 +216,21 @@ object is back with its UID. Images that the local Docker has are loaded into
 the new cluster, so an appliance restores without network access to
 registries.
 
+### Adding hosted control planes
+
+Hosted control planes are in development; no cluster class uses them yet.
+`kurnik init --hosted` prepares an installation for them: it installs Kamaji
+and publishes ports 30000 to 30039 of the management host. A kind cluster made
+without those ports cannot get them later, so make it again:
+
+1. Take a backup (`kurnik backup`) and check that it is where you expect it.
+2. Delete the kind cluster: `kind delete cluster --name kurnik`. Running
+   clusters keep running. Volumes inside the management cluster, such as the
+   history of the bundled monitoring store, are lost.
+3. Restore as above, with `--hosted` added to `kurnik restore`. If the old
+   cluster was itself restored, give a new, empty `--pki-dir`.
+4. Run `kurnik init` again with your usual options and `--hosted`.
+
 ## After a restore
 
 - Check: `kubectl get tenants,clusters -A`, and the conditions of tenants

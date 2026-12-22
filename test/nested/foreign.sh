@@ -12,6 +12,9 @@ TEMPLATE_VMID="${TEMPLATE_VMID:-7001}"
 VMID="${VMID:-7002}"
 ADDRESS=203.0.113.20
 PVE_IP=192.0.2.10
+NODE_OS="${KURNIK_LAB_NODE_OS:-ubuntu}" # what the template runs
+memory=512
+[ "$NODE_OS" = ubuntu ] || memory=1024
 
 pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$WORK/id_ed25519" "root@$PVE_IP" "$@"; }
 k() { kubectl --context "$CONTEXT" "$@"; }
@@ -54,18 +57,54 @@ for t in json.load(sys.stdin)[:8]: print(t.get(\"type\"), t.get(\"user\"), t.get
   exit 1
 fi
 
-pve "set -eu
-  cat > /var/lib/vz/snippets/ci-foreign.yaml <<'EOT'
+# The guest's configuration. The node image starts kubelet, which restarts every
+# few seconds without a cluster and takes CPU the nodes under test need.
+cloud_config() {
+  cat <<'EOT'
 #cloud-config
 runcmd:
-  # The node image starts kubelet, which restarts every few seconds without a
-  # cluster and takes CPU the nodes under test need.
   - [systemctl, disable, --now, kubelet, containerd]
   - [sh, -c, 'mkdir -p /srv/www && echo ci-foreign > /srv/www/index.html']
   - [systemd-run, --unit, ci-foreign, python3, -m, http.server, '80', --directory, /srv/www]
 EOT
+}
+# Flatcar takes Ignition, and has no Python: systemd starts a shell for each
+# connection, which answers after the request's empty line.
+ignition() {
+  python3 - "$ADDRESS" <<'PY'
+import json, sys, urllib.parse
+answer = r"""while IFS= read -r line && [ "${#line}" -gt 1 ]; do :; done
+printf 'HTTP/1.0 200 OK\r\nContent-Length: 11\r\n\r\nci-foreign\n'
+"""
+network = f"""[Match]
+Type=ether
+Kind=!*
+[Network]
+Address={sys.argv[1]}/24
+Gateway=203.0.113.1
+DNS=1.1.1.1
+"""
+def file(path, text):
+    return {"path": path, "mode": 0o644, "overwrite": True,
+            "contents": {"source": "data:," + urllib.parse.quote(text)}}
+print(json.dumps({
+    "ignition": {"version": "3.3.0"},
+    "storage": {"files": [file("/etc/ci-foreign.sh", answer),
+                          file("/etc/systemd/network/00-ci-foreign.network", network)]},
+    "systemd": {"units": [{"name": n + ".service", "mask": True}
+                          for n in ("kubelet", "containerd", "update-engine", "locksmithd")] + [
+        {"name": "ci-foreign.socket", "enabled": True,
+         "contents": "[Socket]\nListenStream=80\nAccept=yes\n[Install]\nWantedBy=sockets.target\n"},
+        {"name": "ci-foreign@.service",
+         "contents": "[Service]\nExecStart=/bin/bash /etc/ci-foreign.sh\nStandardInput=socket\nStandardError=journal\n"}]},
+}))
+PY
+}
+if [ "$NODE_OS" = flatcar ]; then ignition; else cloud_config; fi |
+  pve "cat > /var/lib/vz/snippets/ci-foreign.yaml"
+pve "set -eu
   qm clone $TEMPLATE_VMID $VMID --name kurnik-ci-foreign --pool $pool
-  qm set $VMID --memory 512 --cores 1 --net0 virtio,bridge=$vnet,firewall=1 --ide2 ci-thin:cloudinit \
+  qm set $VMID --memory $memory --cores 1 --net0 virtio,bridge=$vnet,firewall=1 --ide2 ci-thin:cloudinit \
     --ipconfig0 ip=$ADDRESS/24,gw=203.0.113.1 --nameserver 1.1.1.1 --cicustom user=local:snippets/ci-foreign.yaml
 " >&2
 # The firewall kurnik writes for its own node VMs, by kurnik's own code.
