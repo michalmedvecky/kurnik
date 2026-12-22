@@ -414,7 +414,7 @@ spec:
 status:
   namespace: tenant-team-c
   usage:
-    reserved: { vcpus: 21, memoryGiB: 42, diskGiB: 310, clusters: 1 }
+    reserved: { vcpus: 37, memoryGiB: 74, diskGiB: 570, clusters: 2 }
     measured: { vcpus: 4, memoryGiB: 8, diskGiB: 60 }
     measuredTime: "2026-12-22T09:55:00Z"
   conditions:
@@ -459,6 +459,35 @@ status:
   - { type: Available, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-22T09:00:00Z" }
   - { type: ControlPlaneInitialized, status: "True", reason: Initialized, message: "", lastTransitionTime: "2026-12-22T08:40:00Z" }
   - { type: EtcdBackup, status: "False", reason: Unsupported, message: "A cluster with a hosted control plane has no backup of its own yet. Its data is in the management cluster and in that cluster's backup.", lastTransitionTime: "2026-12-22T08:40:00Z" }
+---
+# On its way to a newer class release (decision 0038), still cancellable.
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: moving
+  namespace: tenant-team-c
+  annotations:
+    kurnik.run/granted: "true"
+    kurnik.run/reserved: '{"vcpus":16,"memoryGiB":32,"diskGiB":260,"clusters":1}'
+    kurnik.run/class-move: '{"from":["standard-v0.4.0"],"to":"standard-v0.6.0","phase":"Preparing","since":"2026-12-22T10:00:00Z"}'
+spec:
+  paused: true
+  controlPlaneEndpoint: { host: 192.0.2.100, port: 6443 }
+  topology:
+    classRef: { name: standard-v0.6.0, namespace: kurnik-system }
+    version: v1.36.7
+    controlPlane: { replicas: 1 }
+    workers:
+      machineDeployments:
+      - class: worker
+        name: default
+        replicas: 1
+status:
+  phase: Provisioned
+  conditions:
+  - { type: Available, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-22T09:00:00Z" }
+  - { type: ControlPlaneInitialized, status: "True", reason: Initialized, message: "", lastTransitionTime: "2026-12-22T08:40:00Z" }
+  - { type: ClassMove, status: "True", reason: Preparing, message: "waiting for a backup of the cluster before it changes", lastTransitionTime: "2026-12-22T10:00:00Z" }
 ---
 # Backups (decision 0039). fixtures/load.mjs puts in the clusters' UIDs. The
 # last one is of a deleted cluster; it nearly fills team-a's quota.
