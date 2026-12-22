@@ -574,8 +574,11 @@ func (s *setupServer) installLog(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	from = max(0, min(from, len(s.install.lines)))
+	// A list even before the first line: the page reads lines.length, and
+	// null there stopped it following the install.
+	lines := append([]string{}, s.install.lines[from:]...)
 	writeJSON(w, map[string]any{"state": s.install.state, keyError: s.install.err,
-		"lines": s.install.lines[from:], "next": len(s.install.lines)})
+		"lines": lines, "next": len(s.install.lines)})
 }
 
 // finish tags the appliance VM and links the console from its notes, then
