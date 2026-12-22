@@ -6,5 +6,5 @@ set -euo pipefail
 awk '
 function flush(  i) { if (keep) for (i = (n > 4 ? n - 3 : 1); i <= n; i++) print more[i]; n = 0 }
 /^        / { more[++n] = $0; next }
-{ flush(); keep = (/_test\.go:[0-9]+:|^ *--- |^(ok|FAIL)/ && !/ after [0-9hms.]+$/); if (keep) print }
+{ flush(); keep = (/_test\.go:[0-9]+:|^--- |^ +--- FAIL|^(ok|FAIL)/ && !/ after [0-9hms.]+$/); if (keep) print }
 END { flush() }' "${1:?usage: results.sh LOG}"
