@@ -65,6 +65,7 @@ expect() {
 
 plugins="$(curl -sf "$url/plugins")"
 grep -q '"name":"kurnik"' <<<"$plugins" || { echo "Headlamp does not list the kurnik plugin: $plugins" >&2; exit 1; }
+expect / 200
 expect /plugins/kurnik/main.js 200
 expect /plugins/kurnik/locales/cs/translation.json 200
 tenants=/apis/kurnik.run/v1alpha1/tenants

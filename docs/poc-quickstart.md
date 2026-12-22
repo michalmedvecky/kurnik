@@ -746,15 +746,16 @@ included, then open the cluster and choose **kurnik** in the sidebar.
 - **The address is the key.** The console listens on 127.0.0.1 only (port
   `--port`) and answers only below the random path, so other users of this
   machine cannot use it. Whoever has the whole address acts as your
-  kubeconfig: do not share it. Every start makes a new one; run `kurnik
-  console` again when you lost it. From another machine, forward the port
-  over SSH: `ssh -L 4466:127.0.0.1:4466 <this machine>`, then open the same
+  kubeconfig: do not share it. The container's log has it too, so whoever
+  may read Docker's logs has the console. Every start makes a new one; run
+  `kurnik console` again when you lost it. From another machine, forward the
+  port over SSH: `ssh -L 4466:127.0.0.1:4466 <this machine>`, then open the same
   address there.
 - **After changes.** The console keeps a copy of the chosen contexts in
-  `~/.config/kurnik/console/kubeconfig`, readable by you only, and Docker
-  restarts it after a reboot until you stop it. After the management
-  cluster is installed again, or your credentials change, run `kurnik
-  console` again: it replaces the running console with a new copy.
+  `~/.config/kurnik/console/kubeconfig`, readable by you only. After a
+  reboot, after the management cluster is installed again, or when your
+  credentials change, run `kurnik console` again: it replaces the console
+  with a new copy and a new address.
 - **Stop.** `kurnik console --stop` removes the container and the copy.
 - **Linux, rootful Docker.** It runs on Linux, like `kurnik init`. The
   container runs as you to read the copy, so rootless Docker and Podman,
