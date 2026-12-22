@@ -21,7 +21,7 @@ join in time.
 The suite runs in several legs, side by side: with Ubuntu nodes and with
 Flatcar nodes (`KURNIK_LAB_NODE_OS`), with the class move test alone
 (`TestClassMove`; `move-ha` with three control-plane nodes), with restores of
-such a cluster's etcd from a site's own S3 store (`restore-ha`,
+such a cluster's etcd, on Flatcar, from a site's own S3 store (`restore-ha`,
 `TestEtcdRestore`), with a hosted control plane, and one that upgrades
 Kubernetes for each operating system. The last three also import the node
 templates of the next version (VMIDs 7003 and 7004) and set
