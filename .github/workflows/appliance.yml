@@ -1,7 +1,7 @@
 name: Appliance
 
-# Builds the Proxmox appliance (kurnik-appliance-<version>.qcow2, proposal
-# 0002) with appliance/build.sh and boots it with appliance/smoke.sh. On a
+# Builds the Proxmox appliance (kurnik-appliance-<version>.qcow2 and .ova,
+# proposal 0002) with appliance/build.sh and boots it with appliance/smoke.sh. On a
 # version tag it also signs it with cosign (keyless, this workflow's
 # identity) and attaches image, checksum, signature bundle and SBOMs to the
 # tag's GitHub release. See appliance/README.md.
@@ -11,11 +11,11 @@ on:
     branches: [main]
     tags: ['v*']
     paths: ['appliance/**', '.github/workflows/appliance.yml', 'cmd/kurnik/**', 'patches/**', 'Dockerfile',
-            'test/nested/pve-up.sh', 'test/nested/appliance-e2e.sh',
+            'test/nested/pve-up.sh', 'test/nested/appliance-e2e.sh', 'test/nested/ova-e2e.sh',
             'test/nested/node-image.sh', '.github/workflows/node-image.yml']
   pull_request:
     paths: ['appliance/**', '.github/workflows/appliance.yml', 'cmd/kurnik/**', 'patches/**', 'Dockerfile',
-            'test/nested/pve-up.sh', 'test/nested/appliance-e2e.sh',
+            'test/nested/pve-up.sh', 'test/nested/appliance-e2e.sh', 'test/nested/ova-e2e.sh',
             'test/nested/node-image.sh', '.github/workflows/node-image.yml']
   workflow_dispatch:
 
@@ -79,6 +79,12 @@ jobs:
         run: |
           cp "$WORK"/build/*.log "$WORK"/ && rm -rf "$WORK/build"
           appliance/smoke.sh "$WORK/out/kurnik-appliance-$VERSION.qcow2" "$WORK/smoke" 2>&1 | tee "$WORK/smoke.log"
+
+      - name: Make the OVA
+        run: |
+          rm -rf "$WORK/smoke"/*.qcow2
+          appliance/make-ova.sh "$WORK/out/kurnik-appliance-$VERSION.qcow2" "$WORK/out/kurnik-appliance-$VERSION.ova"
+          (cd "$WORK/out" && sha256sum "kurnik-appliance-$VERSION.ova" > "kurnik-appliance-$VERSION.ova.sha256")
 
       - name: Keep the logs
         if: always()
@@ -193,10 +199,56 @@ jobs:
           path: ${{ env.WORK }}/diagnostics
           retention-days: 7
 
+  ova:
+    name: Import the OVA into nested Proxmox
+    needs: appliance
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      WORK: /mnt/kurnik-ci
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af >/dev/null
+          sudo mkdir -p "$WORK/logs" && sudo chown -R "$USER" "$WORK" /mnt
+
+      - name: Get the image
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: appliance
+          path: /mnt/appliance-out
+
+      - name: Install tools
+        run: |
+          test/nested/enable-kvm.sh
+          sudo apt-get install -yq lvm2 thin-provisioning-tools jq >/dev/null
+
+      - name: Start Proxmox VE
+        run: test/nested/pve-up.sh 2>&1 | tee "$WORK/logs/40-pve.log"
+
+      - name: Import and boot the OVA
+        run: |
+          rm /mnt/appliance-out/*.qcow2
+          (cd /mnt/appliance-out && sha256sum -c ./*.ova.sha256)
+          test/nested/ova-e2e.sh /mnt/appliance-out/*.ova 2>&1 | tee "$WORK/logs/50-ova.log"
+
+      - name: Show how it went
+        if: always()
+        run: LEVEL=${{ job.status == 'success' && 'notice' || 'error' }} test/nested/annotate.sh "$(ls "$WORK"/logs/*.log | tail -1)" 80
+
   release:
     name: Sign and attach to the release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: appliance
+    needs: [appliance, ova]
     permissions:
       contents: write
       id-token: write
@@ -215,8 +267,8 @@ jobs:
       - name: Sign
         run: |
           cd out
-          sha256sum -c ./*.qcow2.sha256
-          for f in ./*.qcow2; do cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"; done
+          sha256sum -c ./*.sha256
+          for f in ./*.qcow2 ./*.ova; do cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"; done
 
       - name: Attach to the release
         env:

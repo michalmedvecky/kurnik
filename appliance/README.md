@@ -1,9 +1,8 @@
 # appliance
 
-The kurnik appliance: a qcow2 disk image that an administrator imports into
+The kurnik appliance: a disk image (qcow2, or an OVA made from it) that an administrator imports into
 Proxmox VE and starts, to install kurnik from inside Proxmox
-([proposal 0002](../dev-docs/proposals/0002-proxmox-appliance.md); qcow2 only
-in 0.2). Built and tested in CI by
+([proposal 0002](../dev-docs/proposals/0002-proxmox-appliance.md)). Built and tested in CI by
 [`.github/workflows/appliance.yml`](../.github/workflows/appliance.yml).
 Owned by team 5 (build, CI, signing); the console parts are team 4's.
 
@@ -11,6 +10,7 @@ Owned by team 5 (build, CI, signing); the console parts are team 4's.
 | --- | --- |
 | `build.sh VERSION OUT` | Builds `kurnik-appliance-VERSION.qcow2`, its `.sha256`, the SBOMs and `.env` (what it ships). |
 | `smoke.sh IMAGE WORK` | Boots the image in QEMU as Proxmox would, checks it, replaces the OS disk, checks that state survived. |
+| `make-ova.sh IMAGE OVA` | Makes the OVA from the qcow2: both disks on SATA, which is what lets it boot with what Proxmox proposes (issue #137). `test/nested/ova-e2e.sh` imports and boots it. |
 | `versions.env` | Every pinned input: Ubuntu cloud image (URL and SHA-256), kind, kubectl, clusterctl, CAPMOX. |
 | `test-network.sh` | Checks the network dialog against a scratch directory; runs in seconds, no VM. |
 | `guest/install.sh` | Runs once inside the build VM: packages, payload, units, clean-up. |
