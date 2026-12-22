@@ -10,7 +10,8 @@
 #   - SDN zone "kurnik" (Simple), datacenter firewall on (input policy ACCEPT);
 #   - API token kurnik@pve!ci with Administrator on /.
 #
-# It writes into $WORK: environment.yaml (ProxmoxEnvironment "ci"), token
+# It writes into $WORK: environment.yaml (ProxmoxEnvironment "ci", with the
+# CA of Proxmox's certificate, also in pve-root-ca.pem), token
 # (user@realm!name=secret) and id_ed25519 (root SSH key into the container).
 # Needs root (sudo), docker, curl, ssh, losetup, lvm2. It is meant for throwaway CI
 # machines and runs once per machine: it changes this machine's network and
@@ -177,6 +178,7 @@ python3 -I -c 'import json,sys; t=json.load(open(sys.argv[1])); print(t["full-to
 rm token.json
 chmod 600 token
 
+pve cat /etc/pve/pve-root-ca.pem > pve-root-ca.pem
 cat > environment.yaml <<EOF
 apiVersion: kurnik.run/v1alpha1
 kind: ProxmoxEnvironment
@@ -185,7 +187,8 @@ metadata:
 spec:
   endpoint:
     urls: [https://$PVE_IP:8006]
-    insecureSkipVerify: true
+    caBundle: |
+$(sed 's/^/      /' pve-root-ca.pem)
   nodes: [pve]
   templatePool: kurnik-images
   storage: [ci-thin]
@@ -195,5 +198,5 @@ spec:
   vmidRange: { start: 7100, end: 7999 }
 EOF
 
-curl -fsSk --retry 10 --retry-connrefused --retry-delay 2 "https://$PVE_IP:8006/api2/json/version" -H "Authorization: PVEAPIToken=$(cat token)" >/dev/null
+curl -fsS --cacert pve-root-ca.pem --retry 10 --retry-connrefused --retry-delay 2 "https://$PVE_IP:8006/api2/json/version" -H "Authorization: PVEAPIToken=$(cat token)" >/dev/null
 step "Proxmox VE is ready at https://$PVE_IP:8006"

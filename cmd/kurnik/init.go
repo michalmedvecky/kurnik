@@ -346,6 +346,12 @@ func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret 
 	if err != nil {
 		return "", "", err
 	}
+	if ep.insecure && ep.ca == "" {
+		fmt.Fprintf(os.Stderr, "  warning: %s sets insecureSkipVerify, so nothing checks that %s is your Proxmox: whoever "+
+			"controls the network in between can take the tokens, the one in --token-file included. Set "+
+			"spec.endpoint.caBundle to the content of /etc/pve/pve-root-ca.pem of a node, or to the CA of the "+
+			"certificate you gave Proxmox, instead.\n", envFile, ep.url)
+	}
 	px, err := proxmox.NewClient(ep.url, tokenID, secret, []byte(ep.ca), ep.insecure, nil)
 	if err != nil {
 		return "", "", err

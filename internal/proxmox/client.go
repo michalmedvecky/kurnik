@@ -140,8 +140,8 @@ func IsForbidden(err error) bool {
 }
 
 // NewClient returns a client. caPEM empty means the system trust store;
-// insecure skips verification and exists for test systems with self-signed
-// certificates only.
+// insecure skips verification, counts only without caPEM, and exists for test
+// systems with self-signed certificates only.
 func NewClient(baseURL, tokenID, secret string, caPEM []byte, insecure bool, guard *Guard) (*Client, error) {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if len(caPEM) > 0 {
@@ -150,8 +150,7 @@ func NewClient(baseURL, tokenID, secret string, caPEM []byte, insecure bool, gua
 			return nil, errors.New("caBundle holds no PEM certificate")
 		}
 		tlsCfg.RootCAs = pool
-	}
-	if insecure {
+	} else if insecure {
 		tlsCfg.InsecureSkipVerify = true //nolint:gosec // explicit opt-in for test systems
 	}
 	return &Client{

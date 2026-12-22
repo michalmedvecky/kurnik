@@ -199,11 +199,15 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		ca := tok.Data[keyRootCA]
 		sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + "-proxmox-" + comp}}
 		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, sec, func() error {
 			sec.Labels = map[string]string{LabelTenant: tenantName, LabelClusterName: c.GetName()}
 			sec.OwnerReferences = []metav1.OwnerReference{owner}
 			sec.Data = map[string][]byte{"config.yaml": conf}
+			if len(ca) > 0 {
+				sec.Data[proxmoxCAFile] = ca
+			}
 			return nil
 		}); err != nil {
 			return ctrl.Result{}, err
@@ -219,6 +223,10 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 			dep.Spec.Template.Labels = sel
 			dep.Spec.Template.Annotations = map[string]string{"kurnik.run/config-hash": hash(conf)}
 			dep.Spec.Template.Spec = controllerPod(comp, c.GetName(), guard)
+			if len(ca) > 0 {
+				dep.Spec.Template.Annotations["kurnik.run/ca-hash"] = hash(ca)
+				trustProxmoxCA(&dep.Spec.Template.Spec)
+			}
 			return nil
 		}); err != nil {
 			return ctrl.Result{}, err
@@ -317,7 +325,11 @@ func (r *ClusterControllersReconciler) hadCSI(ctx context.Context, c *unstructur
 	return slices.ContainsFunc(sec.OwnerReferences, func(o metav1.OwnerReference) bool { return o.UID == c.GetUID() }), nil
 }
 
-const kubeconfigVolume = "kubeconfig"
+// Volumes of the controllers' pods.
+const (
+	kubeconfigVolume  = "kubeconfig"
+	cloudConfigVolume = "cloud-config"
+)
 
 // FinalizerVolumes keeps a Cluster until its CSI volumes are deleted.
 const FinalizerVolumes = "kurnik.run/volumes"
@@ -476,7 +488,7 @@ type guardSpec struct {
 
 // cloudConfig is the config file both Proxmox controllers read.
 func cloudConfig(comp string, tok *corev1.Secret, region string, controllerVMID int) ([]byte, error) {
-	url := strings.TrimRight(string(tok.Data["url"]), "/")
+	url := strings.TrimRight(string(tok.Data[keyURL]), "/")
 	if !strings.HasSuffix(url, "/api2/json") {
 		url += "/api2/json"
 	}
@@ -490,13 +502,30 @@ func cloudConfig(comp string, tok *corev1.Secret, region string, controllerVMID 
 	return yaml.Marshal(map[string]any{
 		"features": features,
 		"clusters": []any{map[string]any{
-			"url":          url,
-			"insecure":     string(tok.Data["insecure"]) == valueTrue,
+			keyURL:         url,
+			keyInsecure:    string(tok.Data[keyInsecure]) == valueTrue,
 			"token_id":     string(tok.Data["token"]),
 			"token_secret": string(tok.Data["secret"]),
 			"region":       region,
 		}},
 	})
+}
+
+// proxmoxCAFile is the CA of the Proxmox API in the Secret with the
+// controllers' config, mounted beside it.
+const proxmoxCAFile = "root_ca.pem"
+
+// trustProxmoxCA makes the containers that talk to Proxmox, those that mount
+// the cloud config, verify its certificate against the environment's CA. The
+// cloud controller manager has no option for a CA; all of them are Go programs
+// that verify against the system's roots, and Go reads those from this file.
+func trustProxmoxCA(spec *corev1.PodSpec) {
+	for i := range spec.Containers {
+		c := &spec.Containers[i]
+		if slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == cloudConfigVolume }) {
+			c.Env = append(c.Env, corev1.EnvVar{Name: "SSL_CERT_FILE", Value: "/etc/proxmox/" + proxmoxCAFile})
+		}
+	}
 }
 
 func controllerPod(comp, cluster string, guard guardSpec) corev1.PodSpec {
@@ -511,13 +540,13 @@ func controllerPod(comp, cluster string, guard guardSpec) corev1.PodSpec {
 	}
 	mounts := []corev1.VolumeMount{
 		{Name: kubeconfigVolume, MountPath: "/etc/kubernetes", ReadOnly: true},
-		{Name: "cloud-config", MountPath: "/etc/proxmox", ReadOnly: true},
+		{Name: cloudConfigVolume, MountPath: "/etc/proxmox", ReadOnly: true},
 	}
 	volumes := []corev1.Volume{
 		{Name: kubeconfigVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName: cluster + "-kubeconfig", Items: []corev1.KeyToPath{{Key: "value", Path: kubeconfigVolume}},
 		}}},
-		{Name: "cloud-config", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		{Name: cloudConfigVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName: cluster + "-proxmox-" + comp,
 		}}},
 	}

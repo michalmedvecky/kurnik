@@ -134,3 +134,20 @@ func TestKubeconfigToCluster(t *testing.T) {
 		t.Errorf("got %v", r)
 	}
 }
+
+// The containers with the Proxmox token, and only they, get the CA.
+func TestTrustProxmoxCA(t *testing.T) {
+	for comp, want := range map[string][]string{"ccm": {"cloud-controller-manager"}, "csi": {"csi-controller", "volume-guard"}} {
+		spec := controllerPod(comp, "web", guardSpec{Image: "kurnik-operator:test", VMID: 7150})
+		trustProxmoxCA(&spec)
+		var got []string
+		for _, c := range spec.Containers {
+			if slices.Contains(c.Env, corev1.EnvVar{Name: "SSL_CERT_FILE", Value: "/etc/proxmox/root_ca.pem"}) {
+				got = append(got, c.Name)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: containers with the CA: %v, want %v", comp, got, want)
+		}
+	}
+}
