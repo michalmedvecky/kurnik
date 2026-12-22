@@ -100,7 +100,7 @@ spec:
 
 // loseEtcdYAML is a pod that takes etcd's data away from one node, as a
 // broken disk does. It waits first: the pods of all nodes have to start while
-// the API still works.
+// the API still works, also when they have to pull the image.
 const loseEtcdYAML = `---
 apiVersion: v1
 kind: Pod
@@ -112,7 +112,7 @@ spec:
   containers:
   - name: lose
     image: nginx:1.29
-    command: ["/bin/sh", "-c", "sleep 60; rm /manifests/etcd.yaml; rm -rf /etcd/member; sleep 15; rm -rf /etcd/member"]
+    command: ["/bin/sh", "-c", "sleep 180; rm /manifests/etcd.yaml; rm -rf /etcd/member; sleep 15; rm -rf /etcd/member"]
     volumeMounts: [{name: etcd, mountPath: /etcd}, {name: manifests, mountPath: /manifests}]
   volumes:
   - {name: etcd, hostPath: {path: /var/lib/etcd, type: Directory}}
@@ -139,11 +139,19 @@ func (l *lab) etcdLossCheck(cluster string, wl func(stdin string, args ...string
 	if out, err := wl("", "create", "configmap", "after-the-snapshot"); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
-	address, _ := wl("", "get", "svc", "smoke", "-o", "jsonpath={.status.loadBalancer.ingress[0].ip}")
-	// Not kubectl wait: that waits in vain for a pod which goes just then.
-	if out, err := wl("", "rollout", "status", "deploy/smoke", "--timeout=5m"); err != nil {
-		t.Fatalf("%v %s", err, out)
+	address, err := wl("", "get", "svc", "smoke", "-o", "jsonpath={.status.loadBalancer.ingress[0].ip}")
+	if err != nil || address == "" {
+		t.Fatalf("the workload's address: %v %q", err, address)
 	}
+	// Not kubectl wait: that waits in vain for a pod which goes just then.
+	l.eventually("the workload has one pod, no old one from before the restores", 5*time.Minute, func() string {
+		pods, err := wl("", "get", "pods", "-l", "app=smoke", "-o",
+			`jsonpath={range .items[*]}{.metadata.name} {.status.phase} {.metadata.deletionTimestamp}{"\n"}{end}`)
+		if f := strings.Fields(pods); err != nil || len(f) != 2 || f[1] != "Running" {
+			return errText(err) + " " + pods
+		}
+		return ""
+	})
 	nodes, err := wl("", "get", "nodes", "-l", "node-role.kubernetes.io/control-plane", "-o", "jsonpath={.items[*].metadata.name}")
 	names := strings.Fields(nodes)
 	if err != nil || len(names) != controlPlanes(t) {
@@ -157,7 +165,7 @@ func (l *lab) etcdLossCheck(cluster string, wl func(stdin string, args ...string
 	if out, err := wl(pods, "apply"); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
-	if out, err := wl("", "wait", "pod", "-l", "app=lose-etcd", "--for=condition=Ready", "--timeout=50s"); err != nil {
+	if out, err := wl("", "wait", "pod", "-l", "app=lose-etcd", "--for=condition=Ready", "--timeout=170s"); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
 	endpoint := l.jsonpath("-n", l.ns, "get", "cluster", cluster, "-o", "jsonpath={.spec.controlPlaneEndpoint.host}")

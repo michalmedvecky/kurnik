@@ -38,7 +38,9 @@ store outside the installation.
 running cluster from the oldest class release to a copy of the newest one:
 first to a copy with a broken chart, where no node may change, then on to a
 good one. An application and the API are asked all the while. CI runs it with
-one control-plane node and with three.
+one control-plane node and with three; three start from `standard-v0.3.0`, the
+first class whose kubeadm waits long enough for a slow machine, so a move of
+three from an older class is not tested.
 
 `lab/upgrade_test.go` checks that `kurnik init` of a new version leaves a
 running cluster alone (decision 0033): run it with `KURNIK_LAB_UPGRADE=before`
