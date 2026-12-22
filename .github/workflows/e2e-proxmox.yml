@@ -5,8 +5,7 @@ name: End-to-end on nested Proxmox
 
 on:
   push:
-    branches: [main]
-    paths-ignore: ['docs/**', 'dev-docs/**', '**.md']
+    branches: [claude/spike-cis]
   pull_request:
     paths-ignore: ['docs/**', 'dev-docs/**', '**.md']
   workflow_dispatch:
@@ -74,19 +73,8 @@ jobs:
         include:
           - { suite: ubuntu, node_os: ubuntu }
           - { suite: flatcar, node_os: flatcar, image: flatcar-next }
-          # A running cluster moves to a newer class release (decision 0038).
-          - { suite: move, node_os: ubuntu }
-          # The same with three control-plane nodes, which are smaller to fit.
-          - { suite: move-ha, node_os: ubuntu, control_planes: 3, memory: 2 }
-          # Restores of such a cluster's etcd (decision 0039), also after most
-          # of it is lost, from an S3 store outside the installation.
-          - { suite: restore-ha, node_os: ubuntu, control_planes: 3, memory: 2, site_s3: true }
           # A hosted control plane (class hosted), on its own runner.
           - { suite: hosted, node_os: ubuntu, next: ubuntu }
-          # A running cluster goes to the next Kubernetes version.
-          - { suite: upgrade-ubuntu, node_os: ubuntu, next: ubuntu }
-          # Then it gets a pool of Ubuntu nodes too.
-          - { suite: upgrade-flatcar, node_os: flatcar, next: flatcar ubuntu }
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -226,7 +214,7 @@ jobs:
 
       - name: A service in another tenant
         # Its VM takes memory, and only the lifecycle test asks for it.
-        if: matrix.control_planes != 3
+        if: false
         env:
           KURNIK_LAB_NODE_OS: ${{ matrix.node_os }}
         run: |
@@ -260,7 +248,7 @@ jobs:
           # Rotate the CSI token away before the restore (issue #143). It waits
           # out the operator's 15-minute grace time, so not on every pull request.
           KURNIK_LAB_RESTORE_ROTATION: ${{ github.event_name != 'pull_request' && '1' || '' }}
-          TESTS: ${{ startsWith(matrix.suite, 'move') && '^TestClassMove$' || matrix.suite == 'restore-ha' && '^TestEtcdRestore$' || matrix.suite == 'hosted' && '^TestHostedCluster$' || startsWith(matrix.suite, 'upgrade-') && '^TestKubernetesUpgrade$' || '.' }}
+          TESTS: ${{ startsWith(matrix.suite, 'move') && '^TestClassMove$' || matrix.suite == 'restore-ha' && '^TestEtcdRestore$' || matrix.suite == 'hosted' && '^TestHostedCluster$' || startsWith(matrix.suite, 'upgrade-') && '^TestKubernetesUpgrade$' || '^TestTenantClusterLifecycle$' }}
           # Leave a failed run's objects for the diagnostics; the runner is thrown away.
           KURNIK_LAB_KEEP: "1"
         run: go test -tags=lab ./test/lab/ -run "$TESTS" -timeout 100m -v -count=1 2>&1 | tee "$WORK/logs/80-lab.log"
@@ -271,6 +259,21 @@ jobs:
           test/nested/results.sh "$WORK/logs/80-lab.log" > "$WORK/logs/result.txt" || true
           LEVEL=notice test/nested/annotate.sh "$WORK/logs/result.txt" 60
 
+      - name: CIS results
+        if: always()
+        run: |
+          gzip -9c "$WORK/logs/cis.json" | base64 -w0 | fold -w 3900 > /tmp/parts
+          i=0; while read -r p || [ -n "$p" ]; do i=$((i+1)); [ $i -gt 0 ] && [ $i -le 9 ] && echo "::notice title=cis-$(printf %02d $i)::$p"; done < /tmp/parts; true
+      - name: CIS results, more
+        if: always()
+        run: |
+          gzip -9c "$WORK/logs/cis.json" | base64 -w0 | fold -w 3900 > /tmp/parts
+          i=0; while read -r p || [ -n "$p" ]; do i=$((i+1)); [ $i -gt 9 ] && [ $i -le 18 ] && echo "::notice title=cis-$(printf %02d $i)::$p"; done < /tmp/parts; true
+      - name: CIS results, even more
+        if: always()
+        run: |
+          gzip -9c "$WORK/logs/cis.json" | base64 -w0 | fold -w 3900 > /tmp/parts
+          i=0; while read -r p || [ -n "$p" ]; do i=$((i+1)); [ $i -gt 18 ] && [ $i -le 27 ] && echo "::notice title=cis-$(printf %02d $i)::$p"; done < /tmp/parts; true
       - name: Show what was measured
         if: always()
         run: |

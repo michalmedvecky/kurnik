@@ -129,6 +129,7 @@ spec:
 		}
 		return ""
 	})
+	l.cisSpike("app", true, wl)
 	if out, err := wl(smokeYAML, "apply", "-f", "-"); err != nil {
 		t.Fatalf("smoke workload: %v\n%s", err, out)
 	}

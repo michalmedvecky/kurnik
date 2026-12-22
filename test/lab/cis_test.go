@@ -1,0 +1,251 @@
+//go:build lab
+
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package lab
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const (
+	cisImage     = "docker.io/aquasec/kube-bench:v0.17.0@sha256:6ec44f70a156bc2b622a421c6848b280bfd514fd28ae198d8e78ea1c943984ea"
+	cisBenchmark = "cis-2.0"
+)
+
+// cisSetup gives kube-bench a view of what its policy checks list, and no
+// Secrets. The namespace goes away with it.
+const cisSetup = `apiVersion: v1
+kind: Namespace
+metadata: {name: cis}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: kube-bench, namespace: cis}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: cis-kube-bench}
+rules:
+- {apiGroups: [""], resources: [pods, serviceaccounts, namespaces, configmaps, nodes], verbs: [get, list]}
+- {apiGroups: [rbac.authorization.k8s.io], resources: [roles, clusterroles, rolebindings, clusterrolebindings], verbs: [get, list]}
+- {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [get, list]}
+# kubectl auth can-i --as=system:authenticated
+- {apiGroups: [""], resources: [users], resourceNames: ["system:authenticated"], verbs: [impersonate]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: cis-kube-bench}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cis-kube-bench}
+subjects: [{kind: ServiceAccount, name: kube-bench, namespace: cis}]
+`
+
+// cisJob runs kube-bench on one node: %[1]s its short name, %[2]s the node,
+// %[3]s the targets, %[4]s the image, %[5]s the benchmark.
+const cisJob = `apiVersion: batch/v1
+kind: Job
+metadata: {name: %[1]s, namespace: cis}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      nodeName: %[2]s
+      hostPID: true
+      restartPolicy: Never
+      serviceAccountName: kube-bench
+      tolerations: [{operator: Exists}]
+      containers:
+      - name: kube-bench
+        image: %[4]s
+        command: [sh, -c, "kube-bench run --benchmark %[5]s --targets %[3]s --json --outputfile /tmp/r.json >/tmp/log 2>&1 || { cat /tmp/log; exit 1; }; cat /tmp/r.json"]
+        volumeMounts:
+        - {name: etc-kubernetes, mountPath: /etc/kubernetes, readOnly: true}
+        - {name: etc-systemd, mountPath: /etc/systemd, readOnly: true}
+        - {name: lib-systemd, mountPath: /lib/systemd, readOnly: true}
+        - {name: kubelet, mountPath: /var/lib/kubelet, readOnly: true}
+        - {name: cni, mountPath: /etc/cni/net.d, readOnly: true}
+        - {name: var-lib, mountPath: /var/lib/etcd, subPath: etcd, readOnly: true}
+      volumes:
+      - {name: etc-kubernetes, hostPath: {path: /etc/kubernetes}}
+      - {name: etc-systemd, hostPath: {path: /etc/systemd}}
+      - {name: lib-systemd, hostPath: {path: /usr/lib/systemd}}
+      - {name: kubelet, hostPath: {path: /var/lib/kubelet}}
+      - {name: cni, hostPath: {path: /etc/cni/net.d}}
+      - {name: var-lib, hostPath: {path: /var/lib}}
+`
+
+type cisResult struct {
+	ID     string `json:"test_number"`
+	Text   string `json:"test_desc"`
+	Status string `json:"status"`
+	Actual string `json:"actual_value"`
+	Reason string `json:"reason"`
+}
+
+func parseCIS(out string) ([]cisResult, error) {
+	var doc struct {
+		Controls []struct {
+			Tests []struct {
+				Results []cisResult `json:"results"`
+			} `json:"tests"`
+		} `json:"Controls"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		return nil, fmt.Errorf("%w: %.500s", err, out)
+	}
+	var all []cisResult
+	for _, c := range doc.Controls {
+		for _, g := range c.Tests {
+			all = append(all, g.Results...)
+		}
+	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("no results: %.500s", out)
+	}
+	return all, nil
+}
+
+// cisNodes runs kube-bench on one control-plane node, if the cluster has any,
+// and on one worker. The policy checks look at the whole cluster and run on
+// the worker.
+func (l *lab) cisNodes(wl func(string, ...string) (string, error)) map[string][]cisResult {
+	l.t.Helper()
+	if out, err := wl(cisSetup, "apply", "-f", "-"); err != nil {
+		l.t.Fatalf("kube-bench: %v\n%s", err, out)
+	}
+	res := map[string][]cisResult{}
+	for part, sel := range map[string]string{
+		"control-plane": "node-role.kubernetes.io/control-plane",
+		"worker":        "!node-role.kubernetes.io/control-plane",
+	} {
+		out, _ := wl("", "get", "nodes", "-l", sel, "-o", "jsonpath={.items[*].metadata.name}")
+		names := strings.Fields(out)
+		if len(names) == 0 {
+			continue
+		}
+		targets, job := "node,policies", cisJob
+		if part == "control-plane" {
+			targets = "master,etcd,controlplane,node"
+		} else {
+			// No etcd there; asking for its directory would make it.
+			job = strings.Replace(job, "        - {name: var-lib, mountPath: /var/lib/etcd, subPath: etcd, readOnly: true}\n", "", 1)
+			job = strings.Replace(job, "      - {name: var-lib, hostPath: {path: /var/lib}}\n", "", 1)
+		}
+		if out, err := wl(fmt.Sprintf(job, part, names[0], targets, cisImage, cisBenchmark), "apply", "-f", "-"); err != nil {
+			l.t.Fatalf("kube-bench: %v\n%s", err, out)
+		}
+		l.eventually("kube-bench on a "+part+" node", 10*time.Minute, func() string {
+			s, _ := wl("", "-n", "cis", "get", "job", part, "-o", "jsonpath={.status.succeeded}/{.status.failed}")
+			if s == "/" {
+				pods, _ := wl("", "-n", "cis", "get", "pods", "--no-headers")
+				return "running: " + pods
+			}
+			return ""
+		})
+		out, _ = wl("", "-n", "cis", "logs", "job/"+part)
+		r, err := parseCIS(out)
+		if err != nil {
+			l.t.Errorf("kube-bench on a %s node: %v", part, err)
+			continue
+		}
+		res[part] = r
+	}
+	return res
+}
+
+// cisHosted runs kube-bench in the pods of a hosted control plane, as
+// ephemeral containers that see one component's process each. There are no
+// files of it on any node, so only the checks of arguments apply.
+func (l *lab) cisHosted(cluster string) []cisResult {
+	l.t.Helper()
+	pod := func(sel string) string {
+		name, _, _ := strings.Cut(l.jsonpath("-n", l.ns, "get", "pods", "-l", sel,
+			"--field-selector=status.phase=Running", "-o", "jsonpath={.items[*].metadata.name}"), " ")
+		return name
+	}
+	cp := pod("kamaji.clastix.io/name=" + cluster)
+	var all []cisResult
+	for _, c := range []struct{ pod, container, args string }{
+		{cp, "kube-apiserver", "--targets master --group 1.2"},
+		{cp, "kube-controller-manager", "--targets master --group 1.3"},
+		{cp, "kube-scheduler", "--targets master --group 1.4"},
+		{cp, "kube-apiserver", "--targets controlplane"},
+		{pod("app.kubernetes.io/name=etcd,app.kubernetes.io/instance=" + cluster), "etcd", "--targets etcd"},
+	} {
+		// kube-bench stops when a component of the target is not running;
+		// optional lets it look at the one that is.
+		script := `cp -r cfg /tmp/cfg && sed -i -e '/^    optional: true$/d' -e 's/^    bins:$/    optional: true\n    bins:/' /tmp/cfg/config.yaml &&
+kube-bench run -D /tmp/cfg --config /tmp/cfg/config.yaml --benchmark ` + cisBenchmark + " " + c.args +
+			` --json --outputfile /tmp/r.json >/tmp/log 2>&1 || { cat /tmp/log; exit 1; }; cat /tmp/r.json`
+		name := fmt.Sprintf("cis-%x", time.Now().UnixNano())
+		if out, err := l.kubectl("", "-n", l.ns, "debug", c.pod, "--profile=baseline", "--image="+cisImage,
+			"--target="+c.container, "--container="+name, "--quiet", "--", "sh", "-c", script); err != nil {
+			l.t.Errorf("kube-bench beside %s: %v\n%s", c.container, err, out)
+			continue
+		}
+		l.eventually("kube-bench beside "+c.container, 5*time.Minute, func() string {
+			s := l.jsonpath("-n", l.ns, "get", "pod", c.pod, "-o",
+				`jsonpath={.status.ephemeralContainerStatuses[?(@.name=="`+name+`")].state}`)
+			if !strings.Contains(s, "terminated") {
+				return s
+			}
+			return ""
+		})
+		r, err := parseCIS(l.jsonpath("-n", l.ns, "logs", c.pod, "-c", name))
+		if err != nil {
+			l.t.Errorf("kube-bench beside %s: %v", c.container, err)
+			continue
+		}
+		all = append(all, r...)
+	}
+	return all
+}
+
+// spike: everything goes to $WORK/logs/cis.json, then the test ends.
+func (l *lab) cisSpike(cluster string, hosted bool, wl func(string, ...string) (string, error)) {
+	res := l.cisNodes(wl)
+	if hosted {
+		res["hosted"] = l.cisHosted(cluster)
+	}
+	extra := map[string]string{}
+	for _, part := range []string{"control-plane", "worker"} {
+		out, _ := wl("", "get", "nodes", "-l", map[string]string{"control-plane": "", "worker": "!"}[part]+"node-role.kubernetes.io/control-plane", "-o", "jsonpath={.items[*].metadata.name}")
+		if n := strings.Fields(out); len(n) > 0 {
+			o, err := wl("", "debug", "node/"+n[0], "--image=busybox:1.37", "--profile=sysadmin", "--quiet", "-i", "--", "chroot", "/host", "bash", "-c",
+				"ls -laL /etc/systemd/system/kubelet.service* /usr/lib/systemd/system/kubelet* /lib/systemd/system/kubelet* /etc/kubernetes /etc/kubernetes/manifests /etc/cni/net.d /var/lib/kubelet 2>&1; cat /var/lib/kubelet/config.yaml; systemctl show kubelet -p FragmentPath,DropInPaths; ps -ef | grep kubelet | head -3; df -h / /var/lib; ls /var/log")
+			extra[part] = fmt.Sprintf("%v\n%s", err, o)
+		}
+	}
+	for _, rs := range res {
+		for i := range rs {
+			if rs[i].Status == "PASS" {
+				rs[i].Actual, rs[i].Text = "", ""
+			}
+			if len(rs[i].Actual) > 1800 {
+				rs[i].Actual = rs[i].Actual[:1800]
+			}
+		}
+	}
+	b, _ := json.Marshal(map[string]any{"results": res, "extra": extra})
+	_ = os.WriteFile(filepath.Join(os.Getenv("WORK"), "logs", "cis.json"), b, 0o600)
+	l.t.SkipNow()
+}
