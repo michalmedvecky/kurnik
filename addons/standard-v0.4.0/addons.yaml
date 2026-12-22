@@ -88,6 +88,13 @@ spec:
         name: kurnik
       spec:
         loadBalancerIPs: true
+        # Only a node that stays announces an address: an address whose node
+        # goes is silent until its lease runs out. Control-plane nodes run no
+        # workload, and a leaving worker gets the label before its drain.
+        nodeSelector:
+          matchExpressions:
+          - { key: node-role.kubernetes.io/control-plane, operator: DoesNotExist }
+          - { key: node.cluster.x-k8s.io/kurnik-leaving, operator: DoesNotExist }
         interfaces: ["^eth[0-9]+", "^ens[0-9]+"]
 ---
 # Node half of the Proxmox CSI plugin. The controller half runs in the

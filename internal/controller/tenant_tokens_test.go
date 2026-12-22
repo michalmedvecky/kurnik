@@ -295,3 +295,47 @@ func TestTokenSecretWakesClusters(t *testing.T) {
 		t.Errorf("a Secret labelled for another tenant woke %v", got)
 	}
 }
+
+// A changed endpoint reaches the token Secrets without a new token.
+func TestEndpointReachesTokenSecrets(t *testing.T) {
+	ctx := context.Background()
+	ns := TenantNamespace("team-a")
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	tenant := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}, Spec: kurnikv1.TenantSpec{TokenMaxAgeDays: 30}}
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(tenant,
+		rotSecret("capmox", "capmox", now), rotSecret("csi", "csi", now), rotSecret("ccm", "ccm", now)).Build()
+	r := &TenantReconciler{Client: cl}
+	pst := &proxmox.TenantState{Tokens: map[string][]string{"capmox": {"capmox"}, "csi": {"csi"}, "ccm": {"ccm"}}}
+	for _, c := range []struct {
+		name          string
+		ep            kurnikv1.Endpoint
+		url, insecure string
+	}{
+		{"no check", kurnikv1.Endpoint{URLs: []string{"https://pve.example.com:8006/"}, InsecureSkipVerify: true},
+			"https://pve.example.com:8006", "true"},
+		{"a CA wins", kurnikv1.Endpoint{URLs: []string{"https://pve2.example.com:8006"}, InsecureSkipVerify: true, CABundle: "PEM"},
+			"https://pve2.example.com:8006", "false"},
+		{"system roots", kurnikv1.Endpoint{URLs: []string{"https://pve2.example.com:8006"}},
+			"https://pve2.example.com:8006", "false"},
+	} {
+		states, err := r.readTokens(ctx, tenant, ns, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := &kurnikv1.ProxmoxEnvironment{Spec: kurnikv1.ProxmoxEnvironmentSpec{Endpoint: c.ep}}
+		if _, _, err := r.writeTokens(ctx, tenant, ns, env, states, pst, now); err != nil {
+			t.Fatal(err)
+		}
+		for _, comp := range proxmox.Components {
+			var s corev1.Secret
+			if err := cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: SecretName(comp)}, &s); err != nil {
+				t.Fatal(err)
+			}
+			_, hasCA := s.Data["root_ca"]
+			if string(s.Data["url"]) != c.url || string(s.Data["insecure"]) != c.insecure || string(s.Data["root_ca"]) != c.ep.CABundle ||
+				hasCA != (c.ep.CABundle != "") || string(s.Data["token"]) != rotUser+"!"+comp || string(s.Data["secret"]) != "s-"+comp {
+				t.Errorf("%s: %s Secret = %s", c.name, comp, s.Data)
+			}
+		}
+	}
+}

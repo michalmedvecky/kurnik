@@ -30,7 +30,21 @@ startup timeout (15 minutes) before kubeadm gives up, so look for the cause
 in the Machine's conditions and the VM's console rather than in kubeadm's
 output.
 
-`standard/standard-v0.4.0.yaml` is v0.3.0 with the variable `nodeOS`
+`standard/standard-v0.3.1.yaml` is v0.3.0 whose nodes hand their
+`LoadBalancer` addresses over before they are removed. One node announces an
+address (Cilium L2 announcements), and a node that just goes leaves it silent
+until a lease runs out. Its add-on set therefore keeps control-plane nodes
+and leaving workers from announcing. Workers carry a Cluster API pre-drain
+hook: when a Machine is deleted, the operator (`address-handover`) waits until
+the cluster's other workers have been `Ready` for 45 seconds (3 minutes at
+most), because a node that has just joined can take an address before its
+network answers for it. Then it labels the Machine
+`node.cluster.x-k8s.io/kurnik-leaving`, Cluster API copies the label to the
+node, and after 10 seconds the operator removes the hook and the drain
+begins. While the operator is down, workers of this class are not removed;
+deleting a whole cluster does not wait.
+
+`standard/standard-v0.4.0.yaml` is v0.3.1 with the variable `nodeOS`
 (`ubuntu`, the default, or `flatcar`), which picks the node template by its
 tag `os-flatcar` and, for Flatcar, gives the nodes Ignition instead of
 cloud-init ([decision 0036](../dev-docs/decisions/0036-node-os-variable.md)).

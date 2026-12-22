@@ -181,7 +181,10 @@ The console asks before it writes: it sends the `Cluster` with
   paused and granted when quota frees up, so a GitOps apply waits instead of
   failing. The webhook adds an admission warning with what the cluster
   reserves and what the tenant has left, and one that says the cluster will
-  wait when it does not fit. A dry run returns both.
+  wait when it does not fit. A dry run returns both. When as many clusters
+  as twice the tenant's `quota.clusters`, and at least 10, wait already, one
+  more is refused with `[TooManyWaiting]` (decided by the product owner on
+  2026-12-22).
 - **Growth** of a granted cluster (more replicas, a larger maximum, a larger
   size, more pools) is refused at admission when the tenant's reserved total
   plus the growth exceeds the quota, with the message of conventions
@@ -219,9 +222,9 @@ The console asks before it writes: it sends the `Cluster` with
 
 **C8 Hosted clusters (team 1, with team 2).** Spec 4a charges a hosted
 cluster a fixed amount for its control plane; `worstCase` today charges
-`replicas + 1` control-plane VMs for every class. The amount and where it is
-set (a class variable or the environment) are decided with the class
-`hosted` (W13); the console shows it through the warnings of C6.
+`replicas + 1` control-plane VMs for every class. The amount is 1 vCPU, 2 GiB
+and 10 GiB per cluster (decision 0037); the operator starts to count it with
+the class `hosted` (W13). The console shows it through the warnings of C6.
 
 ## 6. Messages and localisation
 
