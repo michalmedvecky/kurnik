@@ -282,6 +282,12 @@ func TestSetupInstallFlow(t *testing.T) {
 
 	checkDiscover(t, h)
 
+	// Before any install, and before its first line, lines is a list: the
+	// page reads lines.length.
+	if _, st := h.do("GET", "/api/install?from=0", nil); st["lines"] == nil {
+		t.Fatalf("lines is not a list before the first line: %v", st)
+	}
+
 	env := map[string]any{"name": "main", "nodes": []string{"pve1"}, "storage": []string{"shared"}, "zone": "kurnik",
 		"templatePool": "kurnik-images", "dnsServers": []string{"192.0.2.53"}, "vmidStart": 2100, "vmidEnd": 2999}
 	bad := map[string]any{"name": "Main", "vmidStart": 5, "vmidEnd": 6, "dnsServers": []string{"dns"}}
