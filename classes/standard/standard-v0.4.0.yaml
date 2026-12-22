@@ -253,6 +253,8 @@ spec:
           template: |
             owner: root:root
             path: /etc/kubernetes/manifests/kube-vip.yaml
+            # cloud-init's default, but Ignition refuses a file without it.
+            permissions: "0644"
             content: |
               apiVersion: v1
               kind: Pod
