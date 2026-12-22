@@ -72,8 +72,9 @@ func TestManagerKeepsItsVolumes(t *testing.T) {
 		}
 		mounted[m.Name] = m.MountPath
 	}
+	certs, spool := mounted["webhook-certs"], mounted["spool"]
 	args := strings.Join(d.Spec.Template.Spec.Containers[0].Args, " ")
-	if mounted["webhook-certs"] == "" || mounted["spool"] == "" || !strings.Contains(args, "--spool-dir="+mounted["spool"]) {
+	if certs == "" || spool == "" || !strings.Contains(args, "--spool-dir="+spool) {
 		t.Errorf("mounted %v, args %s", mounted, args)
 	}
 }
