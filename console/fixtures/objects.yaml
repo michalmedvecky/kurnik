@@ -414,7 +414,7 @@ spec:
 status:
   namespace: tenant-team-c
   usage:
-    reserved: { vcpus: 37, memoryGiB: 74, diskGiB: 570, clusters: 2 }
+    reserved: { vcpus: 53, memoryGiB: 106, diskGiB: 830, clusters: 3 }
     measured: { vcpus: 4, memoryGiB: 8, diskGiB: 60 }
     measuredTime: "2026-12-22T09:55:00Z"
   conditions:
@@ -489,6 +489,36 @@ status:
   - { type: ControlPlaneInitialized, status: "True", reason: Initialized, message: "", lastTransitionTime: "2026-12-22T08:40:00Z" }
   - { type: ClassMove, status: "True", reason: Preparing, message: "waiting for a backup of the cluster before it changes", lastTransitionTime: "2026-12-22T10:00:00Z" }
 ---
+# Going back to a backup of its etcd (decision 0039); too late to cancel.
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: restoring
+  namespace: tenant-team-c
+  annotations:
+    kurnik.run/granted: "true"
+    kurnik.run/reserved: '{"vcpus":16,"memoryGiB":32,"diskGiB":260,"clusters":1}'
+    kurnik.run/etcd-restore-snapshot: restoring-20261222-000009
+    kurnik.run/etcd-restore-state: '{"snapshot":"restoring-20261222-000009","time":"2026-12-22T00:00:09Z","phase":"StartingControlPlane","started":"2026-12-22T09:50:00Z","since":"2026-12-22T09:55:00Z"}'
+spec:
+  controlPlaneEndpoint: { host: 192.0.2.101, port: 6443 }
+  topology:
+    classRef: { name: standard-v0.5.0, namespace: kurnik-system }
+    version: v1.36.7
+    controlPlane: { replicas: 1 }
+    workers:
+      machineDeployments:
+      - class: worker
+        name: default
+        replicas: 1
+status:
+  phase: Provisioned
+  conditions:
+  - { type: Available, status: "False", reason: NotAvailable, message: "* ControlPlaneAvailable: the control plane does not answer", lastTransitionTime: "2026-12-22T09:52:00Z" }
+  - { type: ControlPlaneInitialized, status: "False", reason: NotInitialized, message: "", lastTransitionTime: "2026-12-22T09:55:00Z" }
+  - { type: EtcdBackup, status: "True", reason: Stored, message: "Last snapshot at 2026-12-22 09:50 UTC", lastTransitionTime: "2026-12-22T09:00:00Z" }
+  - { type: EtcdRestore, status: Unknown, reason: StartingControlPlane, message: "Restoring etcd from the snapshot restoring-20261222-000009: the first control-plane node starts", lastTransitionTime: "2026-12-22T09:55:00Z" }
+---
 # Backups (decision 0039). fixtures/load.mjs puts in the clusters' UIDs. The
 # last one is of a deleted cluster; it nearly fills team-a's quota.
 apiVersion: kurnik.run/v1alpha1
@@ -539,3 +569,15 @@ spec:
   class: standard-v0.1.0
   sizeBytes: 10520000000
   expires: "2026-12-27T10:00:00Z"
+---
+apiVersion: kurnik.run/v1alpha1
+kind: EtcdSnapshot
+metadata: { name: restoring-20261222-000009, namespace: tenant-team-c }
+spec:
+  clusterName: restoring
+  clusterUID: UID of the cluster
+  time: "2026-12-22T00:00:09Z"
+  reason: scheduled
+  kubernetesVersion: v1.36.7
+  class: standard-v0.5.0
+  sizeBytes: 2912256

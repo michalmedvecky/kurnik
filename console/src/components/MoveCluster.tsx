@@ -136,7 +136,9 @@ export function MoveClusterDialog({
         )}
         {result?.error && (
           <Alert severity="error" sx={{ mt: 2 }}>
-            {t('The move did not start: {{error}}', { error: parseReason(result.error).text })}
+            {t('The platform refused or did not answer: {{error}}', {
+              error: parseReason(result.error).text,
+            })}
           </Alert>
         )}
       </DialogContent>

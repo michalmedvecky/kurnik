@@ -37,7 +37,7 @@ console never shows what the user could not read with `kubectl`.
 | `/kurnik` | everyone | owners: their tenant's quota and clusters; administrators: tenants, Proxmox environments, all clusters |
 | `/kurnik/tenants/:tenant` | owners of it, administrators | one tenant's quota, clusters and what their backups take |
 | `/kurnik/tenants/:tenant/new-cluster` | owners, administrators | the create-cluster form with the platform's dry-run answer |
-| `/kurnik/clusters/:namespace/:name` | owners, administrators | one cluster: state, node pools, nodes, backups of its etcd, access and kubeconfig, conditions, events; **Move to a newer class** (dry run first, can be cancelled while it is prepared) with the move's progress; **Delete cluster** (dry run first, confirmed by typing the name) and, while Cluster API removes it, the deletion's progress (nodes left, the `Deleting` condition). The page watches the cluster, so it says when the deletion has finished. |
+| `/kurnik/clusters/:namespace/:name` | owners, administrators | one cluster: state, node pools, nodes, backups of its etcd, access and kubeconfig, conditions, events; **Move to a newer class** (dry run first, can be cancelled while it is prepared) with the move's progress; **Restore** from a backup (the platform says what would be lost, confirmed by typing the name) with its progress; **Delete cluster** (dry run first, confirmed by typing the name) and, while Cluster API removes it, the deletion's progress (nodes left, the `Deleting` condition). The page watches the cluster, so it says when the deletion has finished. |
 
 Administrators change a tenant's quota from the tenants table. Every
 write is sent as a dry run first, and the console shows what the API
@@ -89,6 +89,7 @@ applied. The fixtures hold:
 | `Tenant` `team-b` | empty |
 | `Tenant` `team-c`, `Cluster` `api` | the newest classes: hosted control plane, Flatcar nodes, a pool that scales from 0 |
 | `Cluster` `moving` in `team-c` | on its way to a newer class release, can still be cancelled |
+| `Cluster` `restoring` in `team-c` | being restored from a backup, too late to cancel |
 
 `fixtures/rbac.yaml` copies (by hand, so keep it in step) what the operator grants the owners of team-a,
 so the owner's view can be tried with impersonation

@@ -37,11 +37,11 @@ the product owner decided.
 
 | Who | Object | Fields |
 | --- | --- | --- |
-| Tenant owner | `Cluster` (`cluster.x-k8s.io/v1beta2`) in `tenant-<tenant>`: create, update, delete | `metadata.name`; `spec.topology.classRef.name`; `spec.topology.classRef.namespace`, always `kurnik-system`; `spec.topology.version`; `spec.topology.controlPlane.replicas` and variable `controlPlaneSize`, neither for a class `hosted-*`; variable `nodeOS` ([decision 0036](../decisions/0036-node-os-variable.md)); `spec.topology.workers.machineDeployments[]`: `class`, `name`, `replicas`, the autoscaler annotations `cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size` and `-max-size`, the override of `workerSize` |
+| Tenant owner | `Cluster` (`cluster.x-k8s.io/v1beta2`) in `tenant-<tenant>`: create, update, delete | `metadata.name`; `spec.topology.classRef.name`; `spec.topology.classRef.namespace`, always `kurnik-system`; `spec.topology.version`; `spec.topology.controlPlane.replicas` and variable `controlPlaneSize`, neither for a class `hosted-*`; variable `nodeOS` ([decision 0036](../decisions/0036-node-os-variable.md)); `spec.topology.workers.machineDeployments[]`: `class`, `name`, `replicas`, the autoscaler annotations `cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size` and `-max-size`, the override of `workerSize`; to restore a cluster, the annotations `kurnik.run/etcd-restore-snapshot` and `kurnik.run/etcd-restore-confirm` ([decision 0039](../decisions/0039-workload-etcd-backup.md)) |
 | Platform administrator | `Tenant` (`kurnik.run/v1alpha1`) | the whole `spec` |
 | Platform administrator | `ProxmoxEnvironment` | nothing in the first console; read only |
 
-The console never writes the variable `kurnik`, an annotation `kurnik.run/*`,
+The console never writes the variable `kurnik`, another annotation `kurnik.run/*`,
 a provider object (`ProxmoxCluster`, `ProxmoxMachine`, templates) or a
 `MachineDeployment` directly. The admission webhook already refuses most of
 this from a tenant owner; the console does not offer it.
@@ -183,6 +183,17 @@ a cluster moves it has the annotation `kurnik.run/class-move` (JSON: `from`,
 `to`, `phase`, `since`) and the condition `ClassMove`, whose message says what
 the move is doing or waiting for; both go when it is done. Refusals start with
 `[ClassChange]` ([decision 0038](../decisions/0038-class-moves.md)).
+
+To restore a cluster, the console sends the annotation
+`kurnik.run/etcd-restore-snapshot` alone as a dry run. The webhook refuses with
+`[EtcdRestore]`. When a confirmation is all that is missing, the refusal says
+what would be lost and ends with a sentence that starts with
+`To confirm, set annotation`; the console and `kurnik cluster restore` tell it
+from other refusals by these words. The console shows the text and, once the
+user has typed the cluster's name, sends both annotations in one edit. A
+restore under way has the annotation `kurnik.run/etcd-restore-state` (JSON:
+`snapshot`, `phase`, `again` and others) and the condition `EtcdRestore`.
+Removing the first annotation cancels a restore that has changed nothing yet.
 
 **C6 Quota at admission (team 2, W8).**
 

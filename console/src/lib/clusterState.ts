@@ -26,6 +26,7 @@ import {
 } from '../resources/types';
 import { isHosted, variableNodeOS } from './classes';
 import { annotationClassMove } from './classMove';
+import { annotationRestoreState } from './etcdRestore';
 import { parseRefusedAnnotation, ReasonedMessage } from './reasons';
 
 export const annotationGranted = 'kurnik.run/granted';
@@ -41,6 +42,8 @@ export type ClusterPhase =
   | 'waiting'
   /** Granted, the control plane is not initialised yet. */
   | 'provisioning'
+  /** Going back to a backup of its etcd. */
+  | 'restoring'
   /** Going to a newer class release. */
   | 'moving'
   /** Available. */
@@ -92,6 +95,8 @@ export function clusterState(c: ClusterObject): ClusterState {
     phase = 'deleting';
   } else if (!granted) {
     phase = 'waiting';
+  } else if (ann[annotationRestoreState]) {
+    phase = 'restoring';
   } else if (ann[annotationClassMove]) {
     phase = 'moving';
   } else if (findCondition(conds, 'Available')?.status === 'True') {

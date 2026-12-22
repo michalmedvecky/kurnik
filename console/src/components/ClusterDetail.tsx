@@ -42,6 +42,7 @@ import {
   PoolRow,
   poolRows,
 } from '../lib/clusterState';
+import { etcdRestore } from '../lib/etcdRestore';
 import {
   AccessData,
   accessProblem,
@@ -60,6 +61,7 @@ import {
 import {
   ClusterObject,
   Condition,
+  EtcdSnapshotObject,
   MachineDeploymentObject,
   MachineObject,
 } from '../resources/types';
@@ -68,6 +70,7 @@ import { nodeOSText, PhaseLabel, ReasonAlert } from './common';
 import { DeleteClusterDialog, DeletionSection } from './DeleteCluster';
 import { routeHome } from './Landing';
 import { MoveClusterDialog, MoveSection } from './MoveCluster';
+import { RestoreClusterDialog, RestoreSection } from './RestoreCluster';
 
 type T = (key: string, opts?: Record<string, unknown>) => string;
 
@@ -233,10 +236,11 @@ export function ClusterDetailView({
   const deletion = deletionProgress(cluster, machines);
   const topo = cluster.spec.topology;
   const move = classMove(cluster);
+  const restore = etcdRestore(cluster);
   // Once its add-ons have begun to change, a moving cluster can be sent on to
   // a newer release, the way out when the one it goes to is at fault.
   const movable = !move || !['Preparing', 'Cancelling'].includes(move.phase);
-  const canMove = onMove && movable && newerClasses.length > 0 && state.granted;
+  const canMove = onMove && movable && !restore && newerClasses.length > 0 && state.granted;
   const reserved = clusterReserved(cluster);
   const controlPlanes = controlPlaneNodes(cluster);
   return (
@@ -269,7 +273,9 @@ export function ClusterDetailView({
         )}
         {state.problem && state.phase !== 'waiting' && state.problem.message && (
           <Alert
-            severity={['provisioning', 'moving'].includes(state.phase) ? 'info' : 'warning'}
+            severity={
+              ['provisioning', 'moving', 'restoring'].includes(state.phase) ? 'info' : 'warning'
+            }
             sx={{ my: 1 }}
           >
             {state.problem.message}
@@ -316,6 +322,7 @@ export function ClusterDetailView({
         />
       </SectionBox>
       {deletion && <DeletionSection progress={deletion} />}
+      {restore && !deletion && <RestoreSection cluster={cluster} restore={restore} />}
       {move && !deletion && <MoveSection cluster={cluster} move={move} />}
       <SectionBox title={t('Node pools')}>
         <SimpleTable
@@ -409,6 +416,7 @@ export function ClusterDetail() {
   const [classes] = ClusterClass.useList({ namespace: systemNamespace });
   const [deleting, setDeleting] = useState(false);
   const [moving, setMoving] = useState(false);
+  const [restoring, setRestoring] = useState<EtcdSnapshotObject | null>(null);
   if (found && !cluster) {
     return (
       <SectionBox title={name}>
@@ -429,6 +437,9 @@ export function ClusterDetail() {
   if (!cluster) {
     return <Loader title={t('Reading cluster {{name}}', { name })} />;
   }
+  // Until a restore can no longer be cancelled, the webhook lets no other begin.
+  const canRestore =
+    !cluster.metadata.deletionTimestamp && !etcdRestore(cluster.jsonData)?.cancellable;
   const newerClasses = classesTaking(
     cluster.jsonData.spec.topology?.classRef.name ?? '',
     classes?.map(c => c.jsonData) ?? []
@@ -448,6 +459,7 @@ export function ClusterDetail() {
             cluster={cluster.jsonData}
             snapshots={snapshots?.map(s => s.jsonData) ?? null}
             error={snapshotsError ? t('Could not read the backups.') : null}
+            onRestore={canRestore ? setRestoring : undefined}
           />
         }
         onDelete={() => setDeleting(true)}
@@ -457,6 +469,14 @@ export function ClusterDetail() {
           cluster={cluster.jsonData}
           targets={newerClasses}
           onClose={() => setMoving(false)}
+        />
+      )}
+      {restoring && (
+        <RestoreClusterDialog
+          key={restoring.metadata.name}
+          cluster={cluster.jsonData}
+          snapshot={restoring}
+          onClose={() => setRestoring(null)}
         />
       )}
       <DeleteClusterDialog

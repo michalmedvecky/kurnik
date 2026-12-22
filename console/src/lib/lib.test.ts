@@ -47,6 +47,7 @@ import {
   poolSizes,
   workerCountLabel,
 } from './clusterState';
+import { etcdRestore, lastRestore, restoreMarked, restoreQuestion } from './etcdRestore';
 import {
   accessProblem,
   buildKubeconfig,
@@ -737,5 +738,66 @@ describe('class moves', () => {
     expect(cancelTo('{"from":["a","b"],"to":"c","phase":"Preparing"}')).toBeNull();
     expect(classMove(moving('not JSON'))).toMatchObject({ to: '', cancelTo: null });
     expect(classMove({ metadata: { name: 'web' }, spec: {} })).toBeNull();
+  });
+});
+
+describe('restores', () => {
+  const denied = 'admission webhook "cluster-pause.kurnik.run" denied the request: ';
+  it("tells the webhook's question from a refusal", () => {
+    expect(
+      restoreQuestion(
+        denied +
+          '[EtcdRestore] Cluster "web" would go back to its state of 2026-12-22 00:00 UTC, 9 h 5 min ago (snapshot web-1). ' +
+          'Volumes keep their present data. To confirm, set annotation kurnik.run/etcd-restore-confirm to web-1 together with x.'
+      )
+    ).toEqual([
+      'Cluster "web" would go back to its state of 2026-12-22 00:00 UTC, 9 h 5 min ago (snapshot web-1).',
+      'Volumes keep their present data.',
+    ]);
+    expect(restoreQuestion(`${denied}[EtcdRestore] Cluster "web" is paused.`)).toBeNull();
+    expect(restoreQuestion('Forbidden. To confirm, set annotation x')).toBeNull();
+    expect(restoreQuestion(null)).toBeNull();
+  });
+  const cluster = (annotations: Record<string, string>, status = 'Unknown'): ClusterObject => ({
+    metadata: { name: 'web', annotations: { 'kurnik.run/granted': 'true', ...annotations } },
+    spec: {},
+    status: {
+      conditions: [
+        { type: 'Available', status: 'False' },
+        { type: 'EtcdRestore', status: status as 'True', message: 'told' },
+      ],
+    },
+  });
+  const state = (s: string) => cluster({ 'kurnik.run/etcd-restore-state': s });
+  it('reads a restore and whether it can be cancelled', () => {
+    const c = cluster({
+      'kurnik.run/etcd-restore-snapshot': 'web-1',
+      'kurnik.run/etcd-restore-state': '{"snapshot":"web-1","phase":"PreparingSnapshot"}',
+    });
+    expect(clusterState(c).phase).toBe('restoring');
+    expect(etcdRestore(c)).toEqual({
+      snapshot: 'web-1',
+      phase: 'PreparingSnapshot',
+      message: 'told',
+      cancellable: true,
+      cancelling: false,
+    });
+    delete c.metadata.annotations!['kurnik.run/etcd-restore-snapshot'];
+    expect(etcdRestore(c)?.cancelling).toBe(true);
+    const cancellable = (s: string) => etcdRestore(state(s))?.cancellable;
+    expect(cancellable('{"phase":"RemovingControlPlane"}')).toBe(false);
+    expect(cancellable('{"phase":"PreparingSnapshot","again":true}')).toBe(false);
+    expect(cancellable('not JSON')).toBe(false);
+  });
+  it('shows the last result only when no restore is under way', () => {
+    expect(lastRestore(cluster({}, 'True'))?.message).toBe('told');
+    expect(lastRestore(cluster({}))).toBeNull();
+    expect(lastRestore(cluster({ 'kurnik.run/etcd-restore-state': '{}' }, 'True'))).toBeNull();
+  });
+  it('finds what an earlier restore from the same snapshot left', () => {
+    const c = cluster({ 'kurnik.run/etcd-restore-snapshot': 'web-1' });
+    expect(restoreMarked(c, 'web-1')).toBe(true);
+    expect(restoreMarked(c, 'web-2')).toBe(false);
+    expect(restoreMarked(cluster({}), 'web-1')).toBe(false);
   });
 });
