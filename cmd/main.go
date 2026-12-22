@@ -67,6 +67,7 @@ func main() {
 	var probeAddr string
 	var volumeGuardImage string
 	var mimirURL string
+	var spoolDir string
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var tlsOpts []func(*tls.Config)
@@ -78,6 +79,8 @@ func main() {
 	flag.StringVar(&mimirURL, "mimir-url", "http://mimir."+controller.MonitoringNamespace+".svc:9009",
 		"Mimir's HTTP address in the management cluster, for each tenant's default alerts and for deleting "+
 			"a removed tenant's metrics.")
+	flag.StringVar(&spoolDir, "spool-dir", "", "Where encrypted backups of clusters' etcd wait for their upload; "+
+		"the system's directory for temporary files when empty.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
@@ -275,6 +278,13 @@ func main() {
 		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "address-handover")
+		os.Exit(1)
+	}
+	if err := (&controller.EtcdBackupReconciler{
+		Client: mgr.GetClient(), Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
+		SpoolDir: spoolDir,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "etcd-backup")
 		os.Exit(1)
 	}
 	if err := vmFirewalls.SetupWithManager(mgr); err != nil {

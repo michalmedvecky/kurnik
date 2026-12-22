@@ -602,6 +602,8 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 			// Console contract C7: <cluster>-access. The namespace holds no
 			// ConfigMap with a secret in it.
 			{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: read},
+			// The stored backups of their clusters (decision 0039).
+			{APIGroups: []string{kurnikv1.GroupVersion.Group}, Resources: []string{"etcdsnapshots"}, Verbs: read},
 		}
 		return nil
 	}); err != nil {

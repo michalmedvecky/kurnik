@@ -29,7 +29,7 @@ type Quota struct {
 }
 
 // TenantQuota is what a tenant may take: Proxmox resources, which admission
-// enforces, and managed monitoring (decision 0031).
+// enforces, managed monitoring (decision 0031) and backups (decision 0039).
 type TenantQuota struct {
 	Quota `json:",inline"`
 	// metrics limits the tenant's managed monitoring. The operator writes
@@ -37,6 +37,23 @@ type TenantQuota struct {
 	// +kubebuilder:default={}
 	// +optional
 	Metrics MetricsQuota `json:"metrics,omitempty"`
+	// etcdBackups limits the backups of the tenant's clusters.
+	// +kubebuilder:default={}
+	// +optional
+	EtcdBackups EtcdBackupsQuota `json:"etcdBackups,omitempty"`
+}
+
+// EtcdBackupsQuota is the part of a tenant's quota for backups of its
+// clusters' etcd (decision 0039).
+type EtcdBackupsQuota struct {
+	// storageGiB is how much the tenant's stored snapshots may take together.
+	// A new snapshot that does not fit is skipped and reported; none is
+	// deleted to make room. 0 turns backups off for the tenant.
+	// +kubebuilder:default=10
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100000
+	// +optional
+	StorageGiB *int32 `json:"storageGiB,omitempty"`
 }
 
 // MetricsQuota is the metrics part of a tenant's quota (decision 0031).

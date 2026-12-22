@@ -133,12 +133,27 @@ spec:
               quota:
                 description: |-
                   TenantQuota is what a tenant may take: Proxmox resources, which admission
-                  enforces, and managed monitoring (decision 0031).
+                  enforces, managed monitoring (decision 0031) and backups (decision 0039).
                 properties:
                   clusters:
                     type: integer
                   diskGiB:
                     type: integer
+                  etcdBackups:
+                    default: {}
+                    description: etcdBackups limits the backups of the tenant's clusters.
+                    properties:
+                      storageGiB:
+                        default: 10
+                        description: |-
+                          storageGiB is how much the tenant's stored snapshots may take together.
+                          A new snapshot that does not fit is skipped and reported; none is
+                          deleted to make room. 0 turns backups off for the tenant.
+                        format: int32
+                        maximum: 100000
+                        minimum: 0
+                        type: integer
+                    type: object
                   memoryGiB:
                     type: integer
                   metrics:
