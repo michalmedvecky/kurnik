@@ -13,8 +13,10 @@ Proxmox needs (bridge netfilter, ipset, tun, thin provisioning) there, and
 stands in a dummy package for Proxmox's own kernel. GitHub's standard Linux
 runners have `/dev/kvm`; a public repository's runner has 4 vCPUs and 16 GB.
 Every node gets 3 GiB (`KURNIK_LAB_NODE_MEMORY_GIB`). The legs with three
-control-plane nodes give each 2 GiB, share equal memory between the VMs (KSM)
-and leave the foreign tenant's VM out: up to six VMs run at a time there.
+control-plane nodes give each 2 GiB and leave the foreign tenant's VM out: up
+to five node VMs run at a time there. The CPUs are the limit: with the
+kernel's memory sharing (KSM) scanning fast, a third control-plane node did not
+join in time.
 
 The suite runs in several legs, side by side: with Ubuntu nodes and with
 Flatcar nodes (`KURNIK_LAB_NODE_OS`), with the class move test alone

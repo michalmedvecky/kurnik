@@ -137,12 +137,6 @@ jobs:
           echo "S3_OPTIONS=--monitoring-s3-endpoint 192.0.2.1:8333 --monitoring-s3-bucket site-kurnik" \
             "--monitoring-s3-credentials-file $WORK/s3-credentials --monitoring-s3-insecure" >> "$GITHUB_ENV"
 
-      - name: Share equal memory between the nodes
-        if: matrix.control_planes == 3
-        run: |
-          # At the kernel's own pace: a faster scan takes a CPU from the nodes.
-          echo 1 | sudo tee /sys/kernel/mm/ksm/run
-
       - name: Restore the node image
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
