@@ -87,8 +87,10 @@ sudo mount "$(part EFI-SYSTEM)" "$mnt"
 sudo touch "$mnt/flatcar/first_boot"
 sudo umount "$mnt"
 sudo mount "$(part ROOT)" "$mnt"
-sudo rm -f "$mnt/etc/machine-id" "$mnt/etc/ssh/sshd_config.d/01-build.conf"
-for f in passwd shadow passwd- shadow-; do
+# The files ending in - are userdel's backups, which still have the user.
+sudo rm -f "$mnt/etc/machine-id" "$mnt/etc/ssh/sshd_config.d/01-build.conf" \
+  "$mnt"/etc/{passwd,shadow,group,gshadow}-
+for f in passwd shadow; do
   if sudo grep '^builder:' "$mnt/etc/$f" 2>/dev/null | grep -q '\$6\$'; then
     echo "the build's user still has a password in the image" >&2
     exit 1
