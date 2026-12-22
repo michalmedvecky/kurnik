@@ -1007,7 +1007,7 @@ func (k kindCluster) remakeBucket(timeout time.Duration) error {
 		return nil
 	}
 	fmt.Println("  waiting for managed monitoring's object store, to make its bucket again")
-	if err := createBucket(k.context(), min(timeout, bucketRestoreWait)); err != nil {
+	if err := createBuckets(k.context(), min(timeout, bucketRestoreWait)); err != nil {
 		return fmt.Errorf("%w; managed monitoring does not run without it: run kurnik init again once the store runs", err)
 	}
 	fmt.Println("  managed monitoring starts with an empty object store: earlier metrics and the tenants' own\n" +

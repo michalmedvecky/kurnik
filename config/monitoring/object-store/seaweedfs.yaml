@@ -77,7 +77,8 @@ spec:
   ports:
   - { name: s3, port: 8333, targetPort: s3 }
 ---
-# Only Mimir reaches the object store.
+# Only Mimir and the operator, for the backups of clusters' etcd, reach the
+# object store.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -91,5 +92,9 @@ spec:
   - from:
     - podSelector:
         matchLabels: { app.kubernetes.io/name: mimir }
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: kurnik-system }
+      podSelector:
+        matchLabels: { control-plane: controller-manager }
     ports:
     - { port: 8333, protocol: TCP }

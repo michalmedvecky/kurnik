@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -24,7 +25,6 @@ import (
 	"net"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"filippo.io/age"
@@ -195,17 +195,14 @@ func (r *EtcdBackupReconciler) recipients(ctx context.Context, b *tenantBackups)
 		return nil, err
 	}
 	out := []age.Recipient{id.Recipient()}
-	for l := range strings.Lines(string(b.settings.Data[KeyStoreRecipients])) {
-		if l = strings.TrimSpace(l); l == "" || strings.HasPrefix(l, "#") {
-			continue
-		}
-		a, err := age.ParseHybridRecipient(l)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %s in the Secret %s/%s: %w", errStore, KeyStoreRecipients, SystemNamespace, EtcdStoreSecret, err)
-		}
-		out = append(out, a)
+	if len(b.settings.Data[KeyStoreRecipients]) == 0 {
+		return out, nil
 	}
-	return out, nil
+	admins, err := age.ParsePostQuantumRecipients(bytes.NewReader(b.settings.Data[KeyStoreRecipients]))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s in the Secret %s/%s: %w", errStore, KeyStoreRecipients, SystemNamespace, EtcdStoreSecret, err)
+	}
+	return append(out, admins...), nil
 }
 
 // tenantKey returns the tenant's key and makes it the first time. It goes

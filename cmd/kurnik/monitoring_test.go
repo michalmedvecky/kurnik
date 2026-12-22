@@ -62,6 +62,8 @@ func TestMonitoringValidate(t *testing.T) {
 		{monitoringOptions{enabled: true}, true},
 		{monitoringOptions{enabled: false, address: "a/b"}, true},
 		{monitoringOptions{enabled: true, address: "192.0.2.10"}, true},
+		{monitoringOptions{enabled: false, s3: siteS3{bucket: "b"}}, false},
+		{monitoringOptions{enabled: true, backupRecipients: bad}, false},
 		{monitoringOptions{enabled: true, s3: siteS3{bucket: "b"}}, false},
 		{monitoringOptions{enabled: true, s3: siteS3{endpoint: "s3.example.org", bucket: "b", credentialsFile: creds}}, true},
 		{monitoringOptions{enabled: true,
@@ -120,8 +122,9 @@ func TestMonitoringOverlay(t *testing.T) {
 	if !strings.Contains(all, `"/spec/dnsNames/-","value":"metrics.example.org"`) {
 		t.Errorf("patches:\n%s", all)
 	}
-	ov, all = read(monitoringOptions{storageSize: "50Gi"}.objectStoreOverlay(), nil)
-	if strings.Join(ov.Resources, ",") != "../config/monitoring/object-store" || !strings.Contains(all, `"50Gi"`) {
+	ov, all = read(monitoringOptions{storageSize: "50Gi"}.objectStoreOverlay("abc"), nil)
+	if strings.Join(ov.Resources, ",") != "../config/monitoring/object-store" || !strings.Contains(all, `"50Gi"`) ||
+		!strings.Contains(all, `"kurnik.run/object-store":"abc"`) {
 		t.Errorf("object store overlay %+v %s", ov, all)
 	}
 }
@@ -155,12 +158,12 @@ func TestImageRef(t *testing.T) {
 }
 
 func TestSeaweedS3Config(t *testing.T) {
-	b, err := seaweedS3Config("mimir", "s3cret")
+	b, err := seaweedS3Config("mimir", "s3cret", "0ther")
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(b)
-	for _, want := range []string{`"accessKey":"mimir"`, `"secretKey":"s3cret"`, `"Write:mimir"`} {
+	for _, want := range []string{`"accessKey":"mimir"`, `"secretKey":"s3cret"`, `"Write:mimir"`, `"secretKey":"0ther"`, `"Write:kurnik-etcd"`} {
 		if !strings.Contains(s, want) {
 			t.Errorf("%s lacks %s", s, want)
 		}
