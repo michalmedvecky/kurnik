@@ -36,7 +36,7 @@ tools) # a new login, as the page asks
   set +e
   docker info --format '{{.ServerVersion}}'; kind version; clusterctl version; kubectl version --client; go version; jq --version
   sysctl fs.inotify.max_user_instances; docker buildx version
-  sed -n '/^sudo tee .*kurnik-routes.service/,/^sudo systemctl daemon-reload/p' /tmp/install.md > /tmp/routes.sh
+  sed -n '/^sudo tee .*kurnik-routes.service/,/^sudo systemctl daemon-reload/p' ~/install.md > /tmp/routes.sh
   bash -e /tmp/routes.sh && ok "routes unit installed from the page's block"
   git clone -q https://github.com/michalmedvecky/kurnik ~/src/kurnik && cd ~/src/kurnik || exit 1
   go build -o ~/.local/bin/kurnik ./cmd/kurnik && ok "CLI built" || bad "go build"

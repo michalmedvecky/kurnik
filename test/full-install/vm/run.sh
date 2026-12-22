@@ -15,14 +15,14 @@ qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 11G -display none -daemonize 
 o="-q -i $w/key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o ServerAliveInterval=15"
 up() { for _ in $(seq 90); do ssh $o ubuntu@127.0.0.1 true 2>/dev/null && return; sleep 3; done; tail -30 $w/serial.log; return 1; }
 up
-scp ${o/-p 2222/-P 2222} "$here/host.sh" "$here/../../../docs/install.md" ubuntu@127.0.0.1:/tmp/
+scp ${o/-p 2222/-P 2222} "$here/host.sh" "$here/../../../docs/install.md" ubuntu@127.0.0.1:
 ssh $o ubuntu@127.0.0.1 ip -br a
 rc=0
-ssh $o ubuntu@127.0.0.1 bash /tmp/host.sh before || rc=1
-ssh $o ubuntu@127.0.0.1 bash /tmp/host.sh tools || rc=1
+ssh $o ubuntu@127.0.0.1 bash host.sh before || rc=1
+ssh $o ubuntu@127.0.0.1 bash host.sh tools || rc=1
 b=$(ssh $o ubuntu@127.0.0.1 cat /proc/sys/kernel/random/boot_id)
 ssh $o ubuntu@127.0.0.1 sudo systemctl reboot || true
 for _ in $(seq 60); do n=$(ssh $o ubuntu@127.0.0.1 cat /proc/sys/kernel/random/boot_id 2>/dev/null || true); [ -n "$n" ] && [ "$n" != "$b" ] && break; sleep 3; done
 up
-ssh $o ubuntu@127.0.0.1 bash /tmp/host.sh after || rc=1
+ssh $o ubuntu@127.0.0.1 bash host.sh after || rc=1
 exit $rc
