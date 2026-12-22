@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 
+	"github.com/michalmedvecky/kurnik/internal/controller"
 	"github.com/michalmedvecky/kurnik/internal/webhook"
 )
 
@@ -119,5 +120,43 @@ func TestReleasedClassesUnchanged(t *testing.T) {
 			}
 			return err
 		})
+	}
+}
+
+// TestAddressHandoverMatchesTheOperator checks that a class whose workers
+// wait for the operator before their drain comes with an add-on set that
+// keeps leaving nodes from announcing addresses, and that both use the names
+// the operator knows: a hook nobody removes would hold a node for ever.
+func TestAddressHandoverMatchesTheOperator(t *testing.T) {
+	const prefix = "pre-drain.delete.hook.machine.cluster.x-k8s.io/"
+	files, err := fs.Glob(Manifests, "classes/*/*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range files {
+		class, err := fs.ReadFile(Manifests, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := strings.TrimSuffix(path.Base(p), ".yaml")
+		addons, err := fs.ReadFile(Manifests, "addons/"+name+"/addons.yaml")
+		if err != nil {
+			t.Errorf("%s has no add-on set: %v", name, err)
+			continue
+		}
+		hooks := strings.Count(string(class), prefix)
+		known := strings.Count(string(class), controller.AnnotationAddressHook+`: ""`)
+		if hooks != known {
+			t.Errorf("%s has a pre-drain hook the operator does not remove", name)
+		}
+		if skips := strings.Contains(string(addons), "key: "+controller.LabelNodeLeaving+","); skips != (known > 0) {
+			t.Errorf("%s: workers wait for the hand-over: %t, but its announcement policy skips leaving nodes: %t",
+				name, known > 0, skips)
+		}
+		found = found || known > 0
+	}
+	if !found {
+		t.Error("no class hands addresses over")
 	}
 }

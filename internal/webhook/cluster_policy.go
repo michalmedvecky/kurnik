@@ -147,10 +147,16 @@ func topologyRules(u *unstructured.Unstructured) []string {
 }
 
 // machineLabels are the labels by which Cluster API, and the operator, tell
-// which cluster, control plane or pool a machine belongs to.
+// which cluster, control plane or pool a machine belongs to, and whether it is
+// leaving.
 var machineLabels = []string{labelClusterName, labelTopologyOwned, labelDeploymentName,
 	"cluster.x-k8s.io/control-plane", "cluster.x-k8s.io/control-plane-name",
-	"cluster.x-k8s.io/deployment-name", "cluster.x-k8s.io/set-name"}
+	"cluster.x-k8s.io/deployment-name", "cluster.x-k8s.io/set-name",
+	labelNodeLeaving}
+
+// labelNodeLeaving marks a node about to be removed; it announces no
+// LoadBalancer address. On a whole pool it would silence the addresses.
+const labelNodeLeaving = "node.cluster.x-k8s.io/kurnik-leaving"
 
 // kamajiPrefix starts the labels and annotations Kamaji acts on. Its Cluster
 // API provider copies those of a control plane to Kamaji's object, where one
@@ -177,7 +183,7 @@ func topologyMetadataRules(u *unstructured.Unstructured) []string {
 		for _, k := range machineLabels {
 			if _, found := labels[k]; found {
 				broken = append(broken, fmt.Sprintf("%s Cluster %q sets label %s in the metadata of %s, which only "+
-					"Cluster API sets. Remove it.", reasonPlatformField, u.GetName(), k, part))
+					"the platform and Cluster API set. Remove it.", reasonPlatformField, u.GetName(), k, part))
 			}
 		}
 		for _, k := range slices.Sorted(maps.Keys(labels)) {

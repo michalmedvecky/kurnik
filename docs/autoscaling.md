@@ -16,7 +16,7 @@ kind: Cluster
 metadata: { name: web, namespace: tenant-team-a }
 spec:
   topology:
-    classRef: { name: standard-v0.3.0, namespace: kurnik-system }
+    classRef: { name: standard-v0.4.0, namespace: kurnik-system }
     version: v1.36.7
     controlPlane: { replicas: 1 }
     workers:
@@ -83,4 +83,4 @@ the pod's `nodeSelector` to aim at a pool.
 | `max node group size reached` | Raise the maximum, and the quota if it is refused. |
 | `Insufficient cpu` or `memory` | No pool has nodes large enough for the pod: raise the pool's `workerSize`. |
 | No `web-autoscaler` deployment | The pool lacks the two annotations, or the cluster's control plane is not up yet. |
-| A node that is hardly used stays | A pod on it may not be moved: one with an `emptyDir` or `hostPath` volume, one without a controller Kubernetes knows, or, for its first hour, one in `kube-system` without a PodDisruptionBudget. With class releases up to `standard-v0.3.0` that includes the add-ons `kurnik-metrics` and `metrics-server` when they run there. Allow it for your own pods with the annotation `cluster-autoscaler.kubernetes.io/safe-to-evict: "true"`. |
+| A node that is hardly used stays | A pod on it may not be moved: one with an `emptyDir` or `hostPath` volume, one without a controller Kubernetes knows, or, for its first hour, one in `kube-system` without a PodDisruptionBudget. With class releases up to `standard-v0.3.1` that includes the add-ons `kurnik-metrics` and `metrics-server` when they run there. Allow it for your own pods with the annotation `cluster-autoscaler.kubernetes.io/safe-to-evict: "true"`. |

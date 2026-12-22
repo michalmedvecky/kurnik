@@ -85,6 +85,7 @@
   "Cluster class not found": "Cluster class not found",
   "Invalid cluster shape": "Invalid cluster shape",
   "Only clusters with a cluster class are allowed": "Only clusters with a cluster class are allowed",
+  "Too many clusters wait for quota": "Too many clusters wait for quota",
   "Node pool above its maximum": "Node pool above its maximum",
   "Native routing is not allowed for this cluster": "Native routing is not allowed for this cluster",
   "Usage could not be measured": "Usage could not be measured",

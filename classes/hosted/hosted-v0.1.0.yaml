@@ -31,6 +31,11 @@ spec:
   workers:
     machineDeployments:
     - class: worker
+      metadata:
+        annotations:
+          # Cluster API waits before the drain until the operator has moved the
+          # node's LoadBalancer addresses away and removes this.
+          pre-drain.delete.hook.machine.cluster.x-k8s.io/kurnik-addresses: ""
       naming:
         template: '{{ .cluster.name }}-{{ .machineDeployment.topologyName }}-{{ .random }}'
       bootstrap:

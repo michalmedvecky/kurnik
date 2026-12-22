@@ -80,7 +80,6 @@ rules:
   - cluster.x-k8s.io
   resources:
   - clusterclasses
-  - machines
   verbs:
   - get
   - list
@@ -107,6 +106,7 @@ rules:
   - cluster.x-k8s.io
   resources:
   - machinedeployments
+  - machines
   verbs:
   - get
   - list

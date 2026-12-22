@@ -458,11 +458,12 @@ func (r *ClusterReconciler) machinesFit(ctx context.Context, c *unstructured.Uns
 	return true, nil
 }
 
-// releaseRefused unpauses a Cluster being deleted that the platform paused
-// and never granted: Cluster API does not delete a paused Cluster, and this
-// one has nothing on Proxmox.
+// releaseRefused unpauses a Cluster being deleted that was never granted,
+// whoever paused it: Cluster API does not delete a paused Cluster, this one
+// has nothing on Proxmox, and its owner may not unpause it.
 func (r *ClusterReconciler) releaseRefused(ctx context.Context, c *unstructured.Unstructured) error {
-	if c.GetAnnotations()[AnnotationPausedByPlatform] != valueTrue {
+	paused, _, _ := unstructured.NestedBool(c.Object, "spec", "paused")
+	if !paused || c.GetAnnotations()[AnnotationGranted] == valueTrue {
 		return nil
 	}
 	patch := client.MergeFrom(c.DeepCopy())

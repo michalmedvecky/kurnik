@@ -7,7 +7,9 @@
 4b54154ba8d7e1c84d4827ae915f7e84a21cb5e2cccdb92723654a9a15e36c55  addons/standard-v0.2.0/addons.yaml
 2c38d0cf1ac889c09f56c153bff4808e514274cf6f6eb4c8decb973327556c13  classes/standard/standard-v0.3.0.yaml
 9c6d25a9e6615976de2c7c68787ee01a3fe44a40b21bff0b97bca13e99a9f43e  addons/standard-v0.3.0/addons.yaml
-daf7fe3a265d8007eda9c03f682a9598b6943f2413de460c24e2df6c392569a6  classes/standard/standard-v0.4.0.yaml
-9d8ac919aef151d1c6d0aee40fb6d366365a43868a66f1818e7cf2de01c14c3b  addons/standard-v0.4.0/addons.yaml
-e5a94c0f3dca764172750580b295b04b3383e0ac0df8441954b56b7bebfec3b6  classes/hosted/hosted-v0.1.0.yaml
-cf3aa56d6833e8d4dff4b66a0e78acf39f5a51f0eb91a557de0d039d7d72bb66  addons/hosted-v0.1.0/addons.yaml
+4ec7a9a35a4485d3a23025c74dc488ab46d869cfe70ae2c3bfc92b029cd32ff9  classes/standard/standard-v0.3.1.yaml
+4849b46582867016245f656b2a2b6e4fcf34db37d46f5f3372ebe71b04b0ce79  addons/standard-v0.3.1/addons.yaml
+361edef31735304686b12268f9cd3ea15f6eb8e6957d51c35a0010e70d62a44c  classes/standard/standard-v0.4.0.yaml
+f09a40a8d49c6e6348f81612e9aedac28205103297111fc53a0dea6442bb524a  addons/standard-v0.4.0/addons.yaml
+704dcad5f101bf566feeb1d98b71b065acd1ca2aa2c97c18237504ca45356326  classes/hosted/hosted-v0.1.0.yaml
+06f0a24929d96bc0f1e727b9de4de8e9b551a7d8a9c9f12e4e0b2eef29241dba  addons/hosted-v0.1.0/addons.yaml

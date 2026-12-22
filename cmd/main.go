@@ -276,6 +276,13 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "tenant-grants")
 		os.Exit(1)
 	}
+	if err := (&controller.AddressHandoverReconciler{
+		Client:   mgr.GetClient(),
+		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "address-handover")
+		os.Exit(1)
+	}
 	if err := vmFirewalls.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "vm-firewall")
 		os.Exit(1)

@@ -130,7 +130,10 @@ metadata:
 spec:
   endpoint:
     urls: [https://pve1.example.com:8006]
-    insecureSkipVerify: true        # or caBundle: <PEM>
+    caBundle: |                     # /etc/pve/pve-root-ca.pem of a node
+      -----BEGIN CERTIFICATE-----
+      ...
+      -----END CERTIFICATE-----
   nodes: [pve1]
   templatePool: kurnik-images
   storage: [shared]
@@ -139,6 +142,14 @@ spec:
     dnsServers: [192.0.2.53]
   vmidRange: { start: 7100, end: 7999 }
 ```
+
+`caBundle` is the CA that kurnik and every controller that talks to Proxmox
+check the API's certificate against. To add it to an installation that has
+`insecureSkipVerify: true`, replace that line in the file and run `kurnik
+init` again with the same options; the clusters' controllers restart with it
+within minutes. With `caBundle` set the certificate is always checked, also
+when `insecureSkipVerify: true` is still there. `insecureSkipVerify` is for
+test systems only.
 
 Keep the VMIDs of templates outside `vmidRange`. Put the token in a file
 readable only by you, one line `user@realm!name=secret`, and run:
@@ -661,7 +672,10 @@ kurnik's VMs take of it in `kubectl get proxmoxenvironment -o yaml`, under
 
 - **Creating** a cluster that does not fit is accepted: the cluster waits,
   paused, until the quota allows it, and starts on its own then. `kubectl`
-  prints warnings that say what it reserves and whether it will wait.
+  prints warnings that say what it reserves and whether it will wait. Up
+  to twice the tenant's `quota.clusters` may wait, or 10 if that is more;
+  another new cluster is then refused with `[TooManyWaiting]`, also a small
+  one that would fit.
 - **Growing** a running cluster (more replicas, a larger autoscaler maximum,
   larger nodes) is refused at once when it does not fit, with what is left.
 - **Shrinking** is always allowed. The quota comes back once the smaller

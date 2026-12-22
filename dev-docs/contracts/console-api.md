@@ -181,7 +181,10 @@ The console asks before it writes: it sends the `Cluster` with
   paused and granted when quota frees up, so a GitOps apply waits instead of
   failing. The webhook adds an admission warning with what the cluster
   reserves and what the tenant has left, and one that says the cluster will
-  wait when it does not fit. A dry run returns both.
+  wait when it does not fit. A dry run returns both. When as many clusters
+  as twice the tenant's `quota.clusters`, and at least 10, wait already, one
+  more is refused with `[TooManyWaiting]` (decided by the product owner on
+  2026-12-22).
 - **Growth** of a granted cluster (more replicas, a larger maximum, a larger
   size, more pools) is refused at admission when the tenant's reserved total
   plus the growth exceeds the quota, with the message of conventions
