@@ -53,7 +53,7 @@ contribute a part. Every package becomes one or more issues labelled
 | W24 | Flatcar track | P1-P4 | 5 | The suite runs on Flatcar beside Ubuntu LTS; Flatcar becomes the default node OS before 0.1 once it is green |
 | W5 | Class `standard` and the add-on set | P1 | 2, 3 | Cluster class contract; one or three control-plane nodes; conformant cluster from one file |
 | W10 | Class `standard-ha`, autoscaling, health checks | P3 | 3, 4 | Scale 0 to N to 0 inside quota; recovery from a lost host; the management cluster moved from `standard` to `standard-ha` without an API outage |
-| W13 | Class `hosted` | P4 | 2, 3 | Kamaji control planes with datastore backup and restore; an address per cluster from the environment's range; the controllers of W15 reused |
+| W13 | Class `hosted` | P4 | 2, 3 | Kamaji control planes with datastore backup and restore; an address per cluster from the environment's range, or ports while the management cluster runs in kind (decision 0037); the controllers of W15 reused |
 
 ### Team 2: Tenancy
 
