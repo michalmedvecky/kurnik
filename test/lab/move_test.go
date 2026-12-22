@@ -32,13 +32,25 @@ import (
 )
 
 const (
-	moveFrom = "standard-v0.3.0"
 	// Two releases made from the newest one for this test: the first has a
 	// chart that does not exist, the second is its fix.
 	moveBroken = "standard-v0.98.0"
 	moveFixed  = "standard-v0.99.0"
 	moveName   = "mover"
 )
+
+// moveStart is the release the cluster starts on, and its file: an older one, or
+// the first one with Flatcar nodes. The older ones have no variable nodeOS.
+func (l *lab) moveStart() (release, file string) {
+	file = l.clusterFile(moveName, 1)
+	release = "standard-v0.3.0"
+	if nodeOS() == "flatcar" {
+		release = "standard-v0.4.0"
+	} else {
+		file = strings.Replace(file, "    - {name: nodeOS, value: "+nodeOS()+"}\n", "", 1)
+	}
+	return release, strings.Replace(file, newestClass, release, 1)
+}
 
 // TestClassMove moves a running cluster to a newer class release (decision
 // 0038), as its owner. The first release it is sent to has a broken chart:
@@ -51,9 +63,10 @@ func TestClassMove(t *testing.T) {
 	}
 	l := newLab(t)
 	keep := os.Getenv("KURNIK_LAB_KEEP") != ""
+	from, file := l.moveStart()
 	for _, r := range []struct{ name, movesFrom, badChart string }{
-		{moveBroken, moveFrom, "metrics-server"},
-		{moveFixed, moveFrom + "," + moveBroken, ""},
+		{moveBroken, from, "metrics-server"},
+		{moveFixed, from + "," + moveBroken, ""},
 	} {
 		class, addons := l.testRelease(r.name, r.movesFrom, r.badChart)
 		if !keep {
@@ -86,7 +99,7 @@ spec:
 		t.Cleanup(l.deleteTenant)
 	}
 	l.must("", "wait", "tenant/"+l.tenant, "--for=condition=Ready", "--timeout=5m")
-	l.must(strings.Replace(l.clusterFile(moveName, 1), newestClass, moveFrom, 1), "apply", "-f", "-")
+	l.must(file, "apply", "-f", "-")
 	wl := l.workload(moveName)
 
 	// A workload with a volume, and one with two replicas behind an address.
@@ -119,7 +132,7 @@ spec:
 		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != 2 {
 			return fmt.Sprintf("machines %v (%v)", m, err)
 		}
-		if out := l.chartsNotReady(moveFrom); out != "" {
+		if out := l.chartsNotReady(from); out != "" {
 			return out
 		}
 		return l.notSettled()
@@ -155,7 +168,7 @@ spec:
 		}
 		return ""
 	})
-	if out, err := l.moveTo(moveFrom); err == nil || !strings.Contains(out, "cannot go back") {
+	if out, err := l.moveTo(from); err == nil || !strings.Contains(out, "cannot go back") {
 		t.Errorf("a move back after the add-ons changed was not refused: %v %s", err, out)
 	}
 	// The provider puts its finalizers back on what it finds when it starts.
@@ -195,7 +208,7 @@ spec:
 		}
 		return ""
 	})
-	t.Logf("the move from %s to %s took %s", moveFrom, moveFixed, time.Since(start).Round(time.Second))
+	t.Logf("the move from %s to %s took %s", from, moveFixed, time.Since(start).Round(time.Second))
 	if !restarted {
 		t.Error("the operator was not restarted: the phase ReplacingControlPlane was not seen")
 	}
