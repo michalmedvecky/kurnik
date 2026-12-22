@@ -1,0 +1,128 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+)
+
+const (
+	// AnnotationAddressHook is the Cluster API pre-drain hook that a class
+	// puts on its worker Machines: a Machine being deleted is not drained
+	// before the operator removes it.
+	AnnotationAddressHook = "pre-drain.delete.hook.machine.cluster.x-k8s.io/kurnik-addresses"
+	// LabelNodeLeaving goes on a Machine being deleted. Cluster API copies
+	// labels of this domain to the Node, and the add-on set's announcement
+	// policy skips nodes that carry it. The value is when it was set, in
+	// seconds since 1970.
+	LabelNodeLeaving = "node.cluster.x-k8s.io/kurnik-leaving"
+	// addressHandover is how long a leaving node has to give its addresses
+	// up: the label reaches the node, Cilium there releases its leases, and
+	// another node takes them at its next try, every 2 seconds.
+	addressHandover = 10 * time.Second
+)
+
+var gvkMachine = gvkCluster.GroupVersion().WithKind("Machine")
+
+// AddressHandoverReconciler moves LoadBalancer addresses off a node before it
+// is removed. One node announces an address; when that node just goes, the
+// address is silent until the lease runs out. It never keeps a Machine longer
+// than addressHandover, also when the node is dead and gives nothing up.
+type AddressHandoverReconciler struct {
+	client.Client
+	Recorder record.EventRecorder
+	// Now is time.Now, except in tests.
+	Now func() time.Time
+}
+
+// +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machines,verbs=get;list;watch;patch
+
+// Reconcile labels a Machine being deleted, then lets its drain begin.
+func (r *AddressHandoverReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	m := newMachine()
+	if err := r.Get(ctx, req.NamespacedName, m); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !awaitsHandover(m) {
+		return ctrl.Result{}, nil
+	}
+	now := time.Now
+	if r.Now != nil {
+		now = r.Now
+	}
+	base := client.MergeFrom(m.DeepCopy())
+	since, err := strconv.ParseInt(m.GetLabels()[LabelNodeLeaving], 10, 64)
+	// A missing or unreadable time, or one in the future, starts the wait anew.
+	left := time.Unix(since, 0).Add(addressHandover).Sub(now())
+	if err != nil || left > addressHandover {
+		labels := m.GetLabels()
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		// Rounded up, so the wait is never shorter than addressHandover.
+		labels[LabelNodeLeaving] = strconv.FormatInt(now().Add(time.Second-time.Nanosecond).Unix(), 10)
+		m.SetLabels(labels)
+		if err := r.Patch(ctx, m, base); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
+		return ctrl.Result{RequeueAfter: addressHandover + time.Second}, nil
+	}
+	if left > 0 {
+		return ctrl.Result{RequeueAfter: left}, nil
+	}
+	ann := m.GetAnnotations()
+	delete(ann, AnnotationAddressHook)
+	m.SetAnnotations(ann)
+	if err := r.Patch(ctx, m, base); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(fmt.Errorf("letting the drain of machine %s begin: %w", m.GetName(), err))
+	}
+	r.Recorder.Event(m, corev1.EventTypeNormal, "AddressesMoved",
+		"The node no longer announces LoadBalancer addresses; its drain can begin")
+	return ctrl.Result{}, nil
+}
+
+// awaitsHandover tells whether the Machine is being deleted and still holds
+// the hook.
+func awaitsHandover(o client.Object) bool {
+	_, hook := o.GetAnnotations()[AnnotationAddressHook]
+	return hook && !o.GetDeletionTimestamp().IsZero()
+}
+
+func newMachine() *unstructured.Unstructured {
+	m := &unstructured.Unstructured{}
+	m.SetGroupVersionKind(gvkMachine)
+	return m
+}
+
+// SetupWithManager registers the controller.
+func (r *AddressHandoverReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("address-handover").
+		For(newMachine(), builder.WithPredicates(predicate.NewPredicateFuncs(awaitsHandover))).
+		Complete(r)
+}

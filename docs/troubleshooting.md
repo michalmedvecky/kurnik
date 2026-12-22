@@ -148,7 +148,7 @@ cluster smaller; it starts within about a minute once it fits.
   version. `kubectl get clusterclass -n kurnik-system <class> -o
   jsonpath='{.metadata.annotations.kurnik\.run/kubernetes-versions}'`.
 - `[ClassNotFound]`: an old example names a class release that is not
-  installed, or a wrong namespace; use `standard-v0.3.0` in
+  installed, or a wrong namespace; use `standard-v0.3.1` in
   `kurnik-system`.
 - `[NameTooLong]`: cluster names are at most 32 characters.
 - `[PlatformField]`: the file sets a field, label or annotation that only the
@@ -186,6 +186,12 @@ tenant's `loadBalancerAddresses`: all of them may be in use.
 The address answers a few seconds after it is assigned, once a node
 announces it, and never answers ping. Check the route (step 3) and that the
 address is in the tenant's `loadBalancerAddresses`.
+
+One node announces each address. When a node is replaced, for example in a
+Kubernetes upgrade, a cluster of class `standard-v0.3.1` or newer first moves
+its addresses to another node. In a cluster of an older class an address can
+stay silent for up to about 40 seconds then. A node that dies takes its
+addresses with it for about as long in every class.
 
 ### A volume claim stays Pending
 
