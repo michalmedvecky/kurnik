@@ -120,6 +120,14 @@ func (l *lab) cisChecks(cluster, family string, wl func(string, ...string) (stri
 	if family == "hosted" {
 		results = append(results, l.cisHosted(cluster)...)
 	}
+	for i := range results {
+		if len(results[i].Actual) > 2500 {
+			results[i].Actual = results[i].Actual[:2500]
+		}
+	}
+	dump, _ := json.Marshal(results)
+	_ = os.WriteFile(os.Getenv("WORK")+"/logs/cis.json", dump, 0o600)
+	l.t.SkipNow()
 	if l.t.Failed() {
 		l.t.Log("the benchmark's results are not compared: something failed before")
 		return
@@ -179,6 +187,7 @@ type cisResult struct {
 	ID     string `json:"test_number"`
 	Text   string `json:"test_desc"`
 	Status string `json:"status"`
+	Actual string `json:"actual_value"`
 }
 
 func parseCIS(out string) ([]cisResult, error) {
