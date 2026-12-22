@@ -189,7 +189,7 @@ jobs:
       - name: Show how it went
         if: always()
         run: |
-          grep -E "_test\.go:[0-9]+:|^(---|ok|FAIL)" "$WORK/logs/80-lab.log" | grep -vE " after [0-9hms.]+$" > "$WORK/logs/result.txt" || true
+          test/nested/results.sh "$WORK/logs/80-lab.log" > "$WORK/logs/result.txt" || true
           LEVEL=notice test/nested/annotate.sh "$WORK/logs/result.txt" 60
 
       - name: Show what was measured
@@ -203,9 +203,7 @@ jobs:
         if: failure()
         run: |
           if [ -f "$WORK/logs/80-lab.log" ]; then
-            # Failures and messages, without the progress lines ("... after 10s").
-            grep -E -- '--- FAIL|_test\.go:[0-9]+:' "$WORK/logs/80-lab.log" |
-              grep -vE ' after [0-9hms.]+$' > "$WORK/logs/81-lab-failures.log" || true
+            test/nested/results.sh "$WORK/logs/80-lab.log" > "$WORK/logs/81-lab-failures.log" || true
           fi
           test/nested/annotate.sh "$(ls "$WORK"/logs/*.log | tail -1)" 60
           test/nested/collect.sh "$WORK/diagnostics"

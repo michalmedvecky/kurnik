@@ -702,14 +702,19 @@ func (k kindCluster) unreadyPods() ([]string, error) {
 	return podsNotBack(pods, strings.Join(ids, "\n")), nil
 }
 
+// inventoryLeavesOut is the list of what is in the store of backups. The
+// operator keeps it equal to the store, so after a restore it may rightly
+// differ: the bundled store starts empty, a site's own has newer snapshots.
+const inventoryLeavesOut = "etcdsnapshots.kurnik.run"
+
 // inventoryResources picks, from `kubectl api-resources -o name`, the
-// resources of inventoryGroups.
+// resources of inventoryGroups without inventoryLeavesOut.
 func inventoryResources(apiResources string) []string {
 	var out []string
 	for r := range strings.SplitSeq(apiResources, "\n") {
 		r = strings.TrimSpace(r)
 		for _, g := range inventoryGroups {
-			if strings.HasSuffix(r, g) {
+			if strings.HasSuffix(r, g) && r != inventoryLeavesOut {
 				out = append(out, r)
 				break
 			}
@@ -1038,8 +1043,8 @@ func (k kindCluster) remakeBucket(timeout time.Duration) error {
 	if err := createBuckets(k.context(), min(timeout, bucketRestoreWait)); err != nil {
 		return fmt.Errorf("%w; managed monitoring does not run without it: run kurnik init again once the store runs", err)
 	}
-	fmt.Println("  managed monitoring starts with an empty object store: earlier metrics and the tenants' own\n" +
-		"  alert rules are gone")
+	fmt.Println("  managed monitoring starts with an empty object store: earlier metrics, the tenants' own alert\n" +
+		"  rules and the backups of clusters' etcd in it are gone")
 	return nil
 }
 

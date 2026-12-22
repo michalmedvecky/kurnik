@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,6 +72,10 @@ func (l *lab) restoreCheck(cluster, lb string, wl func(string, ...string) (strin
 	}
 	tenantUID := l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.metadata.uid}")
 	clusterUID := l.jsonpath("-n", l.ns, "get", "cluster", cluster, "-o", "jsonpath={.metadata.uid}")
+	snapshots := func() []string {
+		return strings.Fields(l.jsonpath("-n", l.ns, "get", "etcdsnapshots", "-o", "jsonpath={.items[*].metadata.uid}"))
+	}
+	hadSnapshots := snapshots()
 
 	kurnik("backup", "--kind-cluster", kind, "--to", filepath.Join(dir, "backups"),
 		"--recipient", id.Recipient().String())
@@ -151,6 +156,18 @@ func (l *lab) restoreCheck(cluster, lb string, wl func(string, ...string) (strin
 	})
 	if body, err := httpGet("http://" + lb); err != nil || !strings.Contains(body, "kurnik-e2e") {
 		t.Errorf("load balancer after restore: %v %q", err, body)
+	}
+
+	// The bundled store of backups started empty: the operator fills it again.
+	if len(hadSnapshots) > 0 {
+		l.eventually("a new backup of the cluster's etcd after the restore", 10*time.Minute, func() string {
+			for _, uid := range snapshots() {
+				if !slices.Contains(hadSnapshots, uid) {
+					return ""
+				}
+			}
+			return "no new snapshot"
+		})
 	}
 
 	// The CSI controller in the restored management cluster provisions
