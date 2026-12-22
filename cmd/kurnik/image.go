@@ -42,15 +42,32 @@ import (
 // (decision 0020); the class selects templates by them.
 const tagNodeImage = "kurnik-node-image"
 
+// nodeOS is an operating system kurnik has node images for (decision 0036).
+type nodeOS struct {
+	title string // for the template's description
+	slug  string // in the names of the upload and the template
+	tag   string // the template's third tag; none for Ubuntu
+}
+
+const osUbuntu, osFlatcar = "ubuntu", "flatcar"
+
+// nodeOSes are the values of --os and of the class variable nodeOS. Ubuntu's
+// templates have no tag of their own: the class releases before v0.4.0 match
+// a template whose tags are exactly the two others.
+var nodeOSes = map[string]nodeOS{
+	osUbuntu:  {title: "Ubuntu 24.04", slug: "ubuntu-2404"},
+	osFlatcar: {title: "Flatcar", slug: osFlatcar, tag: "os-flatcar"},
+}
+
 // imagePrefix starts the name of every file `kurnik image` uploads.
 const imagePrefix = "kurnik-image-"
 
 var reKubeVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 
 type imageOptions struct {
-	environment, tokenFile, file, version, node, importStorage string
-	vmid                                                       int
-	keepUpload                                                 bool
+	environment, tokenFile, file, version, os, node, importStorage string
+	vmid                                                           int
+	keepUpload                                                     bool
 }
 
 func runImage(args []string) error {
@@ -63,6 +80,7 @@ func runImage(args []string) error {
 	flags.StringVar(&o.tokenFile, "token-file", "", "file with the platform's Proxmox API token (required)")
 	flags.StringVar(&o.file, "file", "", "the node image built by image-builder, qcow2 or raw (required)")
 	flags.StringVar(&o.version, "kubernetes-version", "", "Kubernetes version of the image, e.g. v1.36.7 (required)")
+	flags.StringVar(&o.os, "os", osUbuntu, "operating system of the image: ubuntu or flatcar")
 	flags.IntVar(&o.vmid, "vmid", 0, "free VMID for the template, outside the environment's vmidRange (required)")
 	flags.StringVar(&o.node, "node", "",
 		"Proxmox node to create the template on (default: the first of the environment's)")
@@ -91,6 +109,9 @@ func runImage(args []string) error {
 	}
 	if !reKubeVersion.MatchString(o.version) {
 		return fmt.Errorf("--kubernetes-version %q is not of the form v1.36.7", o.version)
+	}
+	if _, ok := nodeOSes[o.os]; !ok {
+		return fmt.Errorf("--os %q is not ubuntu or flatcar", o.os)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -202,7 +223,7 @@ func (o imageOptions) run(ctx context.Context) error {
 	if err := ensureTemplatePool(ctx, px, env.templatePool); err != nil {
 		return err
 	}
-	filename := prefix + "ubuntu-2404-kube-" + o.version + ".qcow2"
+	filename := prefix + nodeOSes[o.os].slug + "-kube-" + o.version + ".qcow2"
 	volume := importStorage + ":import/" + filename
 	if !o.keepUpload {
 		defer o.deleteUpload(ctx, px, node, importStorage, volume)
@@ -213,8 +234,9 @@ func (o imageOptions) run(ctx context.Context) error {
 	if err := o.createTemplate(ctx, px, env, node, volume); err != nil {
 		return err
 	}
-	fmt.Printf("\nTemplate %d is the node image for Kubernetes %s. Clusters of that version clone it.\n",
-		o.vmid, o.version)
+	fmt.Printf("\nTemplate %d is the %s node image for Kubernetes %s. Clusters of that version clone it%s.\n",
+		o.vmid, nodeOSes[o.os].title, o.version,
+		map[bool]string{true: " when their variable nodeOS is " + o.os}[o.os != osUbuntu])
 	return nil
 }
 
@@ -230,9 +252,10 @@ func (o imageOptions) target(ctx context.Context, px *proxmox.Client, env imageE
 		if vm.VMID == o.vmid {
 			return "", fmt.Errorf("VMID %d is in use on node %s; choose a free one", o.vmid, vm.Node)
 		}
-		if vm.Template && slices.Contains(vm.Tags, tagNodeImage) && slices.Contains(vm.Tags, tag) {
-			return "", fmt.Errorf("template %d is already the node image for %s; delete it first to replace it",
-				vm.VMID, o.version)
+		if vm.Template && slices.Contains(vm.Tags, tagNodeImage) && slices.Contains(vm.Tags, tag) &&
+			slices.Contains(vm.Tags, nodeOSes[osFlatcar].tag) == (o.os == osFlatcar) {
+			return "", fmt.Errorf("template %d is already the node image for %s (%s); delete it first to replace it",
+				vm.VMID, o.version, nodeOSes[o.os].title)
 		}
 	}
 	if o.node != "" {
@@ -313,11 +336,11 @@ func (o imageOptions) createTemplate(ctx context.Context, px *proxmox.Client, en
 	step("Template %d on %s", o.vmid, env.storage[0])
 	var task string
 	if err := px.Post(ctx, "/nodes/"+url.PathEscape(node)+"/qemu", url.Values{
-		"vmid": {strconv.Itoa(o.vmid)}, "name": {"kurnik-ubuntu-2404-" + tag}, "pool": {env.templatePool},
+		"vmid": {strconv.Itoa(o.vmid)}, "name": {"kurnik-" + nodeOSes[o.os].slug + "-" + tag}, "pool": {env.templatePool},
 		"memory": {"2048"}, "cores": {"2"}, "cpu": {"host"}, "ostype": {"l26"}, "agent": {"enabled=1"},
 		"serial0": {"socket"}, "scsihw": {"virtio-scsi-single"}, "boot": {"order=scsi0"},
 		"scsi0":       {env.storage[0] + ":0,import-from=" + volume},
-		"description": {"kurnik node image: Ubuntu 24.04, Kubernetes " + o.version},
+		"description": {"kurnik node image: " + nodeOSes[o.os].title + ", Kubernetes " + o.version},
 	}, &task); err != nil {
 		return err
 	}
@@ -333,11 +356,14 @@ func (o imageOptions) createTemplate(ctx context.Context, px *proxmox.Client, en
 
 // finishTemplate tags the VM and makes it a template.
 func (o imageOptions) finishTemplate(ctx context.Context, px *proxmox.Client, node string) error {
-	tag := "kube-" + o.version
+	tags := []string{tagNodeImage, "kube-" + o.version}
+	if t := nodeOSes[o.os].tag; t != "" {
+		tags = append(tags, t)
+	}
 	// Tags after creation: a token with rights on the pool only cannot
 	// set them at creation (decision 0020).
 	vm := "/nodes/" + url.PathEscape(node) + "/qemu/" + strconv.Itoa(o.vmid)
-	if err := px.Put(ctx, vm+"/config", url.Values{"tags": {tagNodeImage + ";" + tag}}, nil); err != nil {
+	if err := px.Put(ctx, vm+"/config", url.Values{"tags": {strings.Join(tags, ";")}}, nil); err != nil {
 		return err
 	}
 	// Clones copy the VM firewall: a node starts closed to inbound traffic

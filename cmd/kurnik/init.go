@@ -248,13 +248,14 @@ func (o initOptions) run() error {
 		cmd := exec.Command("clusterctl", append(args, providers...)...)
 		// Decision 0019: the provider gets no global credentials, so every
 		// cluster uses its tenant's token.
-		cmd.Env = append(os.Environ(), "PROXMOX_URL=", "PROXMOX_TOKEN=", "PROXMOX_SECRET=", "CLUSTER_TOPOLOGY=true")
+		cmd.Env = append(os.Environ(), "PROXMOX_URL=", "PROXMOX_TOKEN=", "PROXMOX_SECRET=", "CLUSTER_TOPOLOGY=true",
+			ignitionVariable+"=true")
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("clusterctl init: %w", err)
 		}
 	}
-	if err := patchCAPMOXCRDs(ctx); err != nil {
+	if err := adjustProviders(ctx, kubectl); err != nil {
 		return err
 	}
 
@@ -497,6 +498,76 @@ func applyClasses(kubectl func(...string) error, dir string) error {
 			"run kurnik init again once the cause is fixed", len(failed), errors.Join(failed...))
 	}
 	return nil
+}
+
+// ignitionVariable makes clusterctl turn on the feature gate ignitionGate of
+// the kubeadm providers, which Flatcar nodes need (decision 0036).
+const (
+	ignitionVariable = "EXP_KUBEADM_BOOTSTRAP_FORMAT_IGNITION"
+	ignitionGate     = "KubeadmBootstrapFormatIgnition"
+)
+
+// adjustProviders changes what clusterctl does not install as kurnik needs it.
+func adjustProviders(ctx string, kubectl func(...string) error) error {
+	if err := enableIgnition(ctx, kubectl); err != nil {
+		return err
+	}
+	return patchCAPMOXCRDs(ctx)
+}
+
+// enableIgnition turns the gate on in an installation made before kurnik
+// init did; it changes nothing where it is on.
+func enableIgnition(ctx string, kubectl func(...string) error) error {
+	for _, d := range [][2]string{
+		{"capi-kubeadm-bootstrap-system", "capi-kubeadm-bootstrap-controller-manager"},
+		{"capi-kubeadm-control-plane-system", "capi-kubeadm-control-plane-controller-manager"},
+	} {
+		out, err := output("kubectl", flagContext, ctx, "-n", d[0], "get", "deploy", d[1],
+			"-o", "jsonpath={.spec.template.spec.containers[0].args}")
+		if err != nil {
+			return fmt.Errorf("reading deployment %s/%s: %w", d[0], d[1], err)
+		}
+		patch, err := ignitionPatch(out)
+		if err != nil {
+			return fmt.Errorf("deployment %s/%s: %w", d[0], d[1], err)
+		}
+		if patch == "" {
+			continue
+		}
+		fmt.Printf("  turning on %s in %s\n", ignitionGate, d[1])
+		if err := kubectl("-n", d[0], "patch", "deploy", d[1], "--type=json", "-p", patch); err != nil {
+			return err
+		}
+		if err := kubectl("-n", d[0], "rollout", "status", "deploy/"+d[1], "--timeout=5m"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ignitionPatch is the JSON patch that turns the gate on in a manager's
+// arguments (a JSON list), or "" when it is on.
+func ignitionPatch(args string) (string, error) {
+	var list []string
+	if err := json.Unmarshal([]byte(args), &list); err != nil {
+		return "", fmt.Errorf("arguments %q: %w", args, err)
+	}
+	for i, a := range list {
+		if !strings.HasPrefix(a, "--feature-gates=") {
+			continue
+		}
+		if strings.Contains(a, ignitionGate+"=true") {
+			return "", nil
+		}
+		value := a + "," + ignitionGate + "=true"
+		if strings.Contains(a, ignitionGate+"=false") {
+			value = strings.Replace(a, ignitionGate+"=false", ignitionGate+"=true", 1)
+		}
+		// The test refuses the patch when the arguments changed meanwhile.
+		return fmt.Sprintf(`[{"op":"test","path":"/spec/template/spec/containers/0/args/%[1]d","value":%[2]q},`+
+			`{"op":"replace","path":"/spec/template/spec/containers/0/args/%[1]d","value":%[3]q}]`, i, a, value), nil
+	}
+	return "", errors.New("its manager has no --feature-gates argument to turn " + ignitionGate + " on in")
 }
 
 // waitProviders waits until cert-manager and the Cluster API providers

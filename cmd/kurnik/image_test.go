@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,12 +71,20 @@ type fakeProxmox struct {
 	failTag  bool
 	failWait bool
 	changes  []string
+	forms    map[string]url.Values
 }
 
 func (f *fakeProxmox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := strings.TrimPrefix(r.URL.Path, "/api2/json")
 	if r.Method != http.MethodGet {
 		f.changes = append(f.changes, r.Method+" "+p)
+		if f.forms == nil {
+			f.forms = map[string]url.Values{}
+		}
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+			_ = r.ParseForm()
+			f.forms[r.Method+" "+p] = r.PostForm
+		}
 	}
 	reply := func(code int, data string) {
 		w.WriteHeader(code)
@@ -127,7 +136,7 @@ func imageTestOptions(t *testing.T, f *fakeProxmox) imageOptions {
 	}
 	toQcow2 = func(p string) (string, func(), error) { return p, func() {}, nil }
 	t.Cleanup(func() { toQcow2 = qcow2 })
-	return imageOptions{environment: env, tokenFile: token, file: img, version: "v1.36.7", vmid: 7001}
+	return imageOptions{environment: env, tokenFile: token, file: img, version: "v1.36.7", os: osUbuntu, vmid: 7001}
 }
 
 func TestImageImport(t *testing.T) {
@@ -147,6 +156,35 @@ func TestImageImport(t *testing.T) {
 	}
 	if strings.Join(f.changes, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("changes:\n%s\nwant:\n%s", strings.Join(f.changes, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A Flatcar template is told from an Ubuntu one by a tag of its own, and the
+// two may exist for one version.
+func TestImageImportFlatcar(t *testing.T) {
+	const other = `,{"type":"qemu","vmid":7002,"node":"pve1","template":1,` +
+		`"tags":"kurnik-node-image;kube-v1.36.7`
+	f := &fakeProxmox{vms: other + `"}`}
+	o := imageTestOptions(t, f)
+	o.os = osFlatcar
+	if err := o.run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.forms["PUT /nodes/pve1/qemu/7001/config"].Get("tags"); got != "kurnik-node-image;kube-v1.36.7;os-flatcar" {
+		t.Errorf("tags %q", got)
+	}
+	create := f.forms["POST /nodes/pve1/qemu"]
+	if create.Get("name") != "kurnik-flatcar-kube-v1.36.7" || !strings.Contains(create.Get("description"), "Flatcar") {
+		t.Errorf("created %v", create)
+	}
+	f = &fakeProxmox{vms: other + `;os-flatcar"}`}
+	o = imageTestOptions(t, f)
+	o.os = osFlatcar
+	if err := o.run(t.Context()); err == nil || !strings.Contains(err.Error(), "(Flatcar); delete it first") {
+		t.Errorf("a second Flatcar template: %v", err)
+	}
+	if err := imageTestOptions(t, f).run(t.Context()); err != nil {
+		t.Errorf("Ubuntu beside Flatcar: %v", err)
 	}
 }
 
