@@ -8,7 +8,7 @@ Date: 2026-12-22. Work package W17, release 0.1, spec section 10.
 
 Spec section 10 promises `kurnik bundle` and `kurnik load`: one archive that
 installs and upgrades kurnik with egress blocked. None of it exists, and today
-an installation pulls from eleven places on the internet (section 2).
+an installation pulls from nine hosts on the internet (section 2).
 
 **Recommendation:** one mechanism for every image, a **containerd registry
 mirror**. The site names one OCI registry. `kurnik load` fills it; the
@@ -69,7 +69,8 @@ cluster gets it when it is made or moved to that class.
 
 **The management cluster's node** gets the same files from `kurnik init`, on a
 new installation before anything is pulled, on an existing one by writing into
-the node. kind reads that directory already.
+the node. Whether kind's containerd reads that directory by default is part of the
+trial.
 
 ## 4. Charts
 
