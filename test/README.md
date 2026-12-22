@@ -40,7 +40,8 @@ it with `KURNIK_LAB_UPGRADE=after`. The steps are in the test's comment.
 
 `lab/kube_upgrade_test.go` moves a running cluster to the Kubernetes version
 in `KURNIK_LAB_UPGRADE_TO`, for which the environment needs node templates,
-and measures how long the API and a LoadBalancer address are silent. Then it
+(`KURNIK_LAB_KUBERNETES_VERSION` sets another version to start from; the
+lifecycle test uses it too) and measures how long the API and a LoadBalancer address are silent. Then it
 restores the snapshot from before the upgrade or, with
 `KURNIK_LAB_MIXED_OS=1`, adds a pool of the other operating system. The
 hosted cluster's test upgrades its workers with the same variable.

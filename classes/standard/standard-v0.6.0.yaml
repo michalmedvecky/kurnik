@@ -1,6 +1,8 @@
 # ClusterClass `standard`, release v0.6.0. Owner: team 1. Change from
-# v0.5.0: it offers Kubernetes 1.37. v0.5.0 changed from v0.4.0: running
-# clusters of the earlier releases can move to it (decision 0038), and the control plane's first node can start from a snapshot of etcd
+# v0.5.0: it offers Kubernetes 1.37, and gives clusters of 1.36 an etcd that can
+# go on to that of 1.37 (the patch etcd-version). v0.5.0 changed from v0.4.0:
+# running clusters of the earlier releases can move to it (decision 0038), and
+# the control plane's first node can start from a snapshot of etcd
 # (the patch etcd-restore, decision 0039). v0.4.0 changed from v0.3.1:
 # the variable `nodeOS` picks Ubuntu or Flatcar nodes (decision 0036), and the
 # add-on set lets the cluster autoscaler remove the nodes its pods run on
@@ -347,6 +349,21 @@ spec:
       - op: add
         path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
         value: { name: oidc-ca-file, value: /etc/kubernetes/pki/oidc-ca.crt }
+  - name: etcd-version
+    description: >-
+      Kubernetes 1.37 brings etcd 3.7, which joins a cluster of etcd 3.6.11 or
+      later; kubeadm gives 1.36 the older 3.6.8. From 1.37 on, kubeadm's own
+      choice stands.
+    enabledIf: '{{ semverCompare "< 1.37.0-0" .builtin.controlPlane.version }}'
+    definitions:
+    - selector:
+        apiVersion: controlplane.cluster.x-k8s.io/v1beta2
+        kind: KubeadmControlPlaneTemplate
+        matchResources: { controlPlane: true }
+      jsonPatches:
+      - op: add
+        path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/etcd
+        value: { local: { imageTag: 3.6.17-0 } }
   - name: etcd-restore
     description: >-
       A script from the cluster's own Secret runs on a control-plane node before

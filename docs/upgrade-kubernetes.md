@@ -17,8 +17,13 @@ version; hosted clusters cannot move yet.
 
 Any other version is refused with `[UnsupportedVersion]`. Go up only, and by
 one minor version at a time. There is no way back to the older version.
-kurnik takes a [backup](cluster-backup.md) before the upgrade; restoring it
-brings the cluster's objects back, on the newer version.
+
+For a `standard-*` cluster, look for a fresh backup before you start:
+`kubectl -n tenant-<tenant> get etcdsnapshots`. kurnik takes one more when the
+upgrade begins, but the upgrade does not wait for it. [Restoring a
+backup](cluster-backup.md#restore-a-cluster) brings the cluster's objects back,
+on the newer version. A `hosted-*` cluster has no backups of its own; it is part
+of the [management cluster's](backup.md).
 
 ## 2. Import its node template (platform administrator)
 

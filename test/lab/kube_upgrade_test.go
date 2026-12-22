@@ -99,6 +99,14 @@ spec:
 	}
 	l.nodesAt(from, 2, nil, 25*time.Minute, wl)
 	old, _ := wl("", "get", "nodes", "-o", "name")
+	// etcd 3.7, which Kubernetes 1.37 brings, joins members of 3.6.11 or later.
+	etcd := func() string {
+		out, _ := wl("", "-n", "kube-system", "get", "pods", "-l", "component=etcd", "-o", "jsonpath={.items[*].spec.containers[0].image}")
+		return out
+	}
+	if strings.HasPrefix(from, "v1.36.") && strings.HasPrefix(to, "v1.37.") && !strings.HasSuffix(etcd(), "etcd:3.6.17-0") {
+		t.Errorf("etcd before the upgrade is %q, want 3.6.17-0", etcd())
+	}
 
 	// A page on a volume, with something only this test wrote, and an
 	// address with two replicas behind it.
@@ -168,6 +176,9 @@ spec:
 	})
 	measured(t, "upgrade of a control-plane node and a worker took %s", time.Since(start).Round(time.Second))
 	watched()
+	if strings.HasPrefix(to, "v1.37.") && !strings.Contains(etcd(), "etcd:3.7.") {
+		t.Errorf("etcd after the upgrade is %q, want 3.7", etcd())
+	}
 	l.upgradedWorkChecks(smoke, wl)
 	if m, err := poolMembers(ctx, px, pool); err != nil || len(m) != 2 {
 		t.Errorf("%d VMs in the pool after the upgrade, want 2: %+v %v", len(m), m, err)
@@ -234,14 +245,11 @@ func (l *lab) upgradedWorkChecks(smoke string, wl func(string, ...string) (strin
 
 // upgradeRestoreCheck restores the upgraded cluster from the snapshot that was
 // taken before the upgrade, so of the older version: the new version's nodes
-// read it, and the nodes it names, which are gone, do not come back.
+// read it, and the nodes it names, which are gone, do not come back. The
+// installation must have a store for backups.
 func (l *lab) upgradeRestoreCheck(version, smoke string, wl func(string, ...string) (string, error)) {
 	t := l.t
 	t.Helper()
-	if l.jsonpath("-n", "kurnik-system", "get", "secret", "kurnik-etcd-store", "--ignore-not-found", "-o", "name") == "" {
-		t.Log("the installation has no store for backups; the restore is skipped")
-		return
-	}
 	var list kurnikv1.EtcdSnapshotList
 	if err := json.Unmarshal([]byte(l.must("", "-n", l.ns, "get", "etcdsnapshots", "-o", "json")), &list); err != nil {
 		t.Fatal(err)
