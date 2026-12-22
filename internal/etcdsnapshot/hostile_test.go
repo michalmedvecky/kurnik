@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -64,6 +65,15 @@ func peakHeap(f func()) int64 {
 // runs out of memory nor hangs, and says little of it.
 func TestHostileAPIServer(t *testing.T) {
 	ca, _, _ := newCA(t, t.TempDir())
+	defer func() {
+		// Nothing goes on after Take has returned.
+		time.Sleep(200 * time.Millisecond)
+		stacks := make([]byte, 1<<20)
+		stacks = stacks[:runtime.Stack(stacks, true)]
+		if strings.Contains(string(stacks), "openTunnel") || strings.Contains(string(stacks), "etcdsnapshot.(*tunnel)") {
+			t.Errorf("left running:\n%s", stacks)
+		}
+	}()
 	const much = 400 // MiB that a server tries to send
 	mib := make([]byte, 1<<20)
 	flood := func(w io.Writer) {
@@ -95,6 +105,8 @@ func TestHostileAPIServer(t *testing.T) {
 	head := func(first, second uint32) []byte {
 		return binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, first), second)
 	}
+	// opened answers both streams, with headers that nobody reads.
+	opened := slices.Concat(head(0x80030002, 4), []byte{0, 0, 0, 1}, head(0x80030002, 6), []byte{0, 0, 0, 3, 9, 9})
 	for name, serve := range map[string]func(http.ResponseWriter, *http.Request) bool{
 		"a list without end": func(w http.ResponseWriter, r *http.Request) bool { flood(w); return true },
 		"a packed list": func(w http.ResponseWriter, _ *http.Request) bool {
@@ -146,6 +158,39 @@ func TestHostileAPIServer(t *testing.T) {
 				_, _ = w.Write(mib)
 			}
 		}),
+		// These once made the library panic, or read a frame where there is none.
+		"answers to a ping, again and again": frames(func(w io.Writer) {
+			_, _ = w.Write(opened)
+			for i := range 100_000 {
+				_, _ = w.Write(append(head(0x80030006, 4), 0, 0, 0, byte(i%8)))
+			}
+		}),
+		"a frame hidden in a ping": frames(func(w io.Writer) {
+			_, _ = w.Write(opened)
+			for range 100 {
+				_, _ = w.Write(append(append(head(0x80030006, 12), 0, 0, 0, 1), head(3, 16<<20-1)...))
+			}
+			flood(w)
+		}),
+		"frames too short": frames(func(w io.Writer) {
+			for kind := range uint32(20) {
+				_, _ = w.Write(head(0x80030000|kind, 3))
+				_, _ = w.Write(mib[:3])
+			}
+			_, _ = w.Write(opened)
+			for kind := range uint32(20) {
+				_, _ = w.Write(head(0x80030000|kind, 0))
+			}
+		}),
+		"data without end": frames(func(w io.Writer) {
+			_, _ = w.Write(opened)
+			for range much / 10 {
+				_, _ = w.Write(head(3, 10<<20))
+				for range 10 {
+					_, _ = w.Write(mib)
+				}
+			}
+		}),
 		"streams of its own": frames(func(w io.Writer) {
 			for range 1000 {
 				_, _ = w.Write(head(0x80030001, 100))
@@ -155,7 +200,7 @@ func TestHostileAPIServer(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			cluster := workloadCluster(t, "", serve)
-			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
 			var err error
 			// The server of the test is in the same heap, hence the room.
