@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -41,12 +42,14 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	"k8s.io/client-go/util/keyutil"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/yaml"
 )
 
 // ImageHostedEtcd is the datastore of a hosted control plane, the version
@@ -63,6 +66,16 @@ const (
 	// data directory in there. kurnik backup and restore use both.
 	HostedEtcdData = "/var/lib/etcd"
 	HostedEtcdDir  = HostedEtcdData + "/data"
+	// HostedFirstPort is the first of the node ports of hosted clusters, two
+	// for each of HostedClusters: API server, then Konnectivity. kurnik init
+	// publishes them on the management host.
+	HostedFirstPort = 30000
+	HostedClusters  = 20
+	// maxHostedReplicas is what the fixed quota amount is meant for.
+	maxHostedReplicas = 2
+	// hostedAuthSuffix names the ConfigMap with the API server's
+	// authentication configuration, which the class mounts.
+	hostedAuthSuffix = "-authentication"
 	// finalizerDatastore keeps a hosted Cluster, and so its etcd, until its
 	// control plane is gone: Kamaji cleans up in the etcd as the last thing.
 	finalizerDatastore = "kurnik.run/datastore"
@@ -152,6 +165,9 @@ func (r *HostedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	// The policies come first: no control plane runs a moment without them.
 	if err := r.ensurePolicies(ctx, c, tenantName); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.ensureAuthentication(ctx, c, tenantName); err != nil {
 		return ctrl.Result{}, err
 	}
 	renew, err := r.ensureEtcd(ctx, c, tenantName)
@@ -304,6 +320,111 @@ func hostedPorts(c *unstructured.Unstructured) []int32 {
 		return nil
 	}
 	return []int32{kv.Hosted.APIPort, kv.Hosted.KonnectivityPort}
+}
+
+// ensureAuthentication writes the variable oidc as the API server's
+// authentication configuration. The flags --oidc-* would do for a control
+// plane in the tenant's network; here the API server has to ask the provider
+// through Konnectivity (egressSelectorType cluster), so that a tenant's issuer
+// URL is reached from the tenant's network and from nowhere else.
+func (r *HostedReconciler) ensureAuthentication(ctx context.Context, c *unstructured.Unstructured, tenantName string) error {
+	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+	var o *hostedOIDC
+	variable(vars, "oidc", &o)
+	if o == nil {
+		return nil // the class mounts nothing
+	}
+	b, err := authenticationConfiguration(*o)
+	if err != nil {
+		return err
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: hostedMeta(c, hostedAuthSuffix)}
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
+		own(cm, c, tenantName)
+		cm.Data = map[string]string{"authentication.yaml": string(b)}
+		return nil
+	})
+	return err
+}
+
+// hostedOIDC is the class variable oidc.
+type hostedOIDC struct {
+	IssuerURL      string `json:"issuerURL"`
+	ClientID       string `json:"clientID"`
+	UsernameClaim  string `json:"usernameClaim"`
+	GroupsClaim    string `json:"groupsClaim"`
+	UsernamePrefix string `json:"usernamePrefix"`
+	GroupsPrefix   string `json:"groupsPrefix"`
+	CA             string `json:"ca"`
+}
+
+func authenticationConfiguration(o hostedOIDC) ([]byte, error) {
+	// The defaults of the class's schema. A prefix is never left empty: no
+	// token may name a built-in group (decision 0025).
+	claim := func(name, prefix, otherwise string) apiserverv1.PrefixedClaimOrExpression {
+		return apiserverv1.PrefixedClaimOrExpression{Claim: cmp.Or(name, otherwise), Prefix: new(cmp.Or(prefix, OIDCPrefix))}
+	}
+	return yaml.Marshal(apiserverv1.AuthenticationConfiguration{
+		TypeMeta: metav1.TypeMeta{APIVersion: apiserverv1.SchemeGroupVersion.String(), Kind: "AuthenticationConfiguration"},
+		JWT: []apiserverv1.JWTAuthenticator{{
+			Issuer: apiserverv1.Issuer{URL: o.IssuerURL, Audiences: []string{o.ClientID}, CertificateAuthority: o.CA,
+				EgressSelectorType: apiserverv1.EgressSelectorCluster},
+			ClaimMappings: apiserverv1.ClaimMappings{
+				Username: claim(o.UsernameClaim, o.UsernamePrefix, "email"),
+				Groups:   claim(o.GroupsClaim, o.GroupsPrefix, "groups")},
+		}},
+	})
+}
+
+// giveHostedPorts adds the ports of a hosted cluster to the platform's
+// variable. It returns false when none is free, and does nothing for other
+// clusters.
+func (r *ClusterReconciler) giveHostedPorts(ctx context.Context, c *unstructured.Unstructured, value map[string]any) (bool, error) {
+	if !Hosted(c) {
+		return true, nil
+	}
+	p, err := r.freeHostedPort(ctx, c)
+	if err != nil || p == 0 {
+		return false, err
+	}
+	value["hosted"] = map[string]any{"apiPort": int64(p), "konnectivityPort": int64(p + 1)}
+	return true, nil
+}
+
+// writePlatformValue writes the platform's variable into the Cluster, and a
+// hosted cluster's API port where Kamaji's provider reads it.
+func writePlatformValue(c *unstructured.Unstructured, value map[string]any) error {
+	if err := setVariable(c, variableKurnik, value); err != nil {
+		return err
+	}
+	if ports := hostedPorts(c); len(ports) > 0 {
+		return unstructured.SetNestedField(c.Object, int64(ports[0]), "spec", "clusterNetwork", "apiServerPort")
+	}
+	return nil
+}
+
+// freeHostedPort returns the first port of a pair no other cluster of the
+// installation has, or 0 when all are taken. Like the controller VMIDs this
+// relies on one reconcile at a time.
+func (r *ClusterReconciler) freeHostedPort(ctx context.Context, c *unstructured.Unstructured) (int32, error) {
+	all := &unstructured.UnstructuredList{}
+	all.SetGroupVersionKind(gvkCluster)
+	if err := uncached(r.APIReader, r.Client).List(ctx, all); err != nil {
+		return 0, fmt.Errorf("listing clusters for a free port: %w", err)
+	}
+	used := map[int32]bool{}
+	for i := range all.Items {
+		o := &all.Items[i]
+		if ports := hostedPorts(o); len(ports) > 0 && o.GetUID() != c.GetUID() {
+			used[ports[0]] = true
+		}
+	}
+	for i := range int32(HostedClusters) {
+		if p := HostedFirstPort + 2*i; !used[p] {
+			return p, nil
+		}
+	}
+	return 0, nil
 }
 
 // ensureEtcd runs the cluster's etcd: one member, as the management cluster

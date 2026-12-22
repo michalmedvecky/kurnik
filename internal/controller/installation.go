@@ -69,6 +69,9 @@ type Installation struct {
 	// stops new grants, not the rest of the operator (a tenant's deletion,
 	// for one).
 	OIDCErr error
+	// HostedAddress is where tenant networks reach the ports of hosted control
+	// planes; empty when kurnik init ran without --hosted.
+	HostedAddress string
 }
 
 // OIDC is the identity provider workload clusters trust (console contract
@@ -87,6 +90,9 @@ type OIDC struct {
 // from the identity provider, so no token can name a built-in group such as
 // system:masters (decision 0025).
 const OIDCPrefix = "oidc:"
+
+// KeyHostedAddress is the installation ConfigMap's key for HostedAddress.
+const KeyHostedAddress = "hostedAddress"
 
 // Keys of the installation ConfigMap that configure OIDC.
 const (
@@ -144,7 +150,7 @@ func readInstallation(ctx context.Context, c client.Client) (Installation, error
 		return Installation{}, fmt.Errorf("ConfigMap %s/%s: id %q is not five lower-case letters and digits", SystemNamespace, InstallationConfigMap, id)
 	}
 	o, err := readOIDC(cm.Data)
-	return Installation{ID: id, OIDC: o, OIDCErr: err}, nil
+	return Installation{ID: id, OIDC: o, OIDCErr: err, HostedAddress: cm.Data[KeyHostedAddress]}, nil
 }
 
 // platformClient returns a Proxmox client with the platform token of env,

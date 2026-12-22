@@ -39,6 +39,12 @@ k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines,kubeadmcontr
 k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines -A -o yaml > "$OUT/objects.yaml" 2>&1
 k get events -A --sort-by=.lastTimestamp > "$OUT/events.txt" 2>&1
 k get pods -A -o wide > "$OUT/pods.txt" 2>&1
+# Hosted control planes: objects, and the logs of their pods.
+k get kamajicontrolplanes,tenantcontrolplanes,datastores.kamaji.clastix.io,networkpolicies -A -o yaml > "$OUT/hosted.yaml" 2>&1
+k get pods -A -l kamaji.clastix.io/name -o custom-columns=:.metadata.namespace,:.metadata.name --no-headers 2>/dev/null |
+  while read -r ns pod; do
+    k -n "$ns" logs "$pod" --all-containers --tail=500 > "$OUT/log-$ns-$pod.txt" 2>&1
+  done
 for ns in kurnik-system capi-system capmox-system capi-kubeadm-bootstrap-system capi-kubeadm-control-plane-system \
   caaph-system capi-ipam-in-cluster-system kamaji-system kurnik-monitoring; do
   for d in $(k -n "$ns" get deploy -o name 2>/dev/null); do

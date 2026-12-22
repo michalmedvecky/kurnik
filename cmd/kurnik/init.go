@@ -71,7 +71,8 @@ type initOptions struct {
 	oidc             oidcOptions
 	monitoring       monitoringOptions
 	// hosted installs Kamaji for hosted control planes.
-	hosted bool
+	hosted        bool
+	hostedAddress string
 }
 
 // oidcOptions is the identity provider workload clusters trust (console
@@ -157,6 +158,8 @@ func parseInit(args []string) (initOptions, bool, error) {
 	flags.BoolVar(&o.hosted, "hosted", false,
 		"install Kamaji for hosted control planes and publish their ports (in development: no cluster class uses "+
 			"them yet); a later run without it keeps them")
+	flags.StringVar(&o.hostedAddress, "hosted-address", "", "IPv4 address of this host at which tenant networks reach "+
+		"hosted API servers (default: the host of --monitoring-address)")
 	o.monitoring.flags(flags)
 	flags.Usage = func() {
 		_, _ = fmt.Fprint(flags.Output(), "Usage: kurnik init --environment FILE --token-file FILE [options]\n\n")
@@ -314,16 +317,16 @@ func (o initOptions) run() error {
 		return err
 	}
 
-	step("Cluster classes and add-on sets")
-	applyFile := func(args ...string) error { return kubectlUntilWebhooksAnswer(ctx, args...) }
-	if err := applyClasses(applyFile, dir); err != nil {
-		return err
-	}
-
 	if o.hosted {
 		if err := installHosted(ctx, dir, kubectl); err != nil {
 			return fmt.Errorf("hosted control planes: %w; run kurnik init again once it is fixed", err)
 		}
+	}
+
+	step("Cluster classes and add-on sets")
+	applyFile := func(args ...string) error { return kubectlUntilWebhooksAnswer(ctx, args...) }
+	if err := applyClasses(applyFile, dir, o.hosted); err != nil {
+		return err
 	}
 
 	if err := o.monitoring.install(ctx, dir, o.operatorImage); err != nil {
@@ -490,12 +493,15 @@ func kindCreateArgs(name, image, config string) []string {
 // release is never changed once released (decision 0033): Cluster API
 // refuses changes to its templates, so a failure here usually means a
 // released file was edited.
-func applyClasses(kubectl func(...string) error, dir string) error {
+func applyClasses(kubectl func(...string) error, dir string, hosted bool) error {
 	var failed []error
 	for _, root := range []string{"addons", "classes"} {
 		err := fs.WalkDir(kurnik.Manifests, root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".yaml") {
 				return err
+			}
+			if !hosted && strings.Contains(p, "/hosted") {
+				return nil // its templates need Kamaji's CRDs
 			}
 			if err := kubectl("apply", "-n", "kurnik-system", "-f", filepath.Join(dir, p)); err != nil {
 				failed = append(failed, fmt.Errorf("%s: %w", p, err))
@@ -618,6 +624,9 @@ func (o initOptions) installationObjects(id string, prev map[string]string) ([]b
 		fmt.Printf("  Keeping the OpenID Connect provider %s\n", prev["oidcIssuerURL"])
 	}
 	data["id"] = id
+	if err := o.hostedAddressData(data, prev); err != nil {
+		return nil, err
+	}
 	installation, err := yaml.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
 		"metadata": map[string]any{"name": "kurnik-installation", "namespace": "kurnik-system"}, "data": data})
 	if err != nil {

@@ -137,8 +137,8 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		return ctrl.Result{}, err
 	}
 
-	if msg := oidcRefusal(c, inst); msg != "" {
-		return r.refuse(ctx, c, "IdentityProviderInvalid", msg, time.Minute)
+	if reason, msg := installationRefusal(c, inst); reason != "" {
+		return r.refuse(ctx, c, reason, msg, time.Minute)
 	}
 	// Quota: the worst case of this cluster plus what is granted already. A
 	// cluster not granted yet has no machines.
@@ -154,7 +154,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	}
 
 	// Addresses, claimed from the tenant's pools; never sliced in advance.
-	endpoint, ready, err := r.claim(ctx, c, c.GetName()+"-api", PoolNodes)
+	endpoint, ready, err := r.claimEndpoint(ctx, c, inst)
 	if err != nil || !ready {
 		return ctrl.Result{RequeueAfter: 3 * time.Second}, err
 	}
@@ -175,14 +175,8 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 
 	sub := t.Spec.Network.Subnets[0]
 	prefix, _ := strconv.Atoi(strings.SplitN(sub.CIDR, "/", 2)[1])
-	dns := t.Spec.Network.DNSServers
-	if len(dns) == 0 {
-		dns = env.Spec.Network.DNSServers
-	}
-	nodes := env.Spec.Nodes
-	if len(nodes) == 0 {
-		nodes = env.Status.Nodes
-	}
+	dns := orElse(t.Spec.Network.DNSServers, env.Spec.Network.DNSServers)
+	nodes := orElse(env.Spec.Nodes, env.Status.Nodes)
 	machines := t.Status.Proxmox.MachineVMIDs
 	network := map[string]any{"bridge": t.Status.Proxmox.Vnet, "gateway": sub.Gateway, "prefix": int64(prefix),
 		"nodeAddressPool": PoolNodes}
@@ -206,12 +200,18 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		"storage":               toAny(t.Spec.Storage),
 		"tags":                  toAny([]string{installationTag(inst.ID)}),
 	}
+	if ok, err := r.giveHostedPorts(ctx, c, value); err != nil {
+		return ctrl.Result{}, err
+	} else if !ok {
+		return r.refuse(ctx, c, "NoHostedPort", fmt.Sprintf("the installation runs %d hosted clusters, the most its "+
+			"ports allow; delete one, or use a class standard-*", HostedClusters), time.Minute)
+	}
 	// Before the Cluster changes locally: clearRefusal reads the platform's
 	// pause annotation and spec.paused.
 	if err := r.clearRefusal(ctx, c); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := setVariable(c, variableKurnik, value); err != nil {
+	if err := writePlatformValue(c, value); err != nil {
 		return ctrl.Result{}, err
 	}
 	platformOIDC, err := setPlatformOIDC(c, inst)
@@ -245,6 +245,23 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	return ctrl.Result{}, nil
 }
 
+// orElse returns a, or b when a is empty.
+func orElse(a, b []string) []string {
+	if len(a) == 0 {
+		return b
+	}
+	return a
+}
+
+// claimEndpoint gives the address of the cluster's API server: one from the
+// tenant's node pool, or the management host's for a hosted one.
+func (r *ClusterReconciler) claimEndpoint(ctx context.Context, c *unstructured.Unstructured, inst Installation) (string, bool, error) {
+	if Hosted(c) {
+		return inst.HostedAddress, true, nil
+	}
+	return r.claim(ctx, c, c.GetName()+"-api", PoolNodes)
+}
+
 // setGrantLabels labels a granted Cluster with its tenant and its add-on
 // set, which is named like the Cluster's class.
 func setGrantLabels(c *unstructured.Unstructured, tenantName string) {
@@ -256,6 +273,19 @@ func setGrantLabels(c *unstructured.Unstructured, tenantName string) {
 	labels[LabelAddonSet] = class
 	labels[LabelTenant] = tenantName
 	c.SetLabels(labels)
+}
+
+// installationRefusal says why this installation cannot run the cluster as
+// it is set up now.
+func installationRefusal(c *unstructured.Unstructured, inst Installation) (reason, msg string) {
+	if msg := oidcRefusal(c, inst); msg != "" {
+		return "IdentityProviderInvalid", msg
+	}
+	if Hosted(c) && inst.HostedAddress == "" {
+		return "HostedNotInstalled", "this installation runs no hosted control planes; use a class standard-*, " +
+			"or ask a platform administrator to run kurnik init --hosted"
+	}
+	return "", ""
 }
 
 // oidcRefusal says why a cluster that would get the installation's identity
@@ -847,7 +877,11 @@ func clusterParts(c *unstructured.Unstructured, live map[string]int) ([]clusterP
 		return nil, fmt.Errorf("the control plane has %d replicas; at most %d are allowed", cpReplicas, maxReplicas)
 	}
 	var parts []clusterPart
-	if !Hosted(c) {
+	if Hosted(c) {
+		if cpReplicas > maxHostedReplicas {
+			return nil, fmt.Errorf("a hosted control plane has 1 or %d replicas, not %d", maxHostedReplicas, cpReplicas)
+		}
+	} else {
 		parts = append(parts, clusterPart{size: cp, machines: int(cpReplicas) + 1})
 	}
 	mds, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")

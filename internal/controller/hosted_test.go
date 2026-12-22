@@ -31,9 +31,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/yaml"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 )
@@ -168,6 +170,50 @@ func TestHostedPolicies(t *testing.T) {
 	// Without ports nothing gets in, rather than everything.
 	if in := ingressOn(nil); in != nil {
 		t.Errorf("ingress without ports %+v", in)
+	}
+}
+
+func TestAuthenticationConfiguration(t *testing.T) {
+	b, err := authenticationConfiguration(hostedOIDC{IssuerURL: "https://id.example.org", ClientID: "k", CA: "PEM"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Strictly, as the API server reads it.
+	var got apiserverv1.AuthenticationConfiguration
+	if err := yaml.UnmarshalStrict(b, &got); err != nil {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	j := got.JWT[0]
+	if j.Issuer.EgressSelectorType != apiserverv1.EgressSelectorCluster || j.Issuer.CertificateAuthority != "PEM" ||
+		j.ClaimMappings.Username.Claim != "email" || *j.ClaimMappings.Username.Prefix != "oidc:" ||
+		j.ClaimMappings.Groups.Claim != "groups" || *j.ClaimMappings.Groups.Prefix != "oidc:" {
+		t.Errorf("%s", b)
+	}
+}
+
+func TestFreeHostedPort(t *testing.T) {
+	first := hostedCluster()
+	_ = setVariable(first, variableKurnik, map[string]any{"hosted": map[string]any{"apiPort": int64(30000), "konnectivityPort": int64(30001)}})
+	other := hostedCluster()
+	other.SetNamespace(TenantNamespace("team-b"))
+	other.SetUID("other")
+	fresh := hostedCluster()
+	fresh.SetUID("fresh")
+	r := &ClusterReconciler{Client: fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(first, other).Build()}
+	if p, err := r.freeHostedPort(t.Context(), fresh); err != nil || p != 30004 {
+		t.Errorf("got %d, %v; want 30004", p, err)
+	}
+	// Its own ports are not in its way.
+	if p, err := r.freeHostedPort(t.Context(), first); err != nil || p != 30000 {
+		t.Errorf("got %d, %v; want 30000", p, err)
+	}
+}
+
+func TestHostedReplicas(t *testing.T) {
+	c := hostedCluster()
+	_ = unstructured.SetNestedField(c.Object, int64(3), "spec", "topology", "controlPlane", "replicas")
+	if _, err := worstCase(c, nil); err == nil {
+		t.Error("three replicas pass for the fixed amount")
 	}
 }
 

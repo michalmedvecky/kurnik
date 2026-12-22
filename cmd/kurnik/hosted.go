@@ -20,11 +20,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/michalmedvecky/kurnik/internal/controller"
 )
 
 // Hosted control planes (proposal 0003, decision 0037): Kamaji and its
@@ -39,8 +42,8 @@ const (
 	// hostedFirstPort is the first of the published node ports, two per
 	// cluster: API server and Konnectivity. Kubernetes gives nobody a node
 	// port below 30086 by itself, so these stay free for hosted clusters.
-	hostedFirstPort = 30000
-	hostedClusters  = 20
+	hostedFirstPort = controller.HostedFirstPort
+	hostedClusters  = controller.HostedClusters
 )
 
 // kindConfig is the kind configuration of the management cluster. It
@@ -107,6 +110,29 @@ func hostedOrRefuse(kindName string, asked, published bool) (bool, error) {
 			"control planes\", and run this again", kindName, hostedFirstPort, hostedFirstPort+2*hostedClusters-1)
 	}
 	return published, nil
+}
+
+// hostedAddressData adds the address of hosted API servers to the
+// installation's settings: the option's, an earlier run's, or the host of the
+// monitoring gateway, which is the same host. Certificates name it, so it
+// must be an IP address.
+func (o initOptions) hostedAddressData(data, prev map[string]string) error {
+	if !o.hosted {
+		return nil
+	}
+	a := o.hostedAddress
+	if a == "" {
+		a = prev[controller.KeyHostedAddress]
+	}
+	if a == "" && o.monitoring.address != "" {
+		a, _, _ = gatewayAddress(o.monitoring.address)
+	}
+	if ip, err := netip.ParseAddr(a); err != nil || !ip.Is4() {
+		return fmt.Errorf("--hosted needs --hosted-address, the IPv4 address of this host that tenant networks reach "+
+			"(%q is none)", a)
+	}
+	data[controller.KeyHostedAddress] = a
+	return nil
 }
 
 // installHosted installs or updates Kamaji from the manifests in dir, then

@@ -289,6 +289,10 @@ func updateRules(oldU, newU *unstructured.Unstructured, restoreKurnik bool) []st
 				"the class. Leave it as it is.", reasonPlatformField, name, f))
 		}
 	}
+	if had, has := hostedAPIPort(oldU), hostedAPIPort(newU); had != 0 && has != 0 && had != has {
+		broken = append(broken, fmt.Sprintf("%s Cluster %q changes spec.clusterNetwork.apiServerPort, which the "+
+			"platform gives a hosted cluster. Leave it out, or at %d.", reasonPlatformField, name, had))
+	}
 	if !restoreKurnik && !reflect.DeepEqual(kurnikVariable(oldU), kurnikVariable(newU)) {
 		broken = append(broken, fmt.Sprintf("%s Cluster %q changes the topology variable kurnik, which only the "+
 			"platform sets. Leave it as it is.", reasonPlatformField, name))
@@ -317,6 +321,10 @@ func restorePlatformFields(oldU, newU *unstructured.Unstructured) bool {
 			restored = true
 		}
 	}
+	if had := hostedAPIPort(oldU); had != 0 && hostedAPIPort(newU) == 0 {
+		_ = unstructured.SetNestedField(newU.Object, had, "spec", "clusterNetwork", "apiServerPort")
+		restored = true
+	}
 	for _, k := range platformLabels {
 		o, had := oldU.GetLabels()[k]
 		if _, has := newU.GetLabels()[k]; had && !has {
@@ -330,6 +338,16 @@ func restorePlatformFields(oldU, newU *unstructured.Unstructured) bool {
 		}
 	}
 	return restored
+}
+
+// hostedAPIPort is the API server port the platform gave a granted hosted
+// cluster, or 0. Other clusters may set the field, which changes nothing.
+func hostedAPIPort(u *unstructured.Unstructured) int64 {
+	if !controller.Hosted(u) || u.GetAnnotations()[controller.AnnotationGranted] != annotationTrue {
+		return 0
+	}
+	p, _, _ := unstructured.NestedInt64(u.Object, "spec", "clusterNetwork", "apiServerPort")
+	return p
 }
 
 // sortedKeys returns the keys of m in order, so a refusal reads the same
