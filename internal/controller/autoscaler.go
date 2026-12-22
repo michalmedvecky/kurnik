@@ -316,7 +316,7 @@ func (r *AutoscalerReconciler) deploy(ctx context.Context, c *unstructured.Unstr
 	op, err := controllerutil.CreateOrUpdate(ctx, r.Client, dep, func() error {
 		dep.Labels = labels
 		dep.OwnerReferences = []metav1.OwnerReference{owner}
-		sel := map[string]string{"app.kubernetes.io/name": "cluster-autoscaler", "app.kubernetes.io/instance": c.GetName()}
+		sel := map[string]string{labelAppName: "cluster-autoscaler", labelInstance: c.GetName()}
 		dep.Spec.Replicas = ptr.To[int32](1)
 		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: sel}
 		// Never two at once: they run without a leader election.
@@ -396,7 +396,7 @@ func autoscalerPod(namespace, cluster string) corev1.PodSpec {
 				ReadOnlyRootFilesystem:   new(true),
 				RunAsNonRoot:             new(true),
 				RunAsUser:                ptr.To[int64](65532),
-				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{capabilityAll}},
 				SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 			},
 			VolumeMounts: []corev1.VolumeMount{{Name: kubeconfigVolume, MountPath: "/etc/kubernetes", ReadOnly: true}},
