@@ -14,6 +14,8 @@ this folder: if they have to read code, the page is wrong.
   load, from zero.
 - [Hosted control planes](hosted.md): clusters whose control plane runs in the
   management cluster instead of in VMs.
+- [Upgrade a cluster to a newer Kubernetes](upgrade-kubernetes.md): one change
+  of the version replaces the nodes, for every kind of cluster.
 - [Sizing managed monitoring](monitoring-sizing.md): series, memory, disk and
   object store for managed monitoring.
 - [Flatcar nodes](flatcar.md): nodes on an operating system that is replaced,

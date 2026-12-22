@@ -716,6 +716,7 @@ class: no release takes running clusters yet, so moving one to another class is
 refused with `[ClassChange]`; create a cluster of the new class and move the
 workloads to it.
 Each version needs its node image on Proxmox: this guide builds v1.36.7.
+[Upgrade a cluster](upgrade-kubernetes.md) says how to move to a newer one.
 
 ## Web console
 

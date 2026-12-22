@@ -32,6 +32,12 @@ running cluster alone (decision 0033): run it with `KURNIK_LAB_UPGRADE=before`
 against the old installation, run `kurnik init` of the new version, then run
 it with `KURNIK_LAB_UPGRADE=after`. The steps are in the test's comment.
 
+`lab/kube_upgrade_test.go` moves a running cluster to the Kubernetes version
+in `KURNIK_LAB_UPGRADE_TO`, for which the environment needs node templates,
+and measures how long the API and a LoadBalancer address are silent. With
+`KURNIK_LAB_MIXED_OS=1` it then adds a pool of the other operating system. The
+hosted cluster's test upgrades its workers with the same variable.
+
 `lab/sizing_test.go` (`KURNIK_LAB_SIZING=1`) measures what managed monitoring
 costs on an installation, for `docs/monitoring-sizing.md`: series and
 collector memory per cluster, and memory, CPU and volume use of Mimir, the
