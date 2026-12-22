@@ -118,7 +118,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     env:
       WORK: /mnt/kurnik-ci
       KUBERNETES_VERSION: ${{ needs.node-image.outputs.kubernetes-version }}

@@ -141,7 +141,8 @@ Choose them, give the name of this Proxmox cluster in kurnik (default
 `main`; tenants name it as `environmentName`), the pool of node templates
 (default `kurnik-images`) and the DNS servers for the clusters. You may also give the size of managed
 monitoring ([Sizing managed monitoring](monitoring-sizing.md)) and an OpenID
-Connect issuer for sign-in to clusters. The wizard writes the
+Connect issuer for sign-in to clusters. Note the template VMID the wizard
+suggests under the range: you need it for the node template (below). The wizard writes the
 `ProxmoxEnvironment` and runs `kurnik init` with it. The appliance's address
 becomes the address where tenant clusters send their metrics.
 
@@ -206,7 +207,7 @@ cluster VMIDs:
 ssh kurnik@<address> sudo cat /var/lib/kurnik-appliance/environment.yaml > environment.yaml
 kurnik image import --environment environment.yaml --token-file token \
   --file ~/images/kube-v1.36.7/ubuntu-2404-kube-v1.36.7 --kubernetes-version v1.36.7 \
-  --vmid 1000 --import-storage local
+  --vmid 1001 --import-storage local
 ```
 
 To work with the management cluster, sign in with `ssh kurnik@<address>` and

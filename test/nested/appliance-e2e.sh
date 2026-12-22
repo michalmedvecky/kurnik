@@ -59,20 +59,22 @@ token_id() { cut -d= -f1 "$WORK/$1"; }
 papi() {
   local m="$1" p="$2"
   shift 2
-  curl -fsSk -X "$m" -H "Authorization: PVEAPIToken=$(cat "$WORK/token")" "https://$PVE_IP:8006/api2/json$p" "$@"
+  curl -fsSk --connect-timeout 10 --max-time 900 -X "$m" -H "Authorization: PVEAPIToken=$(cat "$WORK/token")" "https://$PVE_IP:8006/api2/json$p" "$@"
 }
-# wait_task UPID: waits for a Proxmox task to end and prints its exit status.
-# The task runs on the node that took the request: the UPID names it (S10).
+# wait_task UPID: waits for a Proxmox task to end and prints its exit status;
+# the end of its log goes to $LOG/task.log. The task runs on the node that
+# took the request: the UPID names it (S10).
 wait_task() {
   local node path st
+  [[ "$1" =~ ^UPID: ]] || { echo "no task: '$1'"; return; }
   node="$(cut -d: -f2 <<<"$1")"
   path="/nodes/$node/tasks/$(jq -rn --arg u "$1" '$u|@uri')"
   for _ in $(seq 180); do
     st="$(papi GET "$path/status")"
     if [ "$(jq -r .data.status <<<"$st")" = stopped ]; then
       jq -r .data.exitstatus <<<"$st"
-      [ "$(jq -r .data.exitstatus <<<"$st")" = OK ] ||
-        papi GET "$path/log?limit=30" | jq -r '.data[].t' >&2
+      papi GET "$path/log?limit=100000" | jq -r '.data[].t' | grep -v '% ' | tail -n 20 >"$LOG/task.log"
+      [ "$(jq -r .data.exitstatus <<<"$st")" = OK ] || cat "$LOG/task.log" >&2
       return
     fi
     sleep 5
@@ -172,15 +174,20 @@ python3 -m http.server 8099 --bind 192.0.2.1 --directory "$(dirname "$IMAGE")" >
 http=$!
 trap 'kill $http 2>/dev/null || true' EXIT
 src="http://192.0.2.1:8099/$(basename "$IMAGE")"
+for _ in $(seq 30); do curl -fsI -o /dev/null "$src" && break; sleep 1; done
 sum="$(sha256sum "$IMAGE" | cut -d' ' -f1)"
 # download FILENAME CHECKSUM: the request of the UI's dialog; prints the UPID.
 download() {
   papi POST /nodes/pve/storage/local/download-url --data-urlencode content=import --data-urlencode "filename=$1" \
     --data-urlencode "url=$src" --data-urlencode checksum-algorithm=sha256 --data-urlencode "checksum=$2" | jq -r .data
 }
-# A wrong checksum, as from another release, is refused.
+# A wrong checksum, as from another release, is refused for that reason,
+# and no file is left.
 [ "$(wait_task "$(download kurnik-wrong.qcow2 "$(printf '0%.0s' {1..64})")")" != OK ] ||
   fail "Proxmox took the image with a wrong checksum"
+grep -qi 'checksum' "$LOG/task.log" || fail "the download failed, but not on the checksum"
+! papi GET /nodes/pve/storage/local/content | jq -e '.data[] | select(.volid | endswith("kurnik-wrong.qcow2"))' >/dev/null ||
+  fail "the image with a wrong checksum was kept"
 [ "$(wait_task "$(download kurnik-appliance.qcow2 "$sum")")" = OK ] || fail "downloading the image failed"
 kill $http
 
@@ -316,21 +323,27 @@ wl_config
 wl() { vm kubectl --kubeconfig web.kubeconfig "$@"; }
 wl wait nodes --all --for=condition=Ready --timeout=10m
 wl get nodes -o wide
-# sent: the time of the last batch the appliance's monitoring gateway took
-# from the cluster's agent (set only after the gateway accepted it).
-sent() {
-  wl -n kurnik-monitoring exec deploy/kurnik-metrics -c prometheus -- wget -qO- http://localhost:9090/metrics 2>/dev/null |
-    sed -n "s|^prometheus_remote_storage_queue_highest_sent_timestamp_seconds{.*url=\"https://$ADDR:30443/api/v1/push\".*} \(.*\)|\1|p" |
+# remote NAME: the cluster's agent's counter NAME for the appliance's
+# gateway, as a whole number (empty when the agent does not answer).
+remote() {
+  wl -n kurnik-monitoring exec deploy/kurnik-metrics -c prometheus --request-timeout=30s -- \
+    wget -T 20 -qO- http://localhost:9090/metrics 2>/dev/null |
+    sed -n "s|^prometheus_remote_storage_$1{.*url=\"https://$ADDR:30443/api/v1/push\".*} \(.*\)|\1|p" |
     awk '{printf "%d\n", $1}' | head -n 1
 }
-# metrics_after T: waits until the gateway took a batch sent after T.
+# metrics_after T: waits until the agent sent a batch with samples after T,
+# and checks that the gateway refused none. The sent timestamp also moves
+# on a refusal (a 4xx is not retried), so the failed count is what shows
+# that the gateway accepted them, as in the lab suite.
 metrics_after() {
-  local s start=$SECONDS
-  until s="$(sent)"; [ "${s:-0}" -gt "$1" ]; do
-    ((SECONDS - start < 600)) || fail "the appliance's gateway at $ADDR:30443 took no metrics of cluster web after $1 (last: ${s:-none})"
+  local s f start=$SECONDS
+  until s="$(remote queue_highest_sent_timestamp_seconds)"; [ "${s:-0}" -gt "$1" ]; do
+    ((SECONDS - start < 600)) || fail "the cluster's agent sent nothing to $ADDR:30443 after $1 (last: ${s:-none})"
     sleep 15
   done
-  echo "the appliance took the cluster's metrics, the last batch sent at $s"
+  f="$(remote samples_failed_total)"
+  [ "$f" = 0 ] || fail "the appliance's gateway refused ${f:-an unknown number of} samples of cluster web"
+  echo "the appliance took the cluster's metrics, the last batch sent at $s, none refused"
 }
 metrics_after 0
 
