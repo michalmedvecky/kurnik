@@ -122,7 +122,10 @@ func (l *lab) addressHandoverCheck(cluster, smoke string, wl func(string, ...str
 // longestSilence asks url twice a second until stop is closed and returns
 // the longest time between two answers.
 func longestSilence(url string, stop <-chan struct{}) time.Duration {
-	c := http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	return longestSilenceOf(http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}, url, stop)
+}
+
+func longestSilenceOf(c http.Client, url string, stop <-chan struct{}) time.Duration {
 	last, longest := time.Now(), time.Duration(0)
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()

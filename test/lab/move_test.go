@@ -1,0 +1,337 @@
+//go:build lab
+
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package lab
+
+import (
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	moveFrom = "standard-v0.3.0"
+	// Two releases made from the newest one for this test: the first has a
+	// chart that does not exist, the second is its fix.
+	moveBroken = "standard-v0.98.0"
+	moveFixed  = "standard-v0.99.0"
+	moveName   = "mover"
+)
+
+// TestClassMove moves a running cluster to a newer class release (decision
+// 0038), as its owner. The first release it is sent to has a broken chart:
+// the nodes must stay as they are. It is then sent on to the fixed one. An
+// application and the API are asked all the while, and the add-on provider and
+// the operator are restarted on the way.
+func TestClassMove(t *testing.T) {
+	if os.Getenv("KURNIK_LAB_MOVE") != "1" {
+		t.Skip("set KURNIK_LAB_MOVE=1; the test installs class releases of its own")
+	}
+	l := newLab(t)
+	keep := os.Getenv("KURNIK_LAB_KEEP") != ""
+	for _, r := range []struct{ name, movesFrom, badChart string }{
+		{moveBroken, moveFrom, "metrics-server"},
+		{moveFixed, moveFrom + "," + moveBroken, ""},
+	} {
+		class, addons := l.testRelease(r.name, r.movesFrom, r.badChart)
+		if !keep {
+			t.Cleanup(func() {
+				_, _ = l.kubectl(class, "delete", "--ignore-not-found", "-f", "-")
+				_, _ = l.kubectl(addons, "delete", "--ignore-not-found", "-f", "-")
+			})
+		}
+		l.must(addons, "apply", "-f", "-")
+		l.must(class, "apply", "-f", "-")
+	}
+	l.must(fmt.Sprintf(`apiVersion: kurnik.run/v1alpha1
+kind: Tenant
+metadata: {name: %[1]s}
+spec:
+  environmentName: %[2]s
+  quota: {vcpus: 24, memoryGiB: 48, diskGiB: 400, clusters: 1}
+  owners: ["group:%[5]s"]
+  network:
+    subnets:
+    - cidr: %[3]s.0/24
+      gateway: %[3]s.1
+      addresses: [%[3]s.20-%[3]s.99]
+      loadBalancerAddresses: [%[3]s.200-%[3]s.219]
+    snat: true
+  storage: [%[4]s]
+`, l.tenant, l.environment, l.subnet, l.storage, l.owners), "apply", "-f", "-")
+	if !keep {
+		t.Cleanup(l.deleteTenant)
+	}
+	l.must("", "wait", "tenant/"+l.tenant, "--for=condition=Ready", "--timeout=5m")
+	l.must(strings.Replace(l.clusterFile(moveName, 1), newestClass, moveFrom, 1), "apply", "-f", "-")
+	wl := l.workload(moveName)
+
+	// A workload with a volume, and one with two replicas behind an address.
+	work := filepath.Join(t.TempDir(), "work.yaml")
+	if msg := writeFile(work, smokeYAML+"---\n"+rollYAML); msg != "" {
+		t.Fatal(msg)
+	}
+	l.eventually("the API takes the workload", 25*time.Minute, func() string {
+		if out, err := wl("apply", "-f", work); err != nil {
+			return out
+		}
+		return ""
+	})
+	address := map[string]string{}
+	for _, svc := range []string{"smoke", "roll"} {
+		l.eventually("service "+svc+" answers", 25*time.Minute, func() string {
+			a, _ := wl("get", "svc", svc, "-o", "jsonpath={.status.loadBalancer.ingress[0].ip}")
+			if a == "" {
+				return "no address"
+			}
+			address[svc] = a
+			if out, err := wl("rollout", "status", "deploy/"+svc, "--timeout=5s"); err != nil {
+				return out
+			}
+			_, err := httpGet("http://" + a)
+			return errText(err)
+		})
+	}
+	l.eventually("add-ons and machines settled", 15*time.Minute, func() string {
+		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != 2 {
+			return fmt.Sprintf("machines %v (%v)", m, err)
+		}
+		if out := l.chartsNotReady(moveFrom); out != "" {
+			return out
+		}
+		return l.notSettled()
+	})
+	oldMachines, _, err := l.machines(moveName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cilium := func() string {
+		uid, _ := wl("-n", "kube-system", "get", "daemonset", "cilium", "-o", "jsonpath={.metadata.uid}")
+		return uid
+	}
+	ciliumBefore := cilium()
+
+	stop, app, api := make(chan struct{}), make(chan time.Duration), make(chan time.Duration)
+	go func() { app <- longestSilence("http://"+address["roll"], stop) }()
+	endpoint := l.jsonpath("-n", l.ns, "get", "cluster", moveName, "-o", "jsonpath={.spec.controlPlaneEndpoint.host}")
+	go func() { api <- longestAPISilence("https://"+endpoint+":6443/readyz", stop) }()
+
+	// 1. A release that does not take the cluster refuses it.
+	if out, err := l.moveTo("standard-v0.1.0"); err == nil || !strings.Contains(out, "[ClassChange]") {
+		t.Errorf("a move backwards was not refused with [ClassChange]: %v %s", err, out)
+	}
+
+	// 2. To the broken release: the condition names the chart, no node goes.
+	if out, err := l.moveTo(moveBroken); err != nil {
+		t.Fatalf("the move to %s was refused: %s", moveBroken, out)
+	}
+	l.eventually("the condition names the broken chart", 10*time.Minute, func() string {
+		cond := l.moveCondition()
+		if !strings.Contains(cond, "metrics-server") || !strings.HasPrefix(cond, "UpdatingAddons") {
+			return cond
+		}
+		return ""
+	})
+	if out, err := l.moveTo(moveFrom); err == nil || !strings.Contains(out, "cannot go back") {
+		t.Errorf("a move back after the add-ons changed was not refused: %v %s", err, out)
+	}
+	// The provider puts its finalizers back on what it finds when it starts.
+	l.must("", "-n", "caaph-system", "rollout", "restart", "deploy/caaph-controller-manager")
+	l.must("", "-n", "caaph-system", "rollout", "status", "deploy/caaph-controller-manager", "--timeout=5m")
+	time.Sleep(time.Minute)
+	if now, _, err := l.machines(moveName); err != nil || !slices.Equal(now, oldMachines) {
+		t.Errorf("machines %v (%v) while a chart is broken; want them unchanged: %v", now, err, oldMachines)
+	}
+
+	// 3. On to the fixed release: add-ons, control plane, workers.
+	start := time.Now()
+	if out, err := l.moveTo(moveFixed); err != nil {
+		t.Fatalf("sending the cluster on to %s was refused: %s", moveFixed, out)
+	}
+	restarted, last := false, ""
+	l.eventually("the cluster has moved", 40*time.Minute, func() string {
+		cond := l.moveCondition()
+		if cond != last {
+			t.Logf("%s: %s", time.Since(start).Round(time.Second), cond)
+			last = cond
+		}
+		parts := l.machineParts()
+		if oldWorker := slices.ContainsFunc(oldMachines, func(m string) bool { return parts[m] == "worker" }); !oldWorker {
+			for _, m := range oldMachines {
+				if parts[m] == "control-plane" {
+					t.Errorf("the old worker is gone before the old control plane %s", m)
+				}
+			}
+		}
+		if strings.HasPrefix(cond, "ReplacingControlPlane") && !restarted {
+			restarted = true
+			l.must("", "-n", "kurnik-system", "rollout", "restart", "deploy/kurnik-controller-manager")
+		}
+		if move := l.jsonpath("-n", l.ns, "get", "cluster", moveName, "-o", `jsonpath={.metadata.annotations.kurnik\.run/class-move}`); move != "" {
+			return cond
+		}
+		return ""
+	})
+	t.Logf("the move from %s to %s took %s", moveFrom, moveFixed, time.Since(start).Round(time.Second))
+	if !restarted {
+		t.Error("the operator was not restarted: the phase ReplacingControlPlane was not seen")
+	}
+
+	// 4. All of it is new, and nothing was uninstalled on the way.
+	now, all, err := l.machines(moveName)
+	if err != nil || !all || len(now) != 2 {
+		t.Errorf("machines after the move: %v, all Running: %v (%v)", now, all, err)
+	}
+	for _, m := range now {
+		if slices.Contains(oldMachines, m) {
+			t.Errorf("machine %s was not replaced", m)
+		}
+	}
+	if out := l.chartsNotReady(moveFixed); out != "" {
+		t.Errorf("add-ons after the move: %s", out)
+	}
+	if after := cilium(); ciliumBefore == "" || after != ciliumBefore {
+		t.Errorf("Cilium's DaemonSet was made anew: %q, was %q", after, ciliumBefore)
+	}
+	l.eventually("the workload with a volume is back", 10*time.Minute, func() string {
+		body, err := httpGet("http://" + address["smoke"])
+		if err != nil || !strings.Contains(body, "kurnik-e2e") {
+			return strings.TrimSpace(body) + " " + errText(err)
+		}
+		return ""
+	})
+	close(stop)
+	appSilent, apiSilent := <-app, <-api
+	t.Logf("longest silence: application %s, API %s", appSilent.Round(100*time.Millisecond), apiSilent.Round(100*time.Millisecond))
+	if appSilent > maxSilence {
+		t.Errorf("the application did not answer for %s; want at most %s", appSilent.Round(time.Second), maxSilence)
+	}
+}
+
+// testRelease makes a class release and its add-on set from the newest one.
+// Its nodes differ, so that a move replaces them.
+func (l *lab) testRelease(name, movesFrom, badChart string) (class, addons string) {
+	read := func(path string) string {
+		b, err := os.ReadFile(filepath.Join("..", "..", path))
+		if err != nil {
+			l.t.Fatal(err)
+		}
+		return strings.ReplaceAll(string(b), newestClass, name)
+	}
+	change := func(s, old, repl string) string {
+		if !strings.Contains(s, old) {
+			l.t.Fatalf("release %s has no %q to change", newestClass, old)
+		}
+		return strings.ReplaceAll(s, old, repl)
+	}
+	class = change(read("classes/standard/"+newestClass+".yaml"), "    kurnik.run/kubernetes-versions:",
+		"    kurnik.run/moves-from: "+movesFrom+"\n    kurnik.run/kubernetes-versions:")
+	// A command of the control plane's nodes and of the workers' before they join.
+	class = change(class, ` > /etc/default/kubelet"`, ` > /etc/default/kubelet; echo `+name+`"`)
+	addons = read("addons/" + newestClass + "/addons.yaml")
+	if badChart != "" {
+		addons = change(addons, "  chartName: "+badChart+"\n", "  chartName: "+badChart+"-does-not-exist\n")
+	}
+	return class, addons
+}
+
+// moveTo sets the cluster's class as an owner of the tenant.
+func (l *lab) moveTo(class string) (string, error) {
+	return l.kubectl("", "--as", "e2e-owner", "--as-group", l.owners, "-n", l.ns, "patch", "cluster", moveName, "--type=merge",
+		"-p", `{"spec":{"topology":{"classRef":{"name":"`+class+`"}}}}`)
+}
+
+// moveCondition returns "<reason>: <message>" of the condition ClassMove.
+func (l *lab) moveCondition() string {
+	return l.jsonpath("-n", l.ns, "get", "cluster", moveName,
+		"-o", `jsonpath={range .status.conditions[?(@.type=="ClassMove")]}{.reason}: {.message}{end}`)
+}
+
+// machineParts tells for each machine whether it is a worker.
+func (l *lab) machineParts() map[string]string {
+	parts := map[string]string{}
+	out := l.jsonpath("-n", l.ns, "get", "machines", "-l", "cluster.x-k8s.io/cluster-name="+moveName, "-o",
+		`go-template={{range .items}}{{.metadata.name}} {{if index .metadata.labels "cluster.x-k8s.io/deployment-name"}}worker{{else}}control-plane{{end}}{{"\n"}}{{end}}`)
+	for line := range strings.SplitSeq(out, "\n") {
+		if name, part, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
+			parts[name] = part
+		}
+	}
+	return parts
+}
+
+// chartsNotReady says which charts of a release are not deployed, or whether
+// records of another release are left.
+func (l *lab) chartsNotReady(release string) string {
+	var records struct {
+		Items []struct {
+			Metadata struct {
+				Name   string            `json:"name"`
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
+			Status struct {
+				Conditions []struct{ Type, Status, Message string } `json:"conditions"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	out, err := l.kubectl("", "-n", l.ns, "get", "helmreleaseproxies", "-l", "cluster.x-k8s.io/cluster-name="+moveName, "-o", "json")
+	if err != nil {
+		return out
+	}
+	if err := json.Unmarshal([]byte(out), &records); err != nil {
+		return err.Error()
+	}
+	var bad []string
+	if len(records.Items) < 6 {
+		bad = append(bad, fmt.Sprintf("only %d charts", len(records.Items)))
+	}
+	for _, r := range records.Items {
+		ready := false
+		for _, c := range r.Status.Conditions {
+			ready = ready || (c.Type == "Ready" && c.Status == "True")
+		}
+		if chart := r.Metadata.Labels["helmreleaseproxy.addons.cluster.x-k8s.io/helmchartproxy-name"]; !ready || !strings.HasPrefix(chart, release+"-") {
+			bad = append(bad, r.Metadata.Name)
+		}
+	}
+	return strings.Join(bad, ", ")
+}
+
+// notSettled asks the webhook whether the cluster could move now.
+func (l *lab) notSettled() string {
+	out, err := l.kubectl("", "-n", l.ns, "patch", "cluster", moveName, "--type=merge", "--dry-run=server",
+		"-p", `{"spec":{"topology":{"classRef":{"name":"`+moveBroken+`"}}}}`)
+	if err != nil {
+		return out
+	}
+	return ""
+}
+
+// longestAPISilence is longestSilence for a workload cluster's API, whose
+// certificate the runner does not know.
+func longestAPISilence(url string, stop <-chan struct{}) time.Duration {
+	return longestSilenceOf(http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true,
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}, url, stop) //nolint:gosec // only whether it answers
+}
