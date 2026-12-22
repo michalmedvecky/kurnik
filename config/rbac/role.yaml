@@ -54,6 +54,7 @@ rules:
   resources:
   - helmreleaseproxies
   verbs:
+  - delete
   - get
   - list
   - patch

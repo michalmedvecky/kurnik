@@ -54,8 +54,9 @@ const ConditionClassMove = "ClassMove"
 type ClassMovePhase string
 
 const (
-	// MovePreparing holds the nodes and detaches the charts. The cluster is
-	// paused and still wholly on the old release; the move can be cancelled.
+	// MovePreparing holds the nodes and takes the charts from CAAPH. The
+	// cluster is paused and still wholly on the old release; the move can be
+	// cancelled, and CAAPH then takes the running charts back.
 	MovePreparing ClassMovePhase = "Preparing"
 	// MoveCancelling takes back what MovePreparing did.
 	MoveCancelling ClassMovePhase = "Cancelling"
@@ -138,7 +139,7 @@ var (
 )
 
 // +kubebuilder:rbac:groups=controlplane.cluster.x-k8s.io,resources=kubeadmcontrolplanes,verbs=get;list;watch;patch
-// +kubebuilder:rbac:groups=addons.cluster.x-k8s.io,resources=helmreleaseproxies,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=addons.cluster.x-k8s.io,resources=helmreleaseproxies,verbs=get;list;watch;patch;delete
 
 // moveClass does the next step of a move. Every reconcile does all of the
 // phase's work again, which changes nothing where it is done already.
@@ -172,7 +173,7 @@ func (r *ClusterReconciler) moveClass(ctx context.Context, c *unstructured.Unstr
 	return ctrl.Result{RequeueAfter: movePoll}, r.showMove(ctx, c, m, waiting)
 }
 
-// prepareMove holds the nodes, detaches the charts and switches the cluster
+// prepareMove holds the nodes, takes the charts from CAAPH and switches the cluster
 // to the new add-on set. It returns what it waits for, or "" once switched.
 func (r *ClusterReconciler) prepareMove(ctx context.Context, c *unstructured.Unstructured, m *ClassMove, tenantName string) (string, error) {
 	charts, missing, err := r.newCharts(ctx, c, m.To)
@@ -210,19 +211,15 @@ func (r *ClusterReconciler) prepareMove(ctx context.Context, c *unstructured.Uns
 				"spec.topology.classRef.name back to %s.", strings.Join(broken, ", "), m.From[0]), nil
 		}
 	}
-	for _, p := range parts {
-		if err := r.hold(ctx, p); err != nil {
-			return "", err
-		}
+	if err := r.hold(ctx, parts); err != nil {
+		return "", err
 	}
-	for i := range records {
-		// A chart the new set no longer has stays CAAPH's, which uninstalls it.
-		if charts.names[records[i].GetLabels()[labelChartProxy]] || !charts.releases[releaseOf(&records[i])] {
-			continue
-		}
-		if err := r.detachChart(ctx, &records[i]); err != nil {
-			return "", err
-		}
+	// All old records must be gone before the cluster is unpaused: CAAPH then
+	// reconciles every record the cluster has, paused or not, and puts its
+	// finalizer back. It makes no new record while the cluster is paused. The
+	// switch waits for a round that finds none.
+	if left, err := r.dropOldRecords(ctx, charts, records); err != nil || len(left) > 0 {
+		return "handing over the add-ons " + strings.Join(left, ", "), err
 	}
 	// One update, so that CAAPH never sees the cluster in neither set, nor the
 	// class without the variables it declares. It fails when the cluster has
@@ -245,28 +242,32 @@ func (r *ClusterReconciler) updateAddons(ctx context.Context, c *unstructured.Un
 	if err != nil {
 		return "", err
 	}
+	// A pool added meanwhile must not start on the new release before the
+	// add-ons are there.
+	parts, err := r.nodeParts(ctx, c)
+	if err != nil {
+		return "", err
+	}
+	if err := r.hold(ctx, parts); err != nil {
+		return "", err
+	}
+	// None is left unless CAAPH was making one as the cluster was paused.
+	waiting, err := r.dropOldRecords(ctx, charts, records)
+	if err != nil {
+		return "", err
+	}
 	deployed := map[string]bool{}
-	var waiting []string
 	for i := range records {
 		rec := &records[i]
-		chart, release := rec.GetLabels()[labelChartProxy], releaseOf(rec)
-		if charts.names[chart] {
-			if rec.GetDeletionTimestamp().IsZero() && chartReady(rec) {
-				deployed[chart] = true
-			} else if msg := chartMessage(rec); msg != "" {
-				waiting = append(waiting, fmt.Sprintf("%s (%s)", release, msg))
-			}
+		chart := rec.GetLabels()[labelChartProxy]
+		if !charts.names[chart] {
 			continue
 		}
-		if !charts.releases[release] {
-			continue
+		if rec.GetDeletionTimestamp().IsZero() && chartReady(rec) {
+			deployed[chart] = true
+		} else {
+			waiting = append(waiting, fmt.Sprintf("%s (%s)", releaseOf(rec), chartMessage(rec)))
 		}
-		// An old record: CAAPH puts its finalizer back when it restarts, and
-		// would then uninstall the chart the new record now has.
-		if err := r.detachChart(ctx, rec); err != nil {
-			return "", err
-		}
-		waiting = append(waiting, release+" (handing over)")
 	}
 	if len(waiting) == 0 && len(deployed) < len(charts.names) {
 		for name := range charts.names {
@@ -289,6 +290,13 @@ func (r *ClusterReconciler) updateAddons(ctx context.Context, c *unstructured.Un
 
 // replaceControlPlane lets the control plane go and waits until it is new.
 func (r *ClusterReconciler) replaceControlPlane(ctx context.Context, c *unstructured.Unstructured, m *ClassMove) (string, error) {
+	pools, err := r.partsOf(ctx, c, gvkPool)
+	if err != nil {
+		return "", err
+	}
+	if err := r.hold(ctx, pools); err != nil {
+		return "", err
+	}
 	waiting, err := r.replace(ctx, c, m, gvkControlPlane)
 	if err != nil || waiting != "" {
 		return waiting, err
@@ -320,7 +328,10 @@ func (r *ClusterReconciler) replace(ctx context.Context, c *unstructured.Unstruc
 		return "", err
 	}
 	var waiting []string
+	released := false
 	for _, p := range parts {
+		_, held := p.GetAnnotations()[annotationHeld]
+		released = released || held
 		if err := r.letGo(ctx, p); err != nil {
 			return "", err
 		}
@@ -334,6 +345,15 @@ func (r *ClusterReconciler) replace(ctx context.Context, c *unstructured.Unstruc
 	what := "the workers"
 	if gvk == gvkControlPlane {
 		what = "the control plane"
+	}
+	if released {
+		// moveSettle counts from here, not from the start of the phase: the
+		// operator may have been down in between.
+		m.Since = metav1.Now()
+		if err := m.Write(c); err != nil {
+			return "", err
+		}
+		return "replacing " + what, r.Update(ctx, c)
 	}
 	if len(waiting) > 0 {
 		slices.Sort(waiting)
@@ -379,8 +399,9 @@ func (r *ClusterReconciler) releaseMoving(ctx context.Context, c *unstructured.U
 	return r.Patch(ctx, c, patch)
 }
 
-// undoHolds lets the control plane and the pools go and gives the charts back
-// to CAAPH, which puts its finalizers on them again.
+// undoHolds lets the control plane and the pools go and gives the records
+// that are still there back to CAAPH, which puts its finalizers on them again.
+// It makes the others anew, for the charts that kept running.
 func (r *ClusterReconciler) undoHolds(ctx context.Context, c *unstructured.Unstructured) error {
 	parts, err := r.nodeParts(ctx, c)
 	if err != nil {
@@ -531,18 +552,41 @@ func chartMessage(rec *unstructured.Unstructured) string {
 	return msg
 }
 
-// detachChart keeps CAAPH from uninstalling a chart when it deletes the
-// record: without its finalizer the record just goes.
-func (r *ClusterReconciler) detachChart(ctx context.Context, rec *unstructured.Unstructured) error {
-	base := client.MergeFromWithOptions(rec.DeepCopy(), client.MergeFromWithOptimisticLock{})
-	changed := controllerutil.RemoveFinalizer(rec, finalizerChart)
-	if addHold(rec) {
-		changed = true
+// dropOldRecords deletes the records of charts that the new set has too, and
+// returns their releases. CAAPH uninstalls a chart when it finds its record
+// being deleted with its finalizer on. So the finalizer goes first, and the
+// deletion holds only for the record as it is then: if CAAPH has put the
+// finalizer back in between, nothing is deleted and the next round tries again.
+// A chart the new set no longer has stays CAAPH's, which uninstalls it.
+func (r *ClusterReconciler) dropOldRecords(ctx context.Context, charts chartSet, records []unstructured.Unstructured) ([]string, error) {
+	var left []string
+	for i := range records {
+		rec := &records[i]
+		if charts.names[rec.GetLabels()[labelChartProxy]] || !charts.releases[releaseOf(rec)] {
+			continue
+		}
+		left = append(left, releaseOf(rec))
+		base := client.MergeFromWithOptions(rec.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		// The pause keeps CAAPH from reacting to this patch.
+		held := addHold(rec)
+		if controllerutil.RemoveFinalizer(rec, finalizerChart) || held {
+			if err := r.Patch(ctx, rec, base); err != nil {
+				if err = ignoreConflict(client.IgnoreNotFound(err)); err != nil {
+					return nil, err
+				}
+				continue
+			}
+		}
+		if !rec.GetDeletionTimestamp().IsZero() {
+			continue
+		}
+		uid, version := rec.GetUID(), rec.GetResourceVersion()
+		if err := ignoreConflict(client.IgnoreNotFound(r.Delete(ctx, rec, client.Preconditions{UID: &uid, ResourceVersion: &version}))); err != nil {
+			return nil, err
+		}
 	}
-	if !changed {
-		return nil
-	}
-	return client.IgnoreNotFound(r.Patch(ctx, rec, base))
+	slices.Sort(left)
+	return left, nil
 }
 
 // partsOf lists the cluster's objects of one kind.
@@ -584,13 +628,18 @@ func addHold(o *unstructured.Unstructured) bool {
 	return true
 }
 
-// hold stops Cluster API from replacing the machines of a part.
-func (r *ClusterReconciler) hold(ctx context.Context, p *unstructured.Unstructured) error {
-	base := client.MergeFrom(p.DeepCopy())
-	if !addHold(p) {
-		return nil
+// hold stops Cluster API from replacing the machines of the parts.
+func (r *ClusterReconciler) hold(ctx context.Context, parts []*unstructured.Unstructured) error {
+	for _, p := range parts {
+		base := client.MergeFrom(p.DeepCopy())
+		if !addHold(p) {
+			continue
+		}
+		if err := client.IgnoreNotFound(r.Patch(ctx, p, base)); err != nil {
+			return err
+		}
 	}
-	return client.IgnoreNotFound(r.Patch(ctx, p, base))
+	return nil
 }
 
 // letGo ends a pause that a move set.

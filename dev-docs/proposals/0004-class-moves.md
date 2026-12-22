@@ -95,12 +95,12 @@ it (`kurnik.run/paused-by-platform`). The move reuses that.
 
 | Step | What the operator does | If it stops here |
 | --- | --- | --- |
-| 1. Check | The webhook admits the new class and pauses the cluster. The operator checks that all machines are up to date, no rollout is running, all chart records are Ready, and the quota covers the surge machine (it already reserves one per pool). | The cluster stays as it was, paused, with the reason shown. Setting the old class name back cancels the move; until step 5 the webhook allows that, and the operator then takes back what steps 3 and 4 did: nodes and chart records are no longer paused, and CAAPH puts its finalizers back. |
+| 1. Check | The webhook admits the new class and pauses the cluster. A cluster on which something is being rolled out is refused, because a paused cluster could never finish it. The operator checks again that all machines are up to date, and that all chart records are Ready. The quota covers the surge machine (it already reserves one per pool). | The cluster stays as it was, paused, with the reason shown. Setting the old class name back cancels the move; until step 5 the webhook allows that, and the operator then takes back what steps 3 and 4 did: nodes are no longer paused, and CAAPH makes its records again for the charts, which kept running. |
 | 2. Snapshot | Takes an etcd snapshot if proposal 0005 (issue #115) is built. | As above. |
 | 3. Hold nodes | Puts `cluster.x-k8s.io/paused` on the control plane and every `MachineDeployment`, so new templates replace nothing yet. | As above. |
-| 4. Detach add-ons | On each old chart record whose release name and namespace are also in the new set: pause it, then remove CAAPH's finalizer. Charts that the new set no longer has are left alone, so CAAPH uninstalls them properly. | The charts keep running. The operator goes on after a restart: each step can be repeated. |
-| 5. Switch | In one update: the label `kurnik.run/addon-set`, the platform variables the new class declares, and no pause. CAAPH deletes the old records without an uninstall and upgrades the charts. | A failed chart upgrade leaves the nodes held on the old release. The cluster works. The condition names the chart. |
-| 6. Clean up | Removes the finalizer again from an old record that hangs in deletion. | |
+| 4. Detach add-ons | On each old chart record whose release name and namespace are also in the new set: pause it, remove CAAPH's finalizer, and delete the record on the condition that it has not changed since. All are gone before step 5. Charts that the new set no longer has are left alone, so CAAPH uninstalls them properly. | The charts keep running. The operator goes on after a restart: each step can be repeated. |
+| 5. Switch | In one update: the label `kurnik.run/addon-set`, the platform variables the new class declares, and no pause. CAAPH makes the new records and upgrades the charts. | A failed chart upgrade leaves the nodes held on the old release. The cluster works. The condition names the chart. |
+| 6. Clean up | Repeats step 4 for an old record that CAAPH made at the last moment, and step 3 for a pool added since. | |
 | 7. Release nodes | When every new record is Ready: releases the control plane, waits for it, then releases the pools. | A node that does not come up stops the rollout as in any upgrade. The old nodes stay. |
 
 Step 7 gives the order that Cluster API gives only for version upgrades, and
@@ -111,12 +111,16 @@ The phase is kept on the `Cluster` as an annotation the tenant cannot change
 (the webhook already protects `kurnik.run/` annotations), and shown in its
 conditions and as events.
 
-**The one dangerous window.** A chart could be uninstalled only if CAAPH
-restarted after step 4, put its finalizer back, and then restarted once more
-after the old record was marked for deletion, before the operator removed the
-finalizer in step 6. The operator watches these records, so the window is
-seconds, but it is not zero. This is derived from the source, not tested. An
-"adopt or orphan" option in CAAPH would close it. We offer that upstream
+**The dangerous moment.** CAAPH uninstalls a chart when it finds the chart's
+record being deleted with its finalizer on. The first design left the deletion
+to CAAPH, after the switch. The review of the implementation found that this
+does not hold: when a cluster is unpaused, CAAPH reconciles every record it
+has, without looking at the record's own pause, and puts the finalizer back.
+The trial missed it because its cluster was never paused. So the operator now
+deletes the records itself while the cluster is paused, when CAAPH makes no
+new ones. If the finalizer came back in between, the deletion fails and is
+tried again. This needs the right to delete chart records. An "adopt or
+orphan" option in CAAPH would replace all of this. We offer that upstream
 (decision 0007) and do not wait for it.
 
 ## 5. Rules for class releases

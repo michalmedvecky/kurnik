@@ -42,6 +42,14 @@ func release(name, family, versions, movesFrom string) *unstructured.Unstructure
 	return cc
 }
 
+// addon is one chart of a release's add-on set.
+func addon(set string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "addons.cluster.x-k8s.io/v1alpha1",
+		"kind": "HelmChartProxy", "metadata": map[string]any{"name": set + "-cilium", "namespace": ClassNamespace}}}
+	u.SetLabels(map[string]string{controller.LabelAddonSet: set})
+	return u
+}
+
 type edit func(c map[string]any)
 
 // running is a granted cluster on which nothing is being rolled out.
@@ -115,7 +123,9 @@ func TestClassMoveAdmission(t *testing.T) {
 		release(v4, "standard", "v1.36.8", v3),
 		release(v5, "standard", "v1.36.8", v3+", "+v4),
 		release(v6, "standard", "v1.36.8", v5),
-		release("standard-ha-v0.5.0", "standard-ha", "v1.36.8", v3))
+		release("standard-ha-v0.5.0", "standard-ha", "v1.36.8", v3),
+		release("standard-v0.7.0", "standard", "v1.36.8", v6),
+		addon(v4), addon(v5), addon(v6))
 
 	const prep, addons = controller.MovePreparing, controller.MoveUpdatingAddons
 	for _, tc := range []struct {
@@ -130,8 +140,11 @@ func TestClassMoveAdmission(t *testing.T) {
 		{name: "a release that takes it", old: running(v3), new: running(v5),
 			wantPaused: true, wantPhase: prep, wantFrom: v3},
 		{name: "a release that does not", old: running(v3), new: running(v6),
-			refused: "cannot move to " + v6 + " directly. Classes that take it: standard-ha-v0.5.0, " + v4 + ", " + v5},
-		{name: "backwards", old: running(v6), new: running(v5), refused: "no class of this installation takes clusters from " + v6},
+			refused: "cannot move to " + v6 + " directly. Classes that take it: " + v4 + ", " + v5},
+		{name: "backwards", old: running(v6), new: running(v5), refused: "Classes that take it: standard-v0.7.0"},
+		{name: "from a release nothing takes yet", old: running("standard-v0.7.0"), new: running(v5),
+			refused: "no class of this installation takes clusters from standard-v0.7.0"},
+		{name: "a release without its add-ons", old: running(v6), new: running("standard-v0.7.0"), refused: "add-ons are not installed"},
 		{name: "another family", old: running(v3), new: running("standard-ha-v0.5.0"), refused: "only within its family"},
 		{name: "a class that is not there", old: running(v3), new: running("nope"), refused: reasonClassNotFound},
 		{name: "with a new version", old: running(v3, onOlder), new: running(v5), refused: "in one edit"},

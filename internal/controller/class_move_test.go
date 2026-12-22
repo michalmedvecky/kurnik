@@ -56,6 +56,8 @@ type moveWorld struct {
 	rec *record.FakeRecorder
 	// failAt makes the operator's write of that number fail; 0 fails none.
 	failAt, writes int
+	// beforeDelete is what another does just before the operator's delete.
+	beforeDelete func(client.Object)
 	// broken is a chart of the new set that does not deploy.
 	broken string
 	// uninstalled are the Helm releases CAAPH removed from the cluster.
@@ -152,6 +154,15 @@ func (w *moveWorld) reconcile() error {
 		return nil
 	}
 	c := interceptor.NewClient(w.Client.(client.WithWatch), interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.DeleteOption) error {
+			if err := fail(); err != nil {
+				return err
+			}
+			if w.beforeDelete != nil {
+				w.beforeDelete(o)
+			}
+			return c.Delete(ctx, o, opts...)
+		},
 		Update: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.UpdateOption) error {
 			if err := fail(); err != nil {
 				return err
@@ -211,15 +222,16 @@ func (w *moveWorld) play() {
 	if clusterPaused(c) {
 		return
 	}
-	// CAAPH: records of a set the cluster has left go; those of its set come.
+	// CAAPH, told that the cluster is no longer paused, reconciles every record
+	// it still has: each gets its finalizer back, whatever it is annotated
+	// with, and one of a set the cluster has left is then deleted, which
+	// uninstalls the chart.
 	set := c.GetLabels()[LabelAddonSet]
 	for _, rec := range w.list(gvkChartRecord) {
 		if strings.HasPrefix(rec.GetLabels()[labelChartProxy], set) {
 			continue
 		}
-		if _, paused := rec.GetAnnotations()[annotationCAPIPaused]; !paused || len(rec.GetFinalizers()) > 0 {
-			w.uninstalled = append(w.uninstalled, releaseOf(&rec))
-		}
+		w.uninstalled = append(w.uninstalled, releaseOf(&rec))
 		rec.SetFinalizers(nil)
 		w.must(w.Update(ctx, &rec))
 		w.must(client.IgnoreNotFound(w.Delete(ctx, &rec)))
@@ -373,24 +385,45 @@ func TestClassMoveWithBrokenChart(t *testing.T) {
 	}
 }
 
-// CAAPH puts its finalizer back when it restarts. The operator takes it off
-// again, or the chart would be uninstalled under its new record.
+// CAAPH may put its finalizer back between the operator's two writes. The
+// record must then stay: deleted, it would take the chart with it.
 func TestClassMoveFinalizerPutBack(t *testing.T) {
 	w := newMoveWorld(t)
-	w.must(w.reconcile())
-	key := client.ObjectKey{Namespace: moveNS, Name: oldRel + "-cilium-web"}
-	rec := &unstructured.Unstructured{}
-	rec.SetGroupVersionKind(gvkChartRecord)
-	w.must(w.Get(t.Context(), key, rec))
-	if len(rec.GetFinalizers()) != 0 || rec.GetAnnotations()[annotationCAPIPaused] != valueTrue {
-		t.Fatalf("the record was not detached: %v %v", rec.GetFinalizers(), rec.GetAnnotations())
+	raced := 0
+	w.beforeDelete = func(o client.Object) {
+		if raced++; raced > 3 {
+			return
+		}
+		rec := &unstructured.Unstructured{}
+		rec.SetGroupVersionKind(gvkChartRecord)
+		w.must(w.Get(t.Context(), client.ObjectKeyFromObject(o), rec))
+		rec.SetFinalizers([]string{finalizerChart})
+		w.must(w.Update(t.Context(), rec))
 	}
-	rec.SetFinalizers([]string{finalizerChart})
-	w.must(w.Update(t.Context(), rec))
-	w.must(w.Delete(t.Context(), rec))
 	w.must(w.reconcile())
-	if err := w.Get(t.Context(), key, rec); client.IgnoreNotFound(err) != nil || err == nil {
-		t.Errorf("the old record is still there: %v %v", err, rec.GetFinalizers())
+	for _, rec := range w.list(gvkChartRecord) {
+		if !rec.GetDeletionTimestamp().IsZero() {
+			t.Errorf("record %s is being deleted with its finalizer on", rec.GetName())
+		}
+	}
+	if !clusterPaused(w.cluster()) {
+		t.Error("the cluster was unpaused although old records are left")
+	}
+	if !w.run(20) {
+		t.Fatalf("the move did not end: %v", w.condition())
+	}
+	w.checkMoved()
+}
+
+// A pool added while the add-ons change waits like the others.
+func TestClassMoveHoldsAddedPool(t *testing.T) {
+	w := newMoveWorld(t)
+	w.broken = "csi"
+	w.run(5)
+	w.must(w.Create(t.Context(), nodePart(gvkPool, "web-pool-3")))
+	w.run(3)
+	if len(w.replacedParts) > 0 {
+		t.Errorf("replaced %v before the add-ons were ready", w.replacedParts)
 	}
 }
 

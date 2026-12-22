@@ -154,6 +154,18 @@ func (p ClusterPause) checkMove(ctx context.Context, oldU, newU *unstructured.Un
 			"First upgrade the cluster to one of them on its present class, then move it.", kubernetesVersion(newU), newClass,
 			strings.Join(offered, ", ")), nil
 	}
+	// Without its add-ons the move would wait, paused, for an administrator.
+	addons := &unstructured.UnstructuredList{}
+	addons.SetAPIVersion("addons.cluster.x-k8s.io/v1alpha1")
+	addons.SetKind("HelmChartProxyList")
+	if err := p.Reader.List(ctx, addons, client.InNamespace(ClassNamespace),
+		client.MatchingLabels{controller.LabelAddonSet: newClass}); err != nil {
+		return "", fmt.Errorf("listing the add-ons of class %s: %w", newClass, err)
+	}
+	if len(addons.Items) == 0 {
+		return refuseMove(newU, "cannot move to class %s, whose add-ons are not installed. A platform administrator installs them "+
+			"with kurnik init.", newClass), nil
+	}
 	if running != nil {
 		return "", nil
 	}
@@ -179,7 +191,7 @@ func (p ClusterPause) refuseRelease(ctx context.Context, u *unstructured.Unstruc
 		return refuseMove(u, "is moving to class %s and cannot be sent on to %s, which does not take clusters with nodes of %s.%s "+
 			"The way out of a problem is a newer release that takes them.", running.To, newClass, r, hint), nil
 	}
-	others, err := p.classesTaking(ctx, r)
+	others, err := p.classesTaking(ctx, r, kubernetesVersion(u))
 	if err != nil {
 		return "", err
 	}
@@ -191,18 +203,27 @@ func (p ClusterPause) refuseRelease(ctx context.Context, u *unstructured.Unstruc
 		strings.Join(others, ", ")), nil
 }
 
-// classesTaking lists the classes to which a cluster of the class may move.
-func (p ClusterPause) classesTaking(ctx context.Context, class string) ([]string, error) {
+// classesTaking lists the classes to which a cluster of the class may move:
+// those of its family that offer its version.
+func (p ClusterPause) classesTaking(ctx context.Context, class, version string) ([]string, error) {
 	all := &unstructured.UnstructuredList{}
 	all.SetAPIVersion(groupCluster + "/" + versionCluster)
 	all.SetKind("ClusterClassList")
 	if err := p.Reader.List(ctx, all, client.InNamespace(ClassNamespace)); err != nil {
 		return nil, fmt.Errorf("listing the classes that take a cluster of class %s: %w", class, err)
 	}
+	family := ""
+	for i := range all.Items {
+		if all.Items[i].GetName() == class {
+			family = all.Items[i].GetLabels()[LabelClassFamily]
+		}
+	}
 	var out []string
 	for i := range all.Items {
-		if slices.Contains(listed(all.Items[i].GetAnnotations()[AnnotationMovesFrom]), class) {
-			out = append(out, all.Items[i].GetName())
+		cc := &all.Items[i]
+		if slices.Contains(listed(cc.GetAnnotations()[AnnotationMovesFrom]), class) &&
+			cc.GetLabels()[LabelClassFamily] == family && offersVersion(OfferedVersions(cc.GetAnnotations()), version) {
+			out = append(out, cc.GetName())
 		}
 	}
 	slices.Sort(out)
