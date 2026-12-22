@@ -79,7 +79,7 @@ for o in json.load(sys.stdin)["items"]:
 ' 2>&1 | head -45
   for ns in capmox capi-kubeadm-bootstrap capi-kubeadm-control-plane capi; do
     echo "== $ns"
-    grep -hE '^E[0-9]|error|Error' "$OUT"/log-$ns-system-*.txt 2>/dev/null | cut -d' ' -f5- | cut -c1-300 | sort | uniq -c | sort -rn | head -4
+    grep -hE '^E[0-9]|error|Error' "$OUT"/log-$ns-system-*.txt 2>/dev/null | cut -d' ' -f5- | cut -c1-180 | sort | uniq -c | sort -rn | head -2
   done
 } > "$OUT/machines.txt" 2>&1
 # A short summary, for readers who see only the run's annotations.
