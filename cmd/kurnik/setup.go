@@ -402,9 +402,9 @@ func sourceOf(r *http.Request) string {
 // wrongCodeLocked delays the next try from source: a second each for the
 // first setupFreeFails wrong codes, then doubling up to about a minute.
 // Nothing here touches the code or other addresses, or anyone who reaches
-// the wizard could keep the administrator out. Guessing stays hopeless: a
-// thousand addresses get some 60000 tries an hour at 36 bits, and the code
-// is replaced every hour.
+// the wizard could keep the administrator out. Guessing stays hopeless
+// even for someone with addresses without end: at a thousand tries a second
+// an hour finds one code of 36 bits in 20000, and then there is a new code.
 func (s *setupServer) wrongCodeLocked(source string) {
 	now := s.now()
 	if _, known := s.sources[source]; !known && len(s.sources) >= setupMaxSources {

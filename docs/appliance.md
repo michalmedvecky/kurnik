@@ -103,7 +103,7 @@ code.
 The console shows until when the code is valid (an hour). The code works
 once. After it expires, the next attempt makes a new one on the console.
 Wrong codes delay the next try from the same address, by a second at first
-and up to about a minute.
+and up to about a minute; from behind the same NAT, that is everyone there.
 
 ## 3. Connect to Proxmox
 
