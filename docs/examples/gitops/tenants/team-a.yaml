@@ -1,0 +1,16 @@
+apiVersion: kurnik.run/v1alpha1
+kind: Tenant
+metadata:
+  name: team-a
+spec:
+  environmentName: lab
+  quota: { vcpus: 24, memoryGiB: 48, diskGiB: 400, clusters: 2 }
+  network:
+    subnets:
+    - cidr: 198.51.100.0/24
+      gateway: 198.51.100.1
+      addresses: [198.51.100.20-198.51.100.99]
+      loadBalancerAddresses: [198.51.100.200-198.51.100.219]
+    snat: true
+  storage: [shared]
+  owners: [group:team-a-admins]

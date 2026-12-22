@@ -178,7 +178,7 @@ func TestTenantClusterLifecycle(t *testing.T) {
 	t.Logf("tenant %s", l.tenant)
 
 	// 1. A tenant, with 10 GiB of disk beyond what its cluster reserves, for volumes.
-	l.must(fmt.Sprintf(`apiVersion: kurnik.run/v1alpha1
+	tenantFile := fmt.Sprintf(`apiVersion: kurnik.run/v1alpha1
 kind: Tenant
 metadata: {name: %[1]s}
 spec:
@@ -193,7 +193,8 @@ spec:
       loadBalancerAddresses: [%[3]s.200-%[3]s.219]
     snat: true
   storage: [%[4]s]
-`, l.tenant, l.environment, l.subnet, l.storage, l.owners), "apply", "-f", "-")
+`, l.tenant, l.environment, l.subnet, l.storage, l.owners)
+	l.must(tenantFile, "apply", "-f", "-")
 	tenantDeleted := false
 	t.Cleanup(func() {
 		if !tenantDeleted && os.Getenv("KURNIK_LAB_KEEP") == "" {
@@ -337,6 +338,9 @@ spec:
 		}
 		return ""
 	})
+
+	l.gitOpsCheck(tenantFile, "tenant/"+l.tenant)
+	l.gitOpsCheck(l.clusterFile("app", 1), "-n", l.ns, "cluster/app")
 
 	images, _ := wl("", "get", "nodes", "-o", "jsonpath={range .items[*]}{.status.nodeInfo.osImage}{\"\\n\"}{end}")
 	want := map[string]string{"ubuntu": "Ubuntu ", "flatcar": "Flatcar "}[nodeOS()]
@@ -895,6 +899,27 @@ func (l *lab) clusterFile(name string, workers int) string {
 		f = strings.Replace(f, "version: v1.36.7", "version: "+v, 1)
 	}
 	return f
+}
+
+// gitOpsCheck applies an object's file again as a GitOps tool does
+// (docs/gitops.md): it must see no difference and change nothing, whatever
+// kurnik and Cluster API have written into the object since.
+func (l *lab) gitOpsCheck(file string, object ...string) {
+	l.t.Helper()
+	generation := func() string {
+		return l.jsonpath(append([]string{"get", "-o", "jsonpath={.metadata.generation}"}, object...)...)
+	}
+	before := generation()
+	for range 2 {
+		out, err := l.kubectl(file, "diff", "--server-side", "--force-conflicts", "--field-manager=gitops", "-f", "-")
+		if err != nil {
+			l.t.Errorf("a GitOps tool would change %v: %v\n%s", object, err, out)
+		}
+		l.must(file, "apply", "--server-side", "--force-conflicts", "--field-manager=gitops", "-f", "-")
+	}
+	if after := generation(); before == "" || after != before {
+		l.t.Errorf("applying the file of %v again made generation %s of %s", object, after, before)
+	}
 }
 
 const smokeYAML = `apiVersion: v1

@@ -1,0 +1,23 @@
+# Argo CD in the management cluster. Both options for the server's side are
+# needed: kurnik adds variables of its own to a Cluster's list, and only the
+# API server knows that they are not the file's.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/compare-options: ServerSideDiff=true,IncludeMutationWebhook=true
+spec:
+  project: default
+  source:
+    repoURL: https://git.example.com/platform.git
+    targetRevision: main
+    path: .
+    directory: { recurse: true, include: '{tenants/*,clusters/*/*}' }
+  destination: { server: https://kubernetes.default.svc }
+  syncPolicy:
+    automated: { prune: false, selfHeal: true }
+    syncOptions: [ServerSideApply=true]
+    # A cluster's namespace appears only when kurnik has made the tenant.
+    retry: { limit: 10, backoff: { duration: 30s, factor: 2, maxDuration: 5m } }

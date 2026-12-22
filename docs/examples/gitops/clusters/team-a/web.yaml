@@ -1,0 +1,17 @@
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: web
+  namespace: tenant-team-a
+  annotations:
+    # Removing this file must not delete the cluster and its volumes.
+    kustomize.toolkit.fluxcd.io/prune: disabled
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  topology:
+    classRef: { name: standard-v0.6.0, namespace: kurnik-system }
+    version: v1.36.7
+    controlPlane: { replicas: 1 }
+    workers:
+      machineDeployments:
+      - { class: worker, name: pool-1, replicas: 2 }
