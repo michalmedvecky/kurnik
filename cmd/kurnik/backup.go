@@ -277,6 +277,9 @@ func (o backupOptions) run() error {
 	if err := k.copyPKI(filepath.Join(work, "pki")); err != nil {
 		return err
 	}
+	if m.Hosted, err = k.snapshotHosted(work); err != nil {
+		return fmt.Errorf("the datastores of hosted clusters: %w", err)
+	}
 
 	step("Encrypted archive to %s", store)
 	var buf bytes.Buffer
@@ -288,6 +291,10 @@ func (o backupOptions) run() error {
 		return fmt.Errorf("could not write %s to %s: %w", name, store, err)
 	}
 	fmt.Printf("  %s (%d bytes)\n", name, buf.Len())
+	if err := missingHosted(m.Hosted); err != nil {
+		// Before --keep deletes archives that may still have that data.
+		return fmt.Errorf("the archive is saved, old ones are kept: %w", err)
+	}
 	if o.keep > 0 {
 		names, err := store.list()
 		if err != nil {
@@ -454,16 +461,21 @@ func (o restoreOptions) run() error {
 		}
 	}
 
+	if len(m.Hosted) > 0 {
+		step("Datastores of hosted clusters")
+		if err := k.restoreHosted(work, m.Hosted); err != nil {
+			return restoreStopped(err, o)
+		}
+	}
 	step("etcd from the snapshot")
 	if err := k.restoreSnapshot(filepath.Join(work, filepath.FromSlash(memberSnapshot)), o.timeout); err != nil {
-		return fmt.Errorf("%w\n\nThe restore stopped halfway. To try again: kind delete cluster --name %s; "+
-			"sudo rm -rf %s", err, o.kindName, shellQuote(o.pkiDir))
+		return restoreStopped(err, o)
 	}
 
 	step("Controllers of the restored cluster")
 	// From here the objects are back: what fails is reported with the rest,
 	// not instead of it.
-	notReady := k.remakeVolumes()
+	notReady := k.remakeVolumes(m.Hosted)
 	if notReady == nil {
 		notReady = k.remakeBucket(o.timeout)
 	}
@@ -502,6 +514,12 @@ func (o restoreOptions) run() error {
 		"keep that directory as long as the cluster runs. Check the tenants and clusters with\n"+
 		"kubectl get tenants,clusters -A, and take a new backup.\n", o.kindName, o.pkiDir)
 	return nil
+}
+
+// restoreStopped says how to start over.
+func restoreStopped(err error, o restoreOptions) error {
+	return fmt.Errorf("%w\n\nThe restore stopped halfway. To try again: kind delete cluster --name %s; "+
+		"sudo rm -rf %s", err, o.kindName, shellQuote(o.pkiDir))
 }
 
 // placePKI writes the backed-up CA into dir, which must be empty or new.
@@ -945,7 +963,7 @@ const localVolumesRoot = "/var/local-path-provisioner"
 // node. Their data is gone, but the snapshot has them bound, so the
 // provisioner does not make them again, and the kubelet makes a missing one
 // for root only: a pod that runs as another user cannot write there.
-func (k kindCluster) remakeVolumes() error {
+func (k kindCluster) remakeVolumes(hosted []hostedDatastore) error {
 	var out string
 	err := retry(time.Minute, func() (err error) {
 		// The API server has only just answered for the first time.
@@ -955,7 +973,7 @@ func (k kindCluster) remakeVolumes() error {
 	if err != nil {
 		return err
 	}
-	dirs := localVolumeDirs(out)
+	dirs := localVolumeDirs(out, hosted)
 	if len(dirs) == 0 {
 		return nil
 	}
@@ -982,11 +1000,13 @@ func retry(timeout time.Duration, f func() error) error {
 }
 
 // localVolumeDirs returns the shell-quoted directories below
-// localVolumesRoot from localVolumesJSONPath's output.
-func localVolumeDirs(out string) []string {
+// localVolumesRoot from localVolumesJSONPath's output, without those of hosted
+// clusters: they have their data back, or must not start without it.
+func localVolumeDirs(out string, hosted []hostedDatastore) []string {
 	var dirs []string
 	for l := range strings.SplitSeq(out, "\n") {
-		if d := path.Clean(strings.TrimSpace(l)); strings.HasPrefix(d, localVolumesRoot+"/") {
+		if d := path.Clean(strings.TrimSpace(l)); strings.HasPrefix(d, localVolumesRoot+"/") &&
+			!slices.ContainsFunc(hosted, func(h hostedDatastore) bool { return h.Dir == d }) {
 			dirs = append(dirs, shellQuote(d))
 		}
 	}

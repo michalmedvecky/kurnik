@@ -34,7 +34,7 @@ A cluster autoscaler must not run as an exempt account: the check on
 | `[ManagedTopologyOnly]` | A Cluster without `spec.topology.classRef`; a worker pool that is not part of a Cluster's topology; any `MachinePool`. Quota is reserved per Cluster, from its topology. |
 | `[PlatformClassOnly]` | A class from a namespace other than `kurnik-system`. |
 | `[EtcdBackup]` | A backup schedule (`kurnik.run/etcd-backup-every-hours`, `kurnik.run/etcd-backup-keep`) that is not a whole number within its limits. |
-| `[PlatformField]` | Setting or changing what only the platform writes: `kurnik.run/` annotations, the `kurnik` variable and its overrides, `spec.infrastructureRef` and `spec.controlPlaneRef`. A reference or the `kurnik` variable left out by an apply of the user's own file is put back. |
+| `[PlatformField]` | Setting or changing what only the platform writes: `kurnik.run/` annotations, the `kurnik` variable and its overrides, `spec.infrastructureRef` and `spec.controlPlaneRef`. A reference or the `kurnik` variable left out by an apply of the user's own file is put back. Also removing a finalizer of the platform or of Cluster API; administrators of the management cluster may. |
 | `[ReservedName]`, `[NameTooLong]` | Names starting with `kurnik-` or `proxmox-`; names over 32 characters. |
 | `[NotGranted]` | Unpausing a cluster the platform has not granted. |
 | `[Reservation]` (warning) | What a new cluster reserves and what the tenant has left. |

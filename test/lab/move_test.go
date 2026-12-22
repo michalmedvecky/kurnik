@@ -32,13 +32,25 @@ import (
 )
 
 const (
-	moveFrom = "standard-v0.3.0"
 	// Two releases made from the newest one for this test: the first has a
 	// chart that does not exist, the second is its fix.
 	moveBroken = "standard-v0.98.0"
 	moveFixed  = "standard-v0.99.0"
 	moveName   = "mover"
 )
+
+// moveStart is the release the cluster starts on, and its file: an older one, or
+// the first one with Flatcar nodes. The older ones have no variable nodeOS.
+func (l *lab) moveStart() (release, file string) {
+	file = l.clusterFile(moveName, 1)
+	release = "standard-v0.3.0"
+	if nodeOS() == "flatcar" {
+		release = "standard-v0.4.0"
+	} else {
+		file = strings.Replace(file, "    - {name: nodeOS, value: "+nodeOS()+"}\n", "", 1)
+	}
+	return release, strings.Replace(file, newestClass, release, 1)
+}
 
 // TestClassMove moves a running cluster to a newer class release (decision
 // 0038), as its owner. The first release it is sent to has a broken chart:
@@ -51,9 +63,10 @@ func TestClassMove(t *testing.T) {
 	}
 	l := newLab(t)
 	keep := os.Getenv("KURNIK_LAB_KEEP") != ""
+	from, file := l.moveStart()
 	for _, r := range []struct{ name, movesFrom, badChart string }{
-		{moveBroken, moveFrom, "metrics-server"},
-		{moveFixed, moveFrom + "," + moveBroken, ""},
+		{moveBroken, from, "metrics-server"},
+		{moveFixed, from + "," + moveBroken, ""},
 	} {
 		class, addons := l.testRelease(r.name, r.movesFrom, r.badChart)
 		if !keep {
@@ -86,7 +99,7 @@ spec:
 		t.Cleanup(l.deleteTenant)
 	}
 	l.must("", "wait", "tenant/"+l.tenant, "--for=condition=Ready", "--timeout=5m")
-	l.must(strings.Replace(l.clusterFile(moveName, 1), newestClass, moveFrom, 1), "apply", "-f", "-")
+	l.must(file, "apply", "-f", "-")
 	wl := l.workload(moveName)
 
 	// A workload with a volume, and one with two replicas behind an address.
@@ -119,7 +132,7 @@ spec:
 		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != 2 {
 			return fmt.Sprintf("machines %v (%v)", m, err)
 		}
-		if out := l.chartsNotReady(moveFrom); out != "" {
+		if out := l.chartsNotReady(from, 5); out != "" {
 			return out
 		}
 		return l.notSettled()
@@ -140,8 +153,8 @@ spec:
 	go func() { api <- longestAPISilence("https://"+endpoint+":6443/readyz", stop) }()
 
 	// 1. A release that does not take the cluster refuses it.
-	if out, err := l.moveTo("standard-v0.1.0"); err == nil || !strings.Contains(out, "[ClassChange]") {
-		t.Errorf("a move backwards was not refused with [ClassChange]: %v %s", err, out)
+	if out, err := l.moveTo("standard-v0.1.0"); err == nil || !refusesMove(out, "[ClassChange]") {
+		t.Errorf("a move backwards was not refused: %v %s", err, out)
 	}
 
 	// 2. To the broken release: the condition names the chart, no node goes.
@@ -151,12 +164,12 @@ spec:
 	l.eventually("the condition names the broken chart", 10*time.Minute, func() string {
 		cond := l.moveCondition()
 		if !strings.Contains(cond, "metrics-server") || !strings.HasPrefix(cond, "UpdatingAddons") {
-			return cond
+			return "the condition: " + cond // which is empty at first
 		}
 		return ""
 	})
-	if out, err := l.moveTo(moveFrom); err == nil || !strings.Contains(out, "cannot go back") {
-		t.Errorf("a move back after the add-ons changed was not refused: %v %s", err, out)
+	if out, err := l.moveTo(from); err == nil || !refusesMove(out, "cannot go back") {
+		t.Errorf("a move back after the add-ons changed was not refused: %v %s\n%s", err, out, l.moveState())
 	}
 	// The provider puts its finalizers back on what it finds when it starts.
 	l.must("", "-n", "caaph-system", "rollout", "restart", "deploy/caaph-controller-manager")
@@ -190,12 +203,12 @@ spec:
 			restarted = true
 			l.must("", "-n", "kurnik-system", "rollout", "restart", "deploy/kurnik-controller-manager")
 		}
-		if move := l.jsonpath("-n", l.ns, "get", "cluster", moveName, "-o", `jsonpath={.metadata.annotations.kurnik\.run/class-move}`); move != "" {
-			return cond
+		if state := l.moveState(); state != moveFixed+" " {
+			return cond + " " + state
 		}
 		return ""
 	})
-	t.Logf("the move from %s to %s took %s", moveFrom, moveFixed, time.Since(start).Round(time.Second))
+	t.Logf("the move from %s to %s took %s", from, moveFixed, time.Since(start).Round(time.Second))
 	if !restarted {
 		t.Error("the operator was not restarted: the phase ReplacingControlPlane was not seen")
 	}
@@ -210,7 +223,7 @@ spec:
 			t.Errorf("machine %s was not replaced", m)
 		}
 	}
-	if out := l.chartsNotReady(moveFixed); out != "" {
+	if out := l.chartsNotReady(moveFixed, 6); out != "" {
 		t.Errorf("add-ons after the move: %s", out)
 	}
 	if after := cilium(); ciliumBefore == "" || after != ciliumBefore {
@@ -264,6 +277,23 @@ func (l *lab) moveTo(class string) (string, error) {
 		"-p", `{"spec":{"topology":{"classRef":{"name":"`+class+`"}}}}`)
 }
 
+// refusesMove tells whether a refusal says why. Cluster API may refuse a class
+// first that lacks one of the cluster's variables: its webhook comes before
+// kurnik's.
+func refusesMove(out, why string) bool {
+	return strings.Contains(out, why) || strings.Contains(out, "variable is not defined")
+}
+
+// moveState returns the cluster's class and the state of its move, if any.
+func (l *lab) moveState() string {
+	out, err := l.kubectl("", "-n", l.ns, "get", "cluster", moveName, "-o",
+		`jsonpath={.spec.topology.classRef.name} {.metadata.annotations.kurnik\.run/class-move}`)
+	if err != nil {
+		return err.Error() + " " + out
+	}
+	return out
+}
+
 // moveCondition returns "<reason>: <message>" of the condition ClassMove.
 func (l *lab) moveCondition() string {
 	return l.jsonpath("-n", l.ns, "get", "cluster", moveName,
@@ -284,8 +314,9 @@ func (l *lab) machineParts() map[string]string {
 }
 
 // chartsNotReady says which charts of a release are not deployed, or whether
-// records of another release are left.
-func (l *lab) chartsNotReady(release string) string {
+// records of another release are left. least is how many the release has at
+// least; the first had five.
+func (l *lab) chartsNotReady(release string, least int) string {
 	var records struct {
 		Items []struct {
 			Metadata struct {
@@ -305,7 +336,7 @@ func (l *lab) chartsNotReady(release string) string {
 		return err.Error()
 	}
 	var bad []string
-	if len(records.Items) < 6 {
+	if len(records.Items) < least {
 		bad = append(bad, fmt.Sprintf("only %d charts", len(records.Items)))
 	}
 	for _, r := range records.Items {

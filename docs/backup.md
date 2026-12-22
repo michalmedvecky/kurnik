@@ -21,7 +21,11 @@ One file, `kurnik-backup-<installation>-<time>.tar.gz.age`, with:
 - a list of the kurnik and Cluster API objects with their UIDs, which restore
   checks.
 
-It does **not** hold volumes inside the management cluster. After a restore
+With hosted clusters it also holds a snapshot of each one's etcd. If one of
+them cannot be read, `kurnik backup` saves the archive, deletes no old one and
+fails, naming the cluster.
+
+It does **not** hold other volumes inside the management cluster. After a restore
 managed monitoring starts again with the platform's default alerts, and:
 
 - with the bundled object store, everything it kept is gone: the metrics so far,
@@ -221,9 +225,8 @@ registries.
 
 ### Adding hosted control planes
 
-Hosted control planes are in development; no cluster class uses them yet.
-`kurnik init --hosted` prepares an installation for them: it installs Kamaji
-and publishes ports 30000 to 30039 of the management host. A kind cluster made
+[Hosted control planes](hosted.md) need ports 30000 to 30039 of the management
+host, which `kurnik init --hosted` publishes. A kind cluster made
 without those ports cannot get them later, so make it again:
 
 1. Take a backup (`kurnik backup`) and check that it is where you expect it.

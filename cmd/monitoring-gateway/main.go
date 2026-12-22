@@ -90,6 +90,9 @@ func run() error {
 		return err
 	}
 
+	gateway := monitoring.New(up, creds)
+	gateway.Ready = synced
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
@@ -102,7 +105,7 @@ func run() error {
 	healthSrv := &http.Server{Addr: *health, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	srv := &http.Server{
 		Addr:              *listen,
-		Handler:           monitoring.New(up, creds),
+		Handler:           gateway,
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certs.get},
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       2 * time.Minute,
