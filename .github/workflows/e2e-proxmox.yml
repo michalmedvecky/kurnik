@@ -98,6 +98,8 @@ jobs:
 
       - name: Install tools
         run: |
+          exec > >(tee /tmp/tools.log) 2>&1
+          trap 'c=$?; sleep 1; m="$(tail -25 /tmp/tools.log)"; [ $c = 0 ] || echo "::error title=tools line $LINENO::${m//$'"'"'\n'"'"'/%0A}"' EXIT
           test/nested/enable-kvm.sh
           sudo apt-get install -yq qemu-utils lvm2 thin-provisioning-tools >/dev/null
           go install "sigs.k8s.io/kind@${KIND_VERSION}"
@@ -105,8 +107,8 @@ jobs:
             "https://github.com/kubernetes-sigs/cluster-api/releases/download/${CLUSTERCTL_VERSION}/clusterctl-linux-amd64"
           echo "${CLUSTERCTL_SHA256}  /tmp/clusterctl" | sha256sum -c -
           sudo install /tmp/clusterctl /usr/local/bin/clusterctl
-          go install github.com/int128/kubelogin@v1.36.5
-          mv "$HOME/go/bin/kubelogin" "$HOME/go/bin/kubectl-oidc_login"
+          GOBIN=/tmp/kubelogin go install github.com/int128/kubelogin@v1.36.5
+          sudo install /tmp/kubelogin/kubelogin /usr/local/bin/kubectl-oidc_login
           kind version; clusterctl version; kubectl version --client
 
       - name: Start Proxmox VE
