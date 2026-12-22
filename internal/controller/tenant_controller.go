@@ -54,8 +54,8 @@ import (
 
 var (
 	gvkCluster       = schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: kindCluster}
-	gvkInClusterPool = schema.GroupVersionKind{Group: groupIPAM, Version: "v1alpha2", Kind: "InClusterIPPool"}
-	gvkHelmChartProx = schema.GroupVersionKind{Group: "addons.cluster.x-k8s.io", Version: "v1alpha1", Kind: "HelmChartProxy"}
+	gvkInClusterPool = schema.GroupVersionKind{Group: groupIPAM, Version: versionV1alpha2, Kind: "InClusterIPPool"}
+	gvkHelmChartProx = schema.GroupVersionKind{Group: "addons.cluster.x-k8s.io", Version: versionV1alpha1, Kind: "HelmChartProxy"}
 )
 
 // Names of what the operator creates in a tenant namespace (API contract, section 5).

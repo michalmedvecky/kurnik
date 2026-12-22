@@ -780,7 +780,8 @@ func equalStrings(have []any, want []string) bool {
 
 // worstCase is the cluster's reservation (API contract, section 6): control
 // plane plus every pool at its maximum, plus the machines a rollout adds: one
-// for the control plane, maxSurge (at least one) for each pool. live is what
+// for the control plane, maxSurge (at least one) for each pool. A hosted
+// control plane has no machines and counts as a fixed amount. live is what
 // LiveReplicas returns.
 func worstCase(c *unstructured.Unstructured, live map[string]int) (kurnikv1.Quota, error) {
 	parts, err := clusterParts(c, live)
@@ -798,6 +799,9 @@ func worstCase(c *unstructured.Unstructured, live map[string]int) (kurnikv1.Quot
 		}
 		*acc += s * n
 	}
+	if Hosted(c) {
+		q.VCPUs, q.MemoryGiB, q.DiskGiB = hostedControlPlane.VCPUs, hostedControlPlane.MemoryGiB, hostedControlPlane.DiskGiB
+	}
 	for _, p := range parts {
 		mulAdd(&q.VCPUs, p.size.VCPUs, p.machines)
 		mulAdd(&q.MemoryGiB, p.size.MemoryGiB, p.machines)
@@ -812,7 +816,7 @@ func worstCase(c *unstructured.Unstructured, live map[string]int) (kurnikv1.Quot
 // labelControlPlane is on every machine of a control plane.
 const labelControlPlane = "cluster.x-k8s.io/control-plane"
 
-// clusterPart is the control plane (pool "") or a worker pool: how many
+// clusterPart is the control plane (pool ""; none when hosted) or a worker pool: how many
 // machines it can have, those of a rollout included, and their size.
 type clusterPart struct {
 	pool     string
@@ -842,7 +846,10 @@ func clusterParts(c *unstructured.Unstructured, live map[string]int) ([]clusterP
 	if cpReplicas > maxReplicas {
 		return nil, fmt.Errorf("the control plane has %d replicas; at most %d are allowed", cpReplicas, maxReplicas)
 	}
-	parts := []clusterPart{{size: cp, machines: int(cpReplicas) + 1}}
+	var parts []clusterPart
+	if !Hosted(c) {
+		parts = append(parts, clusterPart{size: cp, machines: int(cpReplicas) + 1})
+	}
 	mds, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
 	for _, m := range mds {
 		md, _ := m.(map[string]any)

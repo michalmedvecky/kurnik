@@ -49,7 +49,12 @@ const (
 	groupIPAM   = "ipam.cluster.x-k8s.io"
 	groupCAPI   = "cluster.x-k8s.io"
 
-	versionV1beta2 = "v1beta2"
+	versionV1beta2                    = "v1beta2"
+	versionV1alpha1                   = "v1alpha1"
+	versionV1alpha2                   = "v1alpha2"
+	labelInstance                     = "app.kubernetes.io/instance"
+	labelAppName                      = "app.kubernetes.io/name"
+	capabilityAll   corev1.Capability = "ALL"
 )
 
 var reInstallationID = regexp.MustCompile(`^[a-z0-9]{5}$`)

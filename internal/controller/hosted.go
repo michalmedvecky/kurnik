@@ -1,0 +1,531 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"fmt"
+	"maps"
+	"math/big"
+	"slices"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/util/keyutil"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+)
+
+// ImageHostedEtcd is the datastore of a hosted control plane, the version
+// kubeadm gives Kubernetes 1.36.
+var ImageHostedEtcd = "registry.k8s.io/etcd:3.6.8-0"
+
+const (
+	// hostedClassPrefix starts the name of every release of the class hosted.
+	hostedClassPrefix = "hosted-"
+	// HostedEtcdSuffix names a hosted cluster's etcd: its StatefulSet,
+	// Service and Secret (<cluster>-etcd).
+	HostedEtcdSuffix = "-etcd"
+	// HostedEtcdData is where the etcd has its volume, and HostedEtcdDir its
+	// data directory in there. kurnik backup and restore use both.
+	HostedEtcdData = "/var/lib/etcd"
+	HostedEtcdDir  = HostedEtcdData + "/data"
+	// finalizerDatastore keeps a hosted Cluster, and so its etcd, until its
+	// control plane is gone: Kamaji cleans up in the etcd as the last thing.
+	finalizerDatastore = "kurnik.run/datastore"
+
+	kamajiNamespace = "kamaji-system"
+	// labelKamajiName is on every pod of a control plane Kamaji runs.
+	labelKamajiName = "kamaji.clastix.io/name"
+
+	hostedEtcdPort        = 2379
+	hostedEtcdMetricsPort = 2381
+	hostedCATTL           = 10 * 365 * 24 * time.Hour
+	hostedCertTTL         = 365 * 24 * time.Hour
+	hostedCertRenew       = 90 * 24 * time.Hour
+
+	keyServerCert = "server.crt"
+	keyServerKey  = "server.key"
+	keyCACert     = "ca.crt"
+	keyCAKey      = "ca.key"
+)
+
+// hostedControlPlane is what a hosted control plane, its etcd included, takes
+// from the tenant's quota (decision 0037).
+var hostedControlPlane = Size{VCPUs: 1, MemoryGiB: 2, DiskGiB: 10}
+
+var (
+	gvkDataStore = schema.GroupVersionKind{Group: "kamaji.clastix.io", Version: versionV1alpha1, Kind: "DataStore"}
+	// What Kamaji and its provider make of a cluster's control plane.
+	hostedParts = []schema.GroupVersionKind{
+		{Group: "controlplane.cluster.x-k8s.io", Version: versionV1alpha2, Kind: "KamajiControlPlaneList"},
+		{Group: "kamaji.clastix.io", Version: versionV1alpha1, Kind: "TenantControlPlaneList"},
+	}
+)
+
+// Hosted tells whether the cluster's class runs its control plane as pods in
+// the management cluster.
+func Hosted(c *unstructured.Unstructured) bool {
+	class, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "name")
+	return strings.HasPrefix(class, hostedClassPrefix)
+}
+
+// HostedDataStore names a cluster's DataStore, which is cluster-scoped. A
+// namespace has no dot, so no two clusters share a name. The class computes
+// the same name.
+func HostedDataStore(namespace, cluster string) string { return namespace + "." + cluster }
+
+// HostedReconciler gives every granted hosted Cluster an etcd of its own in
+// the tenant's namespace, tells Kamaji of it with a DataStore, and closes the
+// network around the control plane (proposal 0003, sections 2 and 3).
+type HostedReconciler struct {
+	client.Client
+	// APIReader reads Kamaji's objects, without a watch: an installation
+	// without hosted control planes does not have their CRDs.
+	APIReader client.Reader
+	now       func() time.Time // tests replace it
+}
+
+// +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="",resources=services;serviceaccounts,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=kamaji.clastix.io,resources=datastores,verbs=get;create;delete
+// +kubebuilder:rbac:groups=kamaji.clastix.io,resources=tenantcontrolplanes,verbs=list
+// +kubebuilder:rbac:groups=controlplane.cluster.x-k8s.io,resources=kamajicontrolplanes,verbs=list
+
+// Reconcile keeps the datastore of one hosted Cluster in place, or removes it.
+func (r *HostedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	c := &unstructured.Unstructured{}
+	c.SetGroupVersionKind(gvkCluster)
+	if err := r.Get(ctx, req.NamespacedName, c); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !c.GetDeletionTimestamp().IsZero() {
+		return r.release(ctx, c)
+	}
+	tenantName := c.GetLabels()[LabelTenant]
+	if !Hosted(c) || c.GetAnnotations()[AnnotationGranted] != valueTrue || tenantName == "" ||
+		req.Namespace != TenantNamespace(tenantName) {
+		return ctrl.Result{}, nil
+	}
+	if !controllerutil.ContainsFinalizer(c, finalizerDatastore) {
+		patch := client.MergeFromWithOptions(c.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		controllerutil.AddFinalizer(c, finalizerDatastore)
+		if err := r.Patch(ctx, c, patch); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	// The policies come first: no control plane runs a moment without them.
+	if err := r.ensurePolicies(ctx, c, tenantName); err != nil {
+		return ctrl.Result{}, err
+	}
+	renew, err := r.ensureEtcd(ctx, c, tenantName)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.ensureDataStore(ctx, c, tenantName); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: renew}, nil
+}
+
+// release deletes the DataStore once the control plane is gone, then lets the
+// Cluster go. The etcd follows by its owner reference, its volume with it.
+func (r *HostedReconciler) release(ctx context.Context, c *unstructured.Unstructured) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(c, finalizerDatastore) {
+		return ctrl.Result{}, nil
+	}
+	for _, gvk := range hostedParts {
+		l := &unstructured.UnstructuredList{}
+		l.SetGroupVersionKind(gvk)
+		if err := r.APIReader.List(ctx, l, client.InNamespace(c.GetNamespace())); meta.IsNoMatchError(err) {
+			continue // Kamaji is gone, and what it ran with it
+		} else if err != nil {
+			return ctrl.Result{}, fmt.Errorf("listing %s of cluster %s: %w", gvk.Kind, c.GetName(), err)
+		}
+		if slices.ContainsFunc(l.Items, func(o unstructured.Unstructured) bool { return partOf(&o, c) }) {
+			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		}
+	}
+	ds := &unstructured.Unstructured{}
+	ds.SetGroupVersionKind(gvkDataStore)
+	key := client.ObjectKey{Name: HostedDataStore(c.GetNamespace(), c.GetName())}
+	if err := r.APIReader.Get(ctx, key, ds); err == nil {
+		if ds.GetDeletionTimestamp().IsZero() {
+			if err := r.Delete(ctx, ds); client.IgnoreNotFound(err) != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil // Kamaji has a finalizer on it
+	} else if !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+		return ctrl.Result{}, err
+	}
+	patch := client.MergeFromWithOptions(c.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	controllerutil.RemoveFinalizer(c, finalizerDatastore)
+	return ctrl.Result{}, client.IgnoreNotFound(r.Patch(ctx, c, patch))
+}
+
+// partOf tells whether a control plane object is the Cluster's: by Cluster
+// API's label, or by the DataStore it uses.
+func partOf(o, c *unstructured.Unstructured) bool {
+	ds, _, _ := unstructured.NestedString(o.Object, "spec", "dataStore")
+	return o.GetLabels()[LabelClusterName] == c.GetName() || ds == HostedDataStore(c.GetNamespace(), c.GetName())
+}
+
+func hostedMeta(c *unstructured.Unstructured, suffix string) metav1.ObjectMeta {
+	return metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + suffix}
+}
+
+// own labels an object of the cluster's and ties its life to the Cluster's.
+func own(o client.Object, c *unstructured.Unstructured, tenantName string) {
+	o.SetLabels(map[string]string{LabelTenant: tenantName, LabelClusterName: c.GetName()})
+	o.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: gvkCluster.GroupVersion().String(), Kind: kindCluster,
+		Name: c.GetName(), UID: c.GetUID(), Controller: new(true)}})
+}
+
+func etcdSelector(c *unstructured.Unstructured) map[string]string {
+	return map[string]string{labelAppName: "etcd", labelInstance: c.GetName()}
+}
+
+// ensurePolicies closes the network around the control plane: its API server
+// takes orders from the tenant's administrators, who can make it connect
+// where they like. They hold for every control plane pod in the namespace, by
+// a label Kamaji sets and nobody has to remember. Everything in the tenant's
+// network is reached through Konnectivity, whose agents connect inwards.
+func (r *HostedReconciler) ensurePolicies(ctx context.Context, c *unstructured.Unstructured, tenantName string) error {
+	controlPlane := metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+		{Key: labelKamajiName, Operator: metav1.LabelSelectorOpExists}}}
+	inNamespace := func(name string) *metav1.LabelSelector {
+		return &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: name}}
+	}
+	port := func(p int32, proto corev1.Protocol) networkingv1.NetworkPolicyPort {
+		return networkingv1.NetworkPolicyPort{Port: new(intstr.FromInt32(p)), Protocol: &proto}
+	}
+	etcdPort := []networkingv1.NetworkPolicyPort{port(hostedEtcdPort, corev1.ProtocolTCP)}
+	both := []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}
+
+	ports := hostedPorts(c)
+	apiPorts := make([]networkingv1.NetworkPolicyPort, 0, len(ports))
+	for _, p := range ports {
+		apiPorts = append(apiPorts, port(p, corev1.ProtocolTCP))
+	}
+	specs := map[string]networkingv1.NetworkPolicySpec{
+		"-control-plane": {
+			PodSelector: controlPlane, PolicyTypes: both,
+			Ingress: ingressOn(apiPorts),
+			Egress: []networkingv1.NetworkPolicyEgressRule{
+				{Ports: etcdPort, To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: etcdSelector(c)}}}},
+				{Ports: []networkingv1.NetworkPolicyPort{port(53, corev1.ProtocolUDP), port(53, corev1.ProtocolTCP)},
+					To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: inNamespace(metav1.NamespaceSystem),
+						PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"k8s-app": "kube-dns"}}}}},
+			},
+		},
+		HostedEtcdSuffix: {
+			PodSelector: metav1.LabelSelector{MatchLabels: etcdSelector(c)}, PolicyTypes: both,
+			Ingress: []networkingv1.NetworkPolicyIngressRule{{Ports: etcdPort, From: []networkingv1.NetworkPolicyPeer{
+				{PodSelector: &controlPlane}, {NamespaceSelector: inNamespace(kamajiNamespace)}}}},
+		},
+	}
+	for suffix, spec := range specs {
+		np := &networkingv1.NetworkPolicy{ObjectMeta: hostedMeta(c, suffix)}
+		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, np, func() error {
+			own(np, c, tenantName)
+			np.Spec = spec
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	// Kamaji runs control planes as the namespace's default account and
+	// leaves its token in the pods. Nothing of kurnik uses that account.
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: "default"}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, sa, func() error {
+		sa.AutomountServiceAccountToken = new(false)
+		return nil
+	})
+	return err
+}
+
+// ingressOn allows the ports from everywhere; without ports, nothing.
+func ingressOn(ports []networkingv1.NetworkPolicyPort) []networkingv1.NetworkPolicyIngressRule {
+	if len(ports) == 0 {
+		return nil
+	}
+	return []networkingv1.NetworkPolicyIngressRule{{Ports: ports}}
+}
+
+// hostedPorts are the ports the platform gave the control plane: API server
+// and Konnectivity.
+func hostedPorts(c *unstructured.Unstructured) []int32 {
+	var kv struct {
+		Hosted struct {
+			APIPort          int32 `json:"apiPort"`
+			KonnectivityPort int32 `json:"konnectivityPort"`
+		} `json:"hosted"`
+	}
+	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+	variable(vars, variableKurnik, &kv)
+	if kv.Hosted.APIPort == 0 || kv.Hosted.KonnectivityPort == 0 {
+		return nil
+	}
+	return []int32{kv.Hosted.APIPort, kv.Hosted.KonnectivityPort}
+}
+
+// ensureEtcd runs the cluster's etcd: one member, as the management cluster
+// has one node. It returns when its certificate is to be renewed.
+func (r *HostedReconciler) ensureEtcd(ctx context.Context, c *unstructured.Unstructured, tenantName string) (time.Duration, error) {
+	now := time.Now
+	if r.now != nil {
+		now = r.now
+	}
+	host := c.GetName() + HostedEtcdSuffix + "." + c.GetNamespace() + ".svc"
+	sec := &corev1.Secret{ObjectMeta: hostedMeta(c, HostedEtcdSuffix)}
+	var renew time.Duration
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, sec, func() error {
+		own(sec, c, tenantName)
+		var err error
+		sec.Data, renew, err = etcdCertificates(sec.Data, host, now())
+		return err
+	}); err != nil {
+		return 0, fmt.Errorf("the etcd certificates of cluster %s: %w", c.GetName(), err)
+	}
+	svc := &corev1.Service{ObjectMeta: hostedMeta(c, HostedEtcdSuffix)}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
+		own(svc, c, tenantName)
+		svc.Spec.Selector = etcdSelector(c)
+		svc.Spec.Ports = []corev1.ServicePort{{Name: "client", Port: hostedEtcdPort, Protocol: corev1.ProtocolTCP,
+			TargetPort: intstr.FromInt32(hostedEtcdPort)}}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	sts := &appsv1.StatefulSet{ObjectMeta: hostedMeta(c, HostedEtcdSuffix)}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, sts, func() error {
+		own(sts, c, tenantName)
+		if sts.CreationTimestamp.IsZero() { // immutable
+			sts.Spec.ServiceName = svc.Name
+			sts.Spec.Selector = &metav1.LabelSelector{MatchLabels: etcdSelector(c)}
+			sts.Spec.VolumeClaimTemplates = []corev1.PersistentVolumeClaim{{
+				ObjectMeta: metav1.ObjectMeta{Name: "data"},
+				Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse(fmt.Sprintf("%dGi", hostedControlPlane.DiskGiB))}}}}}
+		}
+		sts.Spec.Replicas = ptr.To[int32](1)
+		sts.Spec.PersistentVolumeClaimRetentionPolicy = &appsv1.StatefulSetPersistentVolumeClaimRetentionPolicy{
+			WhenDeleted: appsv1.DeletePersistentVolumeClaimRetentionPolicyType,
+			WhenScaled:  appsv1.RetainPersistentVolumeClaimRetentionPolicyType}
+		sts.Spec.Template.Labels = etcdSelector(c)
+		sts.Spec.Template.Spec = etcdPodSpec(sec.Name, host)
+		return nil
+	})
+	return renew, err
+}
+
+func etcdPodSpec(secret, host string) corev1.PodSpec {
+	const certs = "/etc/etcd/pki/"
+	probe := func(path string, failures int32) *corev1.Probe {
+		return &corev1.Probe{FailureThreshold: failures, PeriodSeconds: 10, TimeoutSeconds: 10,
+			ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: path,
+				Port: intstr.FromInt32(hostedEtcdMetricsPort)}}}
+	}
+	return corev1.PodSpec{
+		AutomountServiceAccountToken: new(false),
+		EnableServiceLinks:           new(false),
+		SecurityContext: &corev1.PodSecurityContext{
+			RunAsNonRoot: new(true), RunAsUser: ptr.To[int64](65532), RunAsGroup: ptr.To[int64](65532),
+			FSGroup:        ptr.To[int64](65532),
+			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
+		Volumes: []corev1.Volume{{Name: "pki", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: secret,
+			// Not the CA's key.
+			Items: []corev1.KeyToPath{{Key: keyCACert, Path: keyCACert}, {Key: keyServerCert, Path: keyServerCert},
+				{Key: keyServerKey, Path: keyServerKey}}}}}},
+		Containers: []corev1.Container{{
+			Name: "etcd", Image: ImageHostedEtcd, Command: []string{"etcd"},
+			// No peers, so no peer port: it listens on localhost only.
+			// Compaction is the API server's (the DataStore is exclusive).
+			Args: []string{
+				"--name=etcd-0",
+				"--data-dir=" + HostedEtcdDir,
+				fmt.Sprintf("--listen-client-urls=https://0.0.0.0:%d", hostedEtcdPort),
+				fmt.Sprintf("--advertise-client-urls=https://%s:%d", host, hostedEtcdPort),
+				fmt.Sprintf("--listen-metrics-urls=http://0.0.0.0:%d", hostedEtcdMetricsPort),
+				"--listen-peer-urls=http://127.0.0.1:2380",
+				"--initial-advertise-peer-urls=http://127.0.0.1:2380",
+				"--initial-cluster=etcd-0=http://127.0.0.1:2380",
+				"--client-cert-auth=true",
+				"--trusted-ca-file=" + certs + keyCACert,
+				"--cert-file=" + certs + keyServerCert,
+				"--key-file=" + certs + keyServerKey,
+				fmt.Sprintf("--quota-backend-bytes=%d", 2<<30),
+			},
+			Ports: []corev1.ContainerPort{{Name: "client", ContainerPort: hostedEtcdPort},
+				{Name: "metrics", ContainerPort: hostedEtcdMetricsPort}},
+			StartupProbe:   probe("/readyz", 30),
+			ReadinessProbe: probe("/readyz", 3),
+			LivenessProbe:  probe("/livez", 8),
+			Resources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"),
+					corev1.ResourceMemory: resource.MustParse("100Mi")},
+				Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"),
+					corev1.ResourceMemory: resource.MustParse("512Mi")}},
+			SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: new(false),
+				ReadOnlyRootFilesystem: new(true), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{capabilityAll}}},
+			VolumeMounts: []corev1.VolumeMount{{Name: "data", MountPath: HostedEtcdData},
+				{Name: "pki", MountPath: strings.TrimSuffix(certs, "/"), ReadOnly: true}},
+		}},
+	}
+}
+
+// ensureDataStore tells Kamaji of the etcd. Kamaji signs its own client
+// certificates, hence the CA's key.
+func (r *HostedReconciler) ensureDataStore(ctx context.Context, c *unstructured.Unstructured, tenantName string) error {
+	ds := &unstructured.Unstructured{}
+	ds.SetGroupVersionKind(gvkDataStore)
+	name := HostedDataStore(c.GetNamespace(), c.GetName())
+	secret := c.GetName() + HostedEtcdSuffix
+	ref := func(key string) map[string]any {
+		return map[string]any{"secretReference": map[string]any{"namespace": c.GetNamespace(), fieldName: secret, "keyPath": key}}
+	}
+	spec := map[string]any{
+		"driver":    "etcd",
+		"exclusive": true,
+		"endpoints": []any{fmt.Sprintf("%s.%s.svc:%d", secret, c.GetNamespace(), hostedEtcdPort)},
+		"tlsConfig": map[string]any{
+			"certificateAuthority": map[string]any{"certificate": ref(keyCACert), "privateKey": ref(keyCAKey)},
+			"clientCertificate":    map[string]any{"certificate": ref(keyServerCert), "privateKey": ref(keyServerKey)},
+		},
+	}
+	err := r.APIReader.Get(ctx, client.ObjectKey{Name: name}, ds)
+	if err == nil {
+		return nil // nothing in it changes; the certificates are read from the Secret
+	}
+	if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("reading Kamaji's DataStore %s (kurnik init --hosted installs Kamaji): %w", name, err)
+	}
+	ds.SetName(name)
+	// No owner reference: a cluster-scoped object cannot have a namespaced
+	// owner. release deletes it.
+	ds.SetLabels(map[string]string{LabelTenant: tenantName, LabelClusterName: c.GetName()})
+	ds.Object["spec"] = spec
+	return client.IgnoreAlreadyExists(r.Create(ctx, ds))
+}
+
+// etcdCertificates makes the etcd's CA once, and its certificate again when
+// it nears its end. The certificate also serves as the client certificate of
+// Kamaji and kurnik backup. It returns the time to the next renewal.
+func etcdCertificates(have map[string][]byte, host string, now time.Time) (map[string][]byte, time.Duration, error) {
+	data := map[string][]byte{}
+	maps.Copy(data, have)
+	if len(data[keyCACert]) == 0 || len(data[keyCAKey]) == 0 {
+		cert, key, err := newCertificate(&x509.Certificate{
+			Subject: pkix.Name{CommonName: host}, NotAfter: now.Add(hostedCATTL), IsCA: true, BasicConstraintsValid: true,
+			KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature}, nil, nil, now)
+		if err != nil {
+			return nil, 0, err
+		}
+		data[keyCACert], data[keyCAKey] = cert, key
+		delete(data, keyServerCert)
+	}
+	if block, _ := pem.Decode(data[keyServerCert]); block != nil {
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err == nil && cert.NotAfter.Sub(now) > hostedCertRenew && len(data[keyServerKey]) > 0 {
+			return data, cert.NotAfter.Add(-hostedCertRenew).Sub(now), nil
+		}
+	}
+	cert, key, err := newCertificate(&x509.Certificate{
+		Subject: pkix.Name{CommonName: "root"}, NotAfter: now.Add(hostedCertTTL), DNSNames: []string{host, "localhost"},
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+	}, data[keyCACert], data[keyCAKey], now)
+	if err != nil {
+		return nil, 0, err
+	}
+	data[keyServerCert], data[keyServerKey] = cert, key
+	return data, hostedCertTTL - hostedCertRenew, nil
+}
+
+// newCertificate signs template with the CA, or with its own key without one,
+// and returns certificate and key as PEM.
+func newCertificate(template *x509.Certificate, caCert, caKey []byte, now time.Time) ([]byte, []byte, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	if template.SerialNumber, err = rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120)); err != nil {
+		return nil, nil, err
+	}
+	template.NotBefore = now.Add(-5 * time.Minute)
+	parent, signer := template, any(key)
+	if caCert != nil {
+		block, _ := pem.Decode(caCert)
+		if block == nil {
+			return nil, nil, fmt.Errorf("the CA certificate is not PEM")
+		}
+		if parent, err = x509.ParseCertificate(block.Bytes); err != nil {
+			return nil, nil, err
+		}
+		if signer, err = keyutil.ParsePrivateKeyPEM(caKey); err != nil {
+			return nil, nil, fmt.Errorf("the CA key: %w", err)
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, parent, key.Public(), signer)
+	if err != nil {
+		return nil, nil, err
+	}
+	keyPEM, err := keyutil.MarshalPrivateKeyToPEM(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), keyPEM, nil
+}
+
+// SetupWithManager sets up the controller with the Manager.
+func (r *HostedReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(gvkCluster)
+	return ctrl.NewControllerManagedBy(mgr).
+		For(u).
+		Owns(&appsv1.StatefulSet{}).
+		Owns(&networkingv1.NetworkPolicy{}).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(), u,
+			handler.OnlyControllerOwner())).
+		Named("hosted-control-plane").
+		Complete(r)
+}
