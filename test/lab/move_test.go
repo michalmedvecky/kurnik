@@ -153,8 +153,8 @@ spec:
 	go func() { api <- longestAPISilence("https://"+endpoint+":6443/readyz", stop) }()
 
 	// 1. A release that does not take the cluster refuses it.
-	if out, err := l.moveTo("standard-v0.2.0"); err == nil || !strings.Contains(out, "[ClassChange]") {
-		t.Errorf("a move to a release that does not take it was not refused with [ClassChange]: %v %s", err, out)
+	if out, err := l.moveTo("standard-v0.2.0"); err == nil || !refusesMove(out, "[ClassChange]") {
+		t.Errorf("a move to a release that does not take it was not refused: %v %s", err, out)
 	}
 
 	// 2. To the broken release: the condition names the chart, no node goes.
@@ -164,12 +164,12 @@ spec:
 	l.eventually("the condition names the broken chart", 10*time.Minute, func() string {
 		cond := l.moveCondition()
 		if !strings.Contains(cond, "metrics-server") || !strings.HasPrefix(cond, "UpdatingAddons") {
-			return cond
+			return "the condition: " + cond // which is empty at first
 		}
 		return ""
 	})
-	if out, err := l.moveTo(from); err == nil || !strings.Contains(out, "cannot go back") {
-		t.Errorf("a move back after the add-ons changed was not refused: %v %s", err, out)
+	if out, err := l.moveTo(from); err == nil || !refusesMove(out, "cannot go back") {
+		t.Errorf("a move back after the add-ons changed was not refused: %v %s\n%s", err, out, l.moveState())
 	}
 	// The provider puts its finalizers back on what it finds when it starts.
 	l.must("", "-n", "caaph-system", "rollout", "restart", "deploy/caaph-controller-manager")
@@ -203,8 +203,8 @@ spec:
 			restarted = true
 			l.must("", "-n", "kurnik-system", "rollout", "restart", "deploy/kurnik-controller-manager")
 		}
-		if move := l.jsonpath("-n", l.ns, "get", "cluster", moveName, "-o", `jsonpath={.metadata.annotations.kurnik\.run/class-move}`); move != "" {
-			return cond
+		if state := l.moveState(); state != moveFixed+" " {
+			return cond + " " + state
 		}
 		return ""
 	})
@@ -275,6 +275,23 @@ func (l *lab) testRelease(name, movesFrom, badChart string) (class, addons strin
 func (l *lab) moveTo(class string) (string, error) {
 	return l.kubectl("", "--as", "e2e-owner", "--as-group", l.owners, "-n", l.ns, "patch", "cluster", moveName, "--type=merge",
 		"-p", `{"spec":{"topology":{"classRef":{"name":"`+class+`"}}}}`)
+}
+
+// refusesMove tells whether a refusal says why. Cluster API may refuse a class
+// first that lacks one of the cluster's variables: its webhook comes before
+// kurnik's.
+func refusesMove(out, why string) bool {
+	return strings.Contains(out, why) || strings.Contains(out, "variable is not defined")
+}
+
+// moveState returns the cluster's class and the state of its move, if any.
+func (l *lab) moveState() string {
+	out, err := l.kubectl("", "-n", l.ns, "get", "cluster", moveName, "-o",
+		`jsonpath={.spec.topology.classRef.name} {.metadata.annotations.kurnik\.run/class-move}`)
+	if err != nil {
+		return err.Error() + " " + out
+	}
+	return out
 }
 
 // moveCondition returns "<reason>: <message>" of the condition ClassMove.
