@@ -1,26 +1,29 @@
 # What proves the install page, and what does not
 
-[Install kurnik, step by step](../docs/install.md) was followed from step 0 to step 15 on 2026-12-22,
-command by command, on a throwaway Proxmox VE 9.3 in CI (the container of
-[`test/nested`](../test/nested/README.md)). Team 5 owns this page. Update it when the install page is
-proven again.
+The commands of [Install kurnik, step by step](../docs/install.md) were run by script on 2026-12-22, with
+kurnik at 9078e22, on a throwaway Proxmox VE 9.3 in CI (the container of
+[`test/nested`](../test/nested/README.md)). Not done as written: `test/nested` prepared Proxmox and only the
+checks of step 1 were run, without the one of IP forwarding; a separate CI job built the node image with the
+page's script; tools that the CI machine already had were kept. Team 5 owns this page. Update it when the
+install page is proven again.
 
 ## Proven
 
 | What | How |
 | --- | --- |
-| The whole page in one installation: tenants `team-a` and `team-b`, clusters `web` and `shop`, five node VMs running at once | Every check of the page; class `standard-v0.6.0`, Kubernetes v1.36.7 |
-| The class's default machine sizes | Proxmox and the nodes report 2 vCPUs and 4 GiB for each control plane, 4 vCPUs and 8 GiB for each worker |
+| The whole page in one installation: tenants `team-a` and `team-b`, clusters `web` and `shop`, five node VMs running at once | Every check of the page but that of IP forwarding; class `standard-v0.6.0`, Kubernetes v1.36.7 |
+| The class's default machine sizes | Proxmox, and the nodes of `web`, report 2 vCPUs and 4 GiB for each control plane, 4 vCPUs and 8 GiB for each worker |
 | The console in a browser | Chrome, from the front page to the tenant, the cluster and the form for a new cluster with the platform's answer; as the administrator, and as an owner of `team-a`, who sees nothing of `team-b` |
-| [Backups of clusters](../docs/cluster-backup.md) in the bundled store | `web` restored to its first snapshot, which is older than the app, then to the one kurnik took before that restore: the app was back with its volume |
-| Uninstall | Nothing of the installation is left on Proxmox but the template and its pool |
+| [Restore of a cluster](../docs/cluster-backup.md#restore-a-cluster) from the bundled store | `web` restored to its first snapshot, which is older than the app, then to the one kurnik took before that restore: the app was back with its volume |
+| Uninstall | No pool, user, group, role, storage, vnet or VM of the installation is left on Proxmox. The template, its pool and the bootstrap storages' empty directories stay |
 
 ## Not proven by this run
 
-CI cannot show these; they need real hardware:
+Most of this needs real hardware:
 
 - **32 GiB of memory in use.** The CI machine has 16 GiB. Proxmox was told that it has 64, so it placed the
-  machines as on a large node, but idle nodes touch only part of their memory. Clusters under load at these
+  machines as on a large node, but idle nodes touch only part of their memory. The rest came from swap, from merging
+  equal pages, and from dropping the nodes' page caches when memory was short. Clusters under load at these
   sizes were not run.
 - **Times.** On that machine a cluster was `Available` after 4 to 5 minutes. A slow disk or link changes that.
 - **Several Proxmox nodes:** an SDN zone that spans nodes, placement, and the loss of a node.

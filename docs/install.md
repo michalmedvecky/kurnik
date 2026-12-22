@@ -802,7 +802,9 @@ pve cluster/sdn/vnets | jq -r '.data[] | select(.zone == "kurnik") | .vnet'   # 
 ```
 
 The [backups of the clusters](cluster-backup.md) go too, except in an S3 store
-of your own: there they stay under `etcd/<ID>/` until you delete them.
+of your own: there they stay under `etcd/<ID>/` until you delete them. Only
+the keys of `--backup-recipients-file`, or a `kurnik backup` of the management
+cluster, can still open them.
 
 The templates and the template pool stay, and so do the files in
 `~/kurnik-install`: when you are done with kurnik, delete the administrator

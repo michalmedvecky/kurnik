@@ -162,6 +162,8 @@ see [above](#a-tenant-stays-not-ready).
   does, create a new cluster.
 - `[EtcdBackup]`: a [backup annotation](cluster-backup.md#change-the-schedule)
   is not a whole number within its limits.
+- `[EtcdRestore]`: a [restore](cluster-backup.md#restore-a-cluster) cannot
+  start, or was not confirmed; the message says why.
 - `[NativeRoutingNotAllowed]`: `nativeRouting: true` needs an admin's
   annotation on the tenant (quick start, Tenant isolation).
 

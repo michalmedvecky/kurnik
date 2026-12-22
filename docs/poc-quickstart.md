@@ -714,8 +714,8 @@ version its class no longer offers can still be scaled; moving it to
 another version needs an offered version. A running cluster keeps its
 class until its owner [moves it to a newer release](class-moves.md);
 `standard-v0.5.0` and newer take running clusters. Any other change of the
-class, such as to an older release or between `standard-*` and `hosted-*`, is
-refused with `[ClassChange]`.
+class, such as to an older release, between `standard-*` and `hosted-*`, or of a
+`hosted-*` cluster at all, is refused with `[ClassChange]`.
 Each version needs its node image on Proxmox: this guide builds v1.36.7.
 [Upgrade a cluster](upgrade-kubernetes.md) says how to move to a newer one.
 
