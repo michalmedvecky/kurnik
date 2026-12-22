@@ -9,7 +9,9 @@ Know this before you choose it:
 
 - **All hosted API servers run on the management host.** While it is off or
   restarts, `kubectl` does not answer in any hosted cluster, and nothing in
-  them is rescheduled. Pods that run keep running and serving.
+  them is rescheduled. Pods that run keep running and serving, but
+  [`LoadBalancer` addresses](troubleshooting.md#load-balancer-without-api) can go
+  silent when it lasts longer than about a minute.
 - Each control plane takes about 0.75 GB of memory there when idle, and 1.3 GB
   in our test with eight clients that list 15 MB over and over. Size the
   management host for the number of clusters you expect. One installation runs

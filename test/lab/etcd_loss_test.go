@@ -140,7 +140,8 @@ func (l *lab) etcdLossCheck(cluster string, wl func(stdin string, args ...string
 		t.Fatalf("%v %s", err, out)
 	}
 	address, _ := wl("", "get", "svc", "smoke", "-o", "jsonpath={.status.loadBalancer.ingress[0].ip}")
-	if out, err := wl("", "wait", "pod", "-l", "app=smoke", "--for=condition=Ready", "--timeout=5m"); err != nil {
+	// Not kubectl wait: that waits in vain for a pod which goes just then.
+	if out, err := wl("", "rollout", "status", "deploy/smoke", "--timeout=5m"); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
 	nodes, err := wl("", "get", "nodes", "-l", "node-role.kubernetes.io/control-plane", "-o", "jsonpath={.items[*].metadata.name}")

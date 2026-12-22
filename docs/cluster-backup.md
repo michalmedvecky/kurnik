@@ -97,6 +97,12 @@ What it means:
 - **The API does not answer for some minutes**, and nothing is rescheduled
   meanwhile. Applications on the workers keep running. All control-plane nodes
   are replaced, and so are workers made since the snapshot.
+- **`LoadBalancer` addresses may go silent until the API is back.** Without it
+  no node may announce them, and they answer only as long as the router
+  remembers the node. In our tests that was enough for some restores; in others
+  the addresses were away for one to two minutes, and for up to four when the
+  control plane had been dead before. See
+  [troubleshooting](troubleshooting.md#load-balancer-without-api).
 - **kurnik first takes a snapshot of the present state** (reason
   `before-restore`), with which you can go back again. If etcd no longer
   answers, the restore goes on without it. If etcd answers but the snapshot
