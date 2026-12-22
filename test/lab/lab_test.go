@@ -40,7 +40,7 @@ limitations under the License.
 // neither) sign in to the workload cluster. KURNIK_LAB_OWNER_GROUP is then
 // the group of the first user only.
 //
-// Run: go test -tags=lab ./test/lab/ -timeout 60m -v
+// Run: go test -tags=lab ./test/lab/ -timeout 100m -v
 package lab
 
 import (
@@ -380,6 +380,8 @@ spec:
 	}
 	l.volumeGuardCheck(wl)
 	l.releasedVolumeCheck(wl)
+	// 4'. An address outlives the node that announces it (issue #176).
+	l.addressHandoverCheck("app", lb, wl)
 
 	// 4a. Tenant isolation: every node holds its tenant's firewall rules,
 	// the tenant reaches itself and not another tenant.
@@ -793,7 +795,7 @@ kind: Cluster
 metadata: {name: %s, namespace: %s}
 spec:
   topology:
-    classRef: {name: standard-v0.3.0, namespace: kurnik-system}
+    classRef: {name: standard-v0.3.1, namespace: kurnik-system}
     version: v1.36.7
     controlPlane: {replicas: 1}
     workers:

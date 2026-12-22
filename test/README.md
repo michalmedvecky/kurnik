@@ -6,8 +6,9 @@ W2), which runs against a real Proxmox. Owned by team 5.
 
 `lab/` is the PoC of that suite: `go test -tags=lab ./test/lab/` creates a
 tenant, checks that an over-quota cluster is refused, creates a cluster,
-serves a page from a volume behind a `LoadBalancer`, deletes the cluster and
-the tenant, and checks on Proxmox that nothing is left. It needs a
+serves a page from a volume behind a `LoadBalancer`, replaces the worker that
+announces the address and measures how long the address is silent
+(`lab/handover_test.go`), deletes the cluster and the tenant, and checks on Proxmox that nothing is left. It needs a
 management cluster made by `kurnik init`; the environment variables are in
 `lab/lab_test.go`.
 
