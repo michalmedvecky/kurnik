@@ -10,10 +10,14 @@ Know this before you choose it:
 - **All hosted API servers run on the management host.** While it is off or
   restarts, `kubectl` does not answer in any hosted cluster, and nothing in
   them is rescheduled. Pods that run keep running and serving.
-- Each control plane takes about 0.75 GB of memory there when idle, more under
-  load. Size the management host for the number of clusters you expect. One
-  installation runs at most 20.
+- Each control plane takes about 0.75 GB of memory there when idle, and 1.3 GB
+  in our test with eight clients that list 15 MB over and over. Size the
+  management host for the number of clusters you expect. One installation runs
+  at most 20.
 - Each cluster has its own etcd, with one member. `kurnik backup` saves it.
+  When its pod is lost, the API is silent until it is back: 20 seconds in our
+  test. The loss of a control plane pod is hardly noticed, because there are
+  two.
 - A cluster cannot change between `standard-*` and `hosted-*`. Make a new one.
 
 ## Prepare the installation
