@@ -153,7 +153,9 @@ spec:
 	go func() { api <- longestAPISilence("https://"+endpoint+":6443/readyz", stop) }()
 
 	// 1. A release that does not take the cluster refuses it.
-	if out, err := l.moveTo("standard-v0.1.0"); err == nil || !refusesMove(out, "[ClassChange]") {
+	// Not standard-v0.1.0: it lacks a field of the variable kurnik, so Cluster
+	// API would refuse the cluster before kurnik says why.
+	if out, err := l.moveTo("standard-v0.2.0"); err == nil || !refusesMove(out, "[ClassChange]") {
 		t.Errorf("a move backwards was not refused: %v %s", err, out)
 	}
 
