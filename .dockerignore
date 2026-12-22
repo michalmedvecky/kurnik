@@ -15,3 +15,4 @@
 
 # Files embedded into the binaries
 !internal/monitoring/platform-rules.yaml
+!internal/controller/etcd_restore.sh
