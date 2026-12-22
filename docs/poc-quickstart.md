@@ -661,7 +661,9 @@ kurnik's VMs take of it in `kubectl get proxmoxenvironment -o yaml`, under
 
 - **Creating** a cluster that does not fit is accepted: the cluster waits,
   paused, until the quota allows it, and starts on its own then. `kubectl`
-  prints warnings that say what it reserves and whether it will wait.
+  prints warnings that say what it reserves and whether it will wait. At most
+  twice the tenant's quota of clusters may wait, and always 10; one more is
+  refused with `[TooManyWaiting]`.
 - **Growing** a running cluster (more replicas, a larger autoscaler maximum,
   larger nodes) is refused at once when it does not fit, with what is left.
 - **Shrinking** is always allowed. The quota comes back once the smaller
