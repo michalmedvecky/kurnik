@@ -355,7 +355,8 @@ export function ClusterDetail() {
   const [machines] = Machine.useList(selector);
   const [access, accessErr] = K8s.ResourceClasses.ConfigMap.useGet(`${name}-access`, namespace);
   const [deleting, setDeleting] = useState(false);
-  if (found && !cluster) {
+  // A refused read gives an empty list and the error.
+  if (found && !cluster && !error) {
     return (
       <SectionBox title={name}>
         <Alert severity="info">
