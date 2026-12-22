@@ -11,9 +11,8 @@ CI.
 
 ## Decision
 
-- **Backup from the management cluster, restore in place,** in 0.3. The API address, certificates,
-  kubeconfigs, workers and volumes of the cluster stay. Every cluster is backed up; only clusters on a
-  class release with the restore hook can be restored.
+- **Backup and restore as proposed,** in 0.3: backup from the management cluster, restore in place. All
+  clusters are backed up; only clusters on the new class release can be restored.
 - **On from the start:** every 6 hours, kept for a week; the cluster's owner can change both. Snapshots go
   where the metrics go: the site's own S3 if the installation uses one, else the bundled store. That one
   survives the loss of a tenant's cluster but not of the management host, so kurnik warns that production
@@ -26,9 +25,19 @@ CI.
 
 ## Consequences
 
+- A restored cluster keeps its API address, certificates, kubeconfigs, workers and volumes.
+- Two kinds of cluster have no backup yet: those of class `hosted`, whose data is in the management
+  cluster and which get their own design ([proposal 0003](../proposals/0003-class-hosted.md)), and all
+  clusters of an installation with neither managed monitoring nor an S3 store. kurnik says so on them.
+- The owner changes the schedule with annotations on the `Cluster`, not with a class variable, so it works
+  for clusters of every class.
+- The confirmation holds without the command too: the webhook refuses a restore that does not carry it,
+  and says what would be lost.
+- During a restore, the monitoring gateway serves that one snapshot to that one cluster's new node. This
+  adds one path to what decision [0031](0031-managed-monitoring-backend.md) lets a tenant network reach,
+  at the same address and port, for the time of the restore.
 - A restore takes the whole cluster back in time: newer objects are gone, and rights and Secrets removed
   since the snapshot return.
 - Volumes are not in the backup. They keep their present data.
 - The restore hook goes into a new class release, so existing clusters move there first (decision 0038,
   proposal 0004).
-- Clusters of class `hosted` keep their data in the management cluster and get their own design.

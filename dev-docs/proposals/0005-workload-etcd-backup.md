@@ -44,7 +44,7 @@ it should be (section 10). A control plane of three nodes was not tested.
 | Data in volumes | **Not covered.** Volumes are not touched. They keep today's data while the objects are older. |
 | One of three control-plane nodes lost | Not needed. Cluster API replaces it. |
 | The `Cluster` object deleted | Not in the first version. The archive holds what is needed (section 5), but the volumes are usually gone with the cluster. |
-| The management cluster lost | `kurnik restore` (decision 0034). It brings back the keys that open these snapshots. |
+| The management cluster lost | `kurnik restore` (decision 0034). It brings back the keys that open these snapshots. The snapshots themselves are lost with it if they are in the bundled store. |
 
 ## 3. Facts (checked 2026-12-21 and 22, in the sources of the pinned versions)
 
@@ -88,14 +88,16 @@ and one before each Kubernetes upgrade and class move. An owner can change
 both for a cluster within the tenant's quota:
 
 ```yaml
-topology:
-  variables:
-    - name: etcdBackup
-      value: { everyHours: 6, keep: 28 }   # keep: 0 turns it off
+kind: Cluster
+metadata:
+  annotations:
+    kurnik.run/etcd-backup-every-hours: "6"
+    kurnik.run/etcd-backup-keep: "28"        # 0 turns it off
 ```
 
-The variable changes no node. A cluster of an older class, which does not have
-the variable, gets the defaults.
+Annotations and not a class variable, so that it works for clusters of every
+class. The extra snapshots before upgrades and moves do not count towards
+the 28; the last 4 of them are kept.
 
 **Quota.** `Tenant.spec.quota.etcdBackups.storageGiB`, set by the
 administrator, 10 by default. When a new snapshot does not fit, the operator
@@ -128,8 +130,10 @@ kurnik cluster restore web --tenant team-a --snapshot web-20261221-1800
 
 The command shows what will be lost (the time since the snapshot, objects and
 workers made since) and asks for the cluster's name or `--yes`. It then
-writes one annotation on the `Cluster`, and the operator does the rest, so it
-also survives a closed laptop.
+writes two annotations on the `Cluster`, the snapshot and the confirmation, and
+the operator does the rest, so it also survives a closed laptop. The webhook
+refuses the first without the second and says what would be lost, so `kubectl`
+and the console cannot skip the question.
 
 | Step | What happens |
 | --- | --- |
@@ -150,7 +154,7 @@ likely cause, but we did not trace it.
 
 **How the node gets the snapshot.** The new node sits in the tenant network,
 which reaches nothing of the management cluster but the monitoring gateway
-(decision 0031, item 3). The recommendation is to serve the one snapshot
+(decision 0031, item 3) and the ports of hosted API servers (decision 0037). The recommendation is to serve the one snapshot
 there, at the same address and port, with a token that works only for this
 restore. No new firewall opening is needed. Without managed monitoring there
 is no gateway, so an installation with `--monitoring=false` would run it for
@@ -179,7 +183,7 @@ to find there.
 
 - **Who may restore.** A restore rolls the whole cluster back, so it is as
   strong as deleting the cluster. An owner can already do that. The webhook
-  accepts the annotation from the tenant's owners and administrators, and
+  accepts the annotations from the tenant's owners and administrators, and
   only for a snapshot of the same cluster.
 - **Old rights come back.** Role bindings and Secrets removed since the
   snapshot return. The command and the docs say so. Service account tokens
@@ -213,7 +217,7 @@ to find there.
 | --- | --- | --- |
 | Move the archive, S3 and retention code from `cmd/kurnik` to a package both use | 4 | 2 days |
 | Operator: schedule, snapshot, keys, retention, quota, `EtcdSnapshot`, alerts | 2 | 2 weeks |
-| Class release with the hook and the `etcdBackup` variable | 1 | 2 days |
+| Class release with the hook | 1 | 2 days |
 | Operator: the restore sequence, safe to restart at every step | 2 | 1.5-2 weeks |
 | Gateway: serve one snapshot to one restore | 2 | 3 days |
 | `kurnik cluster restore`, `kurnik cluster snapshot` | 4 | 3 days |
