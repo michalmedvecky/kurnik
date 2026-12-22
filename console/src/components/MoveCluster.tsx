@@ -35,7 +35,7 @@ import {
 import { useEffect, useState } from 'react';
 import { AdmissionAnswer, setClusterClass } from '../api';
 import { OfferedClass } from '../lib/classes';
-import { ClassMove } from '../lib/classMove';
+import { annotationClassMove, ClassMove, classMove } from '../lib/classMove';
 import { controlPlaneNodes } from '../lib/clusterState';
 import { parseReason } from '../lib/reasons';
 import { ClusterObject } from '../resources/types';
@@ -49,31 +49,46 @@ export function MoveClusterDialog({
   onClose,
 }: {
   cluster: ClusterObject;
-  /** The classes that take the cluster, newest first; not empty. */
+  /** The classes that take the cluster, newest first. */
   targets: OfferedClass[];
   onClose: () => void;
 }) {
   const { t } = useTranslation();
   const { name, namespace = '' } = cluster.metadata;
-  const [target, setTarget] = useState(targets[0].name);
-  // The answer belongs to the class it was asked about.
-  const [asked, setAsked] = useState<{ target: string; answer: AdmissionAnswer } | null>(null);
+  const [chosen, setChosen] = useState('');
+  const target = (targets.find(o => o.name === chosen) ?? targets[0])?.name;
+  // The answer belongs to the class it was asked about, and to the class and
+  // move the cluster was on: someone else may change those meanwhile.
+  const current = cluster.spec.topology?.classRef.name;
+  const question = JSON.stringify([
+    target,
+    current,
+    cluster.metadata.annotations?.[annotationClassMove],
+  ]);
+  const [asked, setAsked] = useState<{ question: string; answer: AdmissionAnswer } | null>(null);
   const [result, setResult] = useState<AdmissionAnswer | null>(null);
   const [busy, setBusy] = useState(false);
-  const check = asked?.target === target ? asked.answer : null;
+  const check = asked?.question === question ? asked.answer : null;
+  const move = classMove(cluster);
 
   useEffect(() => {
+    if (!target) {
+      onClose(); // no class takes the cluster any more: it has moved
+      return;
+    }
     let live = true;
     setResult(null);
     setClusterClass(namespace, name, target, true).then(
-      answer => live && setAsked({ target, answer })
+      answer => live && setAsked({ question, answer })
     );
     return () => {
       live = false;
     };
-  }, [namespace, name, target]);
+    // onClose is another function in each render of the page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [namespace, name, question]);
 
-  async function move() {
+  async function start(target: string) {
     setBusy(true);
     const answer = await setClusterClass(namespace, name, target, false);
     setBusy(false);
@@ -83,6 +98,9 @@ export function MoveClusterDialog({
     }
   }
 
+  if (!target) {
+    return null;
+  }
   return (
     <Dialog open onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth>
       <DialogTitle>{t('Move cluster {{name}} to a newer class', { name })}</DialogTitle>
@@ -92,7 +110,7 @@ export function MoveClusterDialog({
           id="kurnik-move-target"
           label={t('New class')}
           value={target}
-          onChange={e => setTarget(e.target.value)}
+          onChange={e => setChosen(e.target.value)}
           disabled={busy}
           fullWidth
           sx={{ mt: 1, mb: 2 }}
@@ -109,9 +127,14 @@ export function MoveClusterDialog({
           )}
         </Typography>
         <Alert severity="warning" sx={{ mb: 2 }}>
-          {t(
-            'There is no way back: you can cancel only until the add-ons begin to change. Applications with a single replica stop while their pod goes to a new node.'
-          )}{' '}
+          {move
+            ? t(
+                'The cluster is in the middle of a move to {{name}}. Sending it on to another class cannot be cancelled.',
+                { name: move.to }
+              )
+            : t(
+                'There is no way back: you can cancel only until the add-ons begin to change. Applications with a single replica stop while their pod goes to a new node.'
+              )}{' '}
           {controlPlaneNodes(cluster) === 1 &&
             t(
               'This cluster has one control-plane node, so its API does not answer for a few minutes while that node is replaced.'
@@ -144,7 +167,11 @@ export function MoveClusterDialog({
         <Button onClick={onClose} disabled={busy}>
           {t('Cancel')}
         </Button>
-        <Button variant="contained" onClick={move} disabled={!check || !!check.error || busy}>
+        <Button
+          variant="contained"
+          onClick={() => start(target)}
+          disabled={!check || !!check.error || busy}
+        >
           {t('Move the cluster')}
         </Button>
       </DialogActions>
@@ -153,9 +180,15 @@ export function MoveClusterDialog({
 }
 
 /** The phases of a move, as docs/class-moves.md describes them. */
-function movePhaseText(t: T, phase: string): string {
+function movePhaseText(t: T, { phase, cancelTo }: ClassMove): string {
   switch (phase) {
     case 'Preparing':
+      if (!cancelTo) {
+        // Sent on from a move whose add-ons, or nodes, had changed already.
+        return t(
+          'The new add-ons are made ready. The cluster goes on from an unfinished move, so this cannot be cancelled.'
+        );
+      }
       return t('A backup is taken and the new add-ons are made ready. No node has changed yet.');
     case 'Cancelling':
       return t('The move is being cancelled.');
@@ -187,7 +220,7 @@ export function MoveSection({ cluster, move }: { cluster: ClusterObject; move: C
   return (
     <SectionBox title={t('Move to class {{name}}', { name: move.to })}>
       <LinearProgress sx={{ mb: 2 }} />
-      <Typography paragraph>{movePhaseText(t, move.phase)}</Typography>
+      <Typography paragraph>{movePhaseText(t, move)}</Typography>
       {move.message && (
         <Alert severity="info" sx={{ whiteSpace: 'pre-wrap', mb: 1 }}>
           {move.message}
