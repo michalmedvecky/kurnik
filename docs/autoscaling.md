@@ -32,12 +32,14 @@ spec:
 
 - Keep one pool with fixed `replicas`. The cluster's own add-ons need a worker
   and would hold a node of `burst` otherwise.
-- Do not set `replicas` on an autoscaled pool: Cluster API would keep setting
-  it back.
-- The quota counts the pool at its maximum from the start (see
+- `replicas` together with the bounds is refused: Cluster API would keep
+  setting the size back.
+- The quota counts the pool at its maximum, and its spare machine, from the start (see
   [the quota](install.md#the-quota)), so scaling up never meets the quota. A
   new cluster whose maximum does not fit waits, and raising the maximum of a
   running one past the quota is refused, each with the reason.
+- Raising the minimum adds nodes at once. Lowering the maximum below the
+  current size removes none; the pool shrinks when its nodes are not needed.
 - To turn it off, remove both annotations and set `replicas`.
 
 Check it from the management cluster and from the workload cluster:
@@ -77,5 +79,5 @@ the pod's `nodeSelector` to aim at a pool.
 | --- | --- |
 | `max node group size reached` | Raise the maximum, and the quota if it is refused. |
 | `Insufficient cpu` or `memory` | No pool has nodes large enough for the pod: raise the pool's `workerSize`. |
-| No `web-autoscaler` deployment | The pool lacks one of the two annotations, or both are the same number. |
-| A node that is hardly used stays | A pod on it may not be moved: one with an `emptyDir`, without a controller, or in `kube-system` without a PodDisruptionBudget. With class `standard-v0.3.0` that includes the add-ons `kurnik-metrics` and `metrics-server` when they run there. Allow it for your own pods with the annotation `cluster-autoscaler.kubernetes.io/safe-to-evict: "true"`. |
+| No `web-autoscaler` deployment | The pool lacks the two annotations, or the cluster's control plane is not up yet. |
+| A node that is hardly used stays | A pod on it may not be moved: one with an `emptyDir` or `hostPath` volume, one without a controller Kubernetes knows, or, for its first hour, one in `kube-system` without a PodDisruptionBudget. With class `standard-v0.3.0` that includes the add-ons `kurnik-metrics` and `metrics-server` when they run there. Allow it for your own pods with the annotation `cluster-autoscaler.kubernetes.io/safe-to-evict: "true"`. |

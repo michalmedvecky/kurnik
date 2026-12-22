@@ -124,7 +124,8 @@ func (r *AutoscalerReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 }
 
 // autoscaledPools maps the pools the autoscaler scales, those with both
-// bounds and a maximum above the minimum, to their machine size.
+// bounds, to their machine size. The webhook refuses bounds that do not work;
+// a pool from before it did is left out here.
 func autoscaledPools(c *unstructured.Unstructured) map[string]Size {
 	parts, err := clusterParts(c, nil)
 	if err != nil {
@@ -138,7 +139,7 @@ func autoscaledPools(c *unstructured.Unstructured) map[string]Size {
 	for name, ann := range poolAnnotations(c) {
 		lo, errLo := strconv.Atoi(ann[annotationPoolMin])
 		hi, errHi := strconv.Atoi(ann[annotationMaxSize])
-		if errLo == nil && errHi == nil && hi > lo {
+		if errLo == nil && errHi == nil && hi >= lo && hi > 0 {
 			pools[name] = sizes[name]
 		}
 	}
@@ -367,6 +368,8 @@ func autoscalerPod(namespace, cluster string) corev1.PodSpec {
 				// Cluster API's objects.
 				"--clusterapi-cloud-config-authoritative",
 				"--node-group-auto-discovery=clusterapi:namespace=" + namespace + ",clusterName=" + cluster,
+				// A raised minimum takes effect without a pending pod.
+				"--enforce-node-group-min-size=true",
 				"--leader-elect=false",
 			},
 			Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: port}},
@@ -375,7 +378,9 @@ func autoscalerPod(namespace, cluster string) corev1.PodSpec {
 			Resources: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"),
 					corev1.ResourceMemory: resource.MustParse("64Mi")},
-				Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("600Mi")},
+				// It works through whatever pods the workload cluster has.
+				Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"),
+					corev1.ResourceMemory: resource.MustParse("600Mi")},
 			},
 			SecurityContext: &corev1.SecurityContext{
 				AllowPrivilegeEscalation: new(false),

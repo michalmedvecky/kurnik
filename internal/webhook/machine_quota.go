@@ -36,6 +36,7 @@ const (
 	labelDeploymentName = "topology.cluster.x-k8s.io/deployment-name"
 	labelClusterName    = "cluster.x-k8s.io/cluster-name"
 	annotationMaxSize   = "cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"
+	annotationMinSize   = "cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size"
 
 	reasonManagedTopologyOnly = "[ManagedTopologyOnly]"
 	reasonOverPoolMaximum     = "[OverPoolMaximum]"

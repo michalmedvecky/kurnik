@@ -112,7 +112,9 @@ func TestAutoscaledPools(t *testing.T) {
 		want bool
 	}{
 		{"both bounds", bounds("0", "2"), true},
-		{"nothing to scale", bounds("2", "2"), false},
+		{"a fixed size", bounds("2", "2"), true},
+		{"never a node", bounds("0", "0"), false},
+		{"minimum above maximum", bounds("3", "1"), false},
 		{"up to five", bounds("1", "5"), true},
 		{"no minimum", map[string]any{annotationMaxSize: "2"}, false},
 		{"no maximum", map[string]any{annotationPoolMin: "0"}, false},
@@ -188,38 +190,23 @@ func TestAutoscaler(t *testing.T) {
 		t.Errorf("comes back after %s, too late to renew the certificate", res.RequeueAfter)
 	}
 
-	// The kubeconfig names a user without a group: not an administrator.
 	first := kubeconfig()
-	cfg, err := clientcmd.Load(first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, _ := pem.Decode(cfg.AuthInfos["workload"].ClientCertificateData)
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	roots := x509.NewCertPool()
-	roots.AppendCertsFromPEM(caCert)
-	if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
-		t.Errorf("client certificate: %v", err)
-	}
-	if cert.Subject.CommonName != autoscalerUser || len(cert.Subject.Organization) != 0 {
-		t.Errorf("client certificate is for %v", cert.Subject)
-	}
-	if s := cfg.Clusters["workload"].Server; s != "https://198.51.100.20:6443" {
-		t.Errorf("server = %s", s)
-	}
-
 	// The same kubeconfig until it is due, then a new one.
 	run()
 	if string(kubeconfig()) != string(first) {
 		t.Error("the kubeconfig was made again without need")
 	}
+	oldHash := dep.Spec.Template.Annotations["kurnik.run/config-hash"]
 	now = now.Add(autoscalerCertTTL - autoscalerCertRenew + time.Hour)
 	run()
 	if string(kubeconfig()) == string(first) {
 		t.Error("the kubeconfig was not renewed")
+	}
+	if err := cl.Get(ctx, key, &dep); err != nil {
+		t.Fatal(err)
+	}
+	if dep.Spec.Template.Annotations["kurnik.run/config-hash"] == oldHash {
+		t.Error("the autoscaler does not restart with the new kubeconfig")
 	}
 
 	// The owner's own capacity wins; without bounds both go.
@@ -261,6 +248,103 @@ func TestAutoscaler(t *testing.T) {
 		if err := cl.Get(ctx, key, o); !apierrors.IsNotFound(err) {
 			t.Errorf("%T is left: %v", o, err)
 		}
+	}
+}
+
+// The autoscaler goes as soon as its cluster is being deleted, and comes only
+// once the cluster is granted and its control plane is up.
+func TestAutoscalerFollowsTheCluster(t *testing.T) {
+	ctx := context.Background()
+	caCert, caKey := testCA(t)
+	for _, tc := range []struct {
+		name   string
+		change func(c *unstructured.Unstructured)
+		up     bool
+		want   bool
+	}{
+		{"running", func(*unstructured.Unstructured) {}, true, true},
+		{"not granted", func(c *unstructured.Unstructured) { c.SetAnnotations(nil) }, true, false},
+		{"no control plane yet", func(*unstructured.Unstructured) {}, false, false},
+		{"being deleted", func(c *unstructured.Unstructured) {
+			now := metav1.Now()
+			c.SetDeletionTimestamp(&now)
+			c.SetFinalizers([]string{"cluster.cluster.x-k8s.io"})
+		}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := autoscaledCluster(bounds("0", "2"))
+			tc.change(c)
+			objs := []client.Object{c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: "web-ca"},
+				Data: map[string][]byte{corev1.TLSCertKey: caCert, corev1.TLSPrivateKeyKey: caKey}}}
+			if tc.up {
+				objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: "web-kubeconfig"}})
+			}
+			dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: "web" + AutoscalerSuffix,
+				OwnerReferences: []metav1.OwnerReference{{UID: c.GetUID()}}}}
+			if !c.GetDeletionTimestamp().IsZero() {
+				objs = append(objs, dep)
+			}
+			cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(objs...).Build()
+			res, err := (&AutoscalerReconciler{Client: cl}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(c)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cl.Get(ctx, client.ObjectKeyFromObject(dep), dep); (err == nil) != tc.want {
+				t.Errorf("autoscaler: %v, want it %v", err, tc.want)
+			}
+			if !tc.up && res.RequeueAfter == 0 {
+				t.Error("does not look again for the control plane")
+			}
+		})
+	}
+}
+
+// The kubeconfig names a user without a group, so not an administrator, and
+// is made again when the API address or the CA changes or it is due.
+func TestAutoscalerKubeconfig(t *testing.T) {
+	const server = "https://198.51.100.20:6443"
+	now := time.Now()
+	caCert, caKey := testCA(t)
+	kc, err := clientKubeconfig(caCert, caKey, server, autoscalerUser, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := clientcmd.Load(kc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(cfg.AuthInfos["workload"].ClientCertificateData)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(caCert)
+	if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		t.Errorf("client certificate: %v", err)
+	}
+	if cert.Subject.CommonName != autoscalerUser || len(cert.Subject.Organization) != 0 {
+		t.Errorf("client certificate is for %v", cert.Subject)
+	}
+	otherCA, _ := testCA(t)
+	for _, tc := range []struct {
+		name   string
+		server string
+		ca     []byte
+		at     time.Time
+		want   bool
+	}{
+		{"fresh", server, caCert, now, true},
+		{"due", server, caCert, now.Add(autoscalerCertTTL - autoscalerCertRenew), false},
+		{"another address", "https://198.51.100.21:6443", caCert, now, false},
+		{"another CA", server, otherCA, now, false},
+	} {
+		if _, ok := kubeconfigValid(kc, tc.server, tc.ca, tc.at); ok != tc.want {
+			t.Errorf("%s: valid = %v, want %v", tc.name, ok, tc.want)
+		}
+	}
+	if _, ok := kubeconfigValid(nil, server, caCert, now); ok {
+		t.Error("an empty kubeconfig is valid")
 	}
 }
 

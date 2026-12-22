@@ -84,6 +84,27 @@ func (l *lab) autoscalerCheck(cluster string, wl func(string, ...string) (string
 			t.Logf("autoscaler log:\n%s", l.jsonpath("-n", l.ns, "logs", "deployment/"+autoscaler, "--tail=40"))
 		}
 	})
+	// Rights it lacks show in its log only. It may start before its rights
+	// reach the workload cluster, so what it lacked in its first minutes does
+	// not count when a later line of the same kind is missing.
+	seen := map[string]int{}
+	lacksNoRight := func() {
+		t.Helper()
+		now := map[string]int{}
+		for line := range strings.Lines(l.jsonpath("-n", l.ns, "logs", "deployment/"+autoscaler, "--tail=-1")) {
+			if _, what, ok := strings.Cut(line, " cannot "); ok && strings.Contains(line, "forbidden") {
+				now[strings.TrimSpace(what)]++
+			}
+		}
+		t.Logf("refused to the autoscaler so far: %v", now)
+		for what, n := range now {
+			if before, ok := seen[what]; len(seen) > 0 && (!ok || n > before) {
+				t.Errorf("the autoscaler cannot %s", what)
+			}
+		}
+		seen = now
+		seen["checked"] = 0
+	}
 	l.eventually("the pool starts at zero with its capacity", 3*time.Minute, func() string {
 		if r, c := md(".spec.replicas"), md(dotted(capacityCPU)); r != "0" || c != "2" {
 			return fmt.Sprintf("replicas %q, capacity %q", r, c)
@@ -109,6 +130,8 @@ func (l *lab) autoscalerCheck(cluster string, wl func(string, ...string) (string
 		}
 		return ""
 	})
+
+	lacksNoRight()
 
 	// A change of the topology leaves the autoscaler's size alone.
 	path := ""
@@ -152,13 +175,7 @@ func (l *lab) autoscalerCheck(cluster string, wl func(string, ...string) (string
 	l.eventually("its machines are gone", 10*time.Minute, func() string {
 		return l.jsonpath("-n", l.ns, "get", "machines", "-l", selector, "-o", "name")
 	})
-	// Rights it lacks show in its log only.
-	for line := range strings.Lines(l.jsonpath("-n", l.ns, "logs", "deployment/"+autoscaler, "--tail=-1", "--since=5m")) {
-		if strings.Contains(strings.ToLower(line), "forbidden") {
-			t.Errorf("the autoscaler lacks a right: %s", strings.TrimSpace(line))
-			break
-		}
-	}
+	lacksNoRight()
 
 	// Without the pool the autoscaler goes too.
 	l.must("", "-n", l.ns, "patch", "cluster", cluster, "--type=json", "-p", `[{"op":"remove","path":"`+path+`"}]`)
