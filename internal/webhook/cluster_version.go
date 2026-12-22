@@ -19,14 +19,13 @@ package webhook
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	"github.com/michalmedvecky/kurnik/internal/controller"
 )
 
 // Labels and annotation every ClusterClass of a release carries (console
@@ -38,29 +37,7 @@ const (
 
 	reasonUnsupportedVersion = "[UnsupportedVersion]"
 	reasonClassNotFound      = "[ClassNotFound]"
-	reasonClassChange        = "[ClassChange]"
 )
-
-// checkClassMove refuses to move a granted cluster to another class
-// (decision 0033). Each class release has its own add-on set, selected by a
-// label the operator sets at the grant; handing a running cluster from one
-// set to the other would uninstall its add-ons, Cilium among them, before
-// the new set installs them again. A cluster not granted yet may still pick
-// another class. oldU is nil on create.
-func checkClassMove(oldU, newU *unstructured.Unstructured) string {
-	if oldU == nil || oldU.GetAnnotations()[controller.AnnotationGranted] != annotationTrue {
-		return ""
-	}
-	oldClass, _, _ := unstructured.NestedString(oldU.Object, "spec", "topology", "classRef", "name")
-	newClass, _, _ := unstructured.NestedString(newU.Object, "spec", "topology", "classRef", "name")
-	if oldClass == newClass {
-		return ""
-	}
-	return fmt.Sprintf("%s Cluster %s runs class %s and cannot move to %s yet: moving a running cluster to another "+
-		"class release is not supported in this kurnik release. Keep spec.topology.classRef.name %s, or create a new "+
-		"cluster with class %s and move the workloads to it.", reasonClassChange, newU.GetName(), oldClass, newClass,
-		oldClass, newClass)
-}
 
 // checkVersion refuses a Kubernetes version the cluster's class does not
 // offer. It runs on create, and on update only when the version or the class
@@ -81,38 +58,54 @@ func (p ClusterPause) checkVersion(ctx context.Context, oldU, newU *unstructured
 			return "", nil
 		}
 	}
-	if p.Reader == nil {
-		return "", fmt.Errorf("no reader to look up class %s", class)
-	}
-	cc := &unstructured.Unstructured{}
-	cc.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCluster, Version: versionCluster, Kind: "ClusterClass"})
-	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: ClassNamespace, Name: class}, cc); err != nil {
-		if apierrors.IsNotFound(err) {
-			return fmt.Sprintf("%s Class %q does not exist. List the offered classes with "+
-				"kubectl get clusterclasses -n %s and set spec.topology.classRef.name to one of them.",
-				reasonClassNotFound, class, ClassNamespace), nil
-		}
-		return "", fmt.Errorf("reading class %s to check its Kubernetes versions: %w", class, err)
+	cc, denied, err := p.readClass(ctx, class)
+	if err != nil || denied != "" {
+		return denied, err
 	}
 	offered := OfferedVersions(cc.GetAnnotations())
-	if offered == nil {
+	if offersVersion(offered, version) {
 		return "", nil
-	}
-	want := strings.TrimPrefix(version, "v")
-	for _, v := range offered {
-		if strings.TrimPrefix(v, "v") == want {
-			return "", nil
-		}
 	}
 	return fmt.Sprintf("%s Class %q offers Kubernetes %s, not %s. Set spec.topology.version to one of them; "+
 		"the first is recommended.", reasonUnsupportedVersion, class, strings.Join(offered, ", "), version), nil
 }
 
+// readClass reads one of the platform's classes; denied says that there is
+// none of that name.
+func (p ClusterPause) readClass(ctx context.Context, name string) (cc *unstructured.Unstructured, denied string, err error) {
+	if p.Reader == nil {
+		return nil, "", fmt.Errorf("no reader to look up class %s", name)
+	}
+	cc = &unstructured.Unstructured{}
+	cc.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCluster, Version: versionCluster, Kind: "ClusterClass"})
+	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: ClassNamespace, Name: name}, cc); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Sprintf("%s Class %q does not exist. List the offered classes with "+
+				"kubectl get clusterclasses -n %s and set spec.topology.classRef.name to one of them.",
+				reasonClassNotFound, name, ClassNamespace), nil
+		}
+		return nil, "", fmt.Errorf("reading class %s: %w", name, err)
+	}
+	return cc, "", nil
+}
+
+// offersVersion tells whether version is one of offered, or offered is nil.
+func offersVersion(offered []string, version string) bool {
+	return offered == nil || slices.ContainsFunc(offered, func(v string) bool {
+		return strings.TrimPrefix(v, "v") == strings.TrimPrefix(version, "v")
+	})
+}
+
 // OfferedVersions returns the versions a class offers, recommended first,
 // or nil when it does not say.
 func OfferedVersions(ann map[string]string) []string {
+	return listed(ann[AnnotationKubeVersions])
+}
+
+// listed splits a comma-separated annotation; an empty one gives nil.
+func listed(s string) []string {
 	var out []string
-	for v := range strings.SplitSeq(ann[AnnotationKubeVersions], ",") {
+	for v := range strings.SplitSeq(s, ",") {
 		if v = strings.TrimSpace(v); v != "" {
 			out = append(out, v)
 		}

@@ -116,7 +116,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !c.GetDeletionTimestamp().IsZero() {
-		return ctrl.Result{}, r.releaseRefused(ctx, c)
+		return ctrl.Result{}, r.releaseDeleted(ctx, c)
 	}
 	if c.GetAnnotations()[AnnotationGranted] == valueTrue {
 		return r.keepGranted(ctx, c, tenantName)
@@ -328,6 +328,9 @@ func (r *ClusterReconciler) lowerReservation(ctx context.Context, c *unstructure
 	return ctrl.Result{}, nil
 }
 
+// Settled reports whether nothing is being rolled out in the cluster.
+func Settled(c *unstructured.Unstructured) bool { return settled(c) }
+
 // settled reports whether Cluster API has brought the cluster to its
 // current spec: control plane and workers at their desired replicas, all of
 // them up to date, so no larger machine of the old spec is left.
@@ -423,6 +426,14 @@ func (r *ClusterReconciler) machinesFit(ctx context.Context, c *unstructured.Uns
 		}
 	}
 	return true, nil
+}
+
+// releaseDeleted ends what the platform paused of a Cluster being deleted.
+func (r *ClusterReconciler) releaseDeleted(ctx context.Context, c *unstructured.Unstructured) error {
+	if err := r.releaseMoving(ctx, c); err != nil {
+		return err
+	}
+	return r.releaseRefused(ctx, c)
 }
 
 // releaseRefused unpauses a Cluster being deleted that was never granted,
@@ -607,49 +618,61 @@ func (r *ClusterReconciler) claimLoadBalancers(ctx context.Context, c *unstructu
 	return lbs, true, nil
 }
 
-// keepGranted maintains a granted cluster: its node prefixes and its
-// reservation.
+// keepGranted maintains a granted cluster: its move to another class while
+// there is one, else its node prefixes and its reservation.
 func (r *ClusterReconciler) keepGranted(ctx context.Context, c *unstructured.Unstructured, tenantName string) (ctrl.Result, error) {
+	if move, err := ReadClassMove(c); err != nil {
+		return ctrl.Result{}, err
+	} else if move != nil {
+		return r.moveClass(ctx, c, move, tenantName)
+	}
 	if err := r.refreshNodePrefixes(ctx, c, tenantName); err != nil {
 		return ctrl.Result{}, err
 	}
 	return r.lowerReservation(ctx, c)
 }
 
-// refreshNodePrefixes keeps kurnik.network.nodePrefixes of a granted
+// refreshNodePrefixes writes what syncNodePrefixes changes.
+func (r *ClusterReconciler) refreshNodePrefixes(ctx context.Context, c *unstructured.Unstructured, tenantName string) error {
+	changed, err := r.syncNodePrefixes(ctx, c, tenantName)
+	if err != nil || !changed {
+		return err
+	}
+	return r.Update(ctx, c)
+}
+
+// syncNodePrefixes keeps kurnik.network.nodePrefixes of a granted
 // cluster equal to the tenant's node pool without the cluster's own API
 // endpoint and LoadBalancer addresses: the pool can grow after the grant,
-// and clusters granted before the field existed lack it.
-func (r *ClusterReconciler) refreshNodePrefixes(ctx context.Context, c *unstructured.Unstructured, tenantName string) error {
+// and clusters granted before the field existed lack it. It changes only c and
+// tells whether it did.
+func (r *ClusterReconciler) syncNodePrefixes(ctx context.Context, c *unstructured.Unstructured, tenantName string) (bool, error) {
 	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
 	var value map[string]any
 	variable(vars, variableKurnik, &value)
 	network, _ := value["network"].(map[string]any)
 	endpoint, _ := value["controlPlaneEndpoint"].(string)
 	if network == nil || endpoint == "" {
-		return nil
+		return false, nil
 	}
 	if ok, err := classTakesNodePrefixes(ctx, r.Client, c); err != nil {
-		return err
+		return false, err
 	} else if !ok {
 		if found, err := classExists(ctx, r.Client, c); err != nil || !found {
 			// A class being re-applied is not a class without the field.
-			return err
+			return false, err
 		}
 		// A class release that no longer declares the field (an earlier
 		// build wrote it): Cluster API refuses every update of the cluster,
 		// deletion included, until it is gone.
-		if dropUndeclaredNodePrefixes(c) {
-			return r.Update(ctx, c)
-		}
-		return nil
+		return dropUndeclaredNodePrefixes(c), nil
 	}
 	var t kurnikv1.Tenant
 	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
-		return client.IgnoreNotFound(err)
+		return false, client.IgnoreNotFound(err)
 	}
 	if len(t.Spec.Network.Subnets) == 0 {
-		return nil
+		return false, nil
 	}
 	exclude := []string{endpoint}
 	lbs, _ := value["loadBalancerAddresses"].([]any)
@@ -666,16 +689,16 @@ func (r *ClusterReconciler) refreshNodePrefixes(ctx context.Context, c *unstruct
 				"node addresses not updated: %v; a platform administrator corrects spec.network.subnets[0].addresses of Tenant %s",
 				err, t.Name)
 		}
-		return nil
+		return false, nil
 	}
 	if have, _ := network["nodePrefixes"].([]any); equalStrings(have, want) {
-		return nil
+		return false, nil
 	}
 	network["nodePrefixes"] = toAny(want)
 	if err := setVariable(c, variableKurnik, value); err != nil {
-		return err
+		return false, err
 	}
-	return r.Update(ctx, c)
+	return true, nil
 }
 
 // addNodePrefixes sets network.nodePrefixes, when the cluster's class

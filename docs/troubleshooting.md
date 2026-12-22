@@ -155,8 +155,9 @@ cluster smaller; it starts within about a minute once it fits.
 - `[NameTooLong]`: cluster names are at most 32 characters.
 - `[PlatformField]`: the file sets a field, label or annotation that only the
   platform or Cluster API sets; the message names it. Remove it.
-- `[ClassChange]`: a running cluster cannot move to another class release;
-  create a new cluster.
+- `[ClassChange]`: a running cluster cannot move to that class release; the
+  message says why, and which releases take the cluster, if any do. Until one
+  does, create a new cluster.
 - `[NativeRoutingNotAllowed]`: `nativeRouting: true` needs an admin's
   annotation on the tenant (quick start, Tenant isolation).
 

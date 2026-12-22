@@ -130,3 +130,12 @@ func (r *ClusterReconciler) clearRefusal(ctx context.Context, c *unstructured.Un
 	c.SetResourceVersion(s.GetResourceVersion())
 	return nil
 }
+
+// ignoreConflict drops the error of a write that lost to another; the next
+// reconcile tries again.
+func ignoreConflict(err error) error {
+	if apierrors.IsConflict(err) {
+		return nil
+	}
+	return err
+}
