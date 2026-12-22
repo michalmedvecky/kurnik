@@ -663,9 +663,6 @@ func (o initOptions) installationObjects(id string, prev map[string]string) ([]b
 	}
 	data["id"] = id
 	if removed := prev[removedReleases]; removed != "" {
-		if o.allClassReleases {
-			removed = "" // written, because kurnik class prune owns the key too
-		}
 		data[removedReleases] = removed
 	}
 	if err := o.hostedAddressData(data, prev); err != nil {
@@ -685,6 +682,15 @@ func (o initOptions) applyInstallation(ctx, id string) error {
 	prev, err := installationData(ctx)
 	if err != nil {
 		return err
+	}
+	if o.allClassReleases && prev[removedReleases] != "" {
+		// Not with the apply below: kurnik class prune owns the key too, and an
+		// apply that changes it is a conflict.
+		if err := run("kubectl", flagContext, ctx, "-n", "kurnik-system", "patch", "configmap", "kurnik-installation",
+			"--type=merge", "-p", `{"data":{"`+removedReleases+`":null}}`); err != nil {
+			return err
+		}
+		delete(prev, removedReleases)
 	}
 	objs, err := o.installationObjects(id, prev)
 	if err != nil {

@@ -174,6 +174,11 @@ func (p classPrune) run() error {
 	if err != nil {
 		return err
 	}
+	if p.yes {
+		if err := p.finish(families, strings.Fields(present)); err != nil {
+			return err
+		}
+	}
 	var old []string
 	for _, family := range slices.Sorted(maps.Keys(families)) {
 		// Only releases that are there count, or the newest one of a newer
@@ -206,15 +211,43 @@ func (p classPrune) run() error {
 	return p.remove(old)
 }
 
+// removed reads the releases removed before.
+func (p classPrune) removed() ([]string, error) {
+	names, err := p.kubectl("-n", controller.SystemNamespace, "get", "configmap", "kurnik-installation",
+		"-o", "jsonpath={.data."+removedReleases+"}")
+	if err != nil {
+		return nil, fmt.Errorf("reading the installation ConfigMap: %w", err)
+	}
+	return strings.Fields(names), nil
+}
+
+// finish deletes what an earlier prune that was interrupted has left of a
+// release whose class is gone.
+func (p classPrune) finish(families map[string][]string, present []string) error {
+	removed, err := p.removed()
+	if err != nil {
+		return err
+	}
+	for _, names := range families {
+		for _, n := range names {
+			if !slices.Contains(removed, n) || slices.Contains(present, n) {
+				continue
+			}
+			if err := p.removeParts(n); err != nil {
+				return fmt.Errorf("what is left of %s: %w", n, err)
+			}
+		}
+	}
+	return nil
+}
+
 // remove deletes releases. It records them first: a kurnik init that runs
 // after an interrupted prune must not put back half of one.
 func (p classPrune) remove(names []string) error {
-	before, err := p.kubectl("-n", controller.SystemNamespace, "get", "configmap", "kurnik-installation",
-		"-o", "jsonpath={.data."+removedReleases+"}")
+	removed, err := p.removed()
 	if err != nil {
-		return fmt.Errorf("reading the installation ConfigMap: %w", err)
+		return err
 	}
-	removed := strings.Fields(before)
 	record := func() error {
 		slices.Sort(removed)
 		removed = slices.Compact(removed)
@@ -244,7 +277,7 @@ func (p classPrune) remove(names []string) error {
 			continue
 		}
 		if err := p.removeParts(n); err != nil {
-			failed = append(failed, fmt.Errorf("%s: %w", n, err))
+			failed = append(failed, fmt.Errorf("%s is not removed whole, run it again: %w", n, err))
 			continue
 		}
 		fmt.Printf("  removed %s\n", n)

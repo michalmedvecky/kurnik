@@ -18,9 +18,13 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
 func TestClassReleases(t *testing.T) {
@@ -59,15 +63,18 @@ func TestClassPrune(t *testing.T) {
 	const have = "standard-v0.1.0 standard-v0.2.0 standard-v0.3.0 standard-v0.3.1 " +
 		"standard-v0.5.0 standard-v0.6.0 standard-v0.99.0"
 	for _, tc := range []struct {
-		name, refuse, before, recorded string
-		yes                            bool
-		deleted                        []string
+		name, refuse, before, recorded, finished string
+		yes                                      bool
+		deleted                                  []string
 	}{
 		{name: "dry run"},
 		{name: "all", yes: true, deleted: []string{"standard-v0.1.0", "standard-v0.3.1"},
 			recorded: "standard-v0.1.0 standard-v0.3.1"},
 		{name: "again", before: "standard-v0.0.1", yes: true, deleted: []string{"standard-v0.1.0", "standard-v0.3.1"},
 			recorded: "standard-v0.0.1 standard-v0.1.0 standard-v0.3.1"},
+		{name: "after an interrupted one", before: "standard-v0.4.0", yes: true,
+			deleted: []string{"standard-v0.1.0", "standard-v0.3.1"}, finished: "standard-v0.4.0",
+			recorded: "standard-v0.1.0 standard-v0.3.1 standard-v0.4.0"},
 		{name: "a cluster made meanwhile", refuse: "standard-v0.1.0", yes: true,
 			deleted: []string{"standard-v0.3.1"}, recorded: "standard-v0.3.1"},
 	} {
@@ -101,7 +108,11 @@ func TestClassPrune(t *testing.T) {
 			if err := p.run(); (err != nil) != (tc.refuse != "") {
 				t.Fatal(err)
 			}
-			if !slices.Equal(classes, tc.deleted) || !slices.Equal(sets, tc.deleted) {
+			wantSets := tc.deleted
+			if tc.finished != "" {
+				wantSets = append([]string{tc.finished}, tc.deleted...)
+			}
+			if !slices.Equal(classes, tc.deleted) || !slices.Equal(sets, wantSets) {
 				t.Errorf("deleted %v and the add-on sets %v, want %v", classes, sets, tc.deleted)
 			}
 			want := ""
@@ -121,8 +132,64 @@ func TestInstallationKeepsRemovedReleases(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), removedReleases+": standard-v0.1.0") {
 		t.Errorf("%v\n%s", err, b)
 	}
-	b, err = initOptions{allClassReleases: true}.installationObjects("abcde", prev)
-	if err != nil || !strings.Contains(string(b), removedReleases+`: ""`) {
-		t.Errorf("%v\n%s", err, b)
+}
+
+// The record against a real API server: init and prune both write it, and an
+// apply that changes what the other wrote would be a conflict.
+func TestRemovedReleasesRecord(t *testing.T) {
+	assets := os.Getenv("KUBEBUILDER_ASSETS")
+	if assets == "" {
+		t.Skip("make test sets KUBEBUILDER_ASSETS")
 	}
+	env := &envtest.Environment{}
+	if _, err := env.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	admin, err := env.AddUser(envtest.User{Name: "admin", Groups: []string{"system:masters"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := admin.KubeConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(file, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", file)
+	t.Setenv("PATH", assets+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := output("kubectl", "config", "current-context")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := strings.TrimSpace(out)
+	if err := run("kubectl", flagContext, ctx, "create", "namespace", "kurnik-system"); err != nil {
+		t.Fatal(err)
+	}
+	p := classPrune{kubectl: func(args ...string) (string, error) { return output("kubectl", args...) }}
+	recorded := func(want ...string) {
+		t.Helper()
+		if got, err := p.removed(); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("recorded %v, %v; want %v", got, err, want)
+		}
+	}
+	step := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	step(initOptions{}.applyInstallation(ctx, "abcde"))
+	recorded()
+	// As prune writes it; there are no classes here to remove.
+	step(run("kubectl", flagContext, ctx, "-n", "kurnik-system", "patch", "configmap", "kurnik-installation",
+		"--type=merge", "-p", `{"data":{"`+removedReleases+`":"standard-v0.1.0"}}`))
+	step(initOptions{}.applyInstallation(ctx, "abcde"))
+	recorded("standard-v0.1.0")
+	step(initOptions{allClassReleases: true}.applyInstallation(ctx, "abcde"))
+	recorded()
+	step(initOptions{}.applyInstallation(ctx, "abcde"))
+	recorded()
 }
