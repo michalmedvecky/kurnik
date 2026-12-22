@@ -43,9 +43,27 @@ jobs:
     with:
       node-os: flatcar
 
+  # The version the upgrade tests go to; the classes must offer it.
+  node-image-ubuntu-next:
+    name: Next node image (ubuntu)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/node-image.yml
+    with:
+      kubernetes-version: v1.36.8
+
+  node-image-flatcar-next:
+    name: Next node image (flatcar)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/node-image.yml
+    with:
+      node-os: flatcar
+      kubernetes-version: v1.36.8
+
   e2e:
     name: Lab suite on nested Proxmox (${{ matrix.suite }})
-    needs: [node-image-ubuntu, node-image-flatcar]
+    needs: [node-image-ubuntu, node-image-flatcar, node-image-ubuntu-next, node-image-flatcar-next]
     # One system's failed image does not stop the other's suite; without its
     # own image a suite fails at the cache.
     if: ${{ !cancelled() }}
@@ -56,7 +74,11 @@ jobs:
           - { suite: ubuntu, node_os: ubuntu }
           - { suite: flatcar, node_os: flatcar }
           # A hosted control plane (class hosted), on its own runner.
-          - { suite: hosted, node_os: ubuntu }
+          - { suite: hosted, node_os: ubuntu, next: ubuntu }
+          # A running cluster goes to the next Kubernetes version.
+          - { suite: upgrade-ubuntu, node_os: ubuntu, next: ubuntu }
+          # Then it gets a pool of Ubuntu nodes too.
+          - { suite: upgrade-flatcar, node_os: flatcar, next: flatcar ubuntu }
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -127,6 +149,44 @@ jobs:
             --os "${{ matrix.node_os }}" --vmid 7001 --import-storage local 2>&1 | tee "$WORK/logs/50-import.log"
           rm /mnt/node-image.qcow2
 
+      - name: Restore the next node image (ubuntu)
+        if: contains(matrix.next, 'ubuntu')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/node-image.qcow2
+          key: ${{ needs.node-image-ubuntu-next.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Import the next node template (ubuntu)
+        if: contains(matrix.next, 'ubuntu')
+        env:
+          VERSION: ${{ needs.node-image-ubuntu-next.outputs.kubernetes-version }}
+        run: |
+          kurnik image import --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
+            --file /mnt/node-image.qcow2 --kubernetes-version "$VERSION" \
+            --os ubuntu --vmid 7003 --import-storage local 2>&1 | tee "$WORK/logs/51-import-next.log"
+          rm /mnt/node-image.qcow2
+          echo "KURNIK_LAB_UPGRADE_TO=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Restore the next node image (flatcar)
+        if: contains(matrix.next, 'flatcar')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/node-image.qcow2
+          key: ${{ needs.node-image-flatcar-next.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Import the next node template (flatcar)
+        if: contains(matrix.next, 'flatcar')
+        env:
+          VERSION: ${{ needs.node-image-flatcar-next.outputs.kubernetes-version }}
+        run: |
+          kurnik image import --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
+            --file /mnt/node-image.qcow2 --kubernetes-version "$VERSION" \
+            --os flatcar --vmid 7004 --import-storage local 2>&1 | tee "$WORK/logs/52-import-next.log"
+          rm /mnt/node-image.qcow2
+          echo "KURNIK_LAB_UPGRADE_TO=$VERSION" >> "$GITHUB_ENV"
+
       - name: kurnik init
         run: |
           kurnik init --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
@@ -168,6 +228,7 @@ jobs:
           KURNIK_LAB_NODE_MEMORY_GIB: "3"
           KURNIK_LAB_NODE_OS: ${{ matrix.node_os }}
           KURNIK_LAB_HOSTED: ${{ matrix.suite == 'hosted' && '1' || '' }}
+          KURNIK_LAB_MIXED_OS: ${{ matrix.suite == 'upgrade-flatcar' && '1' || '' }}
           # Users of test/nested/idp.sh: sign in to the workload cluster.
           KURNIK_LAB_OWNER_GROUP: ci-owners
           KURNIK_LAB_OIDC_CLIENT: kubernetes:kubernetes
@@ -178,7 +239,7 @@ jobs:
           # Rotate the CSI token away before the restore (issue #143). It waits
           # out the operator's 15-minute grace time, so not on every pull request.
           KURNIK_LAB_RESTORE_ROTATION: ${{ github.event_name != 'pull_request' && '1' || '' }}
-          TESTS: ${{ matrix.suite == 'hosted' && '^TestHostedCluster$' || '.' }}
+          TESTS: ${{ matrix.suite == 'hosted' && '^TestHostedCluster$' || startsWith(matrix.suite, 'upgrade-') && '^TestKubernetesUpgrade$' || '.' }}
           # Leave a failed run's objects for the diagnostics; the runner is thrown away.
           KURNIK_LAB_KEEP: "1"
         run: go test -tags=lab ./test/lab/ -run "$TESTS" -timeout 100m -v -count=1 2>&1 | tee "$WORK/logs/80-lab.log"

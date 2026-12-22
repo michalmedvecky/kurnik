@@ -82,6 +82,7 @@ kubectl get nodes -o wide   # OS-IMAGE says Flatcar Container Linux
   template instead.
 - Choose the operating system when you create the cluster or the pool.
   Changing it later replaces the nodes and has not been tested.
-- Not tested yet either: a cluster with pools of both systems, a Kubernetes
-  upgrade of Flatcar nodes, volumes on shared LVM, and more than one
+- A [newer Kubernetes](upgrade-kubernetes.md) needs a new Flatcar template. In
+  a cluster with pools of both systems, it needs one of each.
+- Not tested yet either: volumes on shared LVM, and more than one
   control-plane node.
