@@ -177,13 +177,14 @@ Every container image kurnik installs is `repository:tag@sha256:digest`, with
 the digest of the index for all platforms, because a tag can be moved to
 another image (`TestImagesArePinned`, `TestControllerImagesArePinned`). By tag
 alone are only cert-manager's, which clusterctl picks, those Kamaji picks for
-hosted control planes (Kubernetes, Konnectivity), and those of class releases up to standard-v0.6.0 and hosted-v0.2.0, which are frozen; images
-that only tests use may be. A new version changes tag and digest. For
-`registry.k8s.io` the digest is in the promotion manifests of
+hosted control planes (Kubernetes, Konnectivity), and those of class releases
+up to standard-v0.6.0 and hosted-v0.2.0, which are frozen; images that only
+tests use may be. A new version changes tag and digest. For `registry.k8s.io`
+the digest is in the promotion manifests of
 [kubernetes/k8s.io](https://github.com/kubernetes/k8s.io/tree/main/registry.k8s.io/images),
-elsewhere `docker buildx imagetools inspect <image>` prints it. Base images
-in the Dockerfiles get no fixes by themselves: take their new digests for
-every release.
+elsewhere `docker buildx imagetools inspect <image>` prints it. Base images in
+the Dockerfiles get no fixes by themselves: take their new digests for every
+release.
 
 ## 5. Metrics and logs
 
