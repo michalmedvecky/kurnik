@@ -192,6 +192,13 @@ jobs:
           grep -E "_test\.go:[0-9]+:|^(---|ok|FAIL)" "$WORK/logs/80-lab.log" | grep -vE " after [0-9hms.]+$" > "$WORK/logs/result.txt" || true
           LEVEL=notice test/nested/annotate.sh "$WORK/logs/result.txt" 60
 
+      - name: Show what was measured
+        if: always()
+        run: |
+          # As one notice, for readers who see the checks but not the logs.
+          m="$(sed -n 's/.*measured: //p' "$WORK/logs/80-lab.log" 2>/dev/null)" || true
+          [ -z "$m" ] || echo "::notice title=measured::${m//$'\n'/%0A}"
+
       - name: Collect diagnostics
         if: failure()
         run: |
