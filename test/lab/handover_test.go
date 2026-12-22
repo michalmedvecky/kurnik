@@ -86,8 +86,10 @@ func (l *lab) addressHandoverCheck(cluster, smoke string, wl func(string, ...str
 
 	stop, done := make(chan struct{}), make(chan time.Duration)
 	go func() { done <- longestSilence("http://"+addr, stop) }()
-	l.must("", "-n", l.ns, "patch", "machinedeployment", "-l", "cluster.x-k8s.io/cluster-name="+cluster,
-		"--type=merge", "-p", `{"spec":{"rollout":{"after":"`+time.Now().UTC().Format(time.RFC3339)+`"}}}`)
+	pool := l.must("", "-n", l.ns, "get", "machinedeployments", "-l", "cluster.x-k8s.io/cluster-name="+cluster,
+		"-o", "name")
+	l.must("", "-n", l.ns, "patch", strings.TrimSpace(pool), "--type=merge",
+		"-p", `{"spec":{"rollout":{"after":"`+time.Now().UTC().Format(time.RFC3339)+`"}}}`)
 	l.eventually("the worker is replaced", 20*time.Minute, func() string {
 		now := l.jsonpath("-n", l.ns, "get", "machines", "-l", selector,
 			"-o", `jsonpath={range .items[*]}{.metadata.name}={.status.phase} {end}`)
