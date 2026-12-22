@@ -109,7 +109,7 @@ func TestBucket(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var keys []string
+		keys := make([]string, 0, len(l))
 		for _, o := range l {
 			keys = append(keys, o.Key)
 			if o.Size != int64(len(objects[o.Key])) || !o.Modified.Equal(time.Date(2026, 12, 22, 6, 0, 0, 0, time.UTC)) {
