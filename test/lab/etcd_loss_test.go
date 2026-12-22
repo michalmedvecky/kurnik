@@ -141,7 +141,12 @@ func (l *lab) etcdLossCheck(cluster string, wl func(stdin string, args ...string
 	}
 	address, _ := wl("", "get", "svc", "smoke", "-o", "jsonpath={.status.loadBalancer.ingress[0].ip}")
 	if out, err := wl("", "wait", "pod", "-l", "app=smoke", "--for=condition=Ready", "--timeout=5m"); err != nil {
-		t.Fatalf("%v %s", err, out)
+		pods, _ := wl("", "get", "pods,rs", "-o", "wide")
+		t.Errorf("STUCK %v %s\n%s", err, out, pods)
+		y, _ := wl("", "get", "pods", "-l", "app=smoke", "-o", "yaml", "--show-managed-fields")
+		_ = os.WriteFile(os.Getenv("WORK")+"/logs/stuck.yaml", []byte(y), 0o600)
+		d, _ := wl("", "describe", "pods", "-l", "app=smoke")
+		_ = os.WriteFile(os.Getenv("WORK")+"/logs/stuck.txt", []byte(d), 0o600)
 	}
 	nodes, err := wl("", "get", "nodes", "-l", "node-role.kubernetes.io/control-plane", "-o", "jsonpath={.items[*].metadata.name}")
 	names := strings.Fields(nodes)

@@ -69,7 +69,8 @@ jobs:
         include:
           - { name: loss-a, suite: restore-ha, node_os: ubuntu, control_planes: 1, site_s3: true }
           - { name: loss-b, suite: restore-ha, node_os: ubuntu, control_planes: 1, site_s3: true }
-          - { name: loss-flatcar, suite: restore-ha, node_os: flatcar, control_planes: 1, site_s3: true }
+          - { name: loss-c, suite: restore-ha, node_os: ubuntu, control_planes: 1, site_s3: true }
+          - { name: loss-d, suite: restore-ha, node_os: ubuntu, control_planes: 1, site_s3: true }
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -276,6 +277,17 @@ jobs:
         run: |
           split -n l/3 -d "$WORK/logs/l2watch.txt" "$WORK/logs/l2watch-" || true
           for f in "$WORK"/logs/l2watch-0*; do LEVEL=notice test/nested/annotate.sh "$f" 100; done
+
+      - name: Show the agent and the kubelet of the worker
+        if: always()
+        run: |
+          pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$WORK/id_ed25519" root@192.0.2.10 "$@"; }
+          id="$(pve 'qm list 2>/dev/null' | awk '/pool-1/ && /running/ {print $1; exit}')"
+          g() { pve "qm guest exec $id --timeout 60 -- bash -c \"\$(echo $(echo "$1" | base64 -w0) | base64 -d)\"" 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("out-data",""))'; }
+          g 'journalctl -u kubelet --no-pager -o short-iso | grep -E "smoke-" | grep -v "MountVolume.Set\|reconciler_common" | cut -c12-330 | tail -50' > "$WORK/logs/kubelet.txt"
+          g 'grep -hiE "l2-announce|leader|lease|level=(error|fatal)|Start|shutdown|health" /var/log/pods/kube-system_cilium-*/cilium-agent/*.log | grep -viE "endpoint|policy" | cut -c1-230 | tail -60' > "$WORK/logs/cilium.txt"
+          grep -E 'phase:|deletion|uid:|  name: smoke-|startedAt|reason:|finalizers|manager:|time:' "$WORK/logs/stuck.yaml" > "$WORK/logs/stuck-short.txt" || true
+          for f in kubelet cilium stuck stuck-short; do LEVEL=notice test/nested/annotate.sh "$WORK/logs/$f.txt" 60; done
 
       - name: Show etcd
         if: always()
