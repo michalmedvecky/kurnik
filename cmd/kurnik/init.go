@@ -147,7 +147,7 @@ func parseInit(args []string) (initOptions, bool, error) {
 		"make the platform user a new token even when its current one works, for example after a leak; "+
 			"the old token stops working at once")
 	flags.BoolVar(&o.loadImages, "load-images", false,
-		"load the operator and provider images from the local Docker into kind (development)")
+		"load --operator-image and --capmox-image from the local Docker into kind (development)")
 	flags.StringVar(&o.oidc.issuerURL, "oidc-issuer-url", "",
 		"OpenID Connect issuer that workload clusters trust for sign-in (optional)")
 	flags.StringVar(&o.oidc.clientID, "oidc-client-id", "", "client ID of the clusters at the issuer")

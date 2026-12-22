@@ -15,11 +15,13 @@ OUT="${2:?usage: release.sh VERSION OUTPUT-DIR}"
 [[ "$VERSION" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+(-[0-9a-z.]+)?|dev-[0-9a-f]+)$ ]] ||
   { echo "$VERSION is not a version such as v0.1.0 or v0.1.0-rc.1" >&2; exit 1; }
 cd "$(dirname "$0")/.."
-# The Proxmox provider's release, commit and image tag.
+# The Proxmox provider's release and commit.
 # shellcheck source=appliance/versions.env
 . appliance/versions.env
-REGISTRY="${REGISTRY:-ghcr.io/michalmedvecky}"
-capmox="$REGISTRY/kurnik-capmox:${CAPMOX_IMAGE##*:}"
+# The CLI's defaults for the operator and the console name it too.
+REGISTRY=ghcr.io/michalmedvecky
+capmox="$REGISTRY/kurnik-capmox:$VERSION"
+[ -z "$(ls -A "$OUT" 2>/dev/null)" ] || { echo "$OUT is not empty" >&2; exit 1; }
 mkdir -p "$OUT/files" "$OUT/images"
 OUT="$(cd "$OUT" && pwd)"
 

@@ -27,6 +27,7 @@ concurrency:
 
 env:
   SYFT_VERSION: v1.58.0
+  SYFT_SHA256: 8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8
 
 jobs:
   build:
@@ -50,11 +51,9 @@ jobs:
 
       - name: Install syft
         run: |
-          v="${SYFT_VERSION#v}"
-          tgz="syft_${v}_linux_amd64.tar.gz"
+          tgz="syft_${SYFT_VERSION#v}_linux_amd64.tar.gz"
           curl -fsSLo "/tmp/$tgz" "https://github.com/anchore/syft/releases/download/$SYFT_VERSION/$tgz"
-          curl -fsSLo /tmp/syft.txt "https://github.com/anchore/syft/releases/download/$SYFT_VERSION/syft_${v}_checksums.txt"
-          (cd /tmp && grep " $tgz\$" syft.txt | sha256sum -c -)
+          echo "$SYFT_SHA256  /tmp/$tgz" | sha256sum -c -
           sudo tar -C /usr/local/bin -xzf "/tmp/$tgz" syft
 
       - name: Build
@@ -75,7 +74,8 @@ jobs:
             echo "$image"
             [[ "$f" == *console* ]] || grep -qF "$image" /tmp/help.txt
           done
-          docker run --rm "ghcr.io/michalmedvecky/kurnik-operator:$VERSION" --help 2>&1 | grep -q leader-elect
+          docker run --rm "ghcr.io/michalmedvecky/kurnik-operator:$VERSION" --help > /tmp/operator.txt 2>&1
+          grep -q leader-elect /tmp/operator.txt
           docker run -d --name console -p 127.0.0.1:4466:4466 "ghcr.io/michalmedvecky/kurnik-console:$VERSION"
           curl -fsS --retry 10 --retry-all-errors --retry-delay 2 -o /dev/null http://127.0.0.1:4466/
 
@@ -90,6 +90,8 @@ jobs:
     name: Push, sign and draft the release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
+    # Give this environment a required reviewer (dev-docs/releasing.md).
+    environment: release
     # The appliance's job writes to the same draft.
     concurrency:
       group: draft-release-${{ github.ref }}
@@ -103,6 +105,17 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.ref_name }}
     steps:
+      - name: Refuse a tag that is not on main or is published already
+        run: |
+          case "$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)" in
+            identical|behind) ;;
+            *) echo "::error::$TAG is not on main"; exit 1 ;;
+          esac
+          # Users have a published release's checksums and digests.
+          if draft="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" && [ "$draft" != true ]; then
+            echo "::error::$TAG is published; make a new tag"; exit 1
+          fi
+
       - name: Get the files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -117,13 +130,7 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for f in out/images/*.tar; do
             image="$(docker load -qi "$f" | sed 's/^Loaded image: //')"
-            # The provider's tag names its release and patches, not kurnik's
-            # release: it is pushed once.
-            if [[ "$image" != *":$TAG" ]] && docker manifest inspect "$image" >/dev/null 2>&1; then
-              docker pull -q "$image" >/dev/null
-            else
-              docker push -q "$image"
-            fi
+            docker push -q "$image"
             digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | grep "^${image%:*}@" | head -1)"
             cosign sign --yes "$digest"
             echo "$image@${digest#*@}" >> out/files/images.txt
@@ -140,5 +147,5 @@ jobs:
       - name: Attach to the draft release
         run: |
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
-            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG"
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" $([[ "$TAG" != *-* ]] || echo --prerelease)
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber out/files/*

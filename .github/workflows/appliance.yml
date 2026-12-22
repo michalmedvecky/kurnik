@@ -226,6 +226,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          # Users have a published release's checksums.
+          if draft="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" && [ "$draft" != true ]; then
+            echo "::error::$TAG is published; make a new tag"; exit 1
+          fi
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
-            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG"
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" $([[ "$TAG" != *-* ]] || echo --prerelease)
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber out/*
