@@ -469,6 +469,7 @@ func TestSetupReadsClusterCA(t *testing.T) {
 	}{
 		{"its own CA", true, true},
 		{"another CA", false, false},
+		{"no CA given", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			px := &setupFakePVE{privs: adminPrivs()}
@@ -478,7 +479,9 @@ func TestSetupReadsClusterCA(t *testing.T) {
 				signer = pxs.Certificate().Raw
 			}
 			px.mu.Lock()
-			px.rootCA = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: signer}))
+			if tc.name != "no CA given" {
+				px.rootCA = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: signer}))
+			}
 			px.mu.Unlock()
 			h := newSetupHarness(t)
 			h.login()
@@ -487,11 +490,15 @@ func TestSetupReadsClusterCA(t *testing.T) {
 				t.Fatalf("connect: %d %v", code, m)
 			}
 			note, _ := m["note"].(string)
-			if tc.wantCA != (note == "") || (!tc.wantCA && !strings.Contains(note, "not signed")) {
+			wantNote := map[string]string{"another CA": "not signed", "no CA given": "did not give its CA"}[tc.name]
+			if tc.wantCA != (note == "") || !strings.Contains(note, wantNote) {
 				t.Fatalf("note %q", note)
 			}
 			env, err := setupEnvironment{Name: "main", Nodes: []string{"pve1"}, Storage: []string{"shared"}, Zone: "z",
 				TemplatePool: "p", DNSServers: []string{"192.0.2.53"}, VMIDStart: 2100, VMIDEnd: 2999}.yaml(h.s.px)
+			if tc.wantCA && h.s.px.caBundle != strings.TrimSpace(px.rootCA) {
+				t.Fatalf("caBundle is not the CA Proxmox gave: %q", h.s.px.caBundle)
+			}
 			if err != nil || strings.Contains(string(env), "caBundle") != tc.wantCA ||
 				strings.Contains(string(env), "insecureSkipVerify") == tc.wantCA {
 				t.Fatalf("environment: %v\n%s", err, env)

@@ -131,6 +131,14 @@ certificate before it sends the token anywhere:
   endpoint without checking it (`insecureSkipVerify`): paste the CA that
   signed the certificate instead.
 
+  The installation then trusts only that CA. If you later give Proxmox a
+  certificate signed by another CA (your own, or ACME), put that CA into
+  the environment first (`sudo kubectl edit proxmoxenvironment <name>`,
+  `spec.endpoint.caBundle`; leave it empty for a publicly trusted one), or
+  kurnik's controllers lose the connection to Proxmox. An upgrade keeps the
+  installed environment: an appliance installed before kurnik read the CA
+  stays on `insecureSkipVerify` until you set `caBundle` this way.
+
 Then paste the token as one line: the `full-tokenid` that `pveum` printed,
 `=`, and its `value`, for example `kurnik-setup@pve!setup=<value>`. The
 wizard refuses a token that lacks Administrator on `/`, and warns about a
