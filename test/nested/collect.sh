@@ -28,6 +28,7 @@ pve 'id=$(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1; exit}")
   echo "== journal tail"; journalctl -D /mnt/guest/var/log/journal --no-pager 2>&1 | tail -5 | cut -c1-200
   echo "== cloud-init-output.log"; tail -8 /mnt/guest/var/log/cloud-init-output.log 2>&1
   echo "== kubeadm (Flatcar)"; journalctl -D /mnt/guest/var/log/journal --no-pager -o cat -u kubeadm 2>&1 | tail -15 | cut -c1-300
+  echo "== restore of etcd"; tail -12 /mnt/guest/var/log/kurnik-etcd-restore.log 2>/dev/null | cut -c1-300
   echo "== failed or erroring"; journalctl -D /mnt/guest/var/log/journal --no-pager -p err 2>&1 | tail -8
   echo "== boots"; journalctl -D /mnt/guest/var/log/journal --list-boots --no-pager 2>&1 | tail -3
   echo "== qemu-guest-agent"; journalctl -D /mnt/guest/var/log/journal --no-pager -u qemu-guest-agent 2>&1 | tail -5

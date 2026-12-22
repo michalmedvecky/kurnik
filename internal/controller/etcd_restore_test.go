@@ -743,7 +743,7 @@ case "$*" in
 *"images ls"*) echo registry/etcd:3;;
 *"containers rm"*) exit 1;;
 *" etcdutl snapshot status "*"/snapshot.db --write-out json") echo '{"hash":7,"revision":41,"totalKey":9,"totalSize":4096}';;
-*" run "*"registry/etcd:3 "*"=https://192.0.2.20:2380 "*)
+*" run "*"registry/etcd:3 "*"/snapshot.db --skip-hash-check "*"=https://192.0.2.20:2380 "*)
   [[ "$*" =~ --bump-revision\ ([0-9]+)\ --mark-compacted ]] && ((BASH_REMATCH[1] > 1000000000000000)) || exit 1
   while [ $# -gt 0 ]; do [ "$1" = restore ] && db=$2; [ "$1" = --data-dir ] && dir=$2; shift; done
   mkdir -p "$dir/member" && cp "$db" "$dir/member/db";;

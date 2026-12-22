@@ -13,7 +13,7 @@ if [ "${1:-}" != now ]; then
   fi
   echo "kurnik: restoring etcd from the snapshot @SNAPSHOT@; see $log"
   until bash -euo pipefail "$0" now "$config" >>"$log" 2>&1; do
-    echo "kurnik: etcd is not restored yet, trying again; see $log"
+    echo "kurnik: etcd is not restored yet, trying again; see $log: $(tail -n 1 "$log" | cut -c1-300)"
     sleep "${KURNIK_WAIT:-15}"
   done
   echo "kurnik: etcd is restored"
@@ -54,7 +54,9 @@ etcdutl() {
 revision=$(etcdutl snapshot status "$work/snapshot.db" --write-out json | sed -n 's/.*"revision":\([0-9]*\).*/\1/p')
 bump=$((@REVISION@ - revision))
 [ "$bump" -gt 0 ]
-etcdutl snapshot restore "$work/snapshot.db" --data-dir "$work/etcd" --name "$name" \
+# The checksum that etcd puts at the end is not kept in backups; the one above
+# is of the same bytes.
+etcdutl snapshot restore "$work/snapshot.db" --skip-hash-check --data-dir "$work/etcd" --name "$name" \
   --initial-cluster "$name=https://$ip:2380" --initial-advertise-peer-urls "https://$ip:2380" \
   --bump-revision "$bump" --mark-compacted
 test -d "$work/etcd/member"
