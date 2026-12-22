@@ -1,15 +1,11 @@
-name: End-to-end on nested Proxmox
+name: Spike class move
 
 # The lab suite (test/lab) against a throwaway Proxmox VE 9 that runs in a
 # privileged container on the runner; see test/nested/README.md.
 
 on:
   push:
-    branches: [main]
-    paths-ignore: ['docs/**', 'dev-docs/**', '**.md']
-  pull_request:
-    paths-ignore: ['docs/**', 'dev-docs/**', '**.md']
-  workflow_dispatch:
+    branches: [claude/spike-move-e2e]
 
 permissions: {}
 
@@ -144,13 +140,19 @@ jobs:
           KURNIK_LAB_OIDC_OWNER: owner@example.com:password
           KURNIK_LAB_OIDC_OTHER: other@example.com:password
           # Destroy and restore the management cluster mid-test (decision 0034).
-          KURNIK_LAB_RESTORE: "1"
+          KURNIK_LAB_MOVE: "1"
           # Rotate the CSI token away before the restore (issue #143). It waits
           # out the operator's 15-minute grace time, so not on every pull request.
           KURNIK_LAB_RESTORE_ROTATION: ${{ github.event_name != 'pull_request' && '1' || '' }}
           # Leave a failed run's objects for the diagnostics; the runner is thrown away.
           KURNIK_LAB_KEEP: "1"
-        run: go test -tags=lab ./test/lab/ -timeout 100m -v -count=1 2>&1 | tee "$WORK/logs/80-lab.log"
+        run: go test -tags=lab ./test/lab/ -run "^TestClassMove$" -timeout 100m -v -count=1 2>&1 | tee "$WORK/logs/80-lab.log"
+
+      - name: Show the result
+        if: always()
+        run: |
+          grep -E "_test\.go:[0-9]+:|^(---|ok|FAIL)" "$WORK/logs/80-lab.log" | grep -vE " after [0-9hms.]+$" > "$WORK/logs/result.txt" || true
+          test/nested/annotate.sh "$WORK/logs/result.txt" 60
 
       - name: Collect diagnostics
         if: failure()
@@ -160,6 +162,10 @@ jobs:
             grep -E -- '--- FAIL|_test\.go:[0-9]+:' "$WORK/logs/80-lab.log" |
               grep -vE ' after [0-9hms.]+$' > "$WORK/logs/81-lab-failures.log" || true
           fi
+          kubectl logs -n caaph-system deploy/caaph-controller-manager --tail=25 > "$WORK/logs/90-caaph.txt" 2>&1 || true
+          kubectl logs -n kurnik-system deploy/kurnik-controller-manager --tail=25 > "$WORK/logs/91-operator.txt" 2>&1 || true
+          test/nested/annotate.sh "$WORK/logs/90-caaph.txt" 25
+          test/nested/annotate.sh "$WORK/logs/91-operator.txt" 25
           test/nested/annotate.sh "$(ls "$WORK"/logs/*.log | tail -1)" 60
           test/nested/collect.sh "$WORK/diagnostics"
           test/nested/annotate.sh "$WORK/diagnostics/summary.txt" 30
