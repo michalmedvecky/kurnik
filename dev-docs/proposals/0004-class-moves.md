@@ -1,8 +1,8 @@
 # Proposal 0004: moving a running cluster to a newer class release
 
-Status: **proposed**, for the product owner to decide (section 9). Nothing is
-built and nothing changes until then: the webhook still refuses the move
-(`[ClassChange]`, [decision 0033](../decisions/0033-class-releases-never-change.md)).
+Status: **accepted** by the product owner on 2026-12-22, all three points of
+section 9 as recommended ([decision 0038](../decisions/0038-class-moves.md)).
+Until it is built, the webhook still refuses the move (`[ClassChange]`).
 
 Date: 2026-12-21. Issue #101, release 0.3.
 
@@ -37,6 +37,12 @@ announced by one node, and nothing hands it over before that node is removed.
 So every Kubernetes upgrade and node replacement should have the same gap
 today (not measured). The roadmap asks for a move
 "without an outage", so the fix is part of this work (section 5).
+
+*Update, 2026-12-22:* measured and fixed in class `standard-v0.3.1` (issue
+#176, PR 177). The gap was 13 to 15 seconds in a Kubernetes upgrade and is now
+under one second. During a move, the old nodes are still of the old class: a
+cluster that leaves a release before `standard-v0.3.1` has the gap once more,
+unless the operator adds the hook to its old machines.
 
 ## 2. Facts (checked 2026-12-21, in the sources of the pinned versions)
 
@@ -205,6 +211,9 @@ release while its two-replica application answers throughout, and the refusal
 test of `test/lab/upgrade_test.go` is replaced by the move.
 
 ## 9. Decisions for the product owner
+
+Decided on 2026-12-22: yes to 1, forward only, and the cluster's owner may
+start it.
 
 1. **Build the move with the hand-over of section 4?** Recommended: yes, in
    0.3. It replaces your decision of 2026-12-19 to refuse.
