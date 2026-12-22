@@ -1,0 +1,124 @@
+name: Full install
+# Throwaway, never merged: docs/install.md as the page has it, five VMs of the
+# default sizes in one installation, the console in a browser.
+on:
+  push:
+    branches: [claude/full-install-run]
+permissions: {}
+defaults:
+  run:
+    shell: bash
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+jobs:
+  image:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/node-image.yml
+  host:
+    name: Management host from an empty Ubuntu, and after a reboot
+    if: ${{ !contains(github.event.head_commit.message, '[no-host]') }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: |
+          test/nested/enable-kvm.sh
+          sudo apt-get install -yq qemu-system-x86 qemu-utils xorriso >/dev/null
+          sudo chown "$USER" /mnt
+          test/full-install/run.sh test/full-install/vm/run.sh
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: transcripts-host, path: ~/transcripts }
+  install:
+    name: Steps 0 to 15, five VMs of the default sizes
+    needs: image
+    if: ${{ !contains(github.event.head_commit.message, '[no-install]') }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      WORK: /mnt/kurnik-ci
+      WEB_WORKERS: 2
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: The administrator prepares Proxmox
+        run: test/full-install/prepare.sh
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/node-image.qcow2
+          key: ${{ needs.image.outputs.key }}
+          fail-on-cache-miss: true
+      - run: mkdir -p ~/kurnik-image && mv /mnt/node-image.qcow2 ~/kurnik-image/node-v1.36.7.qcow2
+      - name: 00-inputs
+        run: test/full-install/run.sh test/full-install/steps/00-inputs.sh
+      - name: 01-prepare-proxmox
+        run: test/full-install/run.sh test/full-install/steps/01-prepare-proxmox.sh
+      - name: 02-prepare-host
+        run: test/full-install/run.sh test/full-install/steps/02-prepare-host.sh
+      - name: 03-routes
+        run: test/full-install/run.sh test/full-install/steps/03-routes.sh
+      - name: 04-build
+        run: test/full-install/run.sh test/full-install/steps/04-build.sh
+      - name: 05-environment
+        run: test/full-install/run.sh test/full-install/steps/05-environment.sh
+      - name: 06-template
+        run: test/full-install/run.sh test/full-install/steps/06-template.sh
+      - name: 07-init
+        run: test/full-install/run.sh test/full-install/steps/07-init.sh
+      - name: 08-tenant-a
+        run: test/full-install/run.sh test/full-install/steps/08-tenant-a.sh
+      - name: 09-cluster-a
+        run: test/full-install/run.sh test/full-install/steps/09-cluster-a.sh
+      - name: 10-kubeconfig
+        run: test/full-install/run.sh test/full-install/steps/10-kubeconfig.sh
+      - name: 11-app
+        run: test/full-install/run.sh test/full-install/steps/11-app.sh
+      - name: 12-console
+        run: test/full-install/run.sh test/full-install/steps/12-console.sh
+      - name: 13-metrics
+        run: test/full-install/run.sh test/full-install/steps/13-metrics.sh
+      - name: 14-isolation
+        run: test/full-install/run.sh test/full-install/steps/14-isolation.sh
+      - name: 14b-console-browser
+        run: test/full-install/run.sh test/full-install/steps/14b-console-browser.sh
+      - name: 14c-cluster-backup
+        run: test/full-install/run.sh test/full-install/steps/14c-cluster-backup.sh
+      - name: 15-uninstall
+        run: test/full-install/run.sh test/full-install/steps/15-uninstall.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          test/nested/collect.sh "$WORK/diagnostics"
+          cp "$WORK"/diagnostics/{summary,guest,timing,events,pods,runner-load}.txt ~/transcripts/ || true
+          test/nested/annotate.sh "$WORK/diagnostics/summary.txt" 40
+          test/nested/annotate.sh "$WORK/diagnostics/guest.txt" 40
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: transcripts-install, path: ~/transcripts }
+  results:
+    # The only job that may write: transcripts and screenshots of a throwaway
+    # machine go to a branch, for a reader who cannot open artifacts.
+    needs: [host, install]
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          mkdir r && cd r && gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" || true
+          git init -q -b results . && git add -A
+          git -c user.name=ci -c user.email=ci@example.com commit -q -m "Results of run $GITHUB_RUN_ID for ${GITHUB_SHA::7}"
+          git push -q -f "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "results:claude/full-install-results"
