@@ -11,8 +11,14 @@ kubectl -n kurnik-system get clusterclasses -o \
   custom-columns='NAME:.metadata.name,VERSIONS:.metadata.annotations.kurnik\.run/kubernetes-versions'
 ```
 
+Kubernetes 1.37 needs class `standard-v0.6.0` or `hosted-v0.2.0`. [Move the
+cluster to a newer class](class-moves.md) first if yours does not offer the
+version; hosted clusters cannot move yet.
+
 Any other version is refused with `[UnsupportedVersion]`. Go up only, and by
 one minor version at a time. There is no way back to the older version.
+kurnik takes a [backup](cluster-backup.md) before the upgrade; restoring it
+brings the cluster's objects back, on the newer version.
 
 ## 2. Import its node template (platform administrator)
 
@@ -32,7 +38,7 @@ In the cluster's file, then `kubectl apply`, or directly:
 
 ```shell
 kubectl -n tenant-<tenant> patch cluster <cluster> --type=merge \
-  -p '{"spec":{"topology":{"version":"v1.36.8"}}}'
+  -p '{"spec":{"topology":{"version":"v1.37.4"}}}'
 ```
 
 No extra quota is needed: the spare machine of the control plane and of each

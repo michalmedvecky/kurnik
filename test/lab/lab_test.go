@@ -838,7 +838,7 @@ kind: Cluster
 metadata: {name: %s, namespace: %s}
 spec:
   topology:
-    classRef: {name: standard-v0.5.0, namespace: kurnik-system}
+    classRef: {name: standard-v0.6.0, namespace: kurnik-system}
     version: v1.36.7
     controlPlane: {replicas: 1}
     workers:
@@ -855,7 +855,8 @@ func nodeOS() string {
 }
 
 // clusterFile is the test's cluster with the given workers, with
-// KURNIK_LAB_NODE_OS and KURNIK_LAB_NODE_MEMORY_GIB applied. The override repeats the class's
+// KURNIK_LAB_KUBERNETES_VERSION (default v1.36.7), KURNIK_LAB_NODE_OS and
+// KURNIK_LAB_NODE_MEMORY_GIB applied. The override repeats the class's
 // default vCPUs and disks, which the quota checks count on: keep them equal
 // to the class's defaults.
 func (l *lab) clusterFile(name string, workers int) string {
@@ -870,6 +871,9 @@ func (l *lab) clusterFile(name string, workers int) string {
 		f += fmt.Sprintf(`    - {name: controlPlaneSize, value: {vcpus: 2, memoryGiB: %[1]s, diskGiB: 40}}
     - {name: workerSize, value: {vcpus: 4, memoryGiB: %[1]s, diskGiB: 60}}
 `, m)
+	}
+	if v := os.Getenv("KURNIK_LAB_KUBERNETES_VERSION"); v != "" {
+		f = strings.Replace(f, "version: v1.36.7", "version: "+v, 1)
 	}
 	return f
 }

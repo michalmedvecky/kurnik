@@ -58,6 +58,14 @@ an exception from kubeadm's check that etcd's directory is empty. It is also
 the first release that running clusters can move to. Its add-on set is that of
 v0.4.0.
 
+`standard/standard-v0.6.0.yaml` is v0.5.0 offering Kubernetes 1.37 besides
+1.36, and `hosted/hosted-v0.2.0.yaml` is hosted-v0.1.0 with the same change.
+Nothing else differs, add-on sets included. Cilium 1.20 names 1.36 as the
+newest version it is tested with; the end-to-end suite runs it on 1.37. The
+recommended version stays 1.36.7, whose node image the installation guide
+builds. Clusters of class `hosted` cannot move between releases yet
+(decision 0038), so one made from hosted-v0.1.0 stays on 1.36.
+
 ## Releases never change
 
 A class release and its add-on set never change once they are on `main`

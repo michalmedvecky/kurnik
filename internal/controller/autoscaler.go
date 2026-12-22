@@ -57,7 +57,7 @@ import (
 
 // ImageAutoscaler is the cluster autoscaler. Its minor version is that of the
 // newest Kubernetes version the classes offer.
-var ImageAutoscaler = "registry.k8s.io/autoscaling/cluster-autoscaler:v1.36.2"
+var ImageAutoscaler = "registry.k8s.io/autoscaling/cluster-autoscaler:v1.37.0"
 
 const (
 	// AutoscalerSuffix names a cluster's autoscaler and the Secret with its
@@ -531,7 +531,7 @@ func ensureAutoscalerRBAC(ctx context.Context, c client.Client, t *kurnikv1.Tena
 
 // autoscalerWorkloadRBAC is what the autoscaler may do in a workload cluster:
 // upstream's rules for its Cluster API provider (examples/deployment.yaml of
-// v1.36.2), but of ConfigMaps only its own status, and no leases.
+// v1.37.0), but of ConfigMaps only its own status, and no leases.
 const autoscalerWorkloadRBAC = `apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata: {name: "` + autoscalerUser + `"}

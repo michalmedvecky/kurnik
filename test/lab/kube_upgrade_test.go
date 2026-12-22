@@ -20,6 +20,7 @@ package lab
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -27,6 +28,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 )
 
 // upgradeAPIGap is how long the API of a cluster with one control-plane node
@@ -41,7 +44,8 @@ func upgradeTo() string { return os.Getenv("KURNIK_LAB_UPGRADE_TO") }
 // KURNIK_LAB_UPGRADE_TO: every node is replaced by one from the template of
 // that version, control plane first. The tenant's work must live through it.
 // With KURNIK_LAB_MIXED_OS=1 the cluster then gets a pool of nodes with the
-// other operating system.
+// other operating system; without it, the cluster goes back to the snapshot
+// that kurnik took before the upgrade.
 func TestKubernetesUpgrade(t *testing.T) {
 	to := upgradeTo()
 	if to == "" || os.Getenv("KURNIK_LAB_HOSTED") == "1" {
@@ -142,6 +146,9 @@ spec:
 	if err != nil || strings.Count(oldControlPlane, "node/") != 1 {
 		t.Fatalf("want one control-plane node: %v %s", err, oldControlPlane)
 	}
+	if out, err := wl("", "create", "configmap", "before-upgrade"); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
 	watched := watch("control-plane node")
 	start := time.Now()
 	gapWithin(t, "upgrade from "+from+" to "+to, upgradeAPIGap, wl, func() {
@@ -168,6 +175,8 @@ spec:
 
 	if os.Getenv("KURNIK_LAB_MIXED_OS") == "1" {
 		l.mixedPoolCheck(to, wl)
+	} else {
+		l.upgradeRestoreCheck(to, smoke, wl)
 	}
 	l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
 	if left, err := poolMembers(ctx, px, pool); err != nil || len(left) > 0 {
@@ -221,6 +230,48 @@ func (l *lab) upgradedWorkChecks(smoke string, wl func(string, ...string) (strin
 		}
 		return ""
 	})
+}
+
+// upgradeRestoreCheck restores the upgraded cluster from the snapshot that was
+// taken before the upgrade, so of the older version: the new version's nodes
+// read it, and the nodes it names, which are gone, do not come back.
+func (l *lab) upgradeRestoreCheck(version, smoke string, wl func(string, ...string) (string, error)) {
+	t := l.t
+	t.Helper()
+	if l.jsonpath("-n", "kurnik-system", "get", "secret", "kurnik-etcd-store", "--ignore-not-found", "-o", "name") == "" {
+		t.Log("the installation has no store for backups; the restore is skipped")
+		return
+	}
+	var list kurnikv1.EtcdSnapshotList
+	if err := json.Unmarshal([]byte(l.must("", "-n", l.ns, "get", "etcdsnapshots", "-o", "json")), &list); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := ""
+	for _, s := range list.Items {
+		if s.Spec.Reason == "before-"+version && s.Spec.KubernetesVersion != version {
+			snapshot = s.Name
+		}
+	}
+	if snapshot == "" {
+		t.Fatalf("no snapshot from before the upgrade among %d", len(list.Items))
+	}
+	if out, err := wl("", "create", "configmap", "after-upgrade"); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	start := time.Now()
+	out, err := exec.CommandContext(t.Context(), "timeout", "30m", "kurnik", "cluster", "restore", "app", "--tenant", l.tenant,
+		"--snapshot", snapshot, "--yes", "--context", l.context).CombinedOutput()
+	t.Logf("kurnik cluster restore:\n%s", out)
+	if err != nil {
+		t.Fatalf("kurnik cluster restore: %v", err)
+	}
+	l.nodesAt(version, 2, nil, 25*time.Minute, wl)
+	measured(t, "back to the snapshot from before the upgrade, on %s, took %s", version, time.Since(start).Round(time.Second))
+	maps, err := wl("", "get", "configmaps", "-o", "name")
+	if err != nil || !strings.Contains(maps, "/before-upgrade") || strings.Contains(maps, "/after-upgrade") {
+		t.Errorf("the cluster did not go back to the snapshot: %v %s", err, maps)
+	}
+	l.upgradedWorkChecks(smoke, wl)
 }
 
 // mixedPoolCheck adds a pool of the other operating system, and has a pod
