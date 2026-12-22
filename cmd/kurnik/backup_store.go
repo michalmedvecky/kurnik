@@ -18,17 +18,16 @@ package main
 
 import (
 	"bytes"
-	"encoding/xml"
+	"context"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
+
+	"github.com/michalmedvecky/kurnik/internal/objectstore"
 )
 
 // backupStore is where archives go: a directory or an S3 bucket.
@@ -62,7 +61,7 @@ func openStore(loc string, s siteS3) (backupStore, error) {
 			prefix += "/"
 		}
 		s.bucket = bucket
-		return &s3Store{site: s, prefix: prefix, access: access, secret: secret}, nil
+		return &s3Store{bucket: s.open(access, secret), prefix: prefix}, nil
 	}
 	if strings.Contains(loc, "://") {
 		return nil, fmt.Errorf("%q: only s3:// or a directory is supported", loc)
@@ -106,98 +105,40 @@ func (d dirStore) list() ([]string, error) {
 func (d dirStore) remove(name string) error { return os.Remove(filepath.Join(string(d), name)) }
 
 type s3Store struct {
-	site           siteS3
-	prefix         string
-	access, secret string
+	bucket *objectstore.Bucket
+	prefix string
 }
 
-func (s *s3Store) String() string { return "s3://" + s.site.bucket + "/" + s.prefix }
-
-func (s *s3Store) base() string {
-	scheme := schemeHTTPS
-	if s.site.insecure {
-		scheme = "http"
-	}
-	return scheme + "://" + s.site.endpoint + "/" + url.PathEscape(s.site.bucket)
-}
-
-func (s *s3Store) do(method, rawURL string, body []byte) ([]byte, error) {
-	req, err := http.NewRequest(method, rawURL, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	region := s.site.region
-	if region == "" {
-		region = "us-east-1"
-	}
-	signV4(req, body, s.access, s.secret, region, time.Now())
-	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("the S3 store at %s does not answer: %w", s.site.endpoint, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode/100 != 2 {
-		msg := b
-		if len(msg) > 512 {
-			msg = msg[:512]
-		}
-		return nil, fmt.Errorf("%s %s: %s %s", method, s, resp.Status, strings.TrimSpace(string(msg)))
-	}
-	return b, nil
-}
-
-func (s *s3Store) object(name string) string {
-	return s.base() + "/" + (&url.URL{Path: s.prefix + name}).EscapedPath()
-}
+func (s *s3Store) String() string { return "s3://" + s.bucket.Name + "/" + s.prefix }
 
 func (s *s3Store) put(name string, b []byte) error {
-	_, err := s.do(http.MethodPut, s.object(name), b)
-	return err
+	return s.bucket.Put(context.Background(), s.prefix+name, bytes.NewReader(b))
 }
 
-func (s *s3Store) get(name string) ([]byte, error) { return s.do(http.MethodGet, s.object(name), nil) }
+func (s *s3Store) get(name string) ([]byte, error) {
+	r, err := s.bucket.Get(context.Background(), s.prefix+name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = r.Close() }()
+	return io.ReadAll(r)
+}
 
 func (s *s3Store) remove(name string) error {
-	_, err := s.do(http.MethodDelete, s.object(name), nil)
-	return err
+	return s.bucket.Delete(context.Background(), s.prefix+name)
 }
 
-// list lists the names under the prefix, without the prefix, one level
-// deep, following continuation tokens.
+// list lists the names under the prefix, without the prefix, one level deep.
 func (s *s3Store) list() ([]string, error) {
-	var out []string
-	token := ""
-	for {
-		q := url.Values{"list-type": {"2"}, "prefix": {s.prefix}, "delimiter": {"/"}}
-		if token != "" {
-			q.Set("continuation-token", token)
-		}
-		b, err := s.do(http.MethodGet, s.base()+"?"+q.Encode(), nil)
-		if err != nil {
-			return nil, err
-		}
-		var res struct {
-			Contents []struct {
-				Key string `xml:"Key"`
-			} `xml:"Contents"`
-			IsTruncated           bool   `xml:"IsTruncated"`
-			NextContinuationToken string `xml:"NextContinuationToken"`
-		}
-		if err := xml.Unmarshal(b, &res); err != nil {
-			return nil, fmt.Errorf("the S3 store's list answer cannot be read: %w", err)
-		}
-		for _, c := range res.Contents {
-			out = append(out, strings.TrimPrefix(c.Key, s.prefix))
-		}
-		if !res.IsTruncated || res.NextContinuationToken == "" {
-			return out, nil
-		}
-		token = res.NextContinuationToken
+	objects, err := s.bucket.List(context.Background(), s.prefix, true)
+	if err != nil {
+		return nil, err
 	}
+	out := make([]string, 0, len(objects))
+	for _, o := range objects {
+		out = append(out, strings.TrimPrefix(o.Key, s.prefix))
+	}
+	return out, nil
 }
 
 // newestArchive picks the newest archive in a store. Archives of more than

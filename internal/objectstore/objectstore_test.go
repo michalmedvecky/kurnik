@@ -1,0 +1,153 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package objectstore
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The example "GET Bucket (List Objects)" of the Signature Version 4
+// documentation for S3.
+func TestSignV4(t *testing.T) {
+	req, _ := http.NewRequest(http.MethodGet, "https://examplebucket.s3.amazonaws.com/?max-keys=2&prefix=J", nil)
+	signV4(req, sha256Hex(nil), "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "us-east-1",
+		time.Date(2013, 5, 24, 0, 0, 0, 0, time.UTC))
+	want := "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, " +
+		"SignedHeaders=host;x-amz-content-sha256;x-amz-date, " +
+		"Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
+	if got := req.Header.Get("Authorization"); got != want {
+		t.Errorf("Authorization\n%s\nwant\n%s", got, want)
+	}
+}
+
+// bucketServer is a bucket in memory that lists two objects at a time.
+func bucketServer(t *testing.T, objects map[string]string) *Bucket {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=ak/") {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		key := strings.TrimPrefix(r.URL.Path, "/b/")
+		switch {
+		case r.URL.Path == "/b":
+			var keys []string
+			for k := range objects {
+				rest, ok := strings.CutPrefix(k, r.URL.Query().Get("prefix"))
+				if ok && k > r.URL.Query().Get("continuation-token") &&
+					(r.URL.Query().Get("delimiter") == "" || !strings.Contains(rest, "/")) {
+					keys = append(keys, k)
+				}
+			}
+			slices.Sort(keys)
+			more := len(keys) > 2
+			keys = keys[:min(len(keys), 2)]
+			_, _ = fmt.Fprint(w, "<ListBucketResult>")
+			for _, k := range keys {
+				_, _ = fmt.Fprintf(w, "<Contents><Key>%s</Key><Size>%d</Size><LastModified>2026-12-22T06:00:00.000Z</LastModified></Contents>",
+					k, len(objects[k]))
+			}
+			if more {
+				_, _ = fmt.Fprintf(w, "<IsTruncated>true</IsTruncated><NextContinuationToken>%s</NextContinuationToken>", keys[1])
+			}
+			_, _ = fmt.Fprint(w, "</ListBucketResult>")
+		case r.Method == http.MethodPut:
+			b, _ := io.ReadAll(r.Body)
+			if r.Header.Get("X-Amz-Content-Sha256") != sha256Hex(b) || r.ContentLength != int64(len(b)) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			objects[key] = string(b)
+		case r.Method == http.MethodDelete:
+			delete(objects, key)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			b, ok := objects[key]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = io.WriteString(w, b)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return &Bucket{Endpoint: strings.TrimPrefix(srv.URL, "http://"), Name: "b", AccessKey: "ak", Secret: "sk", Insecure: true}
+}
+
+func TestBucket(t *testing.T) {
+	objects := map[string]string{"a/1": "x", "a/2": "xx", "a/3": "xxx", "a/b/4": "xxxx", "other": "y"}
+	b := bucketServer(t, objects)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		oneLevel bool
+		want     string
+	}{{true, "a/1 a/2 a/3"}, {false, "a/1 a/2 a/3 a/b/4"}} {
+		l, err := b.List(ctx, "a/", tc.oneLevel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys []string
+		for _, o := range l {
+			keys = append(keys, o.Key)
+			if o.Size != int64(len(objects[o.Key])) || !o.Modified.Equal(time.Date(2026, 12, 22, 6, 0, 0, 0, time.UTC)) {
+				t.Errorf("object %+v", o)
+			}
+		}
+		if got := strings.Join(keys, " "); got != tc.want {
+			t.Errorf("one level %v: %s, want %s", tc.oneLevel, got, tc.want)
+		}
+	}
+	for _, body := range []string{"snapshot", ""} {
+		if err := b.Put(ctx, "new key", bytes.NewReader([]byte(body))); err != nil {
+			t.Fatal(err)
+		}
+		r, err := b.Get(ctx, "new key")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(r)
+		if err != nil || string(got) != body {
+			t.Errorf("read %q (%v), want %q", got, err, body)
+		}
+		_ = r.Close()
+	}
+	if err := b.Delete(ctx, "new key"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Get(ctx, "new key"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a deleted object: %v, want ErrNotFound", err)
+	}
+	if err := b.Check(ctx, "probe"); err != nil {
+		t.Error(err)
+	}
+	if _, left := objects["probe"]; left {
+		t.Error("the check left its object")
+	}
+	b.AccessKey = "wrong"
+	if err := b.Check(ctx, "probe"); err == nil || !strings.Contains(err.Error(), "cannot list the bucket") {
+		t.Errorf("a wrong key: %v", err)
+	}
+}
