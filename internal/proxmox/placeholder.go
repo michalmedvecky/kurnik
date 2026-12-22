@@ -558,3 +558,22 @@ func shortHash(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:4])
 }
+
+// OwnedVolumes lists the volumes of vmid on the given storages as the CSI
+// plugin names them after the region: "<node, empty when shared>/<storage>/<disk>".
+func (c *Client) OwnedVolumes(ctx context.Context, nodes, storages []string, vmid int) ([]string, error) {
+	res, err := c.Resources(ctx)
+	if err != nil {
+		return nil, err
+	}
+	owned, err := c.ownedVolumes(ctx, res, nodes, storages, vmid, true)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(owned))
+	for _, v := range owned {
+		storage, disk, _ := strings.Cut(v.volid, ":")
+		out = append(out, v.node+"/"+storage+"/"+disk)
+	}
+	return out, nil
+}

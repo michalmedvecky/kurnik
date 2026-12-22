@@ -123,13 +123,24 @@ func createRules(u *unstructured.Unstructured) []string {
 				"Remove it and apply the cluster again.", reasonPlatformField, name, k))
 		}
 	}
+	for _, k := range []string{controller.AnnotationRestoreSnapshot, controller.AnnotationRestoreConfirm} {
+		if _, found := u.GetAnnotations()[k]; found {
+			broken = append(broken, refuseRestore(u, "is new and cannot be restored from a snapshot; only the cluster that a snapshot is of can. "+
+				"Remove annotation %s and apply the cluster again.", k))
+		}
+	}
 	return append(broken, backupRules(u)...)
 }
 
 // ownersAnnotation tells whether a kurnik.run/ annotation is the cluster
 // owner's to set.
 func ownersAnnotation(k string) bool {
-	return k == controller.AnnotationBackupHours || k == controller.AnnotationBackupKeep
+	switch k {
+	case controller.AnnotationBackupHours, controller.AnnotationBackupKeep,
+		controller.AnnotationRestoreSnapshot, controller.AnnotationRestoreConfirm:
+		return true
+	}
+	return false
 }
 
 // backupRules refuses a backup schedule that cannot be read.

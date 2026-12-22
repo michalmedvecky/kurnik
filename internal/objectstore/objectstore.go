@@ -28,9 +28,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -93,11 +95,7 @@ func (b *Bucket) do(ctx context.Context, method, rawURL string, body io.ReaderAt
 		req.Body, _ = req.GetBody()
 		req.ContentLength = size
 	}
-	region := b.Region
-	if region == "" {
-		region = "us-east-1"
-	}
-	signV4(req, hex.EncodeToString(sum.Sum(nil)), b.AccessKey, b.Secret, region, time.Now())
+	signV4(req, hex.EncodeToString(sum.Sum(nil)), b.AccessKey, b.Secret, b.region(), time.Now())
 	resp, err := (&http.Client{Timeout: b.Timeout, CheckRedirect: sameMethod}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("the S3 store at %s does not answer: %w", b.Endpoint, err)
@@ -227,50 +225,80 @@ func (b *Bucket) Check(ctx context.Context, probe string) error {
 	return nil
 }
 
+// Presign returns an address from which whoever has it can read the object
+// until ttl has passed; S3 allows a week at most.
+func (b *Bucket) Presign(key string, ttl time.Duration) (string, error) {
+	u, err := url.Parse(b.object(key))
+	if err != nil {
+		return "", err
+	}
+	presign(u, b.AccessKey, b.Secret, b.region(), time.Now(), ttl)
+	return u.String(), nil
+}
+
+func (b *Bucket) region() string {
+	if b.Region == "" {
+		return "us-east-1"
+	}
+	return b.Region
+}
+
+const (
+	algorithm  = "AWS4-HMAC-SHA256"
+	amzTime    = "20060102T150405Z"
+	headerHost = "host"
+)
+
+func presign(u *url.URL, access, secret, region string, now time.Time, ttl time.Duration) {
+	date := now.UTC().Format(amzTime)
+	q := url.Values{"X-Amz-Algorithm": {algorithm}, "X-Amz-Credential": {access + "/" + scope(date, region)}, "X-Amz-Date": {date},
+		"X-Amz-Expires": {strconv.Itoa(int(ttl.Seconds()))}, "X-Amz-SignedHeaders": {headerHost}}
+	sig := signature(http.MethodGet, u, q, map[string]string{headerHost: u.Host}, "UNSIGNED-PAYLOAD", secret, region, date)
+	u.RawQuery = canonicalQuery(q) + "&X-Amz-Signature=" + sig
+}
+
 // signV4 signs a request whose body has the SHA-256 payload, in hex.
 func signV4(req *http.Request, payload, access, secret, region string, now time.Time) {
-	amzDate := now.UTC().Format("20060102T150405Z")
-	day := amzDate[:8]
-	req.Header.Set("X-Amz-Date", amzDate)
+	date := now.UTC().Format(amzTime)
+	req.Header.Set("X-Amz-Date", date)
 	req.Header.Set("X-Amz-Content-Sha256", payload)
-	headers := map[string]string{"host": req.URL.Host, "x-amz-content-sha256": payload, "x-amz-date": amzDate}
-	names := make([]string, 0, len(headers))
-	for k := range headers {
-		names = append(names, k)
-	}
-	slices.Sort(names)
-	var canonHeaders strings.Builder
+	headers := map[string]string{headerHost: req.URL.Host, "x-amz-content-sha256": payload, "x-amz-date": date}
+	sig := signature(req.Method, req.URL, req.URL.Query(), headers, payload, secret, region, date)
+	req.Header.Set("Authorization", algorithm+" Credential="+access+"/"+scope(date, region)+
+		", SignedHeaders="+strings.Join(slices.Sorted(maps.Keys(headers)), ";")+", Signature="+sig)
+}
+
+func scope(date, region string) string { return date[:8] + "/" + region + "/s3/aws4_request" }
+
+// signature is that of Signature Version 4 for a request with these headers,
+// their names in lower case.
+func signature(method string, u *url.URL, q url.Values, headers map[string]string, payload, secret, region, date string) string {
+	names := slices.Sorted(maps.Keys(headers))
+	var lines strings.Builder
 	for _, k := range names {
-		canonHeaders.WriteString(k + ":" + headers[k] + "\n")
+		lines.WriteString(k + ":" + headers[k] + "\n")
 	}
-	signed := strings.Join(names, ";")
-	q := req.URL.Query()
-	keys := make([]string, 0, len(q))
-	for k := range q {
-		keys = append(keys, k)
+	path := u.EscapedPath()
+	if path == "" {
+		path = "/"
 	}
-	slices.Sort(keys)
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
+	canon := strings.Join([]string{method, path, canonicalQuery(q), lines.String(), strings.Join(names, ";"), payload}, "\n")
+	toSign := algorithm + "\n" + date + "\n" + scope(date, region) + "\n" + sha256Hex([]byte(canon))
+	key := hmacSHA256([]byte("AWS4"+secret), date[:8])
+	key = hmacSHA256(key, region)
+	key = hmacSHA256(key, "s3")
+	key = hmacSHA256(key, "aws4_request")
+	return hex.EncodeToString(hmacSHA256(key, toSign))
+}
+
+func canonicalQuery(q url.Values) string {
+	parts := make([]string, 0, len(q))
+	for _, k := range slices.Sorted(maps.Keys(q)) {
 		for _, v := range q[k] {
 			parts = append(parts, awsEscape(k)+"="+awsEscape(v))
 		}
 	}
-	path := req.URL.EscapedPath()
-	if path == "" {
-		path = "/"
-	}
-	canon := strings.Join([]string{req.Method, path, strings.Join(parts, "&"), canonHeaders.String(), signed,
-		payload}, "\n")
-	scope := day + "/" + region + "/s3/aws4_request"
-	toSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + sha256Hex([]byte(canon))
-	key := hmacSHA256([]byte("AWS4"+secret), day)
-	key = hmacSHA256(key, region)
-	key = hmacSHA256(key, "s3")
-	key = hmacSHA256(key, "aws4_request")
-	sig := hex.EncodeToString(hmacSHA256(key, toSign))
-	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+access+"/"+scope+
-		", SignedHeaders="+signed+", Signature="+sig)
+	return strings.Join(parts, "&")
 }
 
 // awsEscape is URI encoding as Signature Version 4 wants it.

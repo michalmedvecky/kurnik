@@ -137,7 +137,7 @@ func (r *MonitoringCredentialsReconciler) Reconcile(ctx context.Context, req ctr
 	if !MonitoringEnabled(&t) || !managedMonitoring(c) {
 		return ctrl.Result{}, r.revoke(ctx, c)
 	}
-	url, ca, why, err := r.endpoint(ctx)
+	url, ca, why, err := gatewayEndpoint(ctx, r.Client)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -226,10 +226,10 @@ func managedMonitoring(c *unstructured.Unstructured) bool {
 	return v != false && v != "false"
 }
 
-// endpoint is the gateway's URL and CA, or why they are not there yet.
-func (r *MonitoringCredentialsReconciler) endpoint(ctx context.Context) (url, ca, why string, err error) {
+// gatewayEndpoint is the gateway's URL and CA, or why they are not there yet.
+func gatewayEndpoint(ctx context.Context, cl client.Reader) (url, ca, why string, err error) {
 	var cm corev1.ConfigMap
-	err = r.Get(ctx, client.ObjectKey{Namespace: MonitoringNamespace, Name: GatewayEndpointConfigMap}, &cm)
+	err = cl.Get(ctx, client.ObjectKey{Namespace: MonitoringNamespace, Name: GatewayEndpointConfigMap}, &cm)
 	if apierrors.IsNotFound(err) {
 		return "", "", fmt.Sprintf("ConfigMap %s/%s with the gateway's URL is missing; kurnik init writes it",
 			MonitoringNamespace, GatewayEndpointConfigMap), nil
@@ -243,7 +243,7 @@ func (r *MonitoringCredentialsReconciler) endpoint(ctx context.Context) (url, ca
 			MonitoringNamespace, GatewayEndpointConfigMap, KeyGatewayURL, url), nil
 	}
 	var tls corev1.Secret
-	err = r.Get(ctx, client.ObjectKey{Namespace: MonitoringNamespace, Name: GatewayTLSSecret}, &tls)
+	err = cl.Get(ctx, client.ObjectKey{Namespace: MonitoringNamespace, Name: GatewayTLSSecret}, &tls)
 	if apierrors.IsNotFound(err) || (err == nil && len(tls.Data[KeyCA]) == 0) {
 		return "", "", fmt.Sprintf("the gateway's certificate (Secret %s/%s, key %s) is not issued yet",
 			MonitoringNamespace, GatewayTLSSecret, KeyCA), nil

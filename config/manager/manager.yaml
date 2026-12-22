@@ -100,9 +100,10 @@ spec:
         volumeMounts:
         - { name: spool, mountPath: /spool }
       volumes:
-      # Archives of etcd snapshots, already encrypted, on their way to the
-      # object store: at most 2 GiB each and two at a time.
+      # Encrypted snapshots of etcd on their way to the object store: two at a
+      # time of at most 2 GiB from clusters, and two of at most 2.5 GiB for
+      # clusters that are being restored.
       - name: spool
-        emptyDir: { sizeLimit: 5Gi }
+        emptyDir: { sizeLimit: 10Gi }
       serviceAccountName: controller-manager
       terminationGracePeriodSeconds: 10

@@ -75,9 +75,15 @@ func newAPIServer(config *rest.Config) (*apiServer, error) {
 // ask sends a request and wants the given status. What the server says besides
 // is not repeated: it is shown to whoever may read the Cluster.
 func (a *apiServer) ask(ctx context.Context, method string, query url.Values, want int, header http.Header, path ...string) (*http.Response, error) {
+	return a.send(ctx, method, query, nil, want, header, path...)
+}
+
+// send is ask with a body.
+func (a *apiServer) send(ctx context.Context, method string, query url.Values, body io.Reader, want int, header http.Header,
+	path ...string) (*http.Response, error) {
 	u := a.url.JoinPath(path...)
 	u.RawQuery = query.Encode()
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return nil, err
 	}
@@ -90,9 +96,38 @@ func (a *apiServer) ask(ctx context.Context, method string, query url.Values, wa
 	}
 	if resp.StatusCode != want {
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("the API server answers with status %d", resp.StatusCode)
+		return nil, statusError(resp.StatusCode)
 	}
 	return resp, nil
+}
+
+// statusError is an answer with another status than the wanted one.
+type statusError int
+
+func (e statusError) Error() string {
+	return fmt.Sprintf("the API server answers with status %d", int(e))
+}
+
+// list reads a list of at most most bytes into into.
+func (a *apiServer) list(ctx context.Context, query url.Values, accept string, most int64, into any, path string) error {
+	ctx, cancel := context.WithTimeout(ctx, answerIn)
+	defer cancel()
+	resp, err := a.ask(ctx, http.MethodGet, query, http.StatusOK, http.Header{"Accept": {accept}}, path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, most+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(b)) > most {
+		return fmt.Errorf("the list is larger than %d KiB", most>>10)
+	}
+	if err := json.Unmarshal(b, into); err != nil {
+		return errors.New("the answer is not the list that was asked for")
+	}
+	return nil
 }
 
 // pod has what matters here of a Pod.
@@ -111,26 +146,12 @@ type pod struct {
 
 // etcdPods returns the names of the etcd pods that are ready, in order.
 func (a *apiServer) etcdPods(ctx context.Context) ([]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, answerIn)
-	defer cancel()
-	resp, err := a.ask(ctx, http.MethodGet, url.Values{"labelSelector": {"component=etcd,tier=control-plane"}}, http.StatusOK,
-		http.Header{"Accept": {"application/json"}}, "api/v1/namespaces/kube-system/pods")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxPodList+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(b) > maxPodList {
-		return nil, fmt.Errorf("the list is larger than %d KiB", maxPodList>>10)
-	}
 	var list struct {
 		Items []pod `json:"items"`
 	}
-	if err := json.Unmarshal(b, &list); err != nil {
-		return nil, errors.New("the answer is not a list of pods")
+	if err := a.list(ctx, url.Values{"labelSelector": {"component=etcd,tier=control-plane"}}, "application/json", maxPodList, &list,
+		"api/v1/namespaces/kube-system/pods"); err != nil {
+		return nil, err
 	}
 	return readyPods(list.Items), nil
 }
