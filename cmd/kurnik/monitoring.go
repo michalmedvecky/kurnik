@@ -526,6 +526,7 @@ func (o monitoringOptions) objectStoreSecrets(ctx string, prev previous, prevEtc
 		for k, v := range prev.s3 {
 			env[k] = string(v)
 		}
+		emptyIfUnset(env, mimirRegion, mimirCA, mimirCAPath)
 		return env, siteEtcdStore(env), apply(ctx, secretManifest("mimir-s3", env))
 	}
 	if o.s3.endpoint != "" {
@@ -559,7 +560,19 @@ func (o monitoringOptions) objectStoreSecrets(ctx string, prev previous, prevEtc
 			return nil, nil, err
 		}
 	}
+	emptyIfUnset(env, mimirRegion, mimirCA, mimirCAPath)
 	return env, etcd, apply(ctx, secretManifest("mimir-s3", env))
+}
+
+// emptyIfUnset gives the settings that a store may lack an empty value. A
+// Secret applied again without a key keeps the key: the API server moves
+// stringData into data, which the apply does not own.
+func emptyIfUnset(env map[string]string, keys ...string) {
+	for _, k := range keys {
+		if _, set := env[k]; !set {
+			env[k] = ""
+		}
+	}
 }
 
 // siteStore checks the site's own store and returns Mimir's settings for it.

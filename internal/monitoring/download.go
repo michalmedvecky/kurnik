@@ -140,8 +140,9 @@ func (d *Downloads) Set(secrets []*corev1.Secret) (skipped []string) {
 	return skipped
 }
 
-// begin takes a place for the token's download. It returns the download, a context that ends when the download has to, and what gives the
-// place back; or the status to refuse it with.
+// begin takes a place for the token's download. It returns the download, a
+// context that ends when the download has to, and what gives the place back;
+// or the status to refuse it with.
 func (d *Downloads) begin(ctx context.Context, token string) (download, context.Context, func(), int) {
 	sum := Sum(token)
 	d.mu.Lock()

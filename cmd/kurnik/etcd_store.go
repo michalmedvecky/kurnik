@@ -120,6 +120,7 @@ func (o monitoringOptions) applyEtcdStore(ctx string, store map[string]string, p
 	case len(prev[controller.KeyStoreRecipients]) > 0:
 		store[controller.KeyStoreRecipients] = string(prev[controller.KeyStoreRecipients])
 	}
+	emptyIfUnset(store, controller.KeyStoreRegion, controller.KeyStoreCA)
 	b, err := yaml.Marshal(map[string]any{keyAPIVersion: "v1", keyKind: "Secret", "stringData": store,
 		keyMetadata: map[string]any{keyName: controller.EtcdStoreSecret, keyNamespace: controller.SystemNamespace}})
 	if err != nil {

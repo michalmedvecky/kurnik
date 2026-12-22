@@ -17,6 +17,9 @@ limitations under the License.
 package main
 
 import (
+	"io"
+	"log"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,6 +72,51 @@ func TestMonitoringKeepsStoreOfBackups(t *testing.T) {
 	bundled := map[string][]byte{controller.KeyStoreEndpoint: []byte(bundledEndpoint)}
 	if siteOfBackups(nil) != nil || siteOfBackups(bundled) != nil {
 		t.Error("the bundled store taken for the site's")
+	}
+}
+
+// A Secret applied without a key keeps what the key held, so a store without a
+// CA says so.
+func TestStoreWithoutCAClearsIt(t *testing.T) {
+	manifests := applied(t)
+	o := monitoringOptions{enabled: true}
+	old := siteBackups()
+	delete(old, controller.KeyStoreCA)
+	prev := previous{s3: siteOfBackups(old)}
+	o.fill(prev)
+	_, etcd, err := o.objectStoreSecrets("ctx", prev, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.applyEtcdStore("ctx", etcd, old); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{mimirCA + `: ""`, mimirCAPath + `: ""`, controller.KeyStoreCA + `: ""`} {
+		if m := manifests(); !strings.Contains(m, want) {
+			t.Errorf("no %s in\n%s", want, m)
+		}
+	}
+}
+
+func TestCAHint(t *testing.T) {
+	srv := httptest.NewUnstartedServer(nil)
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.StartTLS()
+	defer srv.Close()
+	creds := filepath.Join(t.TempDir(), "s3")
+	if err := os.WriteFile(creds, []byte("key:secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openStore("s3://b/p", siteS3{endpoint: strings.TrimPrefix(srv.URL, "https://"), credentialsFile: creds})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.list()
+	if err == nil || !strings.HasSuffix(err.Error(), "Give the CA that signed the store's certificate with --s3-ca-file") {
+		t.Errorf("without a CA: %v", err)
+	}
+	if hint := (siteS3{caFile: "old.pem"}).caHint(err, "--x"); !strings.HasPrefix(hint, "The CA in old.pem did not sign") {
+		t.Errorf("with another CA: %q", hint)
 	}
 }
 

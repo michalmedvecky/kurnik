@@ -34,6 +34,19 @@ func (s siteS3) open(access, secret string) (*objectstore.Bucket, error) {
 		AccessKey: access, Secret: secret, CA: ca, Timeout: 10 * time.Minute}, err
 }
 
+// caHint says what to do about a certificate that the given CA, or none, did
+// not sign; it is empty for any other error.
+func (s siteS3) caHint(err error, option string) string {
+	unknown := x509.UnknownAuthorityError{}
+	switch {
+	case !errors.As(err, &unknown):
+		return ""
+	case s.caFile != "":
+		return "The CA in " + s.caFile + " did not sign the store's certificate; give the one that did with " + option
+	}
+	return "Give the CA that signed the store's certificate with " + option
+}
+
 // ca reads the CA of the store's certificate, or nil when none is given.
 func (s siteS3) ca() ([]byte, error) {
 	if s.caFile == "" {
@@ -62,8 +75,8 @@ func checkBucket(s siteS3, access, secret string) error {
 	}
 	b.Timeout = 20 * time.Second
 	if err := b.Check(context.Background(), "kurnik-init-check"); err != nil {
-		if unknown := (x509.UnknownAuthorityError{}); errors.As(err, &unknown) {
-			return fmt.Errorf("%w\nGive the CA that signed the store's certificate with --monitoring-s3-ca-file", err)
+		if hint := s.caHint(err, "--monitoring-s3-ca-file"); hint != "" {
+			return fmt.Errorf("%w\n%s", err, hint)
 		}
 		return fmt.Errorf("with the key in --monitoring-s3-credentials-file, kurnik %w", err)
 	}
