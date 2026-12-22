@@ -265,6 +265,12 @@ spec:
 		return ""
 	})
 	l.hostedReachChecks("other", wl)
+	// An owner cannot let go of the etcd by dropping the finalizers.
+	if out, err := l.kubectl("", "-n", l.ns, "patch", "cluster", "other", "--type=merge", "--dry-run=server",
+		"-p", `{"metadata":{"finalizers":null}}`, "--as=e2e-owner", "--as-group="+l.owners); err == nil ||
+		!strings.Contains(out, "loses finalizer") {
+		l.t.Errorf("an owner drops the finalizers: %v %s", err, out)
+	}
 	l.must("", "-n", l.ns, "delete", "cluster", "other", "--cascade=foreground", "--wait=true", "--timeout=10m")
 	left := l.jsonpath("-n", l.ns, "get", "statefulsets,persistentvolumeclaims,networkpolicies,tenantcontrolplanes,pods",
 		"-o", "name") + "\n" + l.jsonpath("get", "datastores.kamaji.clastix.io", "-o", "name")
@@ -279,7 +285,7 @@ spec:
 // has its API server call addresses in and around the management cluster, by
 // an admission webhook with a URL, and none may answer. Each target is first
 // shown to answer from a pod without policies in the management cluster,
-// except control planes and etcds, which have policies of their own.
+// except the etcds, which have a policy of their own.
 func (l *lab) hostedReachChecks(other string, wl func(string, ...string) (string, error)) {
 	t := l.t
 	t.Helper()
@@ -306,7 +312,7 @@ func (l *lab) hostedReachChecks(other string, wl func(string, ...string) (string
 		}
 		out, err := l.kubectl("", "-n", "default", "run", "reach", "--image=busybox:1.37", "--restart=Never", "--rm", "-i",
 			"--quiet", "--pod-running-timeout=3m", "--command", "--", "sh", "-c", "sleep 2; nc -z -w 5 "+host+" "+port+" && echo reached")
-		if !strings.Contains(what, "etcd") && what != "another control plane" && !strings.Contains(out, "reached") {
+		if !strings.Contains(what, "etcd") && !strings.Contains(out, "reached") {
 			t.Errorf("%s at %s does not answer from an ordinary pod, so the probe would prove nothing: %v %q", what, addr, err, out)
 			continue
 		}

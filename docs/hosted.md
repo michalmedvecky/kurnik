@@ -86,3 +86,5 @@ its control plane goes, so the etcd must run for that. As an administrator,
 look at the pod `<cluster>-etcd-0` in the tenant's namespace, for example for
 a full disk of the management host. The deletion goes on once it runs. Do not
 remove the Cluster's finalizers: the etcd and its volume would stay behind.
+kurnik refuses that to everyone but the groups `system:masters` and
+`kubeadm:cluster-admins`, which the management cluster's own kubeconfig has.
