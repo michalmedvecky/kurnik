@@ -891,8 +891,13 @@ func (l *lab) clusterFile(name string, workers int) string {
     - {name: workerSize, value: {vcpus: 4, memoryGiB: %[1]s, diskGiB: 60}}
 `, m)
 	}
+	return atVersion(f)
+}
+
+// atVersion sets KURNIK_LAB_KUBERNETES_VERSION, if given, in a cluster's file.
+func atVersion(f string) string {
 	if v := os.Getenv("KURNIK_LAB_KUBERNETES_VERSION"); v != "" {
-		f = strings.Replace(f, "version: v1.36.7", "version: "+v, 1)
+		return strings.Replace(f, "version: v1.36.7", "version: "+v, 1)
 	}
 	return f
 }
