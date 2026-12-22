@@ -187,7 +187,7 @@ spec:
 
 func TestInventory(t *testing.T) {
 	res := inventoryResources("pods\ntenants.kurnik.run\nclusters.cluster.x-k8s.io\n" +
-		"proxmoxclusters.infrastructure.cluster.x-k8s.io\nfoo.example.com\n")
+		"proxmoxclusters.infrastructure.cluster.x-k8s.io\nfoo.example.com\netcdsnapshots.kurnik.run\n")
 	if !slices.Equal(res, []string{"clusters.cluster.x-k8s.io", "proxmoxclusters.infrastructure.cluster.x-k8s.io",
 		"tenants.kurnik.run"}) {
 		t.Fatalf("resources %v", res)
