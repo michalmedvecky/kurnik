@@ -71,7 +71,7 @@ kubeconfig as for [any other cluster](install.md).
 ## Upgrade Kubernetes
 
 As for [any other cluster](upgrade-kubernetes.md). The control plane needs no
-template, the workers do. Kubernetes 1.37 needs class `hosted-v0.2.0`: a hosted
+template, the workers do. Kubernetes 1.37 needs class `hosted-v0.2.0` or newer: a hosted
 cluster made from `hosted-v0.1.0` stays on 1.36, because hosted clusters cannot
 move to a newer class yet.
 

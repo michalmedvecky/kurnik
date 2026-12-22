@@ -84,5 +84,4 @@ kubectl get nodes -o wide   # OS-IMAGE says Flatcar Container Linux
   Changing it later replaces the nodes and has not been tested.
 - A [newer Kubernetes](upgrade-kubernetes.md) needs a new Flatcar template. In
   a cluster with pools of both systems, it needs one of each.
-- Not tested yet either: volumes on shared LVM, and more than one
-  control-plane node.
+- Not tested yet either: volumes on shared LVM.
