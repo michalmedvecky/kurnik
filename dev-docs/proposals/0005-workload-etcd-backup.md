@@ -1,7 +1,8 @@
 # Proposal 0005: backup and restore of workload clusters' etcd
 
-Status: **proposed**, for the product owner to decide (section 9). Nothing is
-built.
+Status: **accepted** by the product owner on 2026-12-22, all points of section 9
+as recommended ([decision 0039](../decisions/0039-workload-etcd-backup.md)).
+Nothing is built yet.
 
 Date: 2026-12-22. Issue #115, release 0.3.
 
@@ -26,7 +27,7 @@ cluster only.
 
 Backup works for every cluster. Restore needs a small hook in the cluster
 class, so only clusters on the next class release have it. Older clusters get
-it by moving there ([proposal 0004](https://github.com/michalmedvecky/kurnik/pull/173)).
+it by moving there ([proposal 0004](0004-class-moves.md)).
 
 **It works.** In a throwaway run on a nested Proxmox, the only control-plane
 VM of a cluster was destroyed and the cluster was restored from a snapshot.
@@ -231,6 +232,9 @@ to snapshot and restore, designed with that class (spec section 11).
 control plane and restores it from a snapshot.
 
 ## 9. Decisions for the product owner
+
+Decided on 2026-12-22: yes to 1, 2 and 3, and the owner may restore as well as
+an administrator.
 
 1. **Backup from the management cluster and restore in place?** Recommended:
    yes, in 0.3, after or together with class moves (proposal 0004), because
