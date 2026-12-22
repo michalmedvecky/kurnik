@@ -267,6 +267,14 @@ func (r *TenantReconciler) writeTokens(ctx context.Context, t *kurnikv1.Tenant, 
 			logf.FromContext(ctx).Info("token created", "tenant", t.Name, "component", comp, "token", tok.Name, "replaces", previous)
 		} else if cur.secret != nil {
 			id = string(cur.secret.Data["token"])
+			// A new CA or address of the environment does not wait for the
+			// token's next rotation.
+			before := cur.secret.DeepCopy()
+			if setEndpoint(cur.secret, env) {
+				if err := r.Patch(ctx, cur.secret, client.MergeFrom(before)); err != nil {
+					return nil, 0, err
+				}
+			}
 			if cur.secret.Annotations[AnnotationPreviousToken] != previous {
 				if err := r.setPreviousToken(ctx, cur.secret, previous); err != nil {
 					return nil, 0, err

@@ -18,10 +18,16 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -40,6 +46,8 @@ type setupFakePVE struct {
 	deleted bool
 	privs   map[string]int
 	puts    []url.Values
+	// rootCA, when set, is what certificates/info gives as pve-root-ca.pem.
+	rootCA string
 }
 
 func (f *setupFakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -64,6 +72,11 @@ func (f *setupFakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			map[string]any{"vmid": 1500, "node": "pve1", "type": "qemu"}},
 		"/api2/json/nodes/pve1/qemu/100/config":  map[string]any{"smbios1": "uuid=aaaa"},
 		"/api2/json/nodes/pve1/qemu/1500/config": map[string]any{"smbios1": "uuid=ABCD-1234", "tags": "x"},
+	}
+	if f.rootCA != "" {
+		data["/api2/json/nodes/pve1/certificates/info"] = []any{
+			map[string]any{"filename": "pve-root-ca.pem", "pem": f.rootCA},
+			map[string]any{"filename": "pve-ssl.pem", "pem": "not this one"}}
 	}
 	if r.Method == http.MethodPut {
 		_ = r.ParseForm()
@@ -282,6 +295,12 @@ func TestSetupInstallFlow(t *testing.T) {
 
 	checkDiscover(t, h)
 
+	// Before any install, and before its first line, lines is a list: the
+	// page reads lines.length.
+	if _, st := h.do("GET", "/api/install?from=0", nil); st["lines"] == nil {
+		t.Fatalf("lines is not a list before the first line: %v", st)
+	}
+
 	env := map[string]any{"name": "main", "nodes": []string{"pve1"}, "storage": []string{"shared"}, "zone": "kurnik",
 		"templatePool": "kurnik-images", "dnsServers": []string{"192.0.2.53"}, "vmidStart": 2100, "vmidEnd": 2999}
 	bad := map[string]any{"name": "Main", "vmidStart": 5, "vmidEnd": 6, "dnsServers": []string{"dns"}}
@@ -437,6 +456,72 @@ func checkInitAccepts(t *testing.T, lines string) {
 	if _, name, err := readEnvironment(o.environment); err != nil || name != "main" {
 		t.Fatalf("init refuses setup's environment: %s %v", name, err)
 	}
+}
+
+// The administrator confirms the fingerprint and pastes no CA: the wizard
+// reads the cluster's CA from Proxmox and the installation verifies with
+// it, unless the presented certificate does not verify against that CA.
+func TestSetupReadsClusterCA(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		own    bool // the CA that Proxmox gives signed its certificate
+		wantCA bool
+	}{
+		{"its own CA", true, true},
+		{"another CA", false, false},
+		{"no CA given", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			px := &setupFakePVE{privs: adminPrivs()}
+			pxs := newFakePVE(t, px)
+			signer := otherCA(t)
+			if tc.own {
+				signer = pxs.Certificate().Raw
+			}
+			px.mu.Lock()
+			if tc.name != "no CA given" {
+				px.rootCA = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: signer}))
+			}
+			px.mu.Unlock()
+			h := newSetupHarness(t)
+			h.login()
+			code, m := h.do("POST", "/api/proxmox", insecureConnect(pxs.URL))
+			if code != 200 || m["insecure"] == tc.wantCA || m["caFromProxmox"] != tc.wantCA {
+				t.Fatalf("connect: %d %v", code, m)
+			}
+			note, _ := m["note"].(string)
+			wantNote := map[string]string{"another CA": "not signed", "no CA given": "did not give its CA"}[tc.name]
+			if tc.wantCA != (note == "") || !strings.Contains(note, wantNote) {
+				t.Fatalf("note %q", note)
+			}
+			env, err := setupEnvironment{Name: "main", Nodes: []string{"pve1"}, Storage: []string{"shared"}, Zone: "z",
+				TemplatePool: "p", DNSServers: []string{"192.0.2.53"}, VMIDStart: 2100, VMIDEnd: 2999}.yaml(h.s.px)
+			if tc.wantCA && h.s.px.caBundle != strings.TrimSpace(px.rootCA) {
+				t.Fatalf("caBundle is not the CA Proxmox gave: %q", h.s.px.caBundle)
+			}
+			if err != nil || strings.Contains(string(env), "caBundle") != tc.wantCA ||
+				strings.Contains(string(env), "insecureSkipVerify") == tc.wantCA {
+				t.Fatalf("environment: %v\n%s", err, env)
+			}
+		})
+	}
+}
+
+// otherCA is a CA certificate (DER) that signed nothing the tests serve.
+func otherCA(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "another CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true,
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
 }
 
 func TestSetupTrustedCA(t *testing.T) {

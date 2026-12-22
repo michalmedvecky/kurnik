@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -234,7 +235,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.ensureOwnerRBAC(ctx, &t, ns); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := ensureWorkloadOwners(ctx, r.Client, &t, ns, inst); err != nil {
+	if err := ensureWorkloadAccess(ctx, r.Client, &t, ns, inst); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -478,24 +479,49 @@ func (r *TenantReconciler) writeTokenSecret(ctx context.Context, t *kurnikv1.Ten
 		} else {
 			delete(s.Annotations, AnnotationPreviousToken)
 		}
-		insecure := "false"
-		if env.Spec.Endpoint.InsecureSkipVerify {
-			insecure = valueTrue
-		}
 		// Data, not StringData: the whole content is replaced, so nothing
 		// of the previous token's Secret is left behind.
-		s.Data = map[string][]byte{
-			"url":      []byte(strings.TrimRight(env.Spec.Endpoint.URLs[0], "/")),
-			"token":    []byte(tok.ID),
-			"secret":   []byte(tok.Secret),
-			"insecure": []byte(insecure),
-		}
-		if env.Spec.Endpoint.CABundle != "" {
-			s.Data["root_ca"] = []byte(env.Spec.Endpoint.CABundle)
-		}
+		s.Data = map[string][]byte{"token": []byte(tok.ID), "secret": []byte(tok.Secret)}
+		setEndpoint(s, env)
 		return nil
 	})
 	return err
+}
+
+// Keys of a token Secret that say how to reach the Proxmox API and verify it;
+// CAPMOX reads them under these names.
+const (
+	keyURL      = "url"
+	keyInsecure = "insecure"
+	keyRootCA   = "root_ca"
+)
+
+// setEndpoint writes the environment's endpoint, and how to verify it, into a
+// token Secret, and tells whether that changed it. A CA is always used:
+// insecureSkipVerify counts only without one.
+func setEndpoint(s *corev1.Secret, env *kurnikv1.ProxmoxEnvironment) bool {
+	ep := env.Spec.Endpoint
+	want := map[string][]byte{
+		keyURL:      []byte(strings.TrimRight(ep.URLs[0], "/")),
+		keyInsecure: []byte(strconv.FormatBool(ep.InsecureSkipVerify && ep.CABundle == "")),
+	}
+	if ep.CABundle != "" {
+		want[keyRootCA] = []byte(ep.CABundle)
+	}
+	changed := false
+	for _, k := range []string{keyURL, keyInsecure, keyRootCA} {
+		v, ok := want[k]
+		if have, had := s.Data[k]; had == ok && bytes.Equal(have, v) {
+			continue
+		}
+		changed = true
+		if ok {
+			s.Data[k] = v
+		} else {
+			delete(s.Data, k)
+		}
+	}
+	return changed
 }
 
 func (r *TenantReconciler) ensurePools(ctx context.Context, t *kurnikv1.Tenant, ns string) error {
@@ -563,14 +589,14 @@ func (r *TenantReconciler) ensureAddonSets(ctx context.Context, t *kurnikv1.Tena
 }
 
 func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tenant, ns string) error {
-	read := []string{verbGet, "list", "watch"}
+	read := readVerbs()
 	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "kurnik:tenant-owner"}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
 		role.Labels = tenantLabels(t)
 		role.Rules = []rbacv1.PolicyRule{
 			{APIGroups: []string{groupCAPI}, Resources: []string{"clusters"},
-				Verbs: append(slices.Clone(read), "create", "update", "patch", "delete")},
-			{APIGroups: []string{groupCAPI}, Resources: []string{"machines", "machinedeployments", "machinesets"},
+				Verbs: append(slices.Clone(read), "create", verbUpdate, "patch", "delete")},
+			{APIGroups: []string{groupCAPI}, Resources: []string{resourceMachines, "machinedeployments", "machinesets"},
 				Verbs: read},
 			{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: read},
 			// Console contract C7: <cluster>-access. The namespace holds no
@@ -700,8 +726,14 @@ const classReaderName = "kurnik:clusterclass-reader"
 // owners read it.
 func tenantReaderName(tenant string) string { return "kurnik:tenant-reader:" + tenant }
 
-// verbGet is the RBAC verb get.
-const verbGet = "get"
+// RBAC verbs and resources used in several rules.
+const (
+	verbGet          = "get"
+	verbUpdate       = "update"
+	resourceMachines = "machines"
+)
+
+func readVerbs() []string { return []string{verbGet, "list", "watch"} }
 
 func tenantMetricsReaderName(tenant string) string { return "kurnik:tenant-metrics-reader:" + tenant }
 

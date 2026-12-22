@@ -52,6 +52,8 @@ export function reasonTitle(t: T, reason: string): string | null {
       return t('Invalid cluster shape');
     case 'ManagedTopologyOnly':
       return t('Only clusters with a cluster class are allowed');
+    case 'TooManyWaiting':
+      return t('Too many clusters wait for quota');
     case 'OverPoolMaximum':
       return t('Node pool above its maximum');
     case 'NativeRoutingNotAllowed':

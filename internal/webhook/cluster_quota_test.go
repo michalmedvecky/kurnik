@@ -19,6 +19,7 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -371,5 +372,60 @@ func TestPoolWithoutReplicasCountsItsMachines(t *testing.T) {
 				t.Fatalf("allowed %v (%v), reserved %d vCPUs, want %d", r.Allowed, r.Result, got.VCPUs, c.want)
 			}
 		})
+	}
+}
+
+func TestWaitingClustersAreLimited(t *testing.T) {
+	existing := func(waiting, granted int) []client.Object {
+		out := make([]client.Object, 0, waiting+granted)
+		for i := range waiting {
+			out = append(out, &unstructured.Unstructured{Object: sized(fmt.Sprintf("waiting-%d", i), 1, "")})
+		}
+		for i := range granted {
+			out = append(out, &unstructured.Unstructured{Object: sized(fmt.Sprintf("granted-%d", i), 1, reservation(1))})
+		}
+		return out
+	}
+	cases := []struct {
+		name                    string
+		quota, waiting, granted int
+		refused                 bool
+	}{
+		{"below the least limit", 1, 9, 1, false},
+		{"at the least limit", 1, 10, 0, true},
+		{"granted clusters do not count", 20, 5, 20, false},
+		{"below twice the quota", 20, 39, 0, false},
+		{"at twice the quota", 20, 40, 0, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := quotaPause(t, kurnikv1.Quota{VCPUs: 1000, MemoryGiB: 1000, DiskGiB: 10000, Clusters: c.quota}, nil,
+				existing(c.waiting, c.granted)...)
+			r := handle(t, p, admissionv1.Create, nil, sized("web", 1, ""))
+			if r.Allowed == c.refused {
+				t.Fatalf("allowed %v (%v), want refused %v", r.Allowed, r.Result, c.refused)
+			}
+			if c.refused && !strings.HasPrefix(r.Result.Message, reasonTooManyWaiting) {
+				t.Fatalf("message %q", r.Result.Message)
+			}
+		})
+	}
+	// Clusters being deleted count, and a create of a name that exists is
+	// left to fail as such.
+	objs := existing(10, 0)
+	now := metav1.Now()
+	objs[0].SetDeletionTimestamp(&now)
+	objs[0].SetFinalizers([]string{"kurnik.run/test"})
+	least := quotaPause(t, kurnikv1.Quota{VCPUs: 1000, MemoryGiB: 1000, DiskGiB: 10000, Clusters: 1}, nil, objs...)
+	if r := handle(t, least, admissionv1.Create, nil, sized("web", 1, "")); r.Allowed {
+		t.Fatal("clusters being deleted do not count")
+	}
+	if r := handle(t, least, admissionv1.Create, nil, sized("waiting-1", 1, "")); !r.Allowed {
+		t.Fatalf("a create of an existing name was refused: %v", r.Result)
+	}
+	// A tenant at the limit can still change and shrink what it has.
+	p := quotaPause(t, kurnikv1.Quota{VCPUs: 1000, MemoryGiB: 1000, DiskGiB: 10000, Clusters: 1}, nil, existing(10, 0)...)
+	if r := handle(t, p, admissionv1.Update, sized("waiting-0", 2, ""), sized("waiting-0", 1, "")); !r.Allowed {
+		t.Fatalf("an update was refused: %v", r.Result)
 	}
 }

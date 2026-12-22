@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
-# End-to-end test of the appliance (issue #134) on the throwaway Proxmox of
-# pve-up.sh: creates the appliance VM from IMAGE with the qm command of
-# docs/appliance.md, drives the setup wizard's API as a browser would
-# (setup code from the guest agent, certificate check, token, discovery,
-# kurnik init, token deletion), makes a tenant in the installed kurnik, then
-# upgrades it as docs/appliance.md says: the OS disk replaced (by the same
-# image, with an older version recorded on the data disk), the wizard in
-# upgrade mode, and a second tenant afterwards. Not covered here: a workload
-# cluster and uploading through the Proxmox API (see the README). Usage:
+# End-to-end test of the appliance (issues #134, #148) on the throwaway
+# Proxmox of pve-up.sh: downloads IMAGE into the Import storage through the
+# Proxmox API (as Download from URL does), creates the appliance VM with the
+# qm command of docs/appliance.md, drives the setup wizard's API as a
+# browser would (setup code from the guest agent, certificate check, token,
+# discovery, kurnik init, token deletion), imports the node template from
+# this machine as a workstation, makes a tenant and a cluster of it in the
+# installed kurnik (its nodes Ready, its metrics accepted by the appliance),
+# then upgrades it as docs/appliance.md says: the image uploaded through the
+# API, the OS disk replaced (by the same image, with an older version
+# recorded on the data disk), the wizard in upgrade mode, the cluster still
+# there and sending metrics, and a second tenant. Usage:
 #
-#   test/nested/appliance-e2e.sh IMAGE.qcow2
+#   test/nested/appliance-e2e.sh IMAGE.qcow2 NODE-IMAGE.qcow2 KUBERNETES-VERSION
 #
-# Needs: pve-up.sh run before (WORK holds its key and token), curl, jq, ssh.
+# Needs: pve-up.sh run before (WORK holds its key and token), curl, jq, ssh,
+# python3, kurnik (for the node template).
 set -euo pipefail
 trap 'echo "appliance-e2e.sh: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 
-IMAGE="$(realpath "${1:?usage: appliance-e2e.sh IMAGE.qcow2}")"
+usage="usage: appliance-e2e.sh IMAGE.qcow2 NODE-IMAGE.qcow2 KUBERNETES-VERSION"
+IMAGE="$(realpath "${1:?$usage}")"
+NODE_IMAGE="$(realpath "${2:?$usage}")"
+KUBE="${3:?$usage}"
 WORK="${WORK:-/mnt/kurnik-ci}"
 PVE_IP=192.0.2.10
 VMID=7050
@@ -47,6 +54,33 @@ api() {
   printf '%s' "$out"
 }
 token_id() { cut -d= -f1 "$WORK/$1"; }
+# papi METHOD PATH [CURL-ARGS...]: the Proxmox API, as the administrator of
+# pve-up.sh (whose browser the Proxmox UI would be).
+papi() {
+  local m="$1" p="$2"
+  shift 2
+  curl -fsSk --connect-timeout 10 --max-time 900 -X "$m" -H "Authorization: PVEAPIToken=$(cat "$WORK/token")" "https://$PVE_IP:8006/api2/json$p" "$@"
+}
+# wait_task UPID: waits for a Proxmox task to end and prints its exit status;
+# the end of its log goes to $LOG/task.log. The task runs on the node that
+# took the request: the UPID names it (S10).
+wait_task() {
+  local node path st
+  [[ "$1" =~ ^UPID: ]] || { echo "no task: '$1'"; return; }
+  node="$(cut -d: -f2 <<<"$1")"
+  path="/nodes/$node/tasks/$(jq -rn --arg u "$1" '$u|@uri')"
+  for _ in $(seq 180); do
+    st="$(papi GET "$path/status")"
+    if [ "$(jq -r .data.status <<<"$st")" = stopped ]; then
+      jq -r .data.exitstatus <<<"$st"
+      papi GET "$path/log?limit=100000" | jq -r '.data[].t' | grep -v '% ' | tail -n 20 >"$LOG/task.log"
+      [ "$(jq -r .data.exitstatus <<<"$st")" = OK ] || cat "$LOG/task.log" >&2
+      return
+    fi
+    sleep 5
+  done
+  fail "task $1 did not end in 15 minutes"
+}
 
 # new_token NAME: an administrator token that expires in an hour, made as
 # docs/appliance.md says, written to $WORK/NAME.
@@ -134,10 +168,30 @@ pve "set -eu
   for _ in \$(seq 30); do ip link show kapp >/dev/null 2>&1 && break; sleep 2; done
   ip link show kapp >/dev/null"
 
+step "Download the image into the Import storage, as Download from URL does"
+# This machine serves the image as the release page would.
+python3 -m http.server 8099 --bind 192.0.2.1 --directory "$(dirname "$IMAGE")" >"$LOG/a-http.log" 2>&1 &
+http=$!
+trap 'kill $http 2>/dev/null || true' EXIT
+src="http://192.0.2.1:8099/$(basename "$IMAGE")"
+for _ in $(seq 30); do curl -fsI -o /dev/null "$src" && break; sleep 1; done
+sum="$(sha256sum "$IMAGE" | cut -d' ' -f1)"
+# download FILENAME CHECKSUM: the request of the UI's dialog; prints the UPID.
+download() {
+  papi POST /nodes/pve/storage/local/download-url --data-urlencode content=import --data-urlencode "filename=$1" \
+    --data-urlencode "url=$src" --data-urlencode checksum-algorithm=sha256 --data-urlencode "checksum=$2" | jq -r .data
+}
+# A wrong checksum, as from another release, is refused for that reason,
+# and no file is left.
+[ "$(wait_task "$(download kurnik-wrong.qcow2 "$(printf '0%.0s' {1..64})")")" != OK ] ||
+  fail "Proxmox took the image with a wrong checksum"
+grep -qi 'checksum' "$LOG/task.log" || fail "the download failed, but not on the checksum"
+! papi GET /nodes/pve/storage/local/content | jq -e '.data[] | select(.volid | endswith("kurnik-wrong.qcow2"))' >/dev/null ||
+  fail "the image with a wrong checksum was kept"
+[ "$(wait_task "$(download kurnik-appliance.qcow2 "$sum")")" = OK ] || fail "downloading the image failed"
+kill $http
+
 step "Create the appliance VM as docs/appliance.md does"
-# /var/lib/vz of Proxmox is $WORK/vz; Proxmox made import/ there as root.
-sudo mkdir -p "$WORK/vz/import"
-sudo cp "$IMAGE" "$WORK/vz/import/kurnik-appliance.qcow2"
 pve "set -eu
   qm create $VMID --name kurnik-appliance --ostype l26 --cores 4 --memory 6144 --scsihw virtio-scsi-single \
     --scsi0 ci-thin:0,import-from=local:import/kurnik-appliance.qcow2 --scsi1 ci-thin:40 --boot order=scsi0 \
@@ -162,7 +216,12 @@ step "Sign in and connect to Proxmox"
 [ "$(ALLOW_FAIL=1 api GET /api/state | jq -r .error)" != null ] || fail "the wizard answered without a session"
 sign_in
 new_token setup1
-connect setup1
+# No CA pasted, the fingerprint confirmed: the wizard reads the cluster's
+# CA from Proxmox, and the installation verifies Proxmox with it.
+px="$(connect setup1)"
+echo "$px"
+jq -e '.caFromProxmox == true and .insecure == false' <<<"$px" >/dev/null ||
+  fail "the wizard did not take the cluster's CA: $px"
 
 step "Discover and install"
 d="$(api GET /api/discover)"
@@ -173,6 +232,10 @@ run_init "$(jq -nc --argjson r "$(jq .vmidRange <<<"$d")" '{name:"ci", nodes:["p
   zone:"kurnik", templatePool:"kurnik-images", dnsServers:["1.1.1.1"], vmidStart:$r.start, vmidEnd:$r.end,
   monitoringSeries:100000}')" "$LOG/a-init.log"
 finish setup1
+envfile="$(vm sudo cat /var/lib/kurnik-appliance/environment.yaml)"
+if ! grep -q 'BEGIN CERTIFICATE' <<<"$envfile" || grep -q insecureSkipVerify <<<"$envfile"; then
+  fail "the environment does not verify Proxmox with its CA: $envfile"
+fi
 grep -q '^tags:.*kurnik-appliance' <<<"$(pve "qm config $VMID")" || fail "the appliance VM is not tagged"
 ! pve "pveum user list --output-format json" | jq -e 'map(.userid) | index("kurnik-setup@pve")' >/dev/null ||
   fail "the setup user is left, with Administrator on /"
@@ -181,8 +244,8 @@ step "The installed kurnik makes a tenant"
 # ssh hands the remote shell one string: no shell syntax in these arguments.
 vm sudo -H kubectl wait proxmoxenvironment/ci --for=condition=Ready --timeout=1m ||
   fail "environment ci is not Ready"
-# tenant NAME NET: a Tenant on NET.0/25 (NET is three octets and a dot
-# offset, e.g. 198.51.100 0), applied in the appliance, waited for.
+# tenant NAME OFFSET QUOTA: a Tenant on 198.51.100.OFFSET/25, applied in
+# the appliance, waited for.
 tenant() {
   vm sudo -H kubectl apply -f - <<EOF
 apiVersion: kurnik.run/v1alpha1
@@ -190,19 +253,111 @@ kind: Tenant
 metadata: {name: $1}
 spec:
   environmentName: ci
-  quota: {vcpus: 2, memoryGiB: 4, diskGiB: 20, clusters: 1}
+  quota: $3
   owners: ["group:$1-admins"]
   network:
     subnets:
     - cidr: 198.51.100.$2/25
       gateway: 198.51.100.$(($2 + 1))
       addresses: [198.51.100.$(($2 + 20))-198.51.100.$(($2 + 99))]
+      loadBalancerAddresses: [198.51.100.$(($2 + 100))-198.51.100.$(($2 + 119))]
     snat: true
   storage: [ci-thin]
 EOF
   vm sudo -H kubectl wait "tenant/$1" --for=condition=Ready --timeout=5m
 }
-tenant team-a 0
+# Room for one cluster of two 3 GiB nodes, as in the lab suite.
+tenant team-a 0 '{vcpus: 12, memoryGiB: 24, diskGiB: 210, clusters: 1}'
+
+step "The node template, imported from this machine as docs/appliance.md says"
+# With the appliance's environment and an administrator's token, at the
+# VMID the wizard suggested for templates.
+vm sudo cat /var/lib/kurnik-appliance/environment.yaml >"$WORK/appliance-environment.yaml"
+kurnik image import --environment "$WORK/appliance-environment.yaml" --token-file "$WORK/token" \
+  --file "$NODE_IMAGE" --kubernetes-version "$KUBE" --vmid "$(jq .templateVMID <<<"$d")" --import-storage local
+
+step "A cluster of team-a, made by the appliance"
+# The import loads this machine (compression, upload) and with it the
+# appliance: its controllers can lose their leases and restart. Wait until
+# they are back and their webhooks answer, as a person would retry.
+vm sudo -H kubectl wait deploy -A --all --for=condition=Available --timeout=5m
+# The lab suite's cluster with 3 GiB nodes, to fit next to the appliance.
+cluster_yaml="$(cat <<EOF
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata: {name: web, namespace: tenant-team-a}
+spec:
+  topology:
+    classRef: {name: standard-v0.3.1, namespace: kurnik-system}
+    version: $KUBE
+    controlPlane: {replicas: 1}
+    workers:
+      machineDeployments:
+      - {class: worker, name: pool-1, replicas: 1}
+    variables:
+    - {name: controlPlaneSize, value: {vcpus: 2, memoryGiB: 3, diskGiB: 40}}
+    - {name: workerSize, value: {vcpus: 4, memoryGiB: 3, diskGiB: 60}}
+EOF
+)"
+start=$SECONDS
+until out="$(vm sudo -H kubectl apply -f - <<<"$cluster_yaml" 2>&1)"; do
+  if ! grep -q 'failed calling webhook' <<<"$out" || ((SECONDS - start >= 300)); then
+    fail "applying cluster web: $out"
+  fi
+  sleep 10
+done
+echo "$out"
+# available: the Available condition of cluster web, and its message.
+available() {
+  vm sudo -H kubectl -n tenant-team-a get cluster web -o json |
+    jq -r '.status.conditions[]? | select(.type == "Available") | "\(.status) \(.reason // "") \(.message // "")"'
+}
+start=$SECONDS
+until [ "$(available | cut -d' ' -f1)" = True ]; do
+  if ((SECONDS - start >= 1800)); then
+    vm sudo -H kubectl get clusters,machines,proxmoxmachines -A -o wide || true
+    fail "cluster web is not Available after 30 minutes: $(available)"
+  fi
+  sleep 20
+done
+echo "cluster web is Available $((SECONDS - start)) s after it was applied"
+# The cluster's controllers in the appliance talk to Proxmox with the CA.
+vm sudo -H kubectl -n tenant-team-a wait deploy/web-proxmox-ccm deploy/web-proxmox-csi \
+  --for=condition=Available --timeout=5m
+# wl ARGS...: kubectl against cluster web, in the appliance (which reaches
+# the tenant network, as the management cluster must).
+# Kept in the kurnik user's home, which is on the OS disk: fetched again
+# after the upgrade.
+wl_config() {
+  vm "sudo -H kubectl -n tenant-team-a get secret web-kubeconfig -o jsonpath={.data.value} | base64 -d >web.kubeconfig"
+}
+wl_config
+wl() { vm kubectl --kubeconfig web.kubeconfig "$@"; }
+wl wait nodes --all --for=condition=Ready --timeout=10m
+wl get nodes -o wide
+# remote NAME: the cluster's agent's counter NAME for the appliance's
+# gateway, as a whole number (empty when the agent does not answer).
+remote() {
+  wl -n kurnik-monitoring exec deploy/kurnik-metrics -c prometheus --request-timeout=30s -- \
+    wget -T 20 -qO- http://localhost:9090/metrics 2>/dev/null |
+    sed -n "s|^prometheus_remote_storage_$1{.*url=\"https://$ADDR:30443/api/v1/push\".*} \(.*\)|\1|p" |
+    awk '{printf "%d\n", $1}' | head -n 1
+}
+# metrics_after T: waits until the agent sent a batch with samples after T,
+# and checks that the gateway refused none. The sent timestamp also moves
+# on a refusal (a 4xx is not retried), so the failed count is what shows
+# that the gateway accepted them, as in the lab suite.
+metrics_after() {
+  local s f start=$SECONDS
+  until s="$(remote queue_highest_sent_timestamp_seconds)"; [ "${s:-0}" -gt "$1" ]; do
+    ((SECONDS - start < 600)) || fail "the cluster's agent sent nothing to $ADDR:30443 after $1 (last: ${s:-none})"
+    sleep 15
+  done
+  f="$(remote samples_failed_total)"
+  [ "$f" = 0 ] || fail "the appliance's gateway refused ${f:-an unknown number of} samples of cluster web"
+  echo "the appliance took the cluster's metrics, the last batch sent at $s, none refused"
+}
+metrics_after 0
 
 step "Upgrade: a new OS disk as docs/appliance.md says, the wizard in upgrade mode"
 # The same image stands in for the new version: an older version recorded
@@ -224,12 +379,16 @@ if ! pve "qm shutdown $VMID --timeout 300"; then
   cat "$LOG/a-shutdown.txt"
   fail "the appliance did not shut down in 300 s"
 fi
+# The new image, uploaded to the Import storage as the UI's Upload does.
+upid="$(papi POST /nodes/pve/storage/local/upload -F content=import -F checksum-algorithm=sha256 -F "checksum=$sum" \
+  -F "filename=@$IMAGE;filename=kurnik-appliance-new.qcow2" | jq -r .data)"
+[ "$(wait_task "$upid")" = OK ] || fail "uploading the image failed"
 pve "set -eu
   qm set $VMID --delete scsi0
   unused=\$(qm config $VMID | sed -n 's/^\\(unused[0-9]*\\):.*/\\1/p')
   [ -n \"\$unused\" ]
   qm disk unlink $VMID --idlist \"\$unused\" --force
-  qm set $VMID --scsi0 ci-thin:0,import-from=local:import/kurnik-appliance.qcow2 --boot order=scsi0
+  qm set $VMID --scsi0 ci-thin:0,import-from=local:import/kurnik-appliance-new.qcow2 --boot order=scsi0
   qm start $VMID"
 start=$SECONDS
 until vm sudo test -s /var/lib/kurnik-appliance/code 2>/dev/null; do
@@ -264,7 +423,12 @@ finish setup2
   fail "the upgrade changed the platform token: the operator may hold the deleted setup token"
 vm sudo -H kubectl wait proxmoxenvironment/ci --for=condition=Ready --timeout=2m
 # The operator still works on Proxmox with its own token: a new tenant.
-tenant team-b 128
+tenant team-b 128 '{vcpus: 2, memoryGiB: 4, diskGiB: 20, clusters: 1}'
 vm sudo -H kubectl wait tenant/team-a --for=condition=Ready --timeout=1m
+# The cluster outlived the upgrade, and the new appliance takes its metrics.
+[ "$(available | cut -d' ' -f1)" = True ] || fail "cluster web is not Available after the upgrade: $(available)"
+wl_config
+wl wait nodes --all --for=condition=Ready --timeout=2m
+metrics_after "$(date +%s)"
 
 printf '\nAppliance end-to-end test passed.\n'
