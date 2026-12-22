@@ -29,22 +29,38 @@ env:
   CLUSTERCTL_SHA256: 7294fd8af691a586a7b66c300afc8938ff27918ed5e53d95c97e778589b5617c
 
 jobs:
-  node-image:
-    name: Node image
+  node-image-ubuntu:
+    name: Node image (ubuntu)
     permissions:
       contents: read
     uses: ./.github/workflows/node-image.yml
 
+  node-image-flatcar:
+    name: Node image (flatcar)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/node-image.yml
+    with:
+      node-os: flatcar
+
   e2e:
-    name: Lab suite on nested Proxmox
-    needs: node-image
+    name: Lab suite on nested Proxmox (${{ matrix.node_os }})
+    needs: [node-image-ubuntu, node-image-flatcar]
+    # One system's failed image does not stop the other's suite; without its
+    # own image a suite fails at the cache.
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        node_os: [ubuntu, flatcar]
     permissions:
       contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 150
     env:
       WORK: /mnt/kurnik-ci
-      KUBERNETES_VERSION: ${{ needs.node-image.outputs.kubernetes-version }}
+      IMAGE_KEY: ${{ needs[format('node-image-{0}', matrix.node_os)].outputs.key }}
+      KUBERNETES_VERSION: ${{ needs[format('node-image-{0}', matrix.node_os)].outputs.kubernetes-version }}
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -85,7 +101,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /mnt/node-image.qcow2
-          key: ${{ needs.node-image.outputs.key }}
+          key: ${{ env.IMAGE_KEY }}
           fail-on-cache-miss: true
 
       - name: Build kurnik, the operator and the patched Proxmox provider
@@ -104,17 +120,23 @@ jobs:
         run: |
           kurnik image import --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
             --file /mnt/node-image.qcow2 --kubernetes-version "$KUBERNETES_VERSION" \
-            --vmid 7001 --import-storage local 2>&1 | tee "$WORK/logs/50-import.log"
+            --os "${{ matrix.node_os }}" --vmid 7001 --import-storage local 2>&1 | tee "$WORK/logs/50-import.log"
           rm /mnt/node-image.qcow2
 
       - name: kurnik init
         run: |
           kurnik init --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
             --operator-image kurnik-operator:dev --capmox-image "$CAPMOX_IMAGE" --load-images \
-            --monitoring-address 192.0.2.1 --monitoring-series 20000 \
+            --monitoring-address 192.0.2.1 --monitoring-series 20000 --hosted \
             --oidc-issuer-url https://192.0.2.1:5556/dex --oidc-client-id kubernetes \
             --oidc-ca-file "$WORK/idp-ca.crt" 2>&1 |
             tee "$WORK/logs/60-init.log"
+          # Again, without --hosted and --oidc-*: it keeps both.
+          kurnik init --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
+            --operator-image kurnik-operator:dev --load-images \
+            --monitoring-address 192.0.2.1 --monitoring-series 20000 2>&1 | tee "$WORK/logs/61-init-again.log"
+          grep -q "Hosted control planes" "$WORK/logs/61-init-again.log"
+          kubectl -n kamaji-system get deploy
           kubectl get proxmoxenvironment,clusterclass -A
           # The operator works with the narrow platform token (decision 0030),
           # not with the Administrator token given to kurnik init.
@@ -124,6 +146,8 @@ jobs:
           [[ "$user" =~ ^kurnik-[a-z0-9]+-platform@pve! ]]
 
       - name: A service in another tenant
+        env:
+          KURNIK_LAB_NODE_OS: ${{ matrix.node_os }}
         run: |
           addr="$(test/nested/foreign.sh 2> >(tee "$WORK/logs/70-foreign.log" >&2))"
           echo "KURNIK_LAB_FOREIGN_ADDRESS=$addr" >> "$GITHUB_ENV"
@@ -138,6 +162,7 @@ jobs:
           KURNIK_LAB_SUBNET: 198.51.100.0/24
           KURNIK_LAB_STORAGE: ci-thin
           KURNIK_LAB_NODE_MEMORY_GIB: "3"
+          KURNIK_LAB_NODE_OS: ${{ matrix.node_os }}
           # Users of test/nested/idp.sh: sign in to the workload cluster.
           KURNIK_LAB_OWNER_GROUP: ci-owners
           KURNIK_LAB_OIDC_CLIENT: kubernetes:kubernetes
@@ -163,6 +188,7 @@ jobs:
           test/nested/annotate.sh "$(ls "$WORK"/logs/*.log | tail -1)" 60
           test/nested/collect.sh "$WORK/diagnostics"
           test/nested/annotate.sh "$WORK/diagnostics/summary.txt" 30
+          test/nested/annotate.sh "$WORK/diagnostics/machines.txt" 80
           test/nested/annotate.sh "$WORK/diagnostics/guest.txt" 60
           test/nested/annotate.sh "$WORK/diagnostics/timing.txt" 40
           cp -r "$WORK/logs" "$WORK/diagnostics/"
@@ -171,6 +197,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-diagnostics
+          name: e2e-diagnostics-${{ matrix.node_os }}
           path: ${{ env.WORK }}/diagnostics
           retention-days: 7

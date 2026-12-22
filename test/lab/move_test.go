@@ -58,12 +58,13 @@ func TestClassMove(t *testing.T) {
 		class, addons := l.testRelease(r.name, r.movesFrom, r.badChart)
 		if !keep {
 			t.Cleanup(func() {
-				_, _ = l.kubectl(class, "delete", "--ignore-not-found", "-f", "-")
-				_, _ = l.kubectl(addons, "delete", "--ignore-not-found", "-f", "-")
+				_, _ = l.kubectl(class, "-n", "kurnik-system", "delete", "--ignore-not-found", "-f", "-")
+				_, _ = l.kubectl(addons, "-n", "kurnik-system", "delete", "--ignore-not-found", "-f", "-")
 			})
 		}
-		l.must(addons, "apply", "-f", "-")
-		l.must(class, "apply", "-f", "-")
+		// Where kurnik init puts them.
+		l.must(addons, "-n", "kurnik-system", "apply", "-f", "-")
+		l.must(class, "-n", "kurnik-system", "apply", "-f", "-")
 	}
 	l.must(fmt.Sprintf(`apiVersion: kurnik.run/v1alpha1
 kind: Tenant

@@ -17,13 +17,12 @@ that read the API (version, routing, quota) follow once those pass.
 For `cluster-parts`, matchConditions also send only parts of a Cluster, so
 deleting a Cluster never waits on the operator, and Kubernetes' own
 controllers in `kube-system` are exempt too. A new provider that deletes
-objects in these groups needs its service account prefix added there (for
-example `kamaji-` with W13).
+objects in these groups needs its service account prefix added there.
 
-The platform's controllers (service accounts `capi-*`, `capmox-*`, `caaph-*`
-and those in `kurnik-system`) are exempt by `matchConditions`, so Cluster API
-and CAPMOX never wait on the operator. The scopes are set per webhook name in
-`config/webhook/`.
+The platform's controllers (service accounts `capi-*`, `capmox-*`, `caaph-*`,
+and those in `kamaji-system` and `kurnik-system`) are exempt by
+`matchConditions`, so Cluster API and CAPMOX never wait on the operator. The
+scopes are set per webhook name in `config/webhook/`.
 
 A cluster autoscaler must not run as an exempt account: the check on
 `MachineDeployment` scaling is what keeps it within the reservation.

@@ -44,6 +44,12 @@ node, and after 10 seconds the operator removes the hook and the drain
 begins. While the operator is down, workers of this class are not removed;
 deleting a whole cluster does not wait.
 
+`standard/standard-v0.4.0.yaml` is v0.3.1 with the variable `nodeOS`
+(`ubuntu`, the default, or `flatcar`), which picks the node template by its
+tag `os-flatcar` and, for Flatcar, gives the nodes Ignition instead of
+cloud-init ([decision 0036](../dev-docs/decisions/0036-node-os-variable.md)).
+Its add-on set lets the cluster autoscaler empty a node that runs an add-on.
+
 ## Releases never change
 
 A class release and its add-on set never change once they are on `main`

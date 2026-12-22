@@ -12,7 +12,9 @@ monitoring ([contract section 5](../dev-docs/contracts/monitoring.md)). Set
 its metrics-server and collector verify kubelets against the cluster CA. Set
 `standard-v0.3.0` is the same as `standard-v0.2.0`; it exists because every
 class release has its own set. Set `standard-v0.3.1` lets only workers that
-stay announce `LoadBalancer` addresses.
+stay announce `LoadBalancer` addresses. Set `standard-v0.4.0` adds disruption
+budgets and marks the pods whose volume holds nothing to keep, so the cluster
+autoscaler can remove a node they run on.
 A released set never changes
 ([decision 0033](../dev-docs/decisions/0033-class-releases-never-change.md),
 `classes/released.sha256`).

@@ -169,8 +169,7 @@ kubectl get proxmoxenvironment,clusterclass -A
 ```
 
 The environment shows `READY True` and the Proxmox version; the classes
-`standard-v0.1.0`, `standard-v0.2.0`, `standard-v0.3.0` and
-`standard-v0.3.1` are ready. Use
+`standard-v0.1.0` to `standard-v0.4.0` are ready. Use
 the newest for new clusters. A cluster keeps the class release it was
 created with: running `kurnik init` of a newer kurnik adds new releases and
 never changes a cluster's, and a running cluster cannot move to another
@@ -344,7 +343,7 @@ metadata:
   namespace: tenant-team-a
 spec:
   topology:
-    classRef: { name: standard-v0.3.1, namespace: kurnik-system }
+    classRef: { name: standard-v0.4.0, namespace: kurnik-system }
     version: v1.36.7
     controlPlane: { replicas: 1 }
     workers:

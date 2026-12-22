@@ -13,6 +13,7 @@ webhooks:
       !(request.userInfo.username.startsWith('system:serviceaccount:capi-') ||
       request.userInfo.username.startsWith('system:serviceaccount:capmox-') ||
       request.userInfo.username.startsWith('system:serviceaccount:caaph-') ||
+      request.userInfo.username.startsWith('system:serviceaccount:kamaji-system:') ||
       request.userInfo.username.startsWith('system:serviceaccount:kurnik-system:'))
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -30,4 +31,5 @@ webhooks:
       !(request.userInfo.username.startsWith('system:serviceaccount:capi-') ||
       request.userInfo.username.startsWith('system:serviceaccount:capmox-') ||
       request.userInfo.username.startsWith('system:serviceaccount:caaph-') ||
+      request.userInfo.username.startsWith('system:serviceaccount:kamaji-system:') ||
       request.userInfo.username.startsWith('system:serviceaccount:kurnik-system:'))

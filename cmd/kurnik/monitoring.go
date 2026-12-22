@@ -188,14 +188,6 @@ func readS3Credentials(path string) (string, string, error) {
 	return access, secret, nil
 }
 
-// monitoringKind is the kind configuration that publishes the gateway's
-// node port on the host, so tenant networks reach it at the host's address.
-func monitoringKind() []byte {
-	return fmt.Appendf(nil, "kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n"+
-		"  extraPortMappings:\n  - containerPort: %d\n    hostPort: %d\n    listenAddress: 0.0.0.0\n    protocol: TCP\n",
-		gatewayNodePort, gatewayNodePort)
-}
-
 // imageRef splits an image reference into name and tag; a registry port is
 // part of the name.
 func imageRef(ref string) (name, tag string) {
