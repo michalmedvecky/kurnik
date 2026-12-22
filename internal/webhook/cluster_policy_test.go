@@ -293,8 +293,17 @@ func TestPoolBounds(t *testing.T) {
 				t.Errorf("no reason in %q", got)
 			}
 			// A pool the cluster already had does not hold up other changes.
-			if got := poolBoundsRules(u, u); len(got) != 0 {
-				t.Errorf("unchanged pool: %v", got)
+			changed := u.DeepCopy()
+			mds, _, _ := unstructured.NestedSlice(changed.Object, "spec", "topology", "workers", "machineDeployments")
+			mds[0].(map[string]any)["class"] = "another"
+			_ = unstructured.SetNestedSlice(changed.Object, mds, "spec", "topology", "workers", "machineDeployments")
+			if got := poolBoundsRules(u, changed); len(got) != 0 {
+				t.Errorf("a pool whose size settings stay: %v", got)
+			}
+			// Through the webhook, a change to such bounds is refused.
+			r := handle(t, testPause(t), admissionv1.Update, cluster(nil, "0", "1"), u.Object)
+			if tc.refusal != "" && (r.Allowed || !strings.Contains(r.Result.Message, tc.refusal)) {
+				t.Errorf("update: allowed %v, %v", r.Allowed, r.Result)
 			}
 		})
 	}

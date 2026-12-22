@@ -91,7 +91,12 @@ func (l *lab) autoscalerCheck(cluster string, wl func(string, ...string) (string
 	lacksNoRight := func() {
 		t.Helper()
 		now := map[string]int{}
-		for line := range strings.Lines(l.jsonpath("-n", l.ns, "logs", "deployment/"+autoscaler, "--tail=-1")) {
+		log, err := l.kubectl("", "-n", l.ns, "logs", "deployment/"+autoscaler, "--tail=-1")
+		if err != nil || log == "" {
+			t.Errorf("reading the autoscaler's log: %v %.300s", err, log)
+			return
+		}
+		for line := range strings.Lines(log) {
 			if _, what, ok := strings.Cut(line, " cannot "); ok && strings.Contains(line, "forbidden") {
 				now[strings.TrimSpace(what)]++
 			}
@@ -186,6 +191,12 @@ func (l *lab) autoscalerCheck(cluster string, wl func(string, ...string) (string
 		}
 		return ""
 	})
+
+	lacksNoRight()
+	if n := l.jsonpath("-n", l.ns, "get", "pods", "-l", "app.kubernetes.io/name=cluster-autoscaler",
+		"-o", "jsonpath={.items[*].status.containerStatuses[*].restartCount}"); strings.Trim(n, "0 ") != "" || n == "" {
+		t.Errorf("the autoscaler restarted, so its log is not whole: restarts %q", n)
+	}
 
 	// Without the pool the autoscaler goes too.
 	l.must("", "-n", l.ns, "patch", "cluster", cluster, "--type=json", "-p", `[{"op":"remove","path":"`+path+`"}]`)

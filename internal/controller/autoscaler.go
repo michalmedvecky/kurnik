@@ -124,8 +124,9 @@ func (r *AutoscalerReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 }
 
 // autoscaledPools maps the pools the autoscaler scales, those with both
-// bounds, to their machine size. The webhook refuses bounds that do not work;
-// a pool from before it did is left out here.
+// bounds, to their machine size. The webhook refuses bounds that do not work,
+// and bounds beside replicas, with which Cluster API would set the size back
+// each time; a pool from before it did is left out here.
 func autoscaledPools(c *unstructured.Unstructured) map[string]Size {
 	parts, err := clusterParts(c, nil)
 	if err != nil {
@@ -135,11 +136,19 @@ func autoscaledPools(c *unstructured.Unstructured) map[string]Size {
 	for _, p := range parts {
 		sizes[p.pool] = p.size
 	}
+	fixed := map[string]bool{}
+	mds, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
+	for _, m := range mds {
+		if md, ok := m.(map[string]any); ok && md["replicas"] != nil {
+			name, _ := md["name"].(string)
+			fixed[name] = true
+		}
+	}
 	pools := map[string]Size{}
 	for name, ann := range poolAnnotations(c) {
 		lo, errLo := strconv.Atoi(ann[annotationPoolMin])
 		hi, errHi := strconv.Atoi(ann[annotationMaxSize])
-		if errLo == nil && errHi == nil && hi >= lo && hi > 0 {
+		if errLo == nil && errHi == nil && hi >= lo && hi > 0 && !fixed[name] {
 			pools[name] = sizes[name]
 		}
 	}

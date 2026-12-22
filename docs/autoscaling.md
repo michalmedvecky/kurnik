@@ -34,6 +34,9 @@ spec:
   and would hold a node of `burst` otherwise.
 - `replicas` together with the bounds is refused: Cluster API would keep
   setting the size back.
+- A pool that had `replicas` and bounds before kurnik scaled pools is not made
+  ready for scaling. Remove `replicas` or the bounds: with another scaled pool in
+  the cluster, the autoscaler and Cluster API would take turns at its size.
 - The quota counts the pool at its maximum, and its spare machine, from the start (see
   [the quota](install.md#the-quota)), so scaling up never meets the quota. A
   new cluster whose maximum does not fit waits, and raising the maximum of a

@@ -195,10 +195,10 @@ func topologyMetadataRules(u *unstructured.Unstructured) []string {
 }
 
 // poolBoundsRules refuses autoscaler bounds that do not work, on pools that
-// are new or changed: with one such pool the autoscaler stops for the whole
+// are new or whose size settings changed: with one such pool the autoscaler stops for the whole
 // cluster, or it and Cluster API set the pool's size in turns. A pool a
 // cluster has had since before this rule does not hold up its other changes.
-// Bounds that are not numbers are refused with the quota.
+// Bounds that are not numbers are the quota's to report.
 func poolBoundsRules(oldU, newU *unstructured.Unstructured) []string {
 	pools := func(u *unstructured.Unstructured) map[string]map[string]any {
 		out := map[string]map[string]any{}
@@ -220,7 +220,7 @@ func poolBoundsRules(oldU, newU *unstructured.Unstructured) []string {
 		md := news[name]
 		lo, hasMin, _ := unstructured.NestedString(md, "metadata", "annotations", annotationMinSize)
 		hi, hasMax, _ := unstructured.NestedString(md, "metadata", "annotations", annotationMaxSize)
-		if (!hasMin && !hasMax) || (olds[name] != nil && reflect.DeepEqual(olds[name], md)) {
+		if (!hasMin && !hasMax) || (olds[name] != nil && samePoolSize(olds[name], md)) {
 			continue
 		}
 		refuse := func(what string) {
@@ -243,6 +243,20 @@ func poolBoundsRules(oldU, newU *unstructured.Unstructured) []string {
 		}
 	}
 	return broken
+}
+
+// samePoolSize reports whether two versions of a pool have the same bounds and
+// replicas.
+func samePoolSize(a, b map[string]any) bool {
+	for _, path := range [][]string{{"replicas"}, {"metadata", "annotations", annotationMinSize},
+		{"metadata", "annotations", annotationMaxSize}} {
+		x, _, _ := unstructured.NestedFieldNoCopy(a, path...)
+		y, _, _ := unstructured.NestedFieldNoCopy(b, path...)
+		if !reflect.DeepEqual(x, y) {
+			return false
+		}
+	}
+	return true
 }
 
 // updateRules lists every rule an update breaks that can be decided from the

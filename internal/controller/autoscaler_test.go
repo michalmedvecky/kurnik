@@ -130,6 +130,19 @@ func TestAutoscaledPools(t *testing.T) {
 	}
 }
 
+// Cluster API holds a pool with replicas at that size, so nothing scales it.
+func TestPoolWithReplicasIsNotAutoscaled(t *testing.T) {
+	c := autoscaledCluster(bounds("0", "2"))
+	mds, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "workers", "machineDeployments")
+	mds[1].(map[string]any)["replicas"] = int64(1)
+	if err := unstructured.SetNestedSlice(c.Object, mds, "spec", "topology", "workers", "machineDeployments"); err != nil {
+		t.Fatal(err)
+	}
+	if got := autoscaledPools(c); len(got) != 0 {
+		t.Errorf("autoscaledPools = %v", got)
+	}
+}
+
 func TestAutoscaler(t *testing.T) {
 	ctx := context.Background()
 	ns := TenantNamespace("team-a")

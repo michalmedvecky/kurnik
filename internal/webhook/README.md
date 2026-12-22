@@ -41,7 +41,7 @@ A cluster autoscaler must not run as an exempt account: the check on
 | `[OverQuota]` | Warning on create when the cluster will wait; refusal of growth past the quota or while the tenant is over it. |
 | `[ChangePending]` | Growth of a cluster with a pool that leaves its replicas unset, before Cluster API has handled the cluster's last change: until then the pool's machines cannot be counted. |
 | `[OverPoolMaximum]` | A worker pool scaled past what its Cluster reserves. |
-| `[InvalidTopology]` | Sizes or replicas that cannot be counted, including amounts so large they would overflow; on a new or changed worker pool, autoscaler bounds that do not work: one without the other, a minimum above the maximum, a maximum of 0, or bounds together with `replicas`. |
+| `[InvalidTopology]` | Sizes or replicas that cannot be counted, including amounts so large they would overflow; on a worker pool that is new or changes them, autoscaler bounds that do not work: one without the other, a minimum above the maximum, a maximum of 0, or bounds together with `replicas`. |
 | `[TenantNotFound]` | Growth of a cluster whose tenant is gone. |
 | `[UnsupportedVersion]`, `[ClassNotFound]`, `[NativeRoutingNotAllowed]` | See `cluster_version.go` and `cluster_routing.go`. |
 | `[PartOfCluster]` | Deleting a part of a running Cluster; delete the Cluster instead. |

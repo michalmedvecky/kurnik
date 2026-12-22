@@ -29,8 +29,9 @@ sets a pool's annotations only as fixed text, and CAPMOX reports no capacity
 - The autoscaler's account may `update` Machines in its tenant namespace, to mark the one that goes.
   Kubernetes cannot limit that to one cluster or one field.
 - The client certificate cannot be revoked: after the autoscaler is removed, a copy someone took
-  stays good for up to 90 days, for that one workload cluster and with those rights.
+  stays good for up to 90 days, for that one workload cluster and with those rights. Deleting the
+  account's bindings in the workload cluster takes the rights away.
 - The webhook refuses bounds that do not work on a new or changed pool (`[InvalidTopology]`): one
-  bound alone, a minimum above the maximum, or bounds together with `replicas`. One such pool stops
-  the autoscaler for the whole cluster.
+  bound alone, a minimum above the maximum, or bounds together with `replicas`. A minimum
+  alone or above the maximum stops the autoscaler for the whole cluster.
 - Once CAPMOX reports capacity, the operator can stop writing cpu and memory.
