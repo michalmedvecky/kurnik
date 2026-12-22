@@ -179,7 +179,8 @@ In the wizard, paste the public key (several, one per line, if more than one
 administrator should be able to restore) and say where backups go:
 
 - `s3://bucket/prefix`, with the S3 endpoint and an access key that may
-  list, write and delete there; or
+  list, write and delete there, and the CA of the store's certificate if it is
+  one of your own; or
 - a directory on a network share mounted on the appliance (NFS, SMB). The
   image has no NFS or SMB client: install one (`sudo apt-get install
   nfs-common`) and mount the share yourself. That mount is set up on the OS

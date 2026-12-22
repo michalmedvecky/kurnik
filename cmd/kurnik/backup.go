@@ -76,6 +76,8 @@ func s3Flags(f *flag.FlagSet, s *siteS3) {
 	f.StringVar(&s.region, "s3-region", "", "for s3:// locations: the region (default us-east-1)")
 	f.StringVar(&s.credentialsFile, "s3-credentials-file", "",
 		"for s3:// locations: file with one line access-key:secret-key")
+	f.StringVar(&s.caFile, "s3-ca-file", "",
+		"for s3:// locations: PEM file with the CA that signed the store's certificate, if it is not a public one")
 	f.BoolVar(&s.insecure, "s3-insecure", false, "for s3:// locations: plain HTTP (testing only)")
 }
 
@@ -83,7 +85,7 @@ func runBackup(args []string) error {
 	o := backupOptions{}
 	flags := flag.NewFlagSet(cmdBackup, flag.ContinueOnError)
 	flags.StringVar(&o.config, "config", "", "JSON file with the options below (to, keep, recipientsFile, "+
-		"kindCluster, s3: endpoint, region, credentialsFile, insecure); options given on the command line win")
+		"kindCluster, s3: endpoint, region, credentialsFile, caFile, insecure); options given on the command line win")
 	flags.StringVar(&o.kindName, "kind-cluster", "kurnik", "name of the local kind cluster")
 	flags.StringVar(&o.to, "to", "", "where the archive goes: s3://bucket[/prefix] or a directory (required)")
 	flags.Var(&o.recipients, "recipient", "age public key (age1...) to encrypt to; may be repeated")
@@ -134,6 +136,7 @@ type backupS3Config struct {
 	Endpoint        string `json:"endpoint"`
 	Region          string `json:"region,omitempty"`
 	CredentialsFile string `json:"credentialsFile"`
+	CAFile          string `json:"caFile,omitempty"`
 	Insecure        bool   `json:"insecure,omitempty"`
 }
 
@@ -177,6 +180,9 @@ func (o *backupOptions) loadConfig(set map[string]bool) error {
 		}
 		if !set["s3-credentials-file"] {
 			o.s3.credentialsFile = c.S3.CredentialsFile
+		}
+		if !set["s3-ca-file"] {
+			o.s3.caFile = c.S3.CAFile
 		}
 		if !set["s3-insecure"] {
 			o.s3.insecure = c.S3.Insecure
