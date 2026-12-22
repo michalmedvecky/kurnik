@@ -32,9 +32,9 @@ import (
 // A patch that adds a whole list takes away what the list had: the operator
 // then starts without its spool volume and takes no backups.
 func TestManagerKeepsItsVolumes(t *testing.T) {
-	read := func(path string) []byte {
+	read := func(file string) []byte {
 		t.Helper()
-		b, err := Manifests.ReadFile(path)
+		b, err := Manifests.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
