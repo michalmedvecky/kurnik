@@ -1,6 +1,6 @@
 # 0036 A cluster picks its node OS with the class variable `nodeOS`
 
-Status: proposed by team 1, 2026-12-22. The variable is public API, so the product owner decides.
+Status: accepted by the product owner on 2026-12-22.
 
 ## Context
 
