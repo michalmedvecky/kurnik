@@ -73,6 +73,8 @@ jobs:
         include:
           - { suite: ubuntu, node_os: ubuntu }
           - { suite: flatcar, node_os: flatcar }
+          # A running cluster moves to a newer class release (decision 0038).
+          - { suite: move, node_os: ubuntu }
           # A hosted control plane (class hosted), on its own runner.
           - { suite: hosted, node_os: ubuntu, next: ubuntu }
           # A running cluster goes to the next Kubernetes version.
@@ -227,6 +229,7 @@ jobs:
           KURNIK_LAB_STORAGE: ci-thin
           KURNIK_LAB_NODE_MEMORY_GIB: "3"
           KURNIK_LAB_NODE_OS: ${{ matrix.node_os }}
+          KURNIK_LAB_MOVE: ${{ matrix.suite == 'move' && '1' || '' }}
           KURNIK_LAB_HOSTED: ${{ matrix.suite == 'hosted' && '1' || '' }}
           KURNIK_LAB_MIXED_OS: ${{ matrix.suite == 'upgrade-flatcar' && '1' || '' }}
           # Users of test/nested/idp.sh: sign in to the workload cluster.
@@ -239,10 +242,16 @@ jobs:
           # Rotate the CSI token away before the restore (issue #143). It waits
           # out the operator's 15-minute grace time, so not on every pull request.
           KURNIK_LAB_RESTORE_ROTATION: ${{ github.event_name != 'pull_request' && '1' || '' }}
-          TESTS: ${{ matrix.suite == 'hosted' && '^TestHostedCluster$' || startsWith(matrix.suite, 'upgrade-') && '^TestKubernetesUpgrade$' || '.' }}
+          TESTS: ${{ matrix.suite == 'move' && '^TestClassMove$' || matrix.suite == 'hosted' && '^TestHostedCluster$' || startsWith(matrix.suite, 'upgrade-') && '^TestKubernetesUpgrade$' || '.' }}
           # Leave a failed run's objects for the diagnostics; the runner is thrown away.
           KURNIK_LAB_KEEP: "1"
         run: go test -tags=lab ./test/lab/ -run "$TESTS" -timeout 100m -v -count=1 2>&1 | tee "$WORK/logs/80-lab.log"
+
+      - name: Show how it went
+        if: always()
+        run: |
+          test/nested/results.sh "$WORK/logs/80-lab.log" > "$WORK/logs/result.txt" || true
+          LEVEL=notice test/nested/annotate.sh "$WORK/logs/result.txt" 60
 
       - name: Show what was measured
         if: always()

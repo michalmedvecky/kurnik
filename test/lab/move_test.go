@@ -39,11 +39,11 @@ const (
 	moveName   = "mover"
 )
 
-// moveStart is the release the cluster starts on, and its file: an older one, or
+// moveStart is the release the cluster starts on, and its file: the oldest, or
 // the first one with Flatcar nodes. The older ones have no variable nodeOS.
 func (l *lab) moveStart() (release, file string) {
 	file = l.clusterFile(moveName, 1)
-	release = "standard-v0.3.0"
+	release = oldestClass
 	if nodeOS() == "flatcar" {
 		release = "standard-v0.4.0"
 	} else {
@@ -153,10 +153,8 @@ spec:
 	go func() { api <- longestAPISilence("https://"+endpoint+":6443/readyz", stop) }()
 
 	// 1. A release that does not take the cluster refuses it.
-	// Not standard-v0.1.0: it lacks a field of the variable kurnik, so Cluster
-	// API would refuse the cluster before kurnik says why.
 	if out, err := l.moveTo("standard-v0.2.0"); err == nil || !refusesMove(out, "[ClassChange]") {
-		t.Errorf("a move backwards was not refused: %v %s", err, out)
+		t.Errorf("a move to a release that does not take it was not refused: %v %s", err, out)
 	}
 
 	// 2. To the broken release: the condition names the chart, no node goes.
@@ -262,8 +260,8 @@ func (l *lab) testRelease(name, movesFrom, badChart string) (class, addons strin
 		}
 		return strings.ReplaceAll(s, old, repl)
 	}
-	class = change(read("classes/standard/"+newestClass+".yaml"), "    kurnik.run/kubernetes-versions:",
-		"    kurnik.run/moves-from: "+movesFrom+"\n    kurnik.run/kubernetes-versions:")
+	class = change(read("classes/standard/"+newestClass+".yaml"), "    kurnik.run/moves-from: ",
+		"    kurnik.run/moves-from: "+movesFrom+",")
 	// A command of the control plane's nodes and of the workers' before they join.
 	class = change(class, ` > /etc/default/kubelet"`, ` > /etc/default/kubelet; echo `+name+`"`)
 	addons = read("addons/" + newestClass + "/addons.yaml")

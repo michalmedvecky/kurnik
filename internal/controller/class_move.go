@@ -217,6 +217,9 @@ func (r *ClusterReconciler) prepareMove(ctx context.Context, c *unstructured.Uns
 				"spec.topology.classRef.name back to %s.", strings.Join(broken, ", "), m.From[0]), nil
 		}
 	}
+	if err := r.ensureRestoreScript(ctx, c); err != nil {
+		return "", err
+	}
 	if err := r.hold(ctx, parts); err != nil {
 		return "", err
 	}

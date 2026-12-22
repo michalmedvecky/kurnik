@@ -17,9 +17,9 @@ release. Until then an administrator can take the files out of an archive, see
 ```console
 $ kubectl get etcdsnapshots -n tenant-team-a
 NAME                  CLUSTER   TIME                   REASON            KUBERNETES   CLASS             BYTES
-web-20261221-180005   web       2026-12-21T18:00:05Z   scheduled         v1.36.7      standard-v0.4.0   2811904
-web-20261222-000011   web       2026-12-22T00:00:11Z   scheduled         v1.36.7      standard-v0.4.0   2830336
-web-20261222-071530   web       2026-12-22T07:15:30Z   before-v1.36.8    v1.36.7      standard-v0.4.0   2830912
+web-20261221-180005   web       2026-12-21T18:00:05Z   scheduled         v1.36.7      standard-v0.5.0   2811904
+web-20261222-000011   web       2026-12-22T00:00:11Z   scheduled         v1.36.7      standard-v0.5.0   2830336
+web-20261222-071530   web       2026-12-22T07:15:30Z   before-v1.36.8    v1.36.7      standard-v0.5.0   2830912
 ```
 
 Owners can read the list and change nothing in it. The cluster itself says

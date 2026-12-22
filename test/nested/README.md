@@ -15,9 +15,10 @@ runners have `/dev/kvm`; a public repository's runner has 4 vCPUs and 16 GB.
 Every node gets 3 GiB (`KURNIK_LAB_NODE_MEMORY_GIB`).
 
 The suite runs in several legs, side by side: with Ubuntu nodes and with
-Flatcar nodes (`KURNIK_LAB_NODE_OS`), with a hosted control plane, and one
-that upgrades Kubernetes for each operating system. The last three also
-import the node templates of the next version (VMIDs 7003 and 7004) and set
+Flatcar nodes (`KURNIK_LAB_NODE_OS`), with the class move test alone
+(`TestClassMove`), with a hosted control plane, and one that upgrades
+Kubernetes for each operating system. The last three also import the node
+templates of the next version (VMIDs 7003 and 7004) and set
 `KURNIK_LAB_UPGRADE_TO`.
 
 CI installs what a real installation has: managed monitoring at 192.0.2.1,

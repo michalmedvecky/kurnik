@@ -61,7 +61,7 @@ func TestInstallationUpgrade(t *testing.T) {
 
 const (
 	oldestClass   = "standard-v0.1.0"
-	newestClass   = "standard-v0.4.0"
+	newestClass   = "standard-v0.5.0"
 	upgradeRecord = "kurnik-lab-upgrade"
 	upgradeName   = "old"
 )
@@ -206,11 +206,12 @@ func (l *lab) upgradeAfter() {
 		return ""
 	})
 
-	// 4. A granted cluster cannot move to the new release (decision 0033).
+	// 4. Its owner can move it to the new release (decision 0038).
+	// TestClassMove does that; here the webhook only says that it would.
 	out, err := l.kubectl("", "-n", l.ns, "patch", "cluster", upgradeName, "--type=merge", "--dry-run=server",
 		"-p", `{"spec":{"topology":{"classRef":{"name":"`+newestClass+`"}}}}`)
-	if err == nil || !strings.Contains(out, "[ClassChange]") {
-		t.Errorf("moving cluster %s to %s was not refused with [ClassChange]: %v %s", upgradeName, newestClass, err, out)
+	if err != nil {
+		t.Errorf("cluster %s cannot move to %s: %s", upgradeName, newestClass, out)
 	}
 }
 

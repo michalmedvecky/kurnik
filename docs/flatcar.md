@@ -13,7 +13,7 @@ the Ubuntu one (or instead of it, when no cluster uses Ubuntu).
 Skip this if you installed with the kurnik that brought this page. Otherwise
 update the source and build the CLI and the images again
 ([install page](install.md), step 4), then run `kurnik init` with the same
-options as before. It adds class `standard-v0.4.0` and turns on what Flatcar
+options as before. It adds the newest class and turns on what Flatcar
 needs in Cluster API (the feature gate `KubeadmBootstrapFormatIgnition`,
 alpha upstream), and says so: `turning on KubeadmBootstrapFormatIgnition`.
 
@@ -49,7 +49,7 @@ Set the variable `nodeOS` when you create the cluster:
 ```yaml
 spec:
   topology:
-    classRef: { name: standard-v0.4.0, namespace: kurnik-system }
+    classRef: { name: standard-v0.5.0, namespace: kurnik-system }
     variables:
     - { name: nodeOS, value: flatcar }
 ```

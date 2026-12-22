@@ -150,7 +150,7 @@ cluster smaller; it starts within about a minute once it fits.
   version. `kubectl get clusterclass -n kurnik-system <class> -o
   jsonpath='{.metadata.annotations.kurnik\.run/kubernetes-versions}'`.
 - `[ClassNotFound]`: an old example names a class release that is not
-  installed, or a wrong namespace; use `standard-v0.4.0` in
+  installed, or a wrong namespace; use `standard-v0.5.0` in
   `kurnik-system`.
 - `[NameTooLong]`: cluster names are at most 32 characters.
 - `[PlatformField]`: the file sets a field, label or annotation that only the

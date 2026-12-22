@@ -50,6 +50,14 @@ tag `os-flatcar` and, for Flatcar, gives the nodes Ignition instead of
 cloud-init ([decision 0036](../dev-docs/decisions/0036-node-os-variable.md)).
 Its add-on set lets the cluster autoscaler empty a node that runs an add-on.
 
+`standard/standard-v0.5.0.yaml` is v0.4.0 with what a restore of etcd needs
+([decision 0039](../dev-docs/decisions/0039-workload-etcd-backup.md)): a file
+on control-plane nodes with the script of the Secret `<cluster>-etcd-restore`,
+which runs before kubeadm and does nothing unless a restore is under way, and
+an exception from kubeadm's check that etcd's directory is empty. It is also
+the first release that running clusters can move to. Its add-on set is that of
+v0.4.0.
+
 ## Releases never change
 
 A class release and its add-on set never change once they are on `main`
@@ -68,14 +76,16 @@ A running cluster moves when its owner changes
 ([decision 0038](../dev-docs/decisions/0038-class-moves.md)). A class takes
 clusters only from the releases in its annotation `kurnik.run/moves-from`
 (comma-separated); without it the webhook refuses the move with
-`[ClassChange]`. No release has the annotation yet. A release may list another
-one only when:
+`[ClassChange]`. `standard-v0.5.0` is the first release with the annotation and
+takes all earlier ones. A release may list another one only when:
 
 - its add-ons work on nodes of that release, because the add-ons change
   first and the nodes after them;
 - its charts have the same release names and namespaces; a renamed chart is
   uninstalled and installed again;
-- the end-to-end suite has moved a cluster between the two.
+- the end-to-end suite has moved a cluster between the two, or from an even
+  older one whose add-ons and nodes differ from the new release's at least as
+  much. `TestClassMove` moves from the oldest release.
 
 The webhook pauses the cluster and records the move in the annotation
 `kurnik.run/class-move`; the operator does the rest
