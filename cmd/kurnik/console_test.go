@@ -20,6 +20,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -138,7 +139,11 @@ func fakeConsole(t *testing.T, existing string, ready error) *[]string {
 	consoleOutput = func(name string, args ...string) (string, error) {
 		return existing, nil
 	}
-	consoleReady = func(string, time.Duration) error { return ready }
+	consoleReady = func(url string, _ time.Duration) error {
+		ran = append(ran, "ready "+url)
+		return ready
+	}
+	t.Setenv(consoleBaseURLEnv, "")
 	consoleLogs = func(string) string { return "headlamp: boom" }
 	t.Cleanup(func() {
 		consoleRun, consoleOutput, consoleReady, consoleLogs = run, output, waitForConsole, logs
@@ -153,7 +158,7 @@ func TestConsoleRun(t *testing.T) {
 	if err := o.run(); err != nil {
 		t.Fatal(err)
 	}
-	if len(*ran) != 2 || (*ran)[0] != "docker rm --force kurnik-console" {
+	if len(*ran) != 3 || (*ran)[0] != "docker rm --force kurnik-console" {
 		t.Fatalf("ran %q", *ran)
 	}
 	file := filepath.Join(o.dir, "kubeconfig")
@@ -162,6 +167,18 @@ func TestConsoleRun(t *testing.T) {
 		if !strings.Contains((*ran)[1], want) {
 			t.Errorf("docker run lacks %q: %s", want, (*ran)[1])
 		}
+	}
+	// Other users of the machine see Docker's command line, not its
+	// environment.
+	path := os.Getenv(consoleBaseURLEnv)
+	if !regexp.MustCompile(`^/[0-9a-f]{32}$`).MatchString(path) {
+		t.Errorf("the console's path is %q, want 128 random bits", path)
+	}
+	if strings.Contains((*ran)[1], path) || !strings.Contains((*ran)[1], "--env "+consoleBaseURLEnv+" ") {
+		t.Errorf("the path must reach Docker by the environment only: %s", (*ran)[1])
+	}
+	if want := "ready http://127.0.0.1:4466" + path; (*ran)[2] != want {
+		t.Errorf("got %q, want %q", (*ran)[2], want)
 	}
 	fi, err := os.Stat(file)
 	if err != nil {

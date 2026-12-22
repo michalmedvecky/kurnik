@@ -665,16 +665,18 @@ that kubeconfig.
 kurnik console --image kurnik-console:dev
 ```
 
-**Check:** `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4466/` prints
-`200`. Open <http://127.0.0.1:4466> (from another machine:
+It prints the console's address, `http://127.0.0.1:4466/<random path>/`.
+
+**Check:** `curl -s -o /dev/null -w '%{http_code}\n' '<address>'` prints
+`200`. Open the address (from another machine:
 `ssh -L 4466:127.0.0.1:4466 <management host>`, then open it there), open
 the cluster and choose **kurnik** in the sidebar: the tenant `team-a` with
 its quota and the cluster `web`.
 
-It listens on 127.0.0.1 only and asks nobody to sign in: anyone with an
-account on this machine acts as your kubeconfig, here the administrator,
-through it, and Docker starts it again after a reboot. On a machine others
-use, stop it when done: `kurnik console --stop`. After the management
+It listens on 127.0.0.1 only and answers only at that address. Whoever has
+the address acts as your kubeconfig, here the administrator: do not share
+it. Docker starts the console again after a reboot. When you no longer
+need it, stop it: `kurnik console --stop`. After the management
 cluster is installed again, run `kurnik console` again. More: [quick start,
 Web console](poc-quickstart.md#web-console).
 

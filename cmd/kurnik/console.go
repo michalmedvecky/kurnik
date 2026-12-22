@@ -37,11 +37,17 @@ import (
 
 // The console runs as a local container: Headlamp with the console plugin
 // (console/Dockerfile), signed in with a copy of the user's own kubeconfig.
-// It listens on the loopback address only, because whoever reaches it acts
-// with that kubeconfig's rights.
+// Whoever reaches it acts with that kubeconfig's rights, so it listens on the
+// loopback address only and, against the machine's other users, answers only
+// below a random path: the address that kurnik console prints is the key. A
+// cookie would not do: browsers send it to every port of 127.0.0.1, also to
+// one that another user listens on.
 const (
 	consoleContainerPath = "/headlamp/kubeconfig"
 	consoleListenAddr    = "127.0.0.1"
+	// consoleBaseURLEnv sets Headlamp's -base-url. The flag itself would
+	// show the path to every user in the list of processes.
+	consoleBaseURLEnv = "HEADLAMP_CONFIG_BASE_URL"
 )
 
 type consoleOptions struct {
@@ -80,8 +86,10 @@ func runConsole(args []string) error {
 	flags.Usage = func() {
 		_, _ = fmt.Fprint(flags.Output(), "Usage: kurnik console [--context NAME]... [options]\n\n"+
 			"Starts the kurnik web console (Headlamp with the kurnik plugin) in a local container,\n"+
-			"signed in with your kubeconfig, at http://127.0.0.1:4466. Run it again after the\n"+
-			"management cluster or your kubeconfig changed: it replaces the running console.\n\n")
+			"signed in with your kubeconfig, and prints its address on 127.0.0.1. Whoever knows the\n"+
+			"address acts with your kubeconfig: keep it to yourself. Run it again after the\n"+
+			"management cluster or your kubeconfig changed, or to get a new address: it replaces\n"+
+			"the running console.\n\n")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -149,12 +157,18 @@ func (o consoleOptions) run() error {
 		return err
 	}
 	port := strconv.Itoa(o.port)
+	path := "/" + randomHex(16)
+	// Docker reads the value from this process's environment, which only
+	// this user and root can see; its command line is public.
+	if err := os.Setenv(consoleBaseURLEnv, path); err != nil {
+		return err
+	}
 	// Host networking lets Headlamp reach an API server on the loopback
 	// address, as kind's is. The container runs as the calling user, so it
 	// can read the kubeconfig copy, which only that user may read.
 	args := []string{"run", "--detach", flagName, o.name, "--restart", "unless-stopped",
 		"--network=host", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
-		"--env", "HOME=/tmp",
+		"--env", "HOME=/tmp", "--env", consoleBaseURLEnv,
 		"--volume", file + ":" + consoleContainerPath + ":ro",
 		o.image,
 		"-kubeconfig", consoleContainerPath, "-listen-addr", consoleListenAddr, "-port", port}
@@ -162,11 +176,12 @@ func (o consoleOptions) run() error {
 		return fmt.Errorf("%w\nIs the image there? Build it from the repository: docker build -t %s console/",
 			err, o.image)
 	}
-	url := "http://" + consoleListenAddr + ":" + port
+	url := "http://" + consoleListenAddr + ":" + port + path
 	if err := consoleReady(url, 60*time.Second); err != nil {
 		return fmt.Errorf("the console does not answer at %s: %w\nIts last log lines:\n%s", url, err, consoleLogs(o.name))
 	}
-	fmt.Printf("The console is at %s, showing %s.\n", url, strings.Join(contexts, ", "))
+	fmt.Printf("The console is at %s/ showing %s.\n", url, strings.Join(contexts, ", "))
+	fmt.Println("Whoever knows this address acts with your kubeconfig: keep it to yourself.")
 	fmt.Println("From another machine: ssh -L " + port + ":127.0.0.1:" + port +
 		" <this host>, then open the same address.")
 	fmt.Println("Stop it with: kurnik console --stop")

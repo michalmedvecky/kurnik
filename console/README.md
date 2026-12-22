@@ -129,7 +129,9 @@ otherwise (contract, section 6).
 `kurnik console` ([cmd/kurnik/console.go](../cmd/kurnik/console.go)) runs
 the image built from [Dockerfile](Dockerfile), Headlamp with this plugin
 in `/headlamp/plugins/kurnik`, on the user's machine with a copy of the
-contexts they choose from their kubeconfig, listening on 127.0.0.1 only.
+contexts they choose from their kubeconfig, listening on 127.0.0.1 only and
+below a random path (Headlamp's base URL), which is what keeps the machine's
+other users out.
 The [quick start](../docs/poc-quickstart.md#web-console) says how to use
 it; CI runs it against the fixtures with an admin and an owner context
 (`scripts/check-console-command`). The image pins the Headlamp release the

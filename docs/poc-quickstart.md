@@ -732,9 +732,9 @@ kurnik console --image kurnik-console:dev
 
 It runs the image in a Docker container named `kurnik-console`, signed in
 with the current context of your kubeconfig (after `kurnik init`, the
-management cluster's `kind-kurnik`), and answers at
-<http://127.0.0.1:4466>. In Headlamp, open the cluster and choose
-**kurnik** in the sidebar.
+management cluster's `kind-kurnik`), and prints the console's address,
+`http://127.0.0.1:4466/<random path>/`. Open it, the slash at the end
+included, then open the cluster and choose **kurnik** in the sidebar.
 
 - **Several identities.** Repeat `--context` to show several contexts as
   separate clusters, for example the administrator's and a tenant owner's:
@@ -743,14 +743,13 @@ management cluster's `kind-kurnik`), and answers at
   A context must sign in with a token or a client certificate: contexts
   that run a credential plugin (`exec`, such as `kubelogin`) are refused,
   because the container cannot run it.
-- **Only this machine, but everyone on it.** The console listens on
-  127.0.0.1 only (port `--port`) and asks nobody to sign in: anyone who
-  can open a connection on this machine, every local user included, acts
-  as your kubeconfig through it. On a shared machine, start it with a
-  context that has no more rights than everyone there may have, and stop
-  it when done. From another machine, forward the port over SSH:
-  `ssh -L 4466:127.0.0.1:4466 <this machine>`, then open
-  <http://127.0.0.1:4466> there.
+- **The address is the key.** The console listens on 127.0.0.1 only (port
+  `--port`) and answers only below the random path, so other users of this
+  machine cannot use it. Whoever has the whole address acts as your
+  kubeconfig: do not share it. Every start makes a new one; run `kurnik
+  console` again when you lost it. From another machine, forward the port
+  over SSH: `ssh -L 4466:127.0.0.1:4466 <this machine>`, then open the same
+  address there.
 - **After changes.** The console keeps a copy of the chosen contexts in
   `~/.config/kurnik/console/kubeconfig`, readable by you only, and Docker
   restarts it after a reboot until you stop it. After the management
