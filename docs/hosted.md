@@ -41,7 +41,7 @@ kurnik init --environment environment.yaml --token-file token \
   `kurnik init` says so. Move it by
   [backup and restore](backup.md#adding-hosted-control-planes).
 
-**Check:** `kubectl -n kurnik-system get clusterclass` lists `hosted-v0.2.0`.
+**Check:** `kubectl -n kurnik-system get clusterclass` lists `hosted-v0.3.0`.
 
 ## Make a cluster
 
@@ -51,7 +51,7 @@ kind: Cluster
 metadata: { name: api, namespace: tenant-team-a }
 spec:
   topology:
-    classRef: { name: hosted-v0.2.0, namespace: kurnik-system }
+    classRef: { name: hosted-v0.3.0, namespace: kurnik-system }
     version: v1.36.7
     workers:
       machineDeployments:

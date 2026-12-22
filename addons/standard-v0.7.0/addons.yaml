@@ -117,6 +117,13 @@ spec:
     {{- $k := dict }}
     {{- range .Cluster.spec.topology.variables }}{{ if eq .name "kurnik" }}{{ $k = .value }}{{ end }}{{ end }}
     replicaCount: 0
+    node:
+      plugin:
+        image: { tag: "v0.23.0@sha256:923d079346c411c8f6f64225941638be45a59f61071df9dffadebf97b728fb1b" }
+      driverRegistrar:
+        image: { tag: "v2.18.0@sha256:b7fefd08651f00ac4df1a196ed4c621c2451fbb899297fe9fad9e36c667af0c0" }
+    livenessprobe:
+      image: { tag: "v2.19.0@sha256:06da0d5b8908072f2e4522692aee8dc119fba7247a9658497e1153992cd777e9" }
     config:
       features: { provider: capmox }
       clusters: []
@@ -236,7 +243,7 @@ spec:
             securityContext: { runAsNonRoot: true, runAsUser: 65534, seccompProfile: { type: RuntimeDefault } }
             containers:
             - name: kube-state-metrics
-              image: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0
+              image: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0@sha256:f087de8d12aa88c73469aaec9e72371c299bab95ee662144ba7a31ce848b0b47
               args:
               - --port=8080
               - --telemetry-port=8081
@@ -260,7 +267,7 @@ spec:
             securityContext: { runAsNonRoot: true, runAsUser: 65534, seccompProfile: { type: RuntimeDefault } }
             containers:
             - name: node-exporter
-              image: prom/node-exporter:v1.13.1
+              image: docker.io/prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
               args: [--path.rootfs=/host, --path.procfs=/host/proc, --path.sysfs=/host/sys, --web.listen-address=:9100]
               ports: [{ name: metrics, containerPort: 9100 }]
               resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi } }
@@ -361,7 +368,7 @@ spec:
             # when the configuration template changed (an add-on update).
             # The token and the CA are read on every request.
             - name: prometheus
-              image: prom/prometheus:v3.17.0
+              image: docker.io/prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
               command: [sh, -c]
               args:
               - |
@@ -437,6 +444,8 @@ spec:
     # No node addresses known: approve no request that names an address.
     - '0.0.0.0/32'
     {{- end }}
+    image:
+      tag: "v1.2.16@sha256:3a09df2f9e1e628863fccbe5479e63b11bbc1f411c82134ee975778e1a25b5e6"
     bypassDnsResolution: true
     skipDenyStep: true
     metrics: { enable: false }
@@ -460,7 +469,7 @@ spec:
   namespace: kube-system
   valuesTemplate: |
     image:
-      tag: v0.9.2
+      tag: "v0.9.2@sha256:4d9d1c00911c693b5c17f5306c76955822a9c4b822ae6e8d37ff6829b5eadbd1"
     # Its volume holds nothing worth keeping: the cluster autoscaler may move
     # it to empty a node.
     podAnnotations:

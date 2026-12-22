@@ -40,7 +40,7 @@ Change the class in the cluster's file and apply it, or:
 
 ```shell
 kubectl patch cluster web -n tenant-team-a --type=merge \
-  -p '{"spec":{"topology":{"classRef":{"name":"standard-v0.6.0"}}}}'
+  -p '{"spec":{"topology":{"classRef":{"name":"standard-v0.7.0"}}}}'
 ```
 
 Change nothing else in the same edit. If the cluster cannot move, the answer
