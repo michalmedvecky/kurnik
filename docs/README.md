@@ -16,5 +16,7 @@ this folder: if they have to read code, the page is wrong.
   object store for managed monitoring.
 - [Backing up and restoring the management cluster](backup.md): encrypted
   etcd backups off the host, and how to restore them.
+- [Backups of your clusters](cluster-backup.md): the etcd snapshots kurnik
+  takes of every tenant cluster, where they go and how to change them.
 - [Install with the appliance](appliance.md): import the kurnik VM into
   Proxmox and install from a web wizard.

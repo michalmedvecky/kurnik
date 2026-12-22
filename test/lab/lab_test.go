@@ -409,6 +409,10 @@ spec:
 	// its class variables reaches it (contract monitoring.md, section 5),
 	// and the operator's figures reach the tenant's metrics (section 7a).
 	l.monitoringChecks("app", wl)
+
+	// 4e'. Its etcd is backed up (decision 0039), before a restore of the
+	// management cluster empties the bundled store.
+	l.backupCheck("app")
 	// 4f. The management cluster is destroyed and restored from a backup;
 	// steps 5 and 6 then run against the restored one (decision 0034).
 	l.restoreCheck("app", lb, wl)

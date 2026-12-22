@@ -97,7 +97,7 @@ func (o monitoringOptions) applyEtcdStore(ctx string, store map[string]string, p
 		store[controller.KeyStoreRecipients] = string(prev[controller.KeyStoreRecipients])
 	}
 	b, err := yaml.Marshal(map[string]any{keyAPIVersion: "v1", keyKind: "Secret", "stringData": store,
-		keyMetadata: map[string]any{keyName: controller.EtcdStoreSecret, "namespace": controller.SystemNamespace}})
+		keyMetadata: map[string]any{keyName: controller.EtcdStoreSecret, keyNamespace: controller.SystemNamespace}})
 	if err != nil {
 		return err
 	}

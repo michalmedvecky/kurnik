@@ -5,6 +5,8 @@ objects and every Proxmox token kurnik uses. If it is lost, workload clusters
 keep running, but nothing can be created, scaled, repaired or deleted until it
 is back. `kurnik backup` saves it; `kurnik restore` makes it again.
 
+Tenant clusters have [backups of their own](cluster-backup.md).
+
 This page is for the management cluster that `kurnik init` makes in kind (on
 the kurnik appliance or on your own host). How it works and why is in
 [decision 0034](../dev-docs/decisions/0034-management-cluster-backup.md).

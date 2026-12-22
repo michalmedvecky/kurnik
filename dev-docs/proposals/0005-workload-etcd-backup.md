@@ -97,7 +97,9 @@ metadata:
 
 Annotations and not a class variable, so that it works for clusters of every
 class. The extra snapshots before upgrades and moves do not count towards
-the 28; the last 4 of them are kept.
+the 28; the last 4 of them are kept. A move waits up to five minutes for its
+snapshot; an upgrade does not wait, since the snapshot is done long before the
+first new node. Snapshots of a deleted cluster stay for a week.
 
 **Quota.** `Tenant.spec.quota.etcdBackups.storageGiB`, set by the
 administrator, 10 by default. When a new snapshot does not fit, the operator
@@ -115,8 +117,10 @@ objects are remade from the store after a restore of the management cluster.
 
 ## 5. The archive
 
-The format of `kurnik backup` (one age-encrypted tar with a manifest and
-checksums) with another kind in the manifest. Content: the etcd snapshot, the
+Like that of `kurnik backup`, one age-encrypted tar with a manifest and
+checksums, but of its own kind: the snapshot is in it in parts and the
+manifest comes last, so it goes from the cluster to the archive without ever
+being on a disk in the clear. Content: the etcd snapshot, the
 cluster's four CAs, and a manifest with the installation, tenant, cluster,
 Kubernetes and etcd version, class release and time. The CAs are in it so that
 a cluster can be rebuilt even if its Secrets in the management cluster are
@@ -125,7 +129,7 @@ gone.
 ## 6. Restore
 
 ```bash
-kurnik cluster restore web --tenant team-a --snapshot web-20261221-1800
+kurnik cluster restore web --tenant team-a --snapshot web-20261221-180005
 ```
 
 The command shows what will be lost (the time since the snapshot, objects and

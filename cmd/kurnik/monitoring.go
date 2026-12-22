@@ -55,6 +55,7 @@ const (
 	keyKind         = "kind"
 	keyTarget       = "target"
 	keyPatch        = "patch"
+	keyNamespace    = "namespace"
 )
 
 // Mimir's settings for its object store, in the Secret mimir-s3.
@@ -70,7 +71,7 @@ const (
 // object is a namespaced object of the monitoring namespace in YAML.
 func object(kind, name string, fields map[string]any) []byte {
 	o := map[string]any{"apiVersion": "v1", keyKind: kind,
-		"metadata": map[string]any{keyName: name, "namespace": monitoringNS}}
+		"metadata": map[string]any{keyName: name, keyNamespace: monitoringNS}}
 	maps.Copy(o, fields)
 	b, _ := yaml.Marshal(o)
 	return b
