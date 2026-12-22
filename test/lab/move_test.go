@@ -134,6 +134,7 @@ spec:
 			return errText(err)
 		})
 	}
+	marker := markVolume(t, wl)
 	l.eventually("add-ons and machines settled", 15*time.Minute, func() string {
 		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != controlPlanes(t)+1 {
 			return fmt.Sprintf("machines %v (%v)", m, err)
@@ -236,11 +237,7 @@ spec:
 		t.Errorf("Cilium's DaemonSet was made anew: %q, was %q", after, ciliumBefore)
 	}
 	l.eventually("the workload with a volume is back", 10*time.Minute, func() string {
-		body, err := httpGet("http://" + address["smoke"])
-		if err != nil || !strings.Contains(body, "kurnik-e2e") {
-			return strings.TrimSpace(body) + " " + errText(err)
-		}
-		return ""
+		return volumeKept(address["smoke"], marker)
 	})
 	close(stop)
 	appSilent, apiSilent := <-app, <-api
@@ -251,7 +248,7 @@ spec:
 
 	// 5. Not about the move: this is the cluster that can lose any one node.
 	if controlPlanes(t) == 3 {
-		l.nodeFailureCheck(moveName, address["roll"], address["smoke"], wl)
+		l.nodeFailureCheck(moveName, address["roll"], address["smoke"], marker, wl)
 	}
 }
 

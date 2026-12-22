@@ -19,9 +19,11 @@ limitations under the License.
 package lab
 
 import (
+	"crypto/rand"
 	"fmt"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 )
 
@@ -45,8 +47,8 @@ spec:
 // The class's health checks must replace both without help. Two control-plane
 // nodes keep the API; the workload of the lost worker comes back on the new
 // one with the data of its volume. roll and smoke are the addresses of the
-// services of rollYAML and smokeYAML.
-func (l *lab) nodeFailureCheck(cluster, roll, smoke string, wl func(args ...string) (string, error)) {
+// services of rollYAML and smokeYAML, marker is what markVolume wrote.
+func (l *lab) nodeFailureCheck(cluster, roll, smoke, marker string, wl func(args ...string) (string, error)) {
 	t := l.t
 	t.Helper()
 	before, _, err := l.machines(cluster)
@@ -54,12 +56,21 @@ func (l *lab) nodeFailureCheck(cluster, roll, smoke string, wl func(args ...stri
 		t.Fatal(err)
 	}
 	stdin := func(_ string, args ...string) (string, error) { return wl(args...) }
-	lose := func(what, selector string) time.Duration {
+	// lose switches off the node that is preferred, if it is one of those.
+	lose := func(what, selector, preferred string) time.Duration {
 		t.Helper()
-		machine, node, _ := strings.Cut(l.jsonpath("-n", l.ns, "get", "machines", "-l", "cluster.x-k8s.io/cluster-name="+cluster+","+selector,
-			"-o", "jsonpath={.items[0].metadata.name} {.items[0].status.nodeRef.name}"), " ")
-		if machine == "" || node == "" {
-			t.Fatalf("no %s to lose: %q on node %q", what, machine, node)
+		machine, node := "", ""
+		for line := range strings.Lines(l.jsonpath("-n", l.ns, "get", "machines", "-l", "cluster.x-k8s.io/cluster-name="+cluster+","+selector,
+			"-o", `jsonpath={range .items[*]}{.metadata.name} {.status.nodeRef.name}{"\n"}{end}`)) {
+			if f := strings.Fields(line); len(f) == 2 && (node == "" || f[1] == preferred) {
+				machine, node = f[0], f[1]
+			}
+		}
+		if node == "" {
+			t.Fatalf("no %s to lose", what)
+		}
+		if preferred != "" && node != preferred {
+			t.Errorf("%q, which should be lost, is no %s node", preferred, what)
 		}
 		file := t.TempDir() + "/power-off.yaml"
 		if msg := writeFile(file, fmt.Sprintf(powerOffYAML, what, node)); msg != "" {
@@ -89,7 +100,12 @@ func (l *lab) nodeFailureCheck(cluster, roll, smoke string, wl func(args ...stri
 	stop, app, api := make(chan struct{}), make(chan []silence), make(chan []silence)
 	go func() { app <- silencesOf(newConnections(), "http://"+roll, stop) }()
 	go func() { api <- silencesOf(apiConnections(), "https://"+endpoint+":6443/readyz", stop) }()
-	took := lose("control-plane", "cluster.x-k8s.io/control-plane")
+	// The one that has the API's address, so that another must take it over.
+	holder, err := wl("-n", "kube-system", "get", "lease", "plndr-cp-lock", "-o", "jsonpath={.spec.holderIdentity}")
+	if err != nil {
+		t.Errorf("who has the API's address: %v %s", err, holder)
+	}
+	took := lose("control-plane", "cluster.x-k8s.io/control-plane", holder)
 	close(stop)
 	appSilent, apiSilent := <-app, <-api
 	measured(t, "a lost control-plane node was replaced in %s; silent meanwhile: API %s; application %s",
@@ -106,16 +122,32 @@ func (l *lab) nodeFailureCheck(cluster, roll, smoke string, wl func(args ...stri
 	}
 
 	start := time.Now()
-	took = lose("worker", "cluster.x-k8s.io/deployment-name")
+	took = lose("worker", "cluster.x-k8s.io/deployment-name", "")
 	l.eventually("the workload of the lost worker is back with its data", 15*time.Minute, func() string {
 		if _, err := httpGet("http://" + roll); err != nil {
 			return err.Error()
 		}
-		body, err := httpGet("http://" + smoke)
-		if err != nil || !strings.Contains(body, "kurnik-e2e") {
-			return strings.TrimSpace(body) + " " + errText(err)
-		}
-		return ""
+		return volumeKept(smoke, marker)
 	})
 	measured(t, "a lost worker was replaced in %s, its workload was back after %s", took, time.Since(start).Round(time.Second))
+}
+
+// markVolume writes something onto the volume of smokeYAML's pod that nothing
+// writes again; the pod itself writes its page at every start.
+func markVolume(t *testing.T, wl func(args ...string) (string, error)) string {
+	t.Helper()
+	marker := rand.Text()
+	if out, err := wl("exec", "deploy/smoke", "--", "sh", "-c", "echo "+marker+" > /usr/share/nginx/html/marker && sync"); err != nil {
+		t.Fatalf("writing to the volume: %v\n%s", err, out)
+	}
+	return marker
+}
+
+// volumeKept says what is wrong if the volume lacks the marker.
+func volumeKept(address, marker string) string {
+	body, err := httpGet("http://" + address + "/marker")
+	if err != nil || strings.TrimSpace(body) != marker {
+		return fmt.Sprintf("the volume's marker: %.100q %s", body, errText(err))
+	}
+	return ""
 }
