@@ -110,6 +110,8 @@ export function QuotaDialog({
     ...(Object.fromEntries(quotaKeys.map(k => [k, q[k]])) as Record<QuotaKey, number>),
     etcdBackups: { storageGiB: q.etcdBackups?.storageGiB ?? defaultBackupsGiB },
   });
+  // Read once: the tenant's status changes all the time, and an update must not
+  // take back what is being typed. TenantsTable makes a new dialog each time.
   const [quota, setQuota] = useState<EditedQuota>(editedQuota(tenant.spec.quota));
   const [answer, setAnswer] = useState<AdmissionAnswer | null>(null);
   const [saving, setSaving] = useState(false);
@@ -118,12 +120,6 @@ export function QuotaDialog({
   const whole = (n: number) => Number.isInteger(n) && n >= 0;
   const valid = quotaKeys.every(k => whole(quota[k])) && whole(backupsGiB);
   const key = JSON.stringify(quota);
-
-  useEffect(() => {
-    if (open) {
-      setQuota(editedQuota(tenant.spec.quota));
-    }
-  }, [open, tenant.spec.quota]);
 
   useEffect(() => {
     setAnswer(null);
