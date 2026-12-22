@@ -31,10 +31,21 @@ of their own later; they stay on their port or are created again.
 A changes spec sections 4a and 7 and decision 0017, and lets tenant networks reach those ports of the
 management host. Hence the question.
 
-Checked in the source of Kamaji 26.12.4-edge and its provider v0.22.0, not yet run: with `serviceType:
-NodePort` the API's node port is `Cluster.spec.clusterNetwork.apiServerPort`, Konnectivity's is
-`addons.konnectivity.server.port`, and `network.serviceAddress` is the address given to the nodes. All
-three can be set by the operator or the class.
+**Option A was tried** on nested Proxmox the same day (check run
+[157259797817](https://github.com/michalmedvecky/kurnik/runs/157259797817), branch
+`claude/spike-hosted-ports`, Kamaji 26.12.4-edge, its provider v0.22.0; the branch is not merged):
+
+| What | Result |
+| --- | --- |
+| Control plane at `192.0.2.1:31000`, Konnectivity at `:31001`, both published by kind | initialized 20 s after apply, `Cluster` `Available=True` |
+| A CAPMOX worker in a tenant's network joins | `Ready` 128 s after apply, a second one 91 s after scaling |
+| `kubectl logs`, `exec`, an aggregated API | work |
+| kind's node restarted | the hosted API answered again after 86 s |
+
+The API's port is `Cluster.spec.clusterNetwork.apiServerPort`, Konnectivity's is
+`addons.konnectivity.server.port`, and `network.serviceAddress` is the address given to the nodes. As in
+S6 the cluster was not a tenant's: the tenant firewall on the worker, the narrow token and kurnik's
+webhooks were not part of the trial.
 
 ## 2. What does not depend on the answer
 
@@ -58,21 +69,26 @@ With the other classes everything a tenant controls runs in its own network. Her
 the tenant's orders runs in the pod network of the management cluster. Its administrator can make it
 open connections: admission webhooks with a URL, aggregated APIs, `kubectl proxy` to a node or pod. So:
 
+The trial showed that this is real. Without policies the pod of the hosted API server reached the
+management cluster's API, the operator's webhook and the Proxmox API, and a webhook with a URL, made by
+the hosted cluster's administrator, made its API server connect to the operator. With the policies below
+all of these were blocked, in kind's own network, while the cluster went on working and took another
+worker. Credentials still guard each of those services; the policies take away the way there.
+
 - a network policy on the control plane's pods: in, only the API and Konnectivity ports; out, only its own
-  etcd and DNS. Everything else goes through Konnectivity into the tenant's network;
-- the same on its etcd: in, only from that control plane;
-- no service account token in these pods, Pod Security `restricted` where Kamaji's pods allow it;
+  etcd and DNS (tried). Everything else goes through Konnectivity into the tenant's network;
+- the same on its etcd: in, only from that control plane (not tried);
+- no service account token in these pods (Kamaji uses the namespace's `default` account and does not turn
+  the token off), Pod Security `restricted` where Kamaji's pods allow it;
 - limits on memory and CPU, so one tenant's API server cannot starve the others or the operator.
 
 To be proven by the suite, as the probes for the other classes are: from a hosted cluster with
 `cluster-admin`, try to reach the management API, the operator, another tenant's control plane and etcd,
-and the monitoring store. kind's own network must enforce these policies; that is checked first, because
-option A stands on it.
+and the monitoring store.
 
 ## 4. Order of work
 
-1. Spike on nested Proxmox: option A end to end with a tenant's cluster (ports through
-   kind, tenant firewall, narrow token) and the policies of section 3. It decides whether A holds.
+1. Done: the trial of option A and of the policies (sections 1 and 3).
 2. `kurnik init --hosted`, the webhook exemption, upgrade of an installation without it.
 3. The datastore per cluster, with its backup and restore.
 4. The class, its quota amount, and the policies; the lab suite runs a hosted cluster beside the
@@ -80,7 +96,7 @@ option A stands on it.
 5. Upgrade of the Kubernetes version, loss of a control-plane pod, load; the numbers go to issue 92.
 
 Memory in CI is the limit to watch: S6 measured about 0.75 GB per idle control plane with two replicas,
-on a runner that already carries kurnik, monitoring and two nodes.
+on a runner that already carries kurnik, monitoring and two nodes. The trial ran without monitoring.
 
 ## 5. Decisions asked for
 
