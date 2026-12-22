@@ -27,6 +27,30 @@ kurnik takes a [backup](cluster-backup.md) by itself before the move. A
 cluster can be restored from its backups once it runs class `standard-v0.5.0`
 or newer.
 
+### Moving to `standard-v0.7.0`
+
+This release is stricter, and pods that ran before can be refused after the move,
+because the move makes every pod again:
+
+- A pod that is `privileged`, uses the node's network, process or IPC
+  namespace, a `hostPath` volume or a host port is refused in namespaces without
+  a Pod Security label of their own. Find the namespaces before you move:
+
+  ```shell
+  kubectl label --dry-run=server --overwrite ns --all \
+    pod-security.kubernetes.io/enforce=baseline
+  ```
+
+  Each warning names a pod that would be refused; those in `kube-system` and
+  `kurnik-monitoring` are kurnik's own and exempt. Allow the others in their
+  namespace, now or later:
+  `kubectl label ns <namespace> pod-security.kubernetes.io/enforce=privileged`.
+- Containers run with the runtime's default seccomp profile. One that needs more
+  sets `securityContext.seccompProfile.type: Unconfined`, in a namespace labelled
+  `privileged`.
+- A pod can have 4096 processes and threads.
+- New Services cannot set `spec.externalIPs`. Existing ones keep theirs.
+
 ## Start it
 
 See which releases there are, and which take yours:

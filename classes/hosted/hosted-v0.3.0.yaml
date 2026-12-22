@@ -1,5 +1,5 @@
 # ClusterClass `hosted`, release v0.3.0. Owner: team 1. Change from v0.2.0: the
-# hardening of docs/cis-benchmark.md (HARDENING). v0.2.0 changed from v0.1.0:
+# hardening of docs/cis-benchmark.md, as in standard-v0.7.0. v0.2.0 changed from v0.1.0:
 # it offers Kubernetes 1.37. The control plane runs
 # as pods in the management cluster (Kamaji, decisions 0003 and 0037, proposal
 # 0003); the nodes are those of standard-v0.4.0. The operator makes the etcd,
@@ -385,6 +385,7 @@ spec:
         - { name: rotate-server-certificates, value: "true" }
         - { name: seccomp-default, value: "true" }
         - { name: pod-max-pids, value: "4096" }
+        - { name: tls-cipher-suites, value: "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" }
     - selector:
         apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
         kind: ProxmoxMachineTemplate
@@ -422,6 +423,7 @@ spec:
         - --admission-control-config-file=/etc/kubernetes/kurnik/admission.yaml
         - --audit-policy-file=/etc/kubernetes/kurnik/audit-policy.yaml
         - --audit-log-path=-
+        - --tls-cipher-suites=TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
         extraVolumeMounts:
         - { name: kurnik-config, mountPath: /etc/kubernetes/kurnik, readOnly: true }
         resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: "1", memory: 1Gi } }
@@ -456,6 +458,11 @@ spec:
           # and no pod can use up the node's process IDs.
           - { name: seccomp-default, value: "true" }
           - { name: pod-max-pids, value: "4096" }
+          - { name: tls-cipher-suites, value: "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" }
+      postKubeadmCommands:
+      # The kubelet's settings hold the cluster's defaults, nothing secret; the
+      # CIS benchmark wants them readable by root only.
+      - "for f in /var/lib/kubelet/config.yaml /etc/systemd/system/kubelet.service /etc/systemd/system/kubelet.service.d/*.conf /usr/lib/systemd/system/kubelet.service /usr/lib/systemd/system/kubelet.service.d/*.conf; do if [ -w $f ]; then chmod 600 $f; fi; done"
 ---
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
 kind: ProxmoxClusterTemplate

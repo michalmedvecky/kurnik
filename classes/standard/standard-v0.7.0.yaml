@@ -1,5 +1,7 @@
 # ClusterClass `standard`, release v0.7.0. Owner: team 1. Change from
-# v0.6.0: the hardening of docs/cis-benchmark.md (HARDENING). v0.6.0 changed
+# v0.6.0: the hardening of docs/cis-benchmark.md: audit log, Pod Security
+# `baseline` by default, checked kubelet certificates, seccomp and a limit of
+# process IDs for every pod, no weak ciphers; images by digest. v0.6.0 changed
 # from v0.5.0: it offers Kubernetes 1.37, and gives clusters of 1.36 an etcd that can
 # go on to that of 1.37 (the patch etcd-version). v0.5.0 changed from v0.4.0:
 # running clusters of the earlier releases can move to it (decision 0038), and
@@ -548,6 +550,7 @@ spec:
         - { name: rotate-server-certificates, value: "true" }
         - { name: seccomp-default, value: "true" }
         - { name: pod-max-pids, value: "4096" }
+        - { name: tls-cipher-suites, value: "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" }
       - op: replace
         path: /spec/template/spec/kubeadmConfigSpec/joinConfiguration/nodeRegistration/kubeletExtraArgs
         value: *kubelet-args
@@ -602,6 +605,8 @@ spec:
             # The add-on set's approver has the cluster CA sign the kubelets'
             # serving certificates, so the API server can check them.
             - { name: kubelet-certificate-authority, value: /etc/kubernetes/pki/ca.crt }
+            # For TLS 1.2; those of 1.3 are fixed and all good.
+            - { name: tls-cipher-suites, value: "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" }
             extraVolumes:
             - { name: kurnik-config, hostPath: /etc/kubernetes/kurnik, mountPath: /etc/kubernetes/kurnik, readOnly: true, pathType: Directory }
             - { name: audit-log, hostPath: /var/log/kubernetes/audit, mountPath: /var/log/kubernetes/audit, readOnly: false, pathType: DirectoryOrCreate }
@@ -637,6 +642,7 @@ spec:
             - { name: rotate-server-certificates, value: "true" }
             - { name: seccomp-default, value: "true" }
             - { name: pod-max-pids, value: "4096" }
+            - { name: tls-cipher-suites, value: "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" }
         joinConfiguration:
           timeouts: *timeouts
           nodeRegistration:
@@ -649,6 +655,7 @@ spec:
             - { name: rotate-server-certificates, value: "true" }
             - { name: seccomp-default, value: "true" }
             - { name: pod-max-pids, value: "4096" }
+            - { name: tls-cipher-suites, value: "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" }
         files:
         # Pod Security: `baseline` in every namespace that does not say
         # otherwise with its own label (spec section 8). The exempt namespaces
@@ -722,6 +729,9 @@ spec:
         # Through bash: Flatcar runs nothing that lies in /etc.
         - bash /etc/kube-vip-prepare.sh
         postKubeadmCommands:
+        # The kubelet's settings hold the cluster's defaults, nothing secret; the
+        # CIS benchmark wants them readable by root only.
+        - "for f in /var/lib/kubelet/config.yaml /etc/systemd/system/kubelet.service /etc/systemd/system/kubelet.service.d/*.conf /usr/lib/systemd/system/kubelet.service /usr/lib/systemd/system/kubelet.service.d/*.conf; do if [ -w $f ]; then chmod 600 $f; fi; done"
         - "if [ -f /etc/kubernetes/super-admin.conf ]; then sed -i 's#path: /etc/kubernetes/super-admin.conf#path: /etc/kubernetes/admin.conf#' /etc/kubernetes/manifests/kube-vip.yaml; fi"
 ---
 apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
@@ -748,6 +758,11 @@ spec:
           # and no pod can use up the node's process IDs.
           - { name: seccomp-default, value: "true" }
           - { name: pod-max-pids, value: "4096" }
+          - { name: tls-cipher-suites, value: "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" }
+      postKubeadmCommands:
+      # The kubelet's settings hold the cluster's defaults, nothing secret; the
+      # CIS benchmark wants them readable by root only.
+      - "for f in /var/lib/kubelet/config.yaml /etc/systemd/system/kubelet.service /etc/systemd/system/kubelet.service.d/*.conf /usr/lib/systemd/system/kubelet.service /usr/lib/systemd/system/kubelet.service.d/*.conf; do if [ -w $f ]; then chmod 600 $f; fi; done"
 ---
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
 kind: ProxmoxClusterTemplate

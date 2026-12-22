@@ -130,6 +130,7 @@ spec:
 		return ""
 	})
 	l.cisChecks("app", "hosted", wl)
+	l.hardeningChecks("app", "hosted", wl)
 	if out, err := wl(smokeYAML, "apply", "-f", "-"); err != nil {
 		t.Fatalf("smoke workload: %v\n%s", err, out)
 	}

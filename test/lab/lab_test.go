@@ -374,6 +374,7 @@ spec:
 
 	// 3d'. The CIS benchmark finds what docs/cis-benchmark.md says.
 	l.cisChecks("app", "standard", wl)
+	l.hardeningChecks("app", "standard", wl)
 
 	// 3e. Add-ons let the cluster autoscaler empty their node: each budget
 	// finds its pods, and those with a volume are marked as movable.

@@ -175,6 +175,65 @@ func cisListed(doc, family string) map[string]bool {
 	return ids
 }
 
+// hardeningChecks sees at work what the benchmark only reads from arguments:
+// Pod Security by default, the audit log, and seccomp for a pod that asks for
+// nothing.
+func (l *lab) hardeningChecks(cluster, family string, wl func(string, ...string) (string, error)) {
+	l.t.Helper()
+	const pod = `apiVersion: v1
+kind: Pod
+metadata: {name: hardening}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: c
+    image: busybox:1.37
+    command: [grep, "Seccomp:", /proc/self/status]
+    %s
+`
+	if out, err := wl(fmt.Sprintf(pod, "securityContext: {privileged: true}"), "-n", "default", "apply", "-f", "-"); err == nil ||
+		!strings.Contains(out, "violates PodSecurity") {
+		l.t.Errorf("a privileged pod in namespace default: want a refusal by PodSecurity, got %v %s", err, out)
+	}
+	if out, err := wl(fmt.Sprintf(pod, ""), "-n", "default", "apply", "-f", "-"); err != nil {
+		l.t.Fatalf("an ordinary pod: %v %s", err, out)
+	}
+	l.eventually("an ordinary pod runs with seccomp", 5*time.Minute, func() string {
+		out, err := wl("", "-n", "default", "logs", "hardening")
+		if err != nil || !strings.Contains(out, "Seccomp:\t2") {
+			return fmt.Sprintf("%v %.200s", err, out)
+		}
+		return ""
+	})
+	_, _ = wl("", "-n", "default", "delete", "pod", "hardening", "--wait=false")
+	audit := func() string {
+		if family == "hosted" {
+			var all strings.Builder
+			for _, p := range strings.Fields(l.jsonpath("-n", l.ns, "get", "pods", "-l",
+				"component.kamaji.clastix.io/datastore="+l.ns+"."+cluster, "-o", "jsonpath={.items[*].metadata.name}")) {
+				all.WriteString(l.jsonpath("-n", l.ns, "logs", p, "-c", "kube-apiserver"))
+			}
+			return all.String()
+		}
+		node, _ := wl("", "get", "nodes", "-l", "node-role.kubernetes.io/control-plane", "-o", "jsonpath={.items[0].metadata.name}")
+		out, _ := wl("", "get", "--raw", "/api/v1/nodes/"+node+"/proxy/logs/kubernetes/audit/audit.log")
+		return out
+	}
+	l.eventually("the refusal is in the audit log", 2*time.Minute, func() string {
+		found, log := false, audit()
+		for line := range strings.Lines(log) {
+			if strings.Contains(line, `"requestObject"`) {
+				l.t.Fatalf("the audit log holds an object: %.500s", line)
+			}
+			found = found || strings.Contains(line, "audit.k8s.io") && strings.Contains(line, "violates PodSecurity")
+		}
+		if !found {
+			return fmt.Sprintf("not in %d bytes: %.300s", len(log), log)
+		}
+		return ""
+	})
+}
+
 type cisResult struct {
 	ID     string `json:"test_number"`
 	Text   string `json:"test_desc"`
