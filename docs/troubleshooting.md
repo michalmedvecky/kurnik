@@ -203,7 +203,10 @@ a cluster needs a worker for its `LoadBalancer` services.
 `kubectl -n tenant-<tenant> describe machine <machine>` shows this for about
 10 seconds while the node's `LoadBalancer` addresses move to another node. If
 it stays, the kurnik operator is not running (`kubectl -n kurnik-system get
-pods`) or the cluster is paused. The worker goes on once that is put right.
+pods`), or the cluster or the machine is paused (`spec.paused` of the Cluster,
+annotation `cluster.x-k8s.io/paused` on the Machine). A cluster paused before
+the worker was deleted shows no message at all. The worker goes on once that is
+put right.
 
 ### A volume claim stays Pending
 

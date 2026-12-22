@@ -40,7 +40,7 @@ limitations under the License.
 // neither) sign in to the workload cluster. KURNIK_LAB_OWNER_GROUP is then
 // the group of the first user only.
 //
-// Run: go test -tags=lab ./test/lab/ -timeout 60m -v
+// Run: go test -tags=lab ./test/lab/ -timeout 100m -v
 package lab
 
 import (
