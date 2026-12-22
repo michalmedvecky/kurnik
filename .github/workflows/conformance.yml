@@ -3,7 +3,7 @@ name: Kubernetes conformance
 # The conformance tests of Kubernetes (hydrophone) against a cluster of the
 # newest standard class and one of the newest hosted class, on the newest
 # Kubernetes version they offer, on the nested Proxmox of e2e-proxmox.yml.
-# Two to four hours, so weekly and by hand, not on every pull request.
+# Over an hour each, so weekly and by hand, not on every pull request.
 
 on:
   schedule:
