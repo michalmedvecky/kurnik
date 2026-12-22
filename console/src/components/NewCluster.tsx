@@ -403,6 +403,10 @@ export function NewClusterForm({
   });
   const [allReleases, setAllReleases] = useState(false);
   const newest = newestReleases(offered);
+  // The chosen one stays in the list also when a newer release appears.
+  const listedClasses = allReleases
+    ? offered
+    : offered.filter(o => newest.includes(o) || o.name === form.className);
   const cc = classOf(form.className);
   const cpSchema = cc ? sizeSchema(cc, 'controlPlaneSize') : null;
   const workerSchema = cc ? sizeSchema(cc, 'workerSize') : null;
@@ -504,7 +508,7 @@ export function NewClusterForm({
           onChange={e => chooseClass(e.target.value)}
           sx={{ mb: 1 }}
         >
-          {(allReleases ? offered : newest).map(o => (
+          {listedClasses.map(o => (
             <FormControlLabel
               key={o.name}
               value={o.name}
