@@ -26,15 +26,21 @@ ctx=kind-$kind_cluster
 ns=kurnik-monitoring
 k() { kubectl --context "$ctx" "$@"; }
 
+# An installation has it; the operator reads the store of its backups there.
+k create namespace kurnik-system
 echo "== install with kurnik monitoring"
 (cd "$root" && go run ./cmd/kurnik monitoring --kind-cluster "$kind_cluster" --operator-image "$image" \
   --load-images --monitoring-address 127.0.0.1)
 [[ $(k -n $ns get configmap kurnik-monitoring-gateway -o jsonpath='{.data.url}') == https://127.0.0.1:30443 ]]
 echo "== a second run without the options keeps what the first set"
+etcd_key() { k -n kurnik-system get secret kurnik-etcd-store -o jsonpath='{.data.secretAccessKey}'; }
+backup_key=$(etcd_key)
+[[ -n $backup_key ]] || { echo "FAIL  no store for the backups of clusters' etcd" >&2; exit 1; }
 key=$(k -n $ns get secret mimir-s3 -o jsonpath='{.data.MIMIR_S3_SECRET_ACCESS_KEY}')
 (cd "$root" && go run ./cmd/kurnik monitoring --kind-cluster "$kind_cluster" --operator-image "$image")
 [[ $(k -n $ns get secret mimir-s3 -o jsonpath='{.data.MIMIR_S3_SECRET_ACCESS_KEY}') == "$key" ]] ||
   { echo "FAIL  a second run replaced the object store key" >&2; exit 1; }
+[[ $(etcd_key) == "$backup_key" ]] || { echo "FAIL  a second run replaced the backups' key" >&2; exit 1; }
 [[ $(k -n $ns get configmap kurnik-monitoring-gateway -o jsonpath='{.data.url}') == https://127.0.0.1:30443 ]] ||
   { echo "FAIL  a second run lost the gateway address" >&2; exit 1; }
 [[ $(k -n $ns get certificate kurnik-monitoring-gateway -o jsonpath='{.spec.ipAddresses[0]}') == 127.0.0.1 ]] ||

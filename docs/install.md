@@ -429,7 +429,8 @@ keeps the installation ID and what exists.
 | `--monitoring=false` | No managed monitoring at all. |
 | `--monitoring-series N` | Size Mimir for N active series of all tenants (default 200000). See [sizing](monitoring-sizing.md). |
 | `--monitoring-storage-size 50Gi` | Size of the bundled object store (default 20Gi). |
-| `--monitoring-s3-endpoint`, `--monitoring-s3-bucket`, `--monitoring-s3-credentials-file`, `--monitoring-s3-region`, `--monitoring-s3-insecure` | Your own S3 store instead of the bundled one ([quick start](poc-quickstart.md#managed-monitoring)). |
+| `--monitoring-s3-endpoint`, `--monitoring-s3-bucket`, `--monitoring-s3-credentials-file`, `--monitoring-s3-region`, `--monitoring-s3-insecure` | Your own S3 store instead of the bundled one ([quick start](poc-quickstart.md#managed-monitoring)). [Backups of the tenants' clusters](cluster-backup.md) go there too, also with `--monitoring=false`. |
+| `--backup-recipients-file FILE` | Public age keys whose owners can open those backups when this installation is gone. |
 | `--oidc-issuer-url`, `--oidc-client-id`, ... | Let tenant owners sign in to their clusters with your identity provider ([quick start](poc-quickstart.md#install)). |
 | `--bootstrap-storages N` | Bootstrap storages to make, one per tenant (default 16). |
 | `--new-platform-token` | Replace the platform user's token, for example after a leak. |

@@ -5,7 +5,7 @@
 # alerts keep; the kurnik_* series come from the operator (job
 # kurnik-platform, contract section 7a). Keep this a single group; its name carries a version so a
 # change replaces it.
-name: kurnik-default-v3
+name: kurnik-default-v4
 interval: 1m
 rules:
 - alert: KurnikTargetDown
@@ -100,6 +100,21 @@ rules:
   labels: { severity: warning }
   annotations:
     summary: "{{ $value }} machine(s) of cluster {{ $labels.cluster }} deleting for over an hour; their conditions say what holds them (a pod disruption budget, a volume, Proxmox)"
+- alert: KurnikEtcdBackupOverdue
+  # The last scheduled snapshot is older than twice the cluster's interval.
+  expr: kurnik_cluster_etcd_backup_overdue{job="kurnik-platform"} == 1
+  for: 15m
+  labels: { severity: warning }
+  annotations:
+    summary: "Cluster {{ $labels.cluster }} has no recent backup of its etcd; the condition EtcdBackup of the Cluster says why"
+- alert: KurnikEtcdBackupQuotaNearlyUsed
+  expr: |
+    kurnik_tenant_etcd_backup_bytes{job="kurnik-platform"}
+      / (kurnik_tenant_etcd_backup_quota_bytes{job="kurnik-platform"} > 0) >= 0.9
+  for: 15m
+  labels: { severity: warning }
+  annotations:
+    summary: "Backups take {{ $value | humanizePercentage }} of the tenant's quota for them; when it is full, no new ones are taken. Keep fewer (annotation kurnik.run/etcd-backup-keep on a Cluster) or ask the platform admin for a larger spec.quota.etcdBackups"
 - alert: KurnikPlatformMetricsMissing
   # The operator writes the kurnik_* series every minute; without them the
   # quota, refusal, node pool, controller and machine alerts cannot fire.

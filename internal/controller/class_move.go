@@ -32,6 +32,9 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/etcdarchive"
 )
 
 // A move takes a running cluster to a newer class release (decision 0038).
@@ -180,6 +183,9 @@ func (r *ClusterReconciler) prepareMove(ctx context.Context, c *unstructured.Uns
 	if err != nil || missing != "" {
 		return missing, err
 	}
+	if waiting, err := r.backupBeforeMove(ctx, c, m); err != nil || waiting != "" {
+		return waiting, err
+	}
 	records, err := r.chartRecords(ctx, c)
 	if err != nil {
 		return "", err
@@ -230,6 +236,29 @@ func (r *ClusterReconciler) prepareMove(ctx context.Context, c *unstructured.Uns
 	setGrantLabels(c, tenantName)
 	_ = unstructured.SetNestedField(c.Object, false, "spec", "paused")
 	return "", r.enterPhase(ctx, c, m, MoveUpdatingAddons, "The nodes are held; the add-ons are being updated")
+}
+
+// moveBackupWait is how long a move waits for the snapshot before it.
+const moveBackupWait = 5 * time.Minute
+
+// backupBeforeMove waits until the cluster's etcd is backed up. A cluster
+// without backups, or one whose backup keeps failing, moves all the same: a
+// move does not touch the data, and may be what cures the cluster.
+func (r *ClusterReconciler) backupBeforeMove(ctx context.Context, c *unstructured.Unstructured, m *ClassMove) (string, error) {
+	cond := meta.FindStatusCondition(clusterConditions(c), ConditionEtcdBackup)
+	if cond == nil || slices.Contains(backupsOff, cond.Reason) || time.Since(m.Since.Time) > moveBackupWait {
+		return "", nil
+	}
+	var l kurnikv1.EtcdSnapshotList
+	if err := r.List(ctx, &l, client.InNamespace(c.GetNamespace()), client.MatchingLabels{LabelClusterName: c.GetName()}); err != nil {
+		return "", err
+	}
+	for _, s := range l.Items {
+		if s.Spec.ClusterUID == string(c.GetUID()) && s.Spec.Reason == etcdarchive.ReasonBefore+m.To && !s.Spec.Time.Before(&m.Since) {
+			return "", nil
+		}
+	}
+	return "a snapshot of the cluster's etcd is taken first", nil
 }
 
 // updateAddons waits until the new set's charts are deployed.

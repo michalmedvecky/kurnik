@@ -35,9 +35,11 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/yaml"
 
 	"github.com/michalmedvecky/kurnik"
+	"github.com/michalmedvecky/kurnik/internal/controller"
 )
 
 // Managed monitoring (decision 0031, contract dev-docs/contracts/monitoring.md):
@@ -54,12 +56,23 @@ const (
 	keyKind         = "kind"
 	keyTarget       = "target"
 	keyPatch        = "patch"
+	keyNamespace    = "namespace"
+)
+
+// Mimir's settings for its object store, in the Secret mimir-s3.
+const (
+	mimirEndpoint  = "MIMIR_S3_ENDPOINT"
+	mimirBucket    = "MIMIR_S3_BUCKET"
+	mimirRegion    = "MIMIR_S3_REGION"
+	mimirAccessKey = "MIMIR_S3_ACCESS_KEY_ID"
+	mimirSecretKey = "MIMIR_S3_SECRET_ACCESS_KEY"
+	mimirInsecure  = "MIMIR_S3_INSECURE"
 )
 
 // object is a namespaced object of the monitoring namespace in YAML.
 func object(kind, name string, fields map[string]any) []byte {
 	o := map[string]any{"apiVersion": "v1", keyKind: kind,
-		"metadata": map[string]any{keyName: name, "namespace": monitoringNS}}
+		"metadata": map[string]any{keyName: name, keyNamespace: monitoringNS}}
 	maps.Copy(o, fields)
 	b, _ := yaml.Marshal(o)
 	return b
@@ -77,6 +90,9 @@ type monitoringOptions struct {
 	// sized for; 0 until fill.
 	series int
 	s3     siteS3
+	// backupRecipients is a file of age public keys that can open the backups
+	// of clusters' etcd besides the operator.
+	backupRecipients string
 }
 
 // siteS3 is the installation's own object store; empty endpoint means the
@@ -97,17 +113,24 @@ func (o *monitoringOptions) flags(f *flag.FlagSet) {
 		"sized for (docs/monitoring-sizing.md); default %d, or what an earlier run set", defaultSeries))
 	f.StringVar(&o.s3.endpoint, "monitoring-s3-endpoint", "",
 		"host[:port] of the installation's own S3 store, instead of the bundled one")
-	f.StringVar(&o.s3.bucket, "monitoring-s3-bucket", "", "bucket in that store, for kurnik's metrics only")
+	f.StringVar(&o.s3.bucket, "monitoring-s3-bucket", "", "bucket in that store, for kurnik's metrics and backups only")
 	f.StringVar(&o.s3.region, "monitoring-s3-region", "", "region of that store, if it needs one")
 	f.StringVar(&o.s3.credentialsFile, "monitoring-s3-credentials-file", "",
 		"file with one line access-key:secret-key for that bucket")
 	f.BoolVar(&o.s3.insecure, "monitoring-s3-insecure", false, "talk to that store over plain HTTP")
+	f.StringVar(&o.backupRecipients, "backup-recipients-file", "", "file with age public keys, one per line, whose "+
+		"owners can open the backups of clusters' etcd besides this installation")
 }
 
 // validate checks the options before anything is installed.
 func (o monitoringOptions) validate() error {
+	if o.backupRecipients != "" {
+		if _, err := readRecipients(nil, []string{o.backupRecipients}); err != nil {
+			return fmt.Errorf("--backup-recipients-file: %w", err)
+		}
+	}
 	if !o.enabled {
-		return nil
+		return o.s3.validate() // still the store of the backups
 	}
 	if o.series != 0 && (o.series < minSeries || o.series > maxSeries) {
 		return fmt.Errorf("--monitoring-series %d: give between %d and %d", o.series, minSeries, maxSeries)
@@ -117,7 +140,10 @@ func (o monitoringOptions) validate() error {
 			return err
 		}
 	}
-	s := o.s3
+	return o.s3.validate()
+}
+
+func (s siteS3) validate() error {
 	if s.endpoint == "" {
 		if s.bucket != "" || s.credentialsFile != "" || s.region != "" || s.insecure {
 			return errors.New("the --monitoring-s3-* options need --monitoring-s3-endpoint")
@@ -172,14 +198,19 @@ func imageRef(ref string) (name, tag string) {
 	return ref, "latest"
 }
 
-// objectStoreOverlay is the bundled object store with its volume's size.
-func (o monitoringOptions) objectStoreOverlay() []byte {
+// objectStoreOverlay is the bundled object store with its volume's size and a
+// hash of the backups' key: it reads its keys only at start.
+func (o monitoringOptions) objectStoreOverlay(keyHash string) []byte {
 	b, _ := yaml.Marshal(map[string]any{
 		"resources": []any{"../config/monitoring/object-store"},
 		"patches": []any{map[string]any{
 			keyTarget: map[string]any{keyKind: "PersistentVolumeClaim", keyName: "seaweedfs-data"},
 			keyPatch: fmt.Sprintf(`[{"op":"replace","path":"/spec/resources/requests/storage","value":%q}]`,
 				o.storageSize),
+		}, map[string]any{
+			keyTarget: map[string]any{keyKind: "Deployment", keyName: "seaweedfs"},
+			keyPatch: fmt.Sprintf(`[{"op":"add","path":"/spec/template/metadata/annotations",`+
+				`"value":{"kurnik.run/object-store":%q}}]`, keyHash),
 		}},
 	})
 	return b
@@ -320,7 +351,7 @@ func readPrevious(ctx string) (previous, error) {
 }
 
 // endpoint is the object store an earlier run configured, if any.
-func (p previous) endpoint() string { return string(p.s3["MIMIR_S3_ENDPOINT"]) }
+func (p previous) endpoint() string { return string(p.s3[mimirEndpoint]) }
 
 // fill takes what the options leave out from an earlier run, so running
 // kurnik init again without the --monitoring-* options changes nothing.
@@ -345,8 +376,35 @@ func (o monitoringOptions) site() bool { return o.s3.endpoint != "" || o.keepSit
 // installMonitoring installs or updates managed monitoring in the cluster
 // of kubectl context ctx, with the manifests unpacked in dir.
 func (o monitoringOptions) install(ctx, dir, image string) error {
+	prevEtcd, err := etcdStore(ctx)
+	if err != nil {
+		return err
+	}
 	if !o.enabled {
-		return nil
+		if o.s3.endpoint == "" {
+			if o.backupRecipients != "" {
+				if prevEtcd == nil {
+					return errors.New("--backup-recipients-file without a store for backups: without managed monitoring, " +
+						"name your own S3 store with --monitoring-s3-endpoint and the options with it")
+				}
+				store := map[string]string{}
+				for k, v := range prevEtcd {
+					store[k] = string(v)
+				}
+				return o.applyEtcdStore(ctx, store, prevEtcd)
+			}
+			if prevEtcd == nil {
+				fmt.Println("  Clusters' etcd is not backed up: without managed monitoring that needs your own S3 store,\n" +
+					"  --monitoring-s3-endpoint and the options with it.")
+			}
+			return nil
+		}
+		step("Backups of clusters' etcd")
+		env, err := o.siteStore()
+		if err != nil {
+			return err
+		}
+		return o.applyEtcdStore(ctx, siteEtcdStore(env), prevEtcd)
 	}
 	step("Managed monitoring")
 	kubectl := func(args ...string) error { return run("kubectl", append([]string{flagContext, ctx}, args...)...) }
@@ -360,8 +418,11 @@ func (o monitoringOptions) install(ctx, dir, image string) error {
 	if err != nil {
 		return err
 	}
+	if prev.endpoint() == "" {
+		prev.s3 = siteOfBackups(prevEtcd)
+	}
 	o.fill(prev)
-	env, err := o.objectStoreSecrets(ctx, prev)
+	env, etcd, err := o.objectStoreSecrets(ctx, prev, prevEtcd)
 	if err != nil {
 		return err
 	}
@@ -377,13 +438,13 @@ func (o monitoringOptions) install(ctx, dir, image string) error {
 	}
 	if !o.site() {
 		// The bucket before Mimir: Mimir does not create it.
-		if err := applyKustomize("object-store-overlay", o.objectStoreOverlay()); err != nil {
+		if err := applyKustomize("object-store-overlay", o.objectStoreOverlay(hashEnv(etcd))); err != nil {
 			return err
 		}
 		if err := kubectl("-n", monitoringNS, "rollout", "status", "deploy/seaweedfs", "--timeout=5m"); err != nil {
 			return err
 		}
-		if err := createBucket(ctx, bucketWait); err != nil {
+		if err := createBuckets(ctx, bucketWait); err != nil {
 			return err
 		}
 	} else if prev.endpoint() == bundledEndpoint {
@@ -392,6 +453,9 @@ func (o monitoringOptions) install(ctx, dir, image string) error {
 		_ = kubectl("-n", monitoringNS, "delete", "deployment,service,networkpolicy", "seaweedfs", "--ignore-not-found")
 		fmt.Printf("  The bundled object store is stopped. Its volume keeps the metrics stored so far; delete it\n"+
 			"  when they are no longer needed: kubectl -n %s delete pvc seaweedfs-data\n", monitoringNS)
+	}
+	if err := o.applyEtcdStore(ctx, etcd, prevEtcd); err != nil {
+		return err
 	}
 	// Mimir reads the limits file at start; the operator fills it.
 	limits := "--from-literal=runtime.yaml=overrides: {}\n"
@@ -411,6 +475,7 @@ func (o monitoringOptions) install(ctx, dir, image string) error {
 		}
 	}
 	o.warnOvercommit(ctx)
+	o.warnBackupRoom(ctx)
 	if o.address == "" {
 		fmt.Printf("  No --monitoring-address: clusters get no managed monitoring until it is set. Run kurnik init\n"+
 			"  again with --monitoring-address <management cluster address>[:%d].\n", gatewayNodePort)
@@ -439,67 +504,86 @@ func hashEnv(env map[string]string) string {
 
 // objectStoreSecrets writes the S3 settings Mimir reads, and for the
 // bundled store its access key. An existing key is kept: Mimir's data is
-// under it. It returns the settings, or nil when a site store an earlier
-// run configured is kept as it is.
-func (o monitoringOptions) objectStoreSecrets(ctx string, prev previous) (map[string]string, error) {
+// under it. It returns the settings, and those of the backups of clusters'
+// etcd, which use the same store.
+func (o monitoringOptions) objectStoreSecrets(ctx string, prev previous, prevEtcd map[string][]byte) (
+	env, etcd map[string]string, err error) {
 	if o.keepSiteS3 {
-		env := map[string]string{}
+		env = map[string]string{}
 		for k, v := range prev.s3 {
 			env[k] = string(v)
 		}
-		return env, nil
+		return env, siteEtcdStore(env), apply(ctx, secretManifest("mimir-s3", env))
 	}
-	env := map[string]string{"MIMIR_S3_INSECURE": "false"}
 	if o.s3.endpoint != "" {
-		access, secret, err := readS3Credentials(o.s3.credentialsFile)
-		if err != nil {
-			return nil, err
+		if env, err = o.siteStore(); err != nil {
+			return nil, nil, err
 		}
-		fmt.Printf("  Checking bucket %s at %s\n", o.s3.bucket, o.s3.endpoint)
-		if err := checkBucket(o.s3, access, secret); err != nil {
-			return nil, err
-		}
-		env["MIMIR_S3_ENDPOINT"], env["MIMIR_S3_BUCKET"] = o.s3.endpoint, o.s3.bucket
-		env["MIMIR_S3_REGION"] = o.s3.region
-		env["MIMIR_S3_ACCESS_KEY_ID"], env["MIMIR_S3_SECRET_ACCESS_KEY"] = access, secret
-		env["MIMIR_S3_INSECURE"] = strconv.FormatBool(o.s3.insecure)
+		etcd = siteEtcdStore(env)
 		_ = run("kubectl", flagContext, ctx, "-n", monitoringNS, "delete", "secret", "seaweedfs-s3", "--ignore-not-found")
 	} else {
+		env = map[string]string{}
 		access, secret := bundledBucket, ""
-		if prev.endpoint() == bundledEndpoint && len(prev.s3["MIMIR_S3_SECRET_ACCESS_KEY"]) > 0 {
-			access, secret = string(prev.s3["MIMIR_S3_ACCESS_KEY_ID"]), string(prev.s3["MIMIR_S3_SECRET_ACCESS_KEY"])
+		if prev.endpoint() == bundledEndpoint && len(prev.s3[mimirSecretKey]) > 0 {
+			access, secret = string(prev.s3[mimirAccessKey]), string(prev.s3[mimirSecretKey])
 		} else {
 			b := make([]byte, 20)
 			if _, err := rand.Read(b); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			secret = hex.EncodeToString(b)
 		}
-		env["MIMIR_S3_ENDPOINT"], env["MIMIR_S3_BUCKET"], env["MIMIR_S3_INSECURE"] = bundledEndpoint, bundledBucket, "true"
-		env["MIMIR_S3_ACCESS_KEY_ID"], env["MIMIR_S3_SECRET_ACCESS_KEY"] = access, secret
-		s3, err := seaweedS3Config(access, secret)
+		env[mimirEndpoint], env[mimirBucket], env[mimirInsecure] = bundledEndpoint, bundledBucket, "true"
+		env[mimirAccessKey], env[mimirSecretKey] = access, secret
+		if etcd, err = bundledEtcdStore(prevEtcd); err != nil {
+			return nil, nil, err
+		}
+		s3, err := seaweedS3Config(access, secret, etcd[controller.KeyStoreSecretKey])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := apply(ctx, secretManifest("seaweedfs-s3", map[string]string{"s3.json": string(s3)})); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return env, apply(ctx, secretManifest("mimir-s3", env))
+	return env, etcd, apply(ctx, secretManifest("mimir-s3", env))
+}
+
+// siteStore checks the site's own store and returns Mimir's settings for it.
+func (o monitoringOptions) siteStore() (map[string]string, error) {
+	access, secret, err := readS3Credentials(o.s3.credentialsFile)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Printf("  Checking bucket %s at %s\n", o.s3.bucket, o.s3.endpoint)
+	if err := checkBucket(o.s3, access, secret); err != nil {
+		return nil, err
+	}
+	return map[string]string{
+		mimirEndpoint:  o.s3.endpoint,
+		mimirBucket:    o.s3.bucket,
+		mimirRegion:    o.s3.region,
+		mimirAccessKey: access,
+		mimirSecretKey: secret,
+		mimirInsecure:  strconv.FormatBool(o.s3.insecure),
+	}, nil
 }
 
 // bundledEndpoint is the bundled store's S3 service.
 const bundledEndpoint = "seaweedfs." + monitoringNS + ".svc:8333"
 
-// seaweedS3Config is SeaweedFS's identity file: one key, allowed only on
-// Mimir's bucket.
-func seaweedS3Config(access, secret string) ([]byte, error) {
-	b := bundledBucket
-	return json.Marshal(map[string]any{"identities": []any{map[string]any{
-		keyName:       bundledBucket,
-		"credentials": []any{map[string]any{"accessKey": access, "secretKey": secret}},
-		"actions":     []any{"Admin:" + b, "Read:" + b, "Write:" + b, "List:" + b, "Tagging:" + b},
-	}}})
+// seaweedS3Config is SeaweedFS's identity file: a key for Mimir and one for
+// the backups, each allowed only on its own bucket.
+func seaweedS3Config(access, secret, etcdSecret string) ([]byte, error) {
+	identity := func(b, access, secret string) map[string]any {
+		return map[string]any{
+			keyName:       b,
+			"credentials": []any{map[string]any{"accessKey": access, "secretKey": secret}},
+			"actions":     []any{"Admin:" + b, "Read:" + b, "Write:" + b, "List:" + b, "Tagging:" + b},
+		}
+	}
+	return json.Marshal(map[string]any{"identities": []any{
+		identity(bundledBucket, access, secret), identity(etcdBucket, etcdBucket, etcdSecret)}})
 }
 
 func secretManifest(name string, data map[string]string) []byte {
@@ -523,21 +607,30 @@ func createIfMissing(ctx, kind, name string, args ...string) error {
 // port opens before its filer is ready.
 const bucketWait = 3 * time.Minute
 
-// createBucket creates Mimir's bucket in the bundled store, which Mimir
-// does not do itself.
-func createBucket(ctx string, wait time.Duration) error {
+// createBuckets creates the bundled store's buckets, which neither Mimir nor
+// the operator does.
+func createBuckets(ctx string, wait time.Duration) error {
 	deadline := time.Now().Add(wait)
+	for _, b := range []string{bundledBucket, etcdBucket} {
+		if err := createBucket(ctx, b, deadline); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func createBucket(ctx, bucket string, deadline time.Time) error {
 	for {
 		_, _ = output("kubectl", flagContext, ctx, "-n", monitoringNS, "exec", "deploy/seaweedfs", "--",
-			"sh", "-c", "echo 's3.bucket.create -name "+bundledBucket+"' | weed shell")
+			"sh", "-c", "echo 's3.bucket.create -name "+bucket+"' | weed shell")
 		out, err := output("kubectl", flagContext, ctx, "-n", monitoringNS, "exec", "deploy/seaweedfs", "--",
 			"sh", "-c", "echo s3.bucket.list | weed shell")
-		if err == nil && hasBucket(out, bundledBucket) {
+		if err == nil && hasBucket(out, bucket) {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the bundled object store did not create bucket %s within %s; see "+
-				"kubectl -n %s logs deploy/seaweedfs", bundledBucket, wait, monitoringNS)
+			return fmt.Errorf("the bundled object store did not create bucket %s in time; see "+
+				"kubectl -n %s logs deploy/seaweedfs", bucket, monitoringNS)
 		}
 		time.Sleep(5 * time.Second)
 	}
@@ -607,6 +700,39 @@ func (o monitoringOptions) warnOvercommit(ctx string) {
 			"  sized for. Run kurnik init again with --monitoring-series %d, or lower spec.quota.metrics.activeSeries\n"+
 			"  of some tenants (docs/monitoring-sizing.md).\n", sum, series, sum)
 	}
+}
+
+// warnBackupRoom says when the tenants' quotas for backups add up to more than
+// the bundled store holds: backups could then take the room of the metrics.
+func (o monitoringOptions) warnBackupRoom(ctx string) {
+	size, err := resource.ParseQuantity(o.storageSize)
+	if err != nil || o.site() {
+		return
+	}
+	out, err := output("kubectl", flagContext, ctx, "get", "tenants",
+		"-o", "jsonpath={range .items[*]}q{.spec.quota.etcdBackups.storageGiB}{\"\\n\"}{end}")
+	if err != nil {
+		return
+	}
+	if sum := sumBackupQuotas(out); sum<<30 > size.Value() {
+		fmt.Printf("  Warning: the tenants' quotas for backups add up to %d GiB, more than the %s of the bundled object\n"+
+			"  store, which the metrics share. Give your own S3 store (--monitoring-s3-endpoint), a larger\n"+
+			"  --monitoring-storage-size, or lower spec.quota.etcdBackups.storageGiB of some tenants.\n", sum, o.storageSize)
+	}
+}
+
+// sumBackupQuotas adds the tenants' quotas in GiB, one per line after a "q".
+// A tenant without one has the default.
+func sumBackupQuotas(lines string) (sum int64) {
+	for l := range strings.SplitSeq(lines, "\n") {
+		q, found := strings.CutPrefix(strings.TrimSpace(l), "q")
+		if n, err := strconv.ParseInt(q, 10, 64); err == nil {
+			sum += n
+		} else if found {
+			sum += controller.DefaultBackupGiB
+		}
+	}
+	return sum
 }
 
 // sumQuotas adds the tenants' activeSeries, one per line.

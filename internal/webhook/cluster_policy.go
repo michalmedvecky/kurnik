@@ -37,6 +37,7 @@ const (
 	reasonPlatformClassOnly = "[PlatformClassOnly]"
 	reasonPlatformField     = "[PlatformField]"
 	reasonNotGranted        = "[NotGranted]"
+	reasonEtcdBackup        = "[EtcdBackup]"
 )
 
 // maxClusterName is the longest cluster name: VM names and tags are derived
@@ -111,7 +112,7 @@ func createRules(u *unstructured.Unstructured) []string {
 		}
 	}
 	for _, k := range sortedKeys(u.GetAnnotations()) {
-		if strings.HasPrefix(k, platformPrefix) && k != annotationPausedByPlatform {
+		if strings.HasPrefix(k, platformPrefix) && k != annotationPausedByPlatform && !ownersAnnotation(k) {
 			broken = append(broken, fmt.Sprintf("%s Cluster %q sets annotation %s, which only the platform sets. "+
 				"Remove it and apply the cluster again.", reasonPlatformField, name, k))
 		}
@@ -122,7 +123,22 @@ func createRules(u *unstructured.Unstructured) []string {
 				"Remove it and apply the cluster again.", reasonPlatformField, name, k))
 		}
 	}
-	return broken
+	return append(broken, backupRules(u)...)
+}
+
+// ownersAnnotation tells whether a kurnik.run/ annotation is the cluster
+// owner's to set.
+func ownersAnnotation(k string) bool {
+	return k == controller.AnnotationBackupHours || k == controller.AnnotationBackupKeep
+}
+
+// backupRules refuses a backup schedule that cannot be read.
+func backupRules(u *unstructured.Unstructured) []string {
+	if _, _, err := controller.BackupSchedule(u); err != nil {
+		return []string{fmt.Sprintf("%s Cluster %q: %s. Remove it for kurnik's own schedule.", reasonEtcdBackup, u.GetName(),
+			strings.ReplaceAll(err.Error(), "\n", "; "))}
+	}
+	return nil
 }
 
 // topologyRules refuses a Cluster without a managed topology and one whose
@@ -303,6 +319,7 @@ func updateRules(oldU, newU *unstructured.Unstructured, restoreKurnik bool) []st
 				"Leave it as it is.", reasonPlatformField, name, k))
 		}
 	}
+	broken = append(broken, backupRules(newU)...)
 	broken = append(broken, topologyRules(newU)...)
 	broken = append(broken, topologyMetadataRules(newU)...)
 	broken = append(broken, poolBoundsRules(oldU, newU)...)

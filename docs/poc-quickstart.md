@@ -242,7 +242,7 @@ with it.
 
 - **Your own object store.** If you run S3 already (Ceph RGW, a storage
   appliance), give it instead of the bundled one: `--monitoring-s3-endpoint
-  s3.example.com --monitoring-s3-bucket kurnik-metrics
+  s3.example.com --monitoring-s3-bucket kurnik
   --monitoring-s3-credentials-file s3-key` (one line `access-key:secret-key`,
   a key for that bucket only), `--monitoring-s3-region` if the store needs
   one and `--monitoring-s3-insecure` for plain HTTP. `kurnik init` lists,
@@ -294,7 +294,8 @@ spec:
 The quota also has a metrics part for managed monitoring, which defaults to
 `metrics: { activeSeries: 100000, samplesPerSecond: 20000, retentionDays: 30 }`.
 Writes beyond the active series or the rate are refused; `activeSeries: 0`
-gives the tenant no managed monitoring.
+gives the tenant no managed monitoring. `etcdBackups: { storageGiB: 10 }` is
+what the [backups of its clusters](cluster-backup.md) may take.
 
 Instead of a network of its own, a tenant can use a vnet or bridge that the
 Proxmox administrator prepared: `network.existingVnet: <zone>/<vnet>`. With

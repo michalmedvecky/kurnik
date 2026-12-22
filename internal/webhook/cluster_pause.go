@@ -230,16 +230,16 @@ func platformAdmin(u authenticationv1.UserInfo) bool {
 	return slices.Contains(u.Groups, "system:masters") || slices.Contains(u.Groups, "kubeadm:cluster-admins")
 }
 
-// changedPlatformAnnotation returns the first kurnik.run/ annotation that was
-// added, removed or changed, or "".
+// changedPlatformAnnotation returns the first annotation of the platform's that
+// was added, removed or changed, or "".
 func changedPlatformAnnotation(oldA, newA map[string]string) string {
 	for k, v := range newA {
-		if strings.HasPrefix(k, platformPrefix) && oldA[k] != v {
+		if strings.HasPrefix(k, platformPrefix) && oldA[k] != v && !ownersAnnotation(k) {
 			return k
 		}
 	}
 	for k := range oldA {
-		if _, ok := newA[k]; strings.HasPrefix(k, platformPrefix) && !ok {
+		if _, ok := newA[k]; strings.HasPrefix(k, platformPrefix) && !ok && !ownersAnnotation(k) {
 			return k
 		}
 	}

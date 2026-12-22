@@ -26,6 +26,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	"github.com/michalmedvecky/kurnik/internal/controller"
 )
 
 func cluster(ann map[string]string, paused bool, vars ...map[string]any) map[string]any {
@@ -64,6 +66,41 @@ func update(t *testing.T, oldObj, newObj map[string]any) admission.Response {
 		OldObject: runtime.RawExtension{Raw: o},
 		Object:    runtime.RawExtension{Raw: n},
 	}})
+}
+
+// The backup schedule is the owner's; what cannot be read is refused.
+func TestBackupScheduleRules(t *testing.T) {
+	cluster := func(ann map[string]string) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{}
+		u.SetName("web")
+		u.SetAnnotations(ann)
+		return u
+	}
+	find := func(broken []string) string {
+		for _, b := range broken {
+			if strings.HasPrefix(b, reasonEtcdBackup) || strings.HasPrefix(b, reasonPlatformField) {
+				return b
+			}
+		}
+		return ""
+	}
+	for name, c := range map[string]struct{ value, want string }{
+		"set": {"12", ""}, "off": {"0", ""}, "no number": {"weekly", `is "weekly"; it must be a whole number from 0 to 1000`}, "negative": {"-1", "from 0 to 1000"},
+	} {
+		u := cluster(map[string]string{controller.AnnotationBackupKeep: c.value})
+		for op, got := range map[string]string{"create": find(createRules(u)), "change": find(updateRules(cluster(nil), u, false))} {
+			if (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
+				t.Errorf("%s, %s: %q", name, op, got)
+			}
+		}
+		if got := find(updateRules(u, cluster(nil), false)); got != "" {
+			t.Errorf("%s: removing it: %q", name, got)
+		}
+	}
+	u := cluster(map[string]string{controller.AnnotationBackupHours: "0"})
+	if find(createRules(u)) == "" {
+		t.Error("a backup every 0 hours was admitted")
+	}
 }
 
 func TestUpdateProtectsPlatformFields(t *testing.T) {

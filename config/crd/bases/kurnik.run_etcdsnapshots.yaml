@@ -1,0 +1,117 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: etcdsnapshots.kurnik.run
+spec:
+  group: kurnik.run
+  names:
+    kind: EtcdSnapshot
+    listKind: EtcdSnapshotList
+    plural: etcdsnapshots
+    singular: etcdsnapshot
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.clusterName
+      name: Cluster
+      type: string
+    - jsonPath: .spec.time
+      name: Time
+      type: string
+    - jsonPath: .spec.reason
+      name: Reason
+      type: string
+    - jsonPath: .spec.kubernetesVersion
+      name: Kubernetes
+      type: string
+    - jsonPath: .spec.class
+      name: Class
+      type: string
+    - jsonPath: .spec.sizeBytes
+      name: Bytes
+      type: integer
+    - jsonPath: .spec.expires
+      name: Expires
+      priority: 1
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          EtcdSnapshot is one stored snapshot of a cluster's etcd (decision 0039).
+          The operator makes the objects from what is in the store and keeps them in
+          step with it; a change or deletion of one changes nothing in the store.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: EtcdSnapshotSpec describes a stored snapshot. Only the operator
+              writes it.
+            properties:
+              class:
+                description: class is the class release the cluster was on.
+                type: string
+              clusterName:
+                description: clusterName is the Cluster the snapshot is of.
+                type: string
+              clusterUID:
+                description: |-
+                  clusterUID tells that Cluster from another of the same name. Only the
+                  Cluster with this UID can be restored from the snapshot.
+                type: string
+              expires:
+                description: 'expires is set once the Cluster is gone: the snapshot
+                  is deleted then.'
+                format: date-time
+                type: string
+              kubernetesVersion:
+                description: kubernetesVersion of the cluster's control plane at that
+                  time.
+                type: string
+              reason:
+                description: 'reason: scheduled, before-<version or class release>
+                  or before-restore.'
+                type: string
+              sizeBytes:
+                description: |-
+                  sizeBytes is what the snapshot takes from the tenant's quota:
+                  compressed and encrypted.
+                format: int64
+                type: integer
+              time:
+                description: time is when the snapshot was taken.
+                format: date-time
+                type: string
+            required:
+            - class
+            - clusterName
+            - clusterUID
+            - kubernetesVersion
+            - reason
+            - sizeBytes
+            - time
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

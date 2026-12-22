@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package v1alpha1 contains the kurnik.run/v1alpha1 API: ProxmoxEnvironment and Tenant.
+// Package v1alpha1 contains the kurnik.run/v1alpha1 API: ProxmoxEnvironment, Tenant and EtcdSnapshot.
 // +kubebuilder:object:generate=true
 // +groupName=kurnik.run
 package v1alpha1

@@ -158,6 +158,8 @@ cluster smaller; it starts within about a minute once it fits.
 - `[ClassChange]`: a running cluster cannot move to that class release; the
   message says why, and which releases take the cluster, if any do. Until one
   does, create a new cluster.
+- `[EtcdBackup]`: a [backup annotation](cluster-backup.md#change-the-schedule)
+  is not a whole number within its limits.
 - `[NativeRoutingNotAllowed]`: `nativeRouting: true` needs an admin's
   annotation on the tenant (quick start, Tenant isolation).
 

@@ -183,6 +183,18 @@ rules:
 - apiGroups:
   - kurnik.run
   resources:
+  - etcdsnapshots
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - kurnik.run
+  resources:
   - proxmoxenvironments
   - tenants
   verbs:
