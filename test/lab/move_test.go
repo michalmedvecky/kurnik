@@ -248,6 +248,11 @@ spec:
 	if appSilent > maxSilence {
 		t.Errorf("the application did not answer for %s; want at most %s", appSilent.Round(time.Second), maxSilence)
 	}
+
+	// 5. Not about the move: this is the cluster that can lose any one node.
+	if controlPlanes(t) == 3 {
+		l.nodeFailureCheck(moveName, address["roll"], address["smoke"], wl)
+	}
 }
 
 // testRelease makes a class release and its add-on set from the newest one.
