@@ -85,7 +85,9 @@ kurnik backup --to /mnt/backups/kurnik --recipients-file /etc/kurnik/backup.pub 
 ```
 
 `--keep N` deletes the oldest archives of this installation there beyond N.
-`kurnik backup -h` lists every option.
+If a CA of your own signed the store's certificate, add
+`--s3-ca-file site-ca.pem`, here and to `kurnik restore`. `kurnik backup -h`
+lists every option.
 
 Back up **often**, at least hourly: a restore brings the management cluster
 back to the moment of the backup, and Proxmox moves on in the meantime (see
@@ -139,6 +141,9 @@ OS disk), each mode 0600:
 
 - `recipients.txt`: the public keys, one per line;
 - `s3-credentials` for an S3 location: one line `access-key:secret-key`;
+- `s3-ca.crt`, only if a CA of your own signed the store's certificate: that CA
+  in PEM. Name it in the `"s3"` block: `"caFile":
+  "/var/lib/kurnik-appliance/backup/s3-ca.crt"`;
 - `config.json`:
 
   ```json

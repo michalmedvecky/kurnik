@@ -61,7 +61,11 @@ func openStore(loc string, s siteS3) (backupStore, error) {
 			prefix += "/"
 		}
 		s.bucket = bucket
-		return &s3Store{bucket: s.open(access, secret), prefix: prefix}, nil
+		b, err := s.open(access, secret)
+		if err != nil {
+			return nil, err
+		}
+		return &s3Store{bucket: b, prefix: prefix}, nil
 	}
 	if strings.Contains(loc, "://") {
 		return nil, fmt.Errorf("%q: only s3:// or a directory is supported", loc)

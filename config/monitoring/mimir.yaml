@@ -23,6 +23,9 @@ common:
       insecure: ${MIMIR_S3_INSECURE:false}
       access_key_id: ${MIMIR_S3_ACCESS_KEY_ID}
       secret_access_key: ${MIMIR_S3_SECRET_ACCESS_KEY}
+      http:
+        # Set for a site's store whose certificate no public CA signed.
+        tls_ca_path: ${MIMIR_S3_CA_PATH:}
 
 # Every path Mimir writes is under /data (a volume), so it runs as a
 # non-root user with a read-only root filesystem.

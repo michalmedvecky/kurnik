@@ -43,7 +43,7 @@ func applied(t *testing.T) func() string {
 func siteBackups() map[string][]byte {
 	return map[string][]byte{controller.KeyStoreEndpoint: []byte("s3.example.org"), controller.KeyStoreBucket: []byte("a"),
 		controller.KeyStoreAccessKey: []byte("id"), controller.KeyStoreSecretKey: []byte("x"),
-		controller.KeyStoreInsecure: []byte("false")}
+		controller.KeyStoreInsecure: []byte("false"), controller.KeyStoreCA: []byte("PEM")}
 }
 
 // Backups in the site's store stay there when monitoring is turned on later.
@@ -59,6 +59,9 @@ func TestMonitoringKeepsStoreOfBackups(t *testing.T) {
 	if etcd[controller.KeyStoreEndpoint] != "s3.example.org" || etcd[controller.KeyStoreSecretKey] != "x" ||
 		env[mimirBucket] != "a" {
 		t.Errorf("backups go to %v, metrics to %v", etcd, env)
+	}
+	if etcd[controller.KeyStoreCA] != "PEM" || env[mimirCA] != "PEM" || env[mimirCAPath] != mimirCAFile {
+		t.Errorf("the store's CA is lost: %v, %v", etcd, env)
 	}
 	if !strings.Contains(manifests(), "mimir-s3") {
 		t.Error("Mimir is not told its store")
