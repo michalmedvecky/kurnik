@@ -20,12 +20,14 @@ pve 'id=$(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1; exit}")
   echo "== VM $id: $(qm status $id --verbose | grep -E "^(uptime|qmpstatus)" | tr "\n" " ")"; qm stop "$id" --timeout 30 >/dev/null 2>&1
   disk=$(qm config "$id" | sed -n "s/^scsi0: \([^,]*\).*/\1/p"); path=$(pvesm path "$disk")
   lvchange -ay -K "$path" 2>/dev/null; loop=$(losetup -fPr --show "$path"); sleep 2
-  mkdir -p /mnt/guest; mount -o ro,noload "${loop}p1" /mnt/guest || { lsblk "$loop"; exit 0; }
+  mkdir -p /mnt/guest; part=$(blkid -t LABEL=ROOT -o device "$loop"p*)  # Flatcar; Ubuntu has it first
+  mount -o ro,noload "${part:-${loop}p1}" /mnt/guest || { lsblk "$loop"; exit 0; }
   echo "== pauses of 15s or more in the boot"
   journalctl -D /mnt/guest/var/log/journal -b 0 -o short-unix --no-pager 2>/dev/null |
     awk "{t=int(\$1); if (p && t-p >= 15) print t-p \"s before: \" substr(\$0, 1, 160); p=t}" | head -12
   echo "== journal tail"; journalctl -D /mnt/guest/var/log/journal --no-pager 2>&1 | tail -5 | cut -c1-200
   echo "== cloud-init-output.log"; tail -8 /mnt/guest/var/log/cloud-init-output.log 2>&1
+  echo "== kubeadm (Flatcar)"; journalctl -D /mnt/guest/var/log/journal --no-pager -o cat -u kubeadm 2>&1 | tail -15 | cut -c1-300
   echo "== failed or erroring"; journalctl -D /mnt/guest/var/log/journal --no-pager -p err 2>&1 | tail -8
   echo "== boots"; journalctl -D /mnt/guest/var/log/journal --list-boots --no-pager 2>&1 | tail -3
   echo "== qemu-guest-agent"; journalctl -D /mnt/guest/var/log/journal --no-pager -u qemu-guest-agent 2>&1 | tail -5

@@ -32,13 +32,18 @@ env:
 
 jobs:
   node-image:
-    name: Node image
+    name: Node image (${{ matrix.node_os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        node_os: [ubuntu, flatcar]
     permissions:
       contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    outputs:
-      key: ${{ steps.key.outputs.key }}
+    env:
+      # One script per operating system; the e2e job computes the same key.
+      SCRIPT: test/nested/node-image${{ matrix.node_os == 'flatcar' && '-flatcar' || '' }}.sh
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -47,7 +52,7 @@ jobs:
 
       - name: Cache key
         id: key
-        run: echo "key=node-image-${KUBERNETES_VERSION}-${IMAGE_BUILDER_REF}-${{ hashFiles('test/nested/node-image.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=node-image-${KUBERNETES_VERSION}-${IMAGE_BUILDER_REF}-$(sha256sum "$SCRIPT" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Restore the image
         id: cache
@@ -66,7 +71,7 @@ jobs:
         run: |
           sudo apt-get install -yq python3-venv qemu-system-x86 qemu-utils xorriso >/dev/null
           sudo chown "$USER" /mnt
-          test/nested/node-image.sh /mnt/node-image.qcow2 2>&1 | tee /mnt/node-image.log
+          "$SCRIPT" /mnt/node-image.qcow2 2>&1 | tee /mnt/node-image.log
 
       - name: Show the end of the log
         if: failure()
@@ -80,14 +85,19 @@ jobs:
           key: ${{ steps.key.outputs.key }}
 
   e2e:
-    name: Lab suite on nested Proxmox
+    name: Lab suite on nested Proxmox (${{ matrix.node_os }})
     needs: node-image
+    strategy:
+      fail-fast: false
+      matrix:
+        node_os: [ubuntu, flatcar]
     permissions:
       contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 150
     env:
       WORK: /mnt/kurnik-ci
+      SCRIPT: test/nested/node-image${{ matrix.node_os == 'flatcar' && '-flatcar' || '' }}.sh
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -124,11 +134,15 @@ jobs:
       - name: Start an identity provider
         run: test/nested/idp.sh 2>&1 | tee "$WORK/logs/45-idp.log"
 
+      - name: Cache key
+        id: key
+        run: echo "key=node-image-${KUBERNETES_VERSION}-${IMAGE_BUILDER_REF}-$(sha256sum "$SCRIPT" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Restore the node image
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /mnt/node-image.qcow2
-          key: ${{ needs.node-image.outputs.key }}
+          key: ${{ steps.key.outputs.key }}
           fail-on-cache-miss: true
 
       - name: Build kurnik, the operator and the patched Proxmox provider
@@ -147,7 +161,7 @@ jobs:
         run: |
           kurnik image import --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
             --file /mnt/node-image.qcow2 --kubernetes-version "$KUBERNETES_VERSION" \
-            --vmid 7001 --import-storage local 2>&1 | tee "$WORK/logs/50-import.log"
+            --os "${{ matrix.node_os }}" --vmid 7001 --import-storage local 2>&1 | tee "$WORK/logs/50-import.log"
           rm /mnt/node-image.qcow2
 
       - name: kurnik init
@@ -181,6 +195,7 @@ jobs:
           KURNIK_LAB_SUBNET: 198.51.100.0/24
           KURNIK_LAB_STORAGE: ci-thin
           KURNIK_LAB_NODE_MEMORY_GIB: "3"
+          KURNIK_LAB_NODE_OS: ${{ matrix.node_os }}
           # Users of test/nested/idp.sh: sign in to the workload cluster.
           KURNIK_LAB_OWNER_GROUP: ci-owners
           KURNIK_LAB_OIDC_CLIENT: kubernetes:kubernetes
@@ -214,6 +229,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-diagnostics
+          name: e2e-diagnostics-${{ matrix.node_os }}
           path: ${{ env.WORK }}/diagnostics
           retention-days: 7

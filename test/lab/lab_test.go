@@ -34,6 +34,9 @@ limitations under the License.
 // instead of the class defaults (4 and 8 GiB), for small test machines; the
 // vCPUs and disks, which the quota checks count, stay the class defaults.
 //
+// Optional: KURNIK_LAB_NODE_OS=flatcar makes the nodes Flatcar instead of
+// Ubuntu (class variable nodeOS); its node template must be imported.
+//
 // Optional, with an identity provider (kurnik init --oidc-issuer-url) that
 // has the password grant: KURNIK_LAB_OIDC_CLIENT (id:secret),
 // KURNIK_LAB_OIDC_OWNER and KURNIK_LAB_OIDC_OTHER (user:password; both, or
@@ -311,6 +314,12 @@ spec:
 		}
 		return ""
 	})
+
+	images, _ := wl("", "get", "nodes", "-o", "jsonpath={range .items[*]}{.status.nodeInfo.osImage}{\"\\n\"}{end}")
+	want := map[string]string{"ubuntu": "Ubuntu ", "flatcar": "Flatcar "}[nodeOS()]
+	if n := strings.Count(images, want); want == "" || n < 2 {
+		t.Errorf("nodes run %q, want every one on %s", images, nodeOS())
+	}
 
 	// 3a. What the tenant's owners see and may do, and quota at admission.
 	l.ownerAndQuotaChecks("app")
@@ -774,7 +783,7 @@ kind: Cluster
 metadata: {name: %s, namespace: %s}
 spec:
   topology:
-    classRef: {name: standard-v0.3.0, namespace: kurnik-system}
+    classRef: {name: standard-v0.4.0, namespace: kurnik-system}
     version: v1.36.7
     controlPlane: {replicas: 1}
     workers:
@@ -782,19 +791,28 @@ spec:
       - {class: worker, name: pool-1, replicas: %d}
 `
 
+// nodeOS is the operating system of the test's nodes, KURNIK_LAB_NODE_OS.
+func nodeOS() string {
+	if v := os.Getenv("KURNIK_LAB_NODE_OS"); v != "" {
+		return v
+	}
+	return "ubuntu"
+}
+
 // clusterFile is the test's cluster with the given workers, with
-// KURNIK_LAB_NODE_MEMORY_GIB applied. The override repeats the class's
+// KURNIK_LAB_NODE_OS and KURNIK_LAB_NODE_MEMORY_GIB applied. The override repeats the class's
 // default vCPUs and disks, which the quota checks count on: keep them equal
 // to the class's defaults.
 func (l *lab) clusterFile(name string, workers int) string {
-	f := fmt.Sprintf(clusterYAML, name, l.ns, workers)
+	f := fmt.Sprintf(clusterYAML, name, l.ns, workers) + fmt.Sprintf(`    variables:
+    - {name: nodeOS, value: %s}
+`, nodeOS())
 	if m := os.Getenv("KURNIK_LAB_NODE_MEMORY_GIB"); m != "" {
 		// The class's minimum is 2 GiB.
 		if n, err := strconv.Atoi(m); err != nil || n < 2 {
 			l.t.Fatalf("KURNIK_LAB_NODE_MEMORY_GIB %q: want a whole number of GiB, at least 2", m)
 		}
-		f += fmt.Sprintf(`    variables:
-    - {name: controlPlaneSize, value: {vcpus: 2, memoryGiB: %[1]s, diskGiB: 40}}
+		f += fmt.Sprintf(`    - {name: controlPlaneSize, value: {vcpus: 2, memoryGiB: %[1]s, diskGiB: 40}}
     - {name: workerSize, value: {vcpus: 4, memoryGiB: %[1]s, diskGiB: 60}}
 `, m)
 	}

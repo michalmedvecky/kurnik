@@ -67,7 +67,7 @@ to 8 GiB. If the node has less, make the machines smaller, see
 [machine sizes](#machine-sizes).
 
 Kubernetes version: this page builds `v1.36.7`, which the current class
-`standard-v0.3.0` offers.
+`standard-v0.4.0` offers.
 
 The [appliance](appliance.md) is another way in: a VM image with a web
 wizard instead of a management host. This page is the manual path, which
@@ -391,6 +391,9 @@ pve 'cluster/resources?type=vm' | jq -r '.data[] | select(.vmid == 7001) |
 Proxmox refreshes this list every few seconds: right after the import it
 can still show `VM 7001 template=0`. Repeat it for up to a minute.
 
+For nodes on Flatcar instead of Ubuntu, see [Flatcar nodes](flatcar.md); the
+rest of this page stays the same.
+
 If it stopped after creating the VM, it says so: delete that VM in Proxmox
 (**Destructive**, VMID 7001 only) and run the import again.
 
@@ -439,7 +442,7 @@ kubectl get pods -A --no-headers | awk '$4 != "Completed" { split($3, r, "/"); i
 
 The environment shows `READY True` and the Proxmox version; its conditions
 include `FirewallOn=True` and `PackagesSupported=True`. The classes
-`standard-v0.1.0`, `standard-v0.2.0` and `standard-v0.3.0` are listed; use
+`standard-v0.1.0` to `standard-v0.4.0` are listed; use
 the newest. If the last command still prints pods, repeat it until it prints
 nothing; on a slow machine that can take up to 10 minutes. Warning events
 from the first minutes (probes of the API server, etcd or Mimir failing, a
@@ -509,7 +512,7 @@ each kind for rolling updates**:
   a pool that sets `rollout.strategy.rollingUpdate.maxSurge` reserves that
   many spare machines, and at least one
 
-<a id="machine-sizes"></a>Class `standard-v0.3.0` sizes, unless the cluster
+<a id="machine-sizes"></a>Class `standard-v0.4.0` sizes, unless the cluster
 sets the variables `controlPlaneSize` or `workerSize`:
 
 | Machine | vCPUs | Memory GiB | Disk GiB |
@@ -558,7 +561,7 @@ metadata:
   namespace: tenant-team-a
 spec:
   topology:
-    classRef: { name: standard-v0.3.0, namespace: kurnik-system }
+    classRef: { name: standard-v0.4.0, namespace: kurnik-system }
     version: v1.36.7
     controlPlane: { replicas: 1 }
     workers:

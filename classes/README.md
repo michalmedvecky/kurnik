@@ -30,6 +30,12 @@ startup timeout (15 minutes) before kubeadm gives up, so look for the cause
 in the Machine's conditions and the VM's console rather than in kubeadm's
 output.
 
+`standard/standard-v0.4.0.yaml` is v0.3.0 with the variable `nodeOS`
+(`ubuntu`, the default, or `flatcar`), which picks the node template by its
+tag `os-flatcar` and, for Flatcar, gives the nodes Ignition instead of
+cloud-init ([decision 0036](../dev-docs/decisions/0036-node-os-variable.md)).
+Its add-on set lets the cluster autoscaler empty a node that runs an add-on.
+
 ## Releases never change
 
 A class release and its add-on set never change once they are on `main`
