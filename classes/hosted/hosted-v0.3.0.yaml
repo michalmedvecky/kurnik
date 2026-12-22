@@ -414,12 +414,15 @@ spec:
             resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { cpu: 500m, memory: 128Mi } }
       network: { serviceType: NodePort, serviceAddress: 192.0.2.1 }
       kubelet: { cgroupfs: systemd, preferredAddressTypes: [InternalIP] }
+      # Beside Kubernetes' own defaults; as in class standard.
+      admissionControllers: [NodeRestriction, DenyServiceExternalIPs]
       # Limits for one of two replicas, so that a tenant's load stays its own.
       apiServer:
         # The audit log goes to the container's output, on the management
         # cluster: the tenant cannot change it, and the kubelet rotates it.
         extraArgs:
         - --profiling=false
+        - --kubelet-certificate-authority=/etc/kubernetes/pki/ca.crt
         - --admission-control-config-file=/etc/kubernetes/kurnik/admission.yaml
         - --audit-policy-file=/etc/kubernetes/kurnik/audit-policy.yaml
         - --audit-log-path=-
