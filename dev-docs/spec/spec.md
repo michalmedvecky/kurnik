@@ -195,7 +195,8 @@ spec:
 ```
 
 The class fills in everything else: image template, pool, VMID range and addresses from the tenant, kube-vip, hardening
-settings, the add-on set, the capacity annotations the autoscaler needs for scale-from-zero, and a `MachineHealthCheck`.
+settings, the add-on set and a `MachineHealthCheck`. The tenant operator adds the capacity annotations the autoscaler
+needs for scale-from-zero (section 5).
 
 **Why no `Cluster` CRD of our own.** A second schema would have to be kept in step with Cluster API for ever, and every
 tool that understands Cluster API (GitOps health checks, dashboards, Rancher Turtles, k0rdent) would stop understanding our
@@ -302,8 +303,8 @@ management cluster itself. The quota charges a hosted cluster a fixed amount for
 - One `cluster-autoscaler` per workload cluster, running **in the management cluster** (beside the control plane for the class `hosted`), so a workload cluster never holds
   credentials for the management cluster or Proxmox.
 - Bounds are the two standard annotations on a node pool. Scale-from-zero uses the capacity annotations
-  (`capacity.cluster-autoscaler.kubernetes.io/cpu`, `.../memory`), which the ClusterClass derives from `workerSize`, until
-  CAPMOX reports capacity itself.
+  (`capacity.cluster-autoscaler.kubernetes.io/cpu`, `.../memory`), which the tenant operator derives from `workerSize` and
+  writes on the pool's `MachineDeployment` (a class cannot, decision 0035), until CAPMOX reports capacity itself.
 - Three limits apply, in this order: the pool's maximum; the tenant quota (already checked against the maximum at
   admission, so the autoscaler can never be surprised at run time); the Proxmox token's scope.
 - Placement: CAPMOX's scheduler picks a Proxmox node by free memory among `allowedNodes`. Spreading a pool across zones

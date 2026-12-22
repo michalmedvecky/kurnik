@@ -1,6 +1,6 @@
 # 0035 The operator writes the capacity of autoscaled pools
 
-Status: proposed. The spec's wording (sections 3 and 5) is for the product owner to approve.
+Status: accepted by the product owner on 2026-12-22, with the change of the spec's sections 3 and 5.
 
 ## Context
 
