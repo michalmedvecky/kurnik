@@ -39,7 +39,7 @@ Replace the addresses and names, as in [Install](install.md), steps 8 and 9.
   Kubernetes, and an older class once a move has begun.
 - **One refusal can stop more than one file.** Flux applies all files of a
   `Kustomization` or none, so the example has one per tenant.
-- **Restores are not.** Do not keep the annotations of a
+- **Restores are not commits.** Do not keep the annotations of a
   [restore](cluster-backup.md) in a file.
 - **What stays outside:** the `ProxmoxEnvironment`, the classes and the add-on
   sets come from `kurnik init`, and the repository holds no secret.
