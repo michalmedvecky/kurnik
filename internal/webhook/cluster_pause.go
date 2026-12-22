@@ -97,6 +97,11 @@ func (p ClusterPause) Handle(ctx context.Context, req admission.Request) admissi
 	} else if denied != "" {
 		return admission.Denied(denied)
 	}
+	if denied, err := p.checkWaiting(ctx, req.Namespace, u.GetName()); err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	} else if denied != "" {
+		return admission.Denied(denied)
+	}
 	stripOverrides(u)
 	out, err := json.Marshal(u.Object)
 	if err != nil {

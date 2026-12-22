@@ -1,6 +1,6 @@
 # 0017 Addresses are claimed one by one; one address per hosted cluster
 
-Status: accepted. Decided by the product owner on 2026-12-09.
+Status: accepted. Decided by the product owner on 2026-12-09. While the management cluster runs in kind, hosted clusters use ports instead of an address each: [0037](0037-hosted-endpoints-and-quota.md).
 
 ## Context
 

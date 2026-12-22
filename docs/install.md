@@ -41,7 +41,7 @@ of this page uses.
 | --- | --- | --- |
 | Proxmox API URL | `https://pve1.example.com:8006` | One member of the cluster. |
 | Proxmox node(s) kurnik may use | `pve1` | See step 1 on SDN zones before listing more than one. |
-| CA of the API certificate | none, self-signed | Without one, set `insecureSkipVerify: true` (test systems only). |
+| CA of the API certificate | `pve-root-ca.pem` | Unless you gave Proxmox a certificate of your own: `/etc/pve/pve-root-ca.pem` of any node, or in the web UI the node's System, Certificates, `pve-root-ca.pem`, View Certificate. Save it as `~/kurnik-install/pve-root-ca.pem`. |
 | Administrator API token | `kurnik-bootstrap@pve!install` | `Administrator` on `/`, privilege separation off. Kept in a file, never printed. |
 | VMID block for kurnik | `7000-7999` | Free and reserved for kurnik. Templates take the start, clusters the rest. |
 | Template VMID | `7001` | Inside the block, outside `vmidRange` below. |
@@ -67,7 +67,7 @@ to 8 GiB. If the node has less, make the machines smaller, see
 [machine sizes](#machine-sizes).
 
 Kubernetes version: this page builds `v1.36.7`, which the current class
-`standard-v0.3.0` offers.
+`standard-v0.3.1` offers.
 
 The [appliance](appliance.md) is another way in: a VM image with a web
 wizard instead of a management host. This page is the manual path, which
@@ -123,15 +123,16 @@ node is filtered: an agent asks before doing it.
 
 **Check**, from the management host, with the token (it needs `curl` and
 `jq`, see step 2). This helper reads the token from the file, so it appears
-in no command line; later steps use it too (drop `-k` if the API has a
-trusted certificate):
+in no command line; later steps use it too. It checks the API against the CA
+from step 0, saved as `~/kurnik-install/pve-root-ca.pem` (without
+`--cacert` when a public authority issued the certificate):
 
 ```shell
 cd ~/kurnik-install
 cat > pve.sh <<'EOF'
 PVE=https://pve1.example.com:8006
 pve() {
-  curl -fsSk -K <(printf 'header = "Authorization: PVEAPIToken=%s"\n' "$(cat ~/kurnik-install/token)") \
+  curl -fsS --cacert ~/kurnik-install/pve-root-ca.pem -K <(printf 'header = "Authorization: PVEAPIToken=%s"\n' "$(cat ~/kurnik-install/token)") \
     "$PVE/api2/json/$1"
 }
 EOF
@@ -315,7 +316,10 @@ metadata:
 spec:
   endpoint:
     urls: [https://pve1.example.com:8006]
-    insecureSkipVerify: true        # or caBundle: <PEM of the API's CA>
+    caBundle: |                     # the CA of the API's certificate
+      -----BEGIN CERTIFICATE-----
+      ...
+      -----END CERTIFICATE-----
   nodes: [pve1]
   templatePool: kurnik-images
   storage: [shared]
@@ -329,7 +333,8 @@ spec:
 | --- | --- |
 | `metadata.name` | The environment's name; tenants refer to it in `environmentName`. |
 | `endpoint.urls` | Proxmox API URLs of one cluster. |
-| `endpoint.caBundle` / `insecureSkipVerify` | How to trust the API's certificate. |
+| `endpoint.caBundle` | CA of the API's certificate, from step 0. Leave it out only when a public authority issued the certificate. The URL must be a name or address in the certificate: for Proxmox's own, the node's name or IP address. |
+| `endpoint.insecureSkipVerify` | `true` turns the check off when `caBundle` is not set. Test systems only: whoever controls the network to Proxmox can then take kurnik's tokens. |
 | `nodes` | Nodes kurnik may place VMs on; empty means all. |
 | `templatePool` | Pool that holds the node templates; `kurnik image import` creates it. |
 | `storage` | Storages tenants may be given. The first one gets the templates. |
@@ -439,7 +444,8 @@ kubectl get pods -A --no-headers | awk '$4 != "Completed" { split($3, r, "/"); i
 
 The environment shows `READY True` and the Proxmox version; its conditions
 include `FirewallOn=True` and `PackagesSupported=True`. The classes
-`standard-v0.1.0`, `standard-v0.2.0` and `standard-v0.3.0` are listed; use
+`standard-v0.1.0`, `standard-v0.2.0`, `standard-v0.3.0` and
+`standard-v0.3.1` are listed; use
 the newest. If the last command still prints pods, repeat it until it prints
 nothing; on a slow machine that can take up to 10 minutes. Warning events
 from the first minutes (probes of the API server, etcd or Mimir failing, a
@@ -509,7 +515,7 @@ each kind for rolling updates**:
   a pool that sets `rollout.strategy.rollingUpdate.maxSurge` reserves that
   many spare machines, and at least one
 
-<a id="machine-sizes"></a>Class `standard-v0.3.0` sizes, unless the cluster
+<a id="machine-sizes"></a>Class `standard-v0.3.1` sizes, unless the cluster
 sets the variables `controlPlaneSize` or `workerSize`:
 
 | Machine | vCPUs | Memory GiB | Disk GiB |
@@ -558,7 +564,7 @@ metadata:
   namespace: tenant-team-a
 spec:
   topology:
-    classRef: { name: standard-v0.3.0, namespace: kurnik-system }
+    classRef: { name: standard-v0.3.1, namespace: kurnik-system }
     version: v1.36.7
     controlPlane: { replicas: 1 }
     workers:

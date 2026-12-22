@@ -40,7 +40,7 @@ limitations under the License.
 // neither) sign in to the workload cluster. KURNIK_LAB_OWNER_GROUP is then
 // the group of the first user only.
 //
-// Run: go test -tags=lab ./test/lab/ -timeout 60m -v
+// Run: go test -tags=lab ./test/lab/ -timeout 100m -v
 package lab
 
 import (
@@ -287,6 +287,25 @@ spec:
 	})
 	l.must("", "-n", l.ns, "delete", "cluster", "too-big", "--wait=true")
 
+	// 2a. At most 10 clusters of so small a quota may wait. One that its owner
+	// paused is deleted like the others.
+	var waiting strings.Builder
+	names := make([]string, 0, 10)
+	for i := range 10 {
+		names = append(names, fmt.Sprintf("waiting-%d", i))
+		c := l.clusterFile(names[i], 3)
+		if i == 0 {
+			c = strings.Replace(c, "\nspec:\n", "\nspec:\n  paused: true\n", 1)
+		}
+		waiting.WriteString("---\n" + c)
+	}
+	l.must(waiting.String(), "apply", "-f", "-")
+	if out, err := l.kubectl(l.clusterFile("one-more", 1), "apply", "--dry-run=server", "-f", "-"); err == nil ||
+		!strings.Contains(out, "[TooManyWaiting]") {
+		t.Errorf("a cluster beside 10 waiting ones: want [TooManyWaiting], got %v\n%s", err, out)
+	}
+	l.must("", append([]string{"-n", l.ns, "delete", "cluster", "--wait=true", "--timeout=3m"}, names...)...)
+
 	// 3. A cluster that fits.
 	l.must(l.clusterFile("app", 1), "apply", "-f", "-")
 	dir := t.TempDir()
@@ -361,6 +380,8 @@ spec:
 	}
 	l.volumeGuardCheck(wl)
 	l.releasedVolumeCheck(wl)
+	// 4'. An address outlives the node that announces it (issue #176).
+	l.addressHandoverCheck("app", lb, wl)
 
 	// 4a. Tenant isolation: every node holds its tenant's firewall rules,
 	// the tenant reaches itself and not another tenant.
@@ -776,7 +797,7 @@ kind: Cluster
 metadata: {name: %s, namespace: %s}
 spec:
   topology:
-    classRef: {name: standard-v0.3.0, namespace: kurnik-system}
+    classRef: {name: standard-v0.3.1, namespace: kurnik-system}
     version: v1.36.7
     controlPlane: {replicas: 1}
     workers:
