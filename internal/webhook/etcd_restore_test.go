@@ -90,6 +90,9 @@ func TestRestoreAdmission(t *testing.T) {
 					"lastTransitionTime": "2026-12-22T10:00:00Z"}}}
 		}
 	}
+	hosted := func(c map[string]any) {
+		_ = unstructured.SetNestedField(c, "KamajiControlPlane", "spec", "controlPlaneRef", "kind")
+	}
 	stored := backups(controller.ReasonBackupStored)
 	for _, tc := range []struct {
 		name     string
@@ -126,6 +129,8 @@ func TestRestoreAdmission(t *testing.T) {
 		{name: "of an old Kubernetes", old: web(withHook), new: web(withHook, want("old"), confirm("old")), refused: []string{"v1.34.1"}},
 		{name: "on a class without the hook", old: web(old), new: web(old, want("good"), confirm("good")),
 			refused: []string{"newer class release first"}},
+		{name: "with a hosted control plane", old: web(withHook, hosted), new: web(withHook, hosted, want("good"), confirm("good")),
+			refused: []string{"has a hosted control plane"}},
 		{name: "together with a move", old: web(old), new: web(withHook, want("good"), confirm("good")), refused: []string{"in the same edit"}},
 		{name: "during a move", old: web(withHook, moving(controller.MoveUpdatingAddons, withHook, old)),
 			new:     web(withHook, moving(controller.MoveUpdatingAddons, withHook, old), want("good"), confirm("good")),

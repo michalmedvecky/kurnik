@@ -110,7 +110,8 @@ tenant's metrics, which their cluster does anyway.
   later) may use the per-tenant query, rules and Alertmanager paths of the
   spike's allow-list. Every other path is refused with 403; paths with
   encoded slashes, dots or backslashes, dot segments or empty segments with
-  400; a missing or unknown token with 401. Bodies over 16 MiB are cut.
+  400; a missing or unknown token with 401, and any with 503 until the
+  gateway has read its credentials, so that an agent tries again. Bodies over 16 MiB are cut.
 - `GET /etcd-restore/v1/snapshot` is for one new control-plane node during a
   restore of etcd (decision 0039). The operator writes Secret
   `etcd-restore-<UID of the Cluster>` with label

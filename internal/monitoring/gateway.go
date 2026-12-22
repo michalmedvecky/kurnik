@@ -127,7 +127,12 @@ type Gateway struct {
 	Credentials *Credentials
 	// Downloads serves the snapshots of restores; nil serves none.
 	Downloads *Downloads
-	proxy     *httputil.ReverseProxy
+	// Ready tells whether the credentials are loaded. Until then the gateway
+	// answers 503, not 401: an agent sends a batch again after a 5xx and
+	// drops it after a 4xx. Traffic can come before the pod is ready, when
+	// its host restarts and the Service still lists it. Nil: always ready.
+	Ready func() bool
+	proxy *httputil.ReverseProxy
 }
 
 // New returns a gateway that passes allowed requests to upstream, Mimir's
@@ -165,6 +170,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	raw := r.URL.EscapedPath()
 	if badPath.MatchString(raw) {
 		http.Error(w, "path not allowed", http.StatusBadRequest)
+		return
+	}
+	if g.Ready != nil && !g.Ready() {
+		http.Error(w, "credentials not loaded yet, try again", http.StatusServiceUnavailable)
 		return
 	}
 	if g.Downloads != nil && raw == DownloadPath {

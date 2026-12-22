@@ -262,6 +262,12 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "cluster-autoscaler")
 		os.Exit(1)
 	}
+	if err := (&controller.HostedReconciler{
+		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "hosted-control-plane")
+		os.Exit(1)
+	}
 	if err := (&controller.ClusterAccessReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "cluster-access")
 		os.Exit(1)

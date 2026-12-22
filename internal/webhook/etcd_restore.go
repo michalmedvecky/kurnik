@@ -141,6 +141,10 @@ func (p ClusterPause) checkRestorable(ctx context.Context, oldU, newU *unstructu
 	if oldU.GetAnnotations()[controller.AnnotationGranted] != annotationTrue {
 		return refuseRestore(newU, "does not run yet, so there is nothing to restore."), nil
 	}
+	if kind, _, _ := unstructured.NestedString(oldU.Object, "spec", "controlPlaneRef", "kind"); kind != "" && kind != "KubeadmControlPlane" {
+		return refuseRestore(newU, "has a hosted control plane. Its data is in the management cluster and goes back only with that "+
+			"cluster's backup, which a platform administrator restores."), nil
+	}
 	if className(oldU) != className(newU) || kubernetesVersion(oldU) != kubernetesVersion(newU) {
 		return refuseRestore(newU, "changes its class or Kubernetes version in the same edit. Do one, wait until it is done, then the other."), nil
 	}

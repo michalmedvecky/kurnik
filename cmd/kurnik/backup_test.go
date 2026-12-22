@@ -218,9 +218,11 @@ func TestPodsNotBack(t *testing.T) {
 }
 
 func TestLocalVolumeDirs(t *testing.T) {
-	got := localVolumeDirs("/var/local-path-provisioner/pvc-1_kurnik-monitoring_mimir-data\n\n" +
-		"/var/local-path-provisioner/../../etc\n/srv/other\n/var/local-path-provisioner\n" +
-		"/var/local-path-provisioner/a'b\n")
+	got := localVolumeDirs("/var/local-path-provisioner/pvc-1_kurnik-monitoring_mimir-data\n\n"+
+		"/var/local-path-provisioner/../../etc\n/srv/other\n/var/local-path-provisioner\n"+
+		"/var/local-path-provisioner/a'b\n"+
+		"/var/local-path-provisioner/pvc-2_tenant-a_data-web-etcd-0\n",
+		[]hostedDatastore{{Dir: "/var/local-path-provisioner/pvc-2_tenant-a_data-web-etcd-0"}})
 	want := []string{"'/var/local-path-provisioner/pvc-1_kurnik-monitoring_mimir-data'",
 		`'/var/local-path-provisioner/a'\''b'`}
 	if !slices.Equal(got, want) {

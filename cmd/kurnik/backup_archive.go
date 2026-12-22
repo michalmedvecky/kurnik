@@ -71,6 +71,8 @@ type backupManifest struct {
 	Images            []string  `json:"images,omitempty"`
 	// HostedPorts: the kind cluster published the ports of hosted clusters.
 	HostedPorts bool `json:"hostedPorts,omitempty"`
+	// Hosted are the datastores of hosted clusters.
+	Hosted []hostedDatastore `json:"hosted,omitempty"`
 	// UnreadyPods were not running and ready at backup time; restore does
 	// not wait for them.
 	UnreadyPods []string          `json:"unreadyPods,omitempty"`
@@ -185,7 +187,8 @@ const maxMember = 8 << 30
 
 // allowedMember tells whether name is one of the members an archive has.
 func allowedMember(name string) bool {
-	if name == memberManifest || name == memberSnapshot || name == memberInventory {
+	if name == memberManifest || name == memberSnapshot || name == memberInventory ||
+		hostedMemberRE.MatchString(name) {
 		return true
 	}
 	f, ok := strings.CutPrefix(name, memberPKIDir)
@@ -267,7 +270,7 @@ func readArchive(r io.Reader, dir string, identities []age.Identity) (backupMani
 			return m, fmt.Errorf("the backup lacks %s of the cluster's CA", f)
 		}
 	}
-	return m, nil
+	return m, checkHosted(m)
 }
 
 // readRecipients reads age recipients from --recipient values and files.

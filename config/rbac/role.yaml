@@ -10,6 +10,7 @@ rules:
   - configmaps
   - namespaces
   - secrets
+  - services
   verbs:
   - create
   - delete
@@ -25,6 +26,19 @@ rules:
   verbs:
   - create
   - patch
+- apiGroups:
+  - ""
+  resources:
+  - persistentvolumeclaims
+  verbs:
+  - delete
+  - get
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - list
 - apiGroups:
   - ""
   resources:
@@ -69,6 +83,7 @@ rules:
   - apps
   resources:
   - deployments
+  - statefulsets
   verbs:
   - create
   - delete
@@ -132,6 +147,12 @@ rules:
 - apiGroups:
   - controlplane.cluster.x-k8s.io
   resources:
+  - kamajicontrolplanes
+  verbs:
+  - list
+- apiGroups:
+  - controlplane.cluster.x-k8s.io
+  resources:
   - kubeadmcontrolplanes
   verbs:
   - get
@@ -166,6 +187,20 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - kamaji.clastix.io
+  resources:
+  - datastores
+  verbs:
+  - create
+  - delete
+  - get
+- apiGroups:
+  - kamaji.clastix.io
+  resources:
+  - tenantcontrolplanes
+  verbs:
+  - list
 - apiGroups:
   - kurnik.run
   resources:
@@ -210,6 +245,18 @@ rules:
   - tenants/prometheus
   verbs:
   - get
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
 - apiGroups:
   - rbac.authorization.k8s.io
   resources:

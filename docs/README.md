@@ -12,6 +12,8 @@ this folder: if they have to read code, the page is wrong.
   each feature in depth.
 - [Autoscaling node pools](autoscaling.md): nodes that come and go with the
   load, from zero.
+- [Hosted control planes](hosted.md): clusters whose control plane runs in the
+  management cluster instead of in VMs.
 - [Sizing managed monitoring](monitoring-sizing.md): series, memory, disk and
   object store for managed monitoring.
 - [Flatcar nodes](flatcar.md): nodes on an operating system that is replaced,

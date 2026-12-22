@@ -20,12 +20,15 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -154,15 +157,14 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 			newU.SetAnnotations(ann)
 		}
 	}
-	refs := restorePlatformFields(oldU, newU)
-	restored, denied, err := p.admitRestore(ctx, oldU, newU)
-	if err != nil {
-		return admission.Errored(http.StatusInternalServerError, err)
-	} else if denied != "" {
-		return admission.Denied(denied)
+	if f := droppedFinalizer(oldU, newU); f != "" && !platformAdmin(req.UserInfo) {
+		return admission.Denied(fmt.Sprintf("%s Cluster %q loses finalizer %s, with which the platform cleans up what "+
+			"the cluster has outside it. Leave it; the platform removes it when that is done. If the deletion does not "+
+			"end, ask a platform administrator.", reasonPlatformField, newU.GetName(), f))
 	}
+	refs := restorePlatformFields(oldU, newU)
 	// Before the version check, whose advice is not for a cluster that moves.
-	moved, denied, err := p.admitClassMove(ctx, oldU, newU)
+	begun, denied, err := p.admitStateChange(ctx, oldU, newU)
 	if err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
 	} else if denied != "" {
@@ -180,7 +182,7 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 	if denied != "" {
 		return admission.Denied(denied)
 	}
-	if !restore && oldOIDC == nil && !ownOIDC && !refs && !moved && !restored && raise == "" {
+	if !restore && oldOIDC == nil && !ownOIDC && !refs && !begun && raise == "" {
 		return admission.Allowed("")
 	}
 	if raise != "" {
@@ -207,6 +209,36 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
 	return admission.PatchResponseFromRaw(req.Object.Raw, out)
+}
+
+// admitStateChange decides what a restore of etcd or a move to another class
+// has to say to an update. changed says that it changed newU.
+func (p ClusterPause) admitStateChange(ctx context.Context, oldU, newU *unstructured.Unstructured) (changed bool, denied string, err error) {
+	restored, denied, err := p.admitRestore(ctx, oldU, newU)
+	if err != nil || denied != "" {
+		return false, denied, err
+	}
+	moved, denied, err := p.admitClassMove(ctx, oldU, newU)
+	return restored || moved, denied, err
+}
+
+// droppedFinalizer returns a finalizer of the platform or of Cluster API that
+// an update removes, or "". Without them a Cluster goes at once, and what it
+// has on Proxmox and in the management cluster stays, counted by no quota.
+func droppedFinalizer(oldU, newU *unstructured.Unstructured) string {
+	kept := newU.GetFinalizers()
+	for _, f := range oldU.GetFinalizers() {
+		if (strings.HasPrefix(f, platformPrefix) || strings.Contains(f, "cluster.x-k8s.io")) && !slices.Contains(kept, f) {
+			return f
+		}
+	}
+	return ""
+}
+
+// platformAdmin tells whether the user has every right in the management
+// cluster: who repairs a deletion that hangs. The groups are kubeadm's.
+func platformAdmin(u authenticationv1.UserInfo) bool {
+	return slices.Contains(u.Groups, "system:masters") || slices.Contains(u.Groups, "kubeadm:cluster-admins")
 }
 
 // changedPlatformAnnotation returns the first annotation of the platform's that

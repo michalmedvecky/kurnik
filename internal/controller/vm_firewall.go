@@ -57,7 +57,7 @@ const VMFirewallResync = time.Minute
 // after the reconciler had to put back a VM's firewall.
 const ReasonFirewallChanged = "FirewallChanged"
 
-var gvkProxmoxMachine = schema.GroupVersionKind{Group: "infrastructure.cluster.x-k8s.io", Version: "v1alpha2",
+var gvkProxmoxMachine = schema.GroupVersionKind{Group: "infrastructure.cluster.x-k8s.io", Version: versionV1alpha2,
 	Kind: "ProxmoxMachine"}
 
 // VMFirewallReconciler writes every tenant VM's own firewall (decisions 0023

@@ -216,7 +216,7 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, dep, func() error {
 			dep.Labels = map[string]string{LabelTenant: tenantName, LabelClusterName: c.GetName()}
 			dep.OwnerReferences = []metav1.OwnerReference{owner}
-			sel := map[string]string{"app.kubernetes.io/name": "proxmox-" + comp, "app.kubernetes.io/instance": c.GetName()}
+			sel := map[string]string{labelAppName: "proxmox-" + comp, labelInstance: c.GetName()}
 			dep.Spec.Replicas = ptr.To[int32](1)
 			dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: sel}
 			dep.Spec.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
@@ -538,7 +538,7 @@ func controllerPod(comp, cluster string, guard guardSpec) corev1.PodSpec {
 		ReadOnlyRootFilesystem:   new(true),
 		RunAsNonRoot:             new(true),
 		RunAsUser:                ptr.To[int64](65532),
-		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{capabilityAll}},
 		SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
 	mounts := []corev1.VolumeMount{
