@@ -127,7 +127,7 @@ jobs:
         run: |
           kurnik init --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
             --operator-image kurnik-operator:dev --capmox-image "$CAPMOX_IMAGE" --load-images \
-            --monitoring-address 192.0.2.1 --monitoring-series 20000 \
+            --monitoring-address 192.0.2.1 --monitoring-series 20000 --hosted \
             --oidc-issuer-url https://192.0.2.1:5556/dex --oidc-client-id kubernetes \
             --oidc-ca-file "$WORK/idp-ca.crt" 2>&1 |
             tee "$WORK/logs/60-init.log"
