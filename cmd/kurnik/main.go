@@ -39,6 +39,8 @@ func main() {
 		err = runConsole(os.Args[2:])
 	case cmdCluster:
 		err = runCluster(os.Args[2:])
+	case "class":
+		err = runClass(os.Args[2:])
 	case "monitoring":
 		err = runMonitoring(os.Args[2:])
 	case cmdBackup:
@@ -74,6 +76,8 @@ Commands:
             your kubeconfig.
   cluster restore
             Take a tenant cluster back to a snapshot of its etcd.
+  class prune
+            Remove old cluster class releases that no cluster uses.
   monitoring
             Install or update managed monitoring (Mimir, its object
             store and the monitoring gateway) in an installation.

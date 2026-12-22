@@ -78,3 +78,18 @@ The message of the condition says what the move waits for.
 - **A node is not replaced.** The usual reasons are those of an upgrade: no
   free memory on Proxmox, no free address, or a `PodDisruptionBudget` that
   allows no pod to go. See [troubleshooting](troubleshooting.md).
+
+## For the administrator: remove old releases
+
+Every kurnik version adds its class releases and keeps the old ones, because
+clusters may use them. To see which ones nobody uses, and remove them:
+
+```shell
+kurnik class prune
+kurnik class prune --yes
+```
+
+A release stays while a cluster uses it or moves away from it, and the newest
+release of `standard` and of `hosted` always stays. After that, a cluster file
+that names a removed release is refused with `[ClassNotFound]`. `kurnik init`
+does not put removed releases back; `kurnik init --all-class-releases` does.

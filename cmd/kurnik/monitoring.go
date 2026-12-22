@@ -483,7 +483,7 @@ func (o monitoringOptions) install(ctx, dir, image string) error {
 	}
 	host, port, _ := gatewayAddress(o.address)
 	url := "https://" + net.JoinHostPort(host, strconv.Itoa(port))
-	endpoint := object("ConfigMap", gatewayName, map[string]any{"data": map[string]any{"url": url}})
+	endpoint := object("ConfigMap", gatewayName, map[string]any{keyData: map[string]any{"url": url}})
 	if err := apply(ctx, endpoint); err != nil {
 		return err
 	}
