@@ -261,7 +261,9 @@ read it but cannot change it, and the gateway drops the override header.
 The operator writes it directly at Mimir, again every hour (a Mimir moved
 to another object store gets it back), and deletes the groups of earlier
 versions there: the group's name carries a version (`kurnik-default-v4`),
-raised whenever its rules change.
+raised whenever its rules change. If Mimir does not take it, the operator
+tries again every minute, so the alerts can be missing for a few minutes
+after `kurnik restore`, which starts Mimir empty.
 
 The alerts use series of the collector of section 5 and keep its
 `cluster` label: a scrape target down, a node not Ready, a node filesystem
