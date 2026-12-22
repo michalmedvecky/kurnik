@@ -28,6 +28,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
 
@@ -52,7 +53,8 @@ const (
 	// 24 seconds after the node was Ready in CI (issue #176).
 	nodeSettle = 45 * time.Second
 	// maxSettleWait bounds that wait from the Machine's deletion, so a node
-	// that never gets Ready does not keep another from being removed.
+	// that never gets Ready does not keep another from being removed. Time
+	// in which the operator was down or the cluster paused counts too.
 	maxSettleWait = 3 * time.Minute
 	settlePoll    = 5 * time.Second
 )
@@ -67,9 +69,9 @@ var gvkMachine = gvkCluster.GroupVersion().WithKind("Machine")
 // AddressHandoverReconciler moves LoadBalancer addresses off a node before it
 // is removed. One node announces an address; when that node just goes, the
 // address is silent until the lease runs out. It waits until the cluster's
-// other workers can take over, then a fixed time; both waits are bounded and
-// neither asks the leaving node, so a dead node is held no longer than a living
-// one. Only a paused cluster waits longer: nothing moves there.
+// other workers can take over, unless the node is dead, then a fixed time.
+// Both waits are bounded. Only a paused cluster waits longer: nothing moves
+// there.
 type AddressHandoverReconciler struct {
 	client.Client
 	Recorder record.EventRecorder
@@ -101,7 +103,9 @@ func (r *AddressHandoverReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// A missing or unreadable time, or one in the future, starts the wait anew.
 	left := time.Unix(since, 0).Add(addressHandover).Sub(now())
 	if err != nil || left > addressHandover {
-		if now().Before(m.GetDeletionTimestamp().Add(maxSettleWait)) {
+		// The leases of a dead node have run out: nothing to wait for.
+		_, alive := nodeReadySince(m)
+		if alive && now().Before(m.GetDeletionTimestamp().Add(maxSettleWait)) {
 			if settled, err := r.othersSettled(ctx, m, now()); err != nil || !settled {
 				return ctrl.Result{RequeueAfter: settlePoll}, err
 			}
@@ -164,13 +168,15 @@ func (r *AddressHandoverReconciler) othersSettled(ctx context.Context, m *unstru
 			continue
 		}
 		if since, ready := nodeReadySince(o); !ready || now.Before(since.Add(nodeSettle)) {
+			logf.FromContext(ctx).Info("Address hand-over waits for a worker to settle", "worker", o.GetName(), "ready", ready)
 			return false, nil
 		}
 	}
 	return true, nil
 }
 
-// nodeReadySince returns since when the Machine's node is Ready.
+// nodeReadySince returns since when the Machine's node is Ready, by the
+// node's own clock: nodes are expected to keep time, as TLS needs it too.
 func nodeReadySince(m *unstructured.Unstructured) (time.Time, bool) {
 	conditions, _, _ := unstructured.NestedSlice(m.Object, "status", "conditions")
 	for _, c := range conditions {

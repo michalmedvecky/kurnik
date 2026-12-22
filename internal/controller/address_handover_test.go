@@ -175,22 +175,29 @@ func TestAddressHandoverWaitsForOthers(t *testing.T) {
 	for name, tc := range map[string]struct {
 		other     *unstructured.Unstructured
 		after     time.Duration
+		dead      bool
 		wantLabel bool
 	}{
-		"a worker ready for long": {other("web-2", "web", "n", "True", deleted.Add(-time.Hour)), 0, true},
-		"a fresh worker":          {fresh("web-2"), 24 * time.Second, false},
-		"a worker that settled":   {fresh("web-2"), 25 * time.Second, true},
-		"a worker not ready":      {other("web-2", "web", "n", "False", deleted.Add(-time.Hour)), time.Minute, false},
+		"a worker ready for long": {other("web-2", "web", "n", "True", deleted.Add(-time.Hour)), 0, false, true},
+		"a fresh worker":          {fresh("web-2"), 24 * time.Second, false, false},
+		"a worker that settled":   {fresh("web-2"), 25 * time.Second, false, true},
+		"a worker not ready":      {other("web-2", "web", "n", "False", deleted.Add(-time.Hour)), time.Minute, false, false},
 		"one that never gets ready does not block": {
-			other("web-2", "web", "n", "False", deleted.Add(-time.Hour)), maxSettleWait, true},
-		"a machine without a node": {other("web-2", "web", "", "Unknown", deleted), 0, true},
-		"a control-plane node":     {controlPlane, 0, true},
-		"another leaving worker":   {leaving, 0, true},
-		"another cluster's worker": {other("db-1", "db", "n", "True", deleted), 0, true},
+			other("web-2", "web", "n", "False", deleted.Add(-time.Hour)), maxSettleWait, false, true},
+		"a machine without a node":    {other("web-2", "web", "", "Unknown", deleted), 0, false, true},
+		"a control-plane node":        {controlPlane, 0, false, true},
+		"another leaving worker":      {leaving, 0, false, true},
+		"another cluster's worker":    {other("db-1", "db", "n", "True", deleted), 0, false, true},
+		"a dead node, a fresh worker": {fresh("web-2"), 0, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := handoverMachine("", true, true)
 			m.SetDeletionTimestamp(&at)
+			ready := "True"
+			if tc.dead {
+				ready = "Unknown"
+			}
+			m.Object["status"] = other("", "", "n", ready, deleted.Add(-time.Hour)).Object["status"]
 			c := fake.NewClientBuilder().WithObjects(m, tc.other).Build()
 			r := &AddressHandoverReconciler{Client: c, Recorder: record.NewFakeRecorder(1),
 				Now: func() time.Time { return deleted.Add(tc.after) }}
