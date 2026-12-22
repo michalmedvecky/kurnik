@@ -5,11 +5,7 @@ name: End-to-end on nested Proxmox
 
 on:
   push:
-    branches: [main]
-    paths-ignore: ['docs/**', 'dev-docs/**', '**.md']
-  pull_request:
-    paths-ignore: ['docs/**', 'dev-docs/**', '**.md']
-  workflow_dispatch:
+    branches: [claude/spike-ha-ci]
 
 permissions: {}
 
@@ -62,7 +58,7 @@ jobs:
       kubernetes-version: v1.36.8
 
   e2e:
-    name: Lab suite on nested Proxmox (${{ matrix.suite }})
+    name: Lab suite on nested Proxmox (${{ matrix.name }})
     needs: [node-image-ubuntu, node-image-flatcar, node-image-ubuntu-next, node-image-flatcar-next]
     # One system's failed image does not stop the other's suite; without its
     # own image a suite fails at the cache.
@@ -71,21 +67,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suite: ubuntu, node_os: ubuntu }
-          - { suite: flatcar, node_os: flatcar }
-          # A running cluster moves to a newer class release (decision 0038).
-          - { suite: move, node_os: ubuntu }
-          # The same with three control-plane nodes, which are smaller to fit.
-          - { suite: move-ha, node_os: ubuntu, control_planes: 3, memory: 2 }
-          # Restores of such a cluster's etcd (decision 0039), also after most
-          # of it is lost, from an S3 store outside the installation.
-          - { suite: restore-ha, node_os: ubuntu, control_planes: 3, memory: 2, site_s3: true }
-          # A hosted control plane (class hosted), on its own runner.
-          - { suite: hosted, node_os: ubuntu, next: ubuntu }
-          # A running cluster goes to the next Kubernetes version.
-          - { suite: upgrade-ubuntu, node_os: ubuntu, next: ubuntu }
-          # Then it gets a pool of Ubuntu nodes too.
-          - { suite: upgrade-flatcar, node_os: flatcar, next: flatcar ubuntu }
+          - { name: restore-plain, suite: restore-ha, node_os: ubuntu, control_planes: 3, memory: 2, site_s3: true }
+          - { name: restore-unsafe, suite: restore-ha, node_os: ubuntu, control_planes: 3, memory: 2, site_s3: true, unsafe: true }
+          - { name: restore-unsafe-ksm, suite: restore-ha, node_os: ubuntu, control_planes: 3, memory: 2, site_s3: true, unsafe: true, ksm: true }
+          - { name: move-unsafe, suite: move-ha, node_os: ubuntu, control_planes: 3, memory: 2, unsafe: true }
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -138,7 +123,7 @@ jobs:
             "--monitoring-s3-credentials-file $WORK/s3-credentials --monitoring-s3-insecure" >> "$GITHUB_ENV"
 
       - name: Share equal memory between the nodes
-        if: matrix.control_planes == 3
+        if: matrix.ksm
         run: |
           # At the kernel's own pace: a faster scan takes a CPU from the nodes.
           echo 1 | sudo tee /sys/kernel/mm/ksm/run
@@ -167,6 +152,10 @@ jobs:
           kurnik image import --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
             --file /mnt/node-image.qcow2 --kubernetes-version "$KUBERNETES_VERSION" \
             --os "${{ matrix.node_os }}" --vmid 7001 --import-storage local 2>&1 | tee "$WORK/logs/50-import.log"
+          if [ "${{ matrix.unsafe }}" = true ]; then
+            ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$WORK/id_ed25519" root@192.0.2.10 \
+              'd=$(qm config 7001 | sed -n "s/^scsi0: //p"); qm set 7001 --scsi0 "$d,cache=unsafe"; qm config 7001 | grep scsi0'
+          fi
           rm /mnt/node-image.qcow2
 
       - name: Restore the next node image (ubuntu)
@@ -267,13 +256,35 @@ jobs:
           TESTS: ${{ startsWith(matrix.suite, 'move') && '^TestClassMove$' || matrix.suite == 'restore-ha' && '^TestEtcdRestore$' || matrix.suite == 'hosted' && '^TestHostedCluster$' || startsWith(matrix.suite, 'upgrade-') && '^TestKubernetesUpgrade$' || '.' }}
           # Leave a failed run's objects for the diagnostics; the runner is thrown away.
           KURNIK_LAB_KEEP: "1"
-        run: go test -tags=lab ./test/lab/ -run "$TESTS" -timeout 100m -v -count=1 2>&1 | tee "$WORK/logs/80-lab.log"
+        run: |
+          sudo apt-get install -yq sysstat >/dev/null
+          setsid test/nested/pressure.sh > "$WORK/logs/pressure.txt" 2>&1 < /dev/null &
+          go test -tags=lab ./test/lab/ -run "$TESTS" -timeout 100m -v -count=1 2>&1 | tee "$WORK/logs/80-lab.log"
 
       - name: Show how it went
         if: always()
         run: |
           test/nested/results.sh "$WORK/logs/80-lab.log" > "$WORK/logs/result.txt" || true
           LEVEL=notice test/nested/annotate.sh "$WORK/logs/result.txt" 60
+
+      - name: Show the load
+        if: always()
+        run: LEVEL=notice test/nested/annotate.sh "$WORK/logs/pressure.txt" 14; head -14 "$WORK/logs/pressure.txt" > "$WORK/logs/pressure-start.txt"; LEVEL=notice test/nested/annotate.sh "$WORK/logs/pressure-start.txt" 14
+
+      - name: Show etcd
+        if: always()
+        run: |
+          kubectl get secret -A --field-selector type=cluster.x-k8s.io/secret --no-headers 2>/dev/null | grep -- '-kubeconfig ' | while read -r ns name _; do
+            kubectl -n "$ns" get secret "$name" -o go-template='{{.data.value | base64decode}}' > "$WORK/wl.kubeconfig"
+            w() { timeout 60 kubectl --kubeconfig "$WORK/wl.kubeconfig" "$@"; }
+            w get nodes -o wide | cut -c1-150; w -n kube-system get pods -o wide | cut -c1-130
+            for p in $(w -n kube-system get pods -l component=etcd -o name); do
+              echo "== $p"; w -n kube-system logs "$p" > /tmp/etcd.log
+              for m in "slow fdatasync" "took too long" "leader changed\|elected leader" "overloaded"; do echo "$m: $(grep -c "$m" /tmp/etcd.log)"; done
+              grep "slow fdatasync" /tmp/etcd.log | tail -2 | cut -c1-250
+            done
+          done > "$WORK/logs/etcd.txt" 2>&1 || true
+          LEVEL=notice test/nested/annotate.sh "$WORK/logs/etcd.txt" 60
 
       - name: Show what was measured
         if: always()
@@ -300,6 +311,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-diagnostics-${{ matrix.suite }}
+          name: e2e-diagnostics-${{ matrix.name }}
           path: ${{ env.WORK }}/diagnostics
           retention-days: 7
