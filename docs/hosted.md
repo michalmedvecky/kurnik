@@ -15,8 +15,8 @@ Know this before you choose it:
   management host for the number of clusters you expect. One installation runs
   at most 20.
 - Each cluster has its own etcd, with one member. `kurnik backup` saves it.
-  When its pod is lost, the API is silent until it is back: 20 seconds in our
-  test. The loss of a control plane pod is hardly noticed, because there are
+  When its pod is deleted, the API is silent until it is back: 20 seconds in
+  our test. A deleted control plane pod is hardly noticed, because there are
   two.
 - A cluster cannot change between `standard-*` and `hosted-*`. Make a new one.
 

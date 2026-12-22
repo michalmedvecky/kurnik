@@ -38,26 +38,34 @@ const (
 )
 
 // probe asks the cluster's API every half second until stop is called, which
-// returns the longest time without an answer.
-func probe(wl func(string, ...string) (string, error)) (stop func() time.Duration) {
-	done, result := make(chan struct{}), make(chan time.Duration, 1)
+// returns the longest time without an answer and how many requests failed.
+func probe(wl func(string, ...string) (string, error)) (stop func() (longest time.Duration, failed int)) {
+	done, finished := make(chan struct{}), make(chan struct{})
+	longest, failed := time.Duration(0), 0
 	go func() {
-		last, longest := time.Now(), time.Duration(0)
+		defer close(finished)
+		last := time.Now()
 		for {
 			// A read from etcd, not only a sign of life.
 			_, err := wl("", "get", "configmap", "kube-root-ca.crt", "-n", "default", "-o", "name", "--request-timeout=3s")
 			if now := time.Now(); err == nil {
 				longest, last = max(longest, now.Sub(last)), now
+			} else {
+				failed++
 			}
 			select {
 			case <-done:
-				result <- max(longest, time.Since(last))
+				longest = max(longest, time.Since(last))
 				return
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
 	}()
-	return func() time.Duration { close(done); return <-result }
+	return func() (time.Duration, int) {
+		close(done)
+		<-finished
+		return longest, failed
+	}
 }
 
 func measured(t *testing.T, format string, args ...any) {
@@ -77,9 +85,9 @@ func gapWithin(t *testing.T, what string, limit time.Duration, wl func(string, .
 	}()
 	f()
 	time.Sleep(10 * time.Second)
-	gap := stop()
+	gap, failed := stop()
 	stopped = true
-	measured(t, "%s: the API was silent for at most %s", what, gap.Round(100*time.Millisecond))
+	measured(t, "%s: the API was silent for at most %s, %d requests failed", what, gap.Round(100*time.Millisecond), failed)
 	if gap > limit {
 		t.Errorf("%s: the hosted API was silent for %s, more than %s", what, gap, limit)
 	}
@@ -101,7 +109,7 @@ func (l *lab) hostedReady(old string) {
 	})
 }
 
-// hostedLossChecks deletes a control plane pod, then the only etcd member,
+// hostedLossChecks deletes a control plane pod by force, then the only etcd member,
 // without grace, and measures how long the API is away. What was written
 // before must still be there.
 func (l *lab) hostedLossChecks(wl func(string, ...string) (string, error)) {
@@ -114,8 +122,8 @@ func (l *lab) hostedLossChecks(wl func(string, ...string) (string, error)) {
 		what, selector string
 		limit          time.Duration
 	}{
-		{"loss of a control plane pod", "kamaji.clastix.io/name", podLossGap},
-		{"loss of the etcd pod", "app.kubernetes.io/name=etcd", etcdLossGap},
+		{"deletion of a control plane pod", "kamaji.clastix.io/name", podLossGap},
+		{"deletion of the etcd pod", "app.kubernetes.io/name=etcd", etcdLossGap},
 	} {
 		l.hostedReady("")
 		name, uid, _ := strings.Cut(l.jsonpath("-n", l.ns, "get", "pods", "-l", c.selector, "-o",
@@ -182,7 +190,7 @@ func (l *lab) hostedLoadCheck(wl func(string, ...string) (string, error)) {
 	wg.Wait()
 	for _, k := range []string{"control plane", "etcd"} {
 		measured(t, "%s memory, all its pods: %d MiB before, %d MiB at most under load", k, idle[k]>>20, busy[k]>>20)
-		if busy[k] == 0 {
+		if idle[k] == 0 || busy[k] == 0 {
 			t.Errorf("no memory numbers of the %s", k)
 		}
 	}
@@ -257,13 +265,17 @@ func (l *lab) hostedUpgradeCheck(lb string, wl func(string, ...string) (string, 
 		l.hostedReady("")
 	})
 	measured(t, "upgrade of the control plane took %s", time.Since(start).Round(time.Second))
-	if out, err := wl("", "get", "nodes", "--no-headers"); err != nil || strings.Count(out, " Ready ") != 2 || strings.Count(out, "v1.36.7") != 2 {
-		t.Errorf("nodes after the control plane's upgrade: %v %s", err, out)
-	}
-	if body, err := httpGet("http://" + lb); err != nil || !strings.Contains(body, "kurnik-e2e") {
-		t.Errorf("LoadBalancer after the upgrade: %v %q", err, body)
-	}
-	if out, err := wl("", "logs", "deploy/smoke", "--tail=1"); err != nil {
-		t.Errorf("kubectl logs after the upgrade: %v %s", err, out)
-	}
+	// Logs need the Konnectivity agents connected to the new replicas.
+	l.eventually("nodes, LoadBalancer and kubectl logs after the upgrade", 3*time.Minute, func() string {
+		if out, err := wl("", "get", "nodes", "--no-headers"); err != nil || strings.Count(out, " Ready ") != 2 || strings.Count(out, "v1.36.7") != 2 {
+			return fmt.Sprintf("nodes: %v %s", err, out)
+		}
+		if body, err := httpGet("http://" + lb); err != nil || !strings.Contains(body, "kurnik-e2e") {
+			return fmt.Sprintf("LoadBalancer: %v %q", err, body)
+		}
+		if out, err := wl("", "logs", "deploy/smoke", "--tail=1"); err != nil {
+			return fmt.Sprintf("logs: %v %s", err, out)
+		}
+		return ""
+	})
 }
