@@ -17,6 +17,10 @@ limitations under the License.
 package kurnik
 
 import (
+	"io/fs"
+	"path"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,5 +80,36 @@ func TestManagerKeepsItsVolumes(t *testing.T) {
 	args := strings.Join(d.Spec.Template.Spec.Containers[0].Args, " ")
 	if certs == "" || spool == "" || !strings.Contains(args, "--spool-dir="+spool) {
 		t.Errorf("mounted %v, args %s", mounted, args)
+	}
+}
+
+// A tag can be moved to another image, a digest cannot. The operator's own
+// image, controller:latest, is replaced by kurnik init. Class releases before
+// this test are frozen without digests (decision 0033).
+func TestImagesArePinned(t *testing.T) {
+	unpinned := []string{"hosted-v0.1.0", "hosted-v0.2.0", "standard-v0.1.0", "standard-v0.2.0", "standard-v0.3.0",
+		"standard-v0.3.1", "standard-v0.4.0", "standard-v0.5.0", "standard-v0.6.0"}
+	image := regexp.MustCompile(`(?m)^[ -]+image: +([^ \n]+:[^ \n]+)`)
+	pinned := regexp.MustCompile(`:[^@]+@sha256:[0-9a-f]{64}$`)
+	found := 0
+	err := fs.WalkDir(Manifests, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || path.Ext(p) != ".yaml" {
+			return err
+		}
+		if slices.Contains(unpinned, strings.TrimSuffix(path.Base(p), ".yaml")) ||
+			slices.Contains(unpinned, path.Base(path.Dir(p))) {
+			return nil
+		}
+		b, err := fs.ReadFile(Manifests, p)
+		for _, m := range image.FindAllStringSubmatch(string(b), -1) {
+			found++
+			if m[1] != "controller:latest" && !pinned.MatchString(m[1]) {
+				t.Errorf("%s: image %s has no digest", p, m[1])
+			}
+		}
+		return err
+	})
+	if err != nil || found < 5 {
+		t.Errorf("%d images found: %v", found, err)
 	}
 }

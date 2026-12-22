@@ -171,6 +171,17 @@ platform's: users may set only the keys a contract names.
   these ranges. Pod and service ranges inside a cluster are private by
   nature and use `10.244.0.0/16` and `10.96.0.0/12`.
 
+### Images
+
+Every container image kurnik names is `repository:tag@sha256:digest`, with
+the digest of the index for all platforms, because a tag can be moved to
+another image (`TestImagesArePinned`). A new version changes both. For
+`registry.k8s.io` the digest is in the promotion manifests of
+[kubernetes/k8s.io](https://github.com/kubernetes/k8s.io/tree/main/registry.k8s.io/images),
+elsewhere `docker buildx imagetools inspect <image>` prints it. Base images
+in the Dockerfiles get no fixes by themselves: take their new digests for
+every release.
+
 ## 5. Metrics and logs
 
 - Metrics start with `kurnik_`, then the subject, then what is measured, in
