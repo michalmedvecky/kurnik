@@ -68,6 +68,10 @@ jobs:
 
       - name: Build the image
         if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          # Packer looks its plugins up in GitHub's API, which refuses a shared
+          # runner's address without a token after 60 requests an hour.
+          PACKER_GITHUB_API_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get install -yq python3-venv qemu-system-x86 qemu-utils xorriso >/dev/null
           sudo chown "$USER" /mnt

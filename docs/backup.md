@@ -222,9 +222,8 @@ registries.
 
 ### Adding hosted control planes
 
-Hosted control planes are in development; no cluster class uses them yet.
-`kurnik init --hosted` prepares an installation for them: it installs Kamaji
-and publishes ports 30000 to 30039 of the management host. A kind cluster made
+[Hosted control planes](hosted.md) need ports 30000 to 30039 of the management
+host, which `kurnik init --hosted` publishes. A kind cluster made
 without those ports cannot get them later, so make it again:
 
 1. Take a backup (`kurnik backup`) and check that it is where you expect it.

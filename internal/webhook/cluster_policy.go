@@ -97,6 +97,10 @@ func createRules(u *unstructured.Unstructured) []string {
 			"because VM names and tags are derived from it. Choose a shorter name.",
 			reasonNameTooLong, name, length, maxClusterName))
 	}
+	if controller.Hosted(u) && strings.Contains(name, ".") {
+		broken = append(broken, fmt.Sprintf("%s Cluster %q: a hosted cluster's name cannot contain a dot, because "+
+			"Services are named after it. Choose another name.", reasonReservedName, name))
+	}
 	broken = append(broken, topologyRules(u)...)
 	broken = append(broken, topologyMetadataRules(u)...)
 	broken = append(broken, poolBoundsRules(nil, u)...)
@@ -148,6 +152,11 @@ var machineLabels = []string{labelClusterName, labelTopologyOwned, labelDeployme
 	"cluster.x-k8s.io/control-plane", "cluster.x-k8s.io/control-plane-name",
 	"cluster.x-k8s.io/deployment-name", "cluster.x-k8s.io/set-name"}
 
+// kamajiPrefix starts the labels and annotations Kamaji acts on. Its Cluster
+// API provider copies those of a control plane to Kamaji's object, where one
+// pauses it, also its deletion.
+const kamajiPrefix = "kamaji.clastix.io/"
+
 // annotationPaused stops Cluster API's controllers on the object that has it.
 const annotationPaused = "cluster.x-k8s.io/paused"
 
@@ -171,6 +180,12 @@ func topologyMetadataRules(u *unstructured.Unstructured) []string {
 					"Cluster API sets. Remove it.", reasonPlatformField, u.GetName(), k, part))
 			}
 		}
+		for _, k := range slices.Sorted(maps.Keys(labels)) {
+			if strings.HasPrefix(k, kamajiPrefix) {
+				broken = append(broken, fmt.Sprintf("%s Cluster %q sets label %s in the metadata of %s, which only "+
+					"the platform sets. Remove it.", reasonPlatformField, u.GetName(), k, part))
+			}
+		}
 		annotations, _, _ := unstructured.NestedMap(obj, append(path, "annotations")...)
 		if _, found := annotations[annotationPaused]; found {
 			broken = append(broken, fmt.Sprintf("%s Cluster %q pauses %s with annotation %s; a part of a cluster "+
@@ -178,6 +193,10 @@ func topologyMetadataRules(u *unstructured.Unstructured) []string {
 				reasonPlatformField, u.GetName(), part, annotationPaused))
 		}
 		for _, k := range slices.Sorted(maps.Keys(annotations)) {
+			if strings.HasPrefix(k, kamajiPrefix) {
+				broken = append(broken, fmt.Sprintf("%s Cluster %q sets annotation %s in the metadata of %s, which "+
+					"only the platform sets. Remove it.", reasonPlatformField, u.GetName(), k, part))
+			}
 			if slices.ContainsFunc(deletionHooks, func(h string) bool { return strings.HasPrefix(k, h) }) {
 				broken = append(broken, fmt.Sprintf("%s Cluster %q sets annotation %s in the metadata of %s; its "+
 					"machines could then never be deleted. Remove it.", reasonPlatformField, u.GetName(), k, part))

@@ -285,6 +285,9 @@ func installationRefusal(c *unstructured.Unstructured, inst Installation) (reaso
 		return "HostedNotInstalled", "this installation runs no hosted control planes; use a class standard-*, " +
 			"or ask a platform administrator to run kurnik init --hosted"
 	}
+	if Hosted(c) && strings.Contains(c.GetName(), ".") {
+		return "InvalidName", "the name of a hosted cluster cannot contain a dot; make it again with another name"
+	}
 	return "", ""
 }
 

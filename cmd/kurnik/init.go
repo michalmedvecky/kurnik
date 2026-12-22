@@ -156,8 +156,8 @@ func parseInit(args []string) (initOptions, bool, error) {
 	flags.StringVar(&o.oidc.caFile, "oidc-ca-file", "",
 		"PEM file with the CA of the issuer's TLS certificate, if it is not a public one")
 	flags.BoolVar(&o.hosted, "hosted", false,
-		"install Kamaji for hosted control planes and publish their ports (in development: no cluster class uses "+
-			"them yet); a later run without it keeps them")
+		"install Kamaji and the class hosted-*, whose control planes run in the management cluster, and publish "+
+			"their ports; a later run without it keeps them")
 	flags.StringVar(&o.hostedAddress, "hosted-address", "", "IPv4 address of this host at which tenant networks reach "+
 		"hosted API servers (default: the host of --monitoring-address)")
 	o.monitoring.flags(flags)

@@ -199,6 +199,18 @@ func TestLeftOutPlatformLabelIsPutBack(t *testing.T) {
 	}
 }
 
+func TestHostedNameWithDot(t *testing.T) {
+	for class, refused := range map[string]bool{"hosted-v0.1.0": true, "standard-v0.4.0": false} {
+		u := sized("web.x", 1, reservation(1))
+		delete(u["metadata"].(map[string]any), "annotations")
+		u["spec"].(map[string]any)["topology"].(map[string]any)["classRef"].(map[string]any)["name"] = class
+		r := handle(t, testPause(t), admissionv1.Create, nil, u)
+		if r.Allowed == refused || refused && !strings.Contains(r.Result.Message, "dot") {
+			t.Errorf("%s: allowed %v, %v", class, r.Allowed, r.Result)
+		}
+	}
+}
+
 func TestTopologyMetadata(t *testing.T) {
 	const paused, pool = "cluster.x-k8s.io/paused", "topology.cluster.x-k8s.io/deployment-name"
 	for name, c := range map[string]struct {
@@ -208,6 +220,8 @@ func TestTopologyMetadata(t *testing.T) {
 		"a pause":                   {"annotations", paused, true},
 		"a deletion hook":           {"annotations", "pre-terminate.delete.hook.machine.cluster.x-k8s.io/x", true},
 		"a drain hook":              {"annotations", "pre-drain.delete.hook.machine.cluster.x-k8s.io/x", true},
+		"a pause of Kamaji":         {"annotations", "kamaji.clastix.io/paused", true},
+		"a label of Kamaji":         {"labels", "kamaji.clastix.io/name", true},
 		"a pool's label":            {"labels", pool, true},
 		"the control plane's label": {"labels", "cluster.x-k8s.io/control-plane", true},
 		"a label for the nodes":     {"labels", "node.cluster.x-k8s.io/disk", false},

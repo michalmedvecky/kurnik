@@ -22,8 +22,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"fmt"
 	"maps"
@@ -42,6 +44,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	"k8s.io/client-go/util/keyutil"
 	"k8s.io/utils/ptr"
@@ -72,7 +75,8 @@ const (
 	HostedFirstPort = 30000
 	HostedClusters  = 20
 	// maxHostedReplicas is what the fixed quota amount is meant for.
-	maxHostedReplicas = 2
+	maxHostedReplicas  = 2
+	hostedPolicySuffix = "-control-plane"
 	// hostedAuthSuffix names the ConfigMap with the API server's
 	// authentication configuration, which the class mounts.
 	hostedAuthSuffix = "-authentication"
@@ -83,6 +87,8 @@ const (
 	kamajiNamespace = "kamaji-system"
 	// labelKamajiName is on every pod of a control plane Kamaji runs.
 	labelKamajiName = "kamaji.clastix.io/name"
+	// labelKamajiDataStore is there too, with the DataStore's name.
+	labelKamajiDataStore = "component.kamaji.clastix.io/datastore"
 
 	hostedEtcdPort        = 2379
 	hostedEtcdMetricsPort = 2381
@@ -117,9 +123,16 @@ func Hosted(c *unstructured.Unstructured) bool {
 }
 
 // HostedDataStore names a cluster's DataStore, which is cluster-scoped. A
-// namespace has no dot, so no two clusters share a name. The class computes
-// the same name.
-func HostedDataStore(namespace, cluster string) string { return namespace + "." + cluster }
+// namespace has no dot, so no two clusters share a name. Kamaji puts it in a
+// label, so a longer one is cut and gets a hash.
+func HostedDataStore(namespace, cluster string) string {
+	name := namespace + "." + cluster
+	if len(name) <= validation.LabelValueMaxLength {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	return strings.TrimRight(name[:50], ".-") + "-" + hex.EncodeToString(sum[:6])
+}
 
 // HostedReconciler gives every granted hosted Cluster an etcd of its own in
 // the tenant's namespace, tells Kamaji of it with a DataStore, and closes the
@@ -133,10 +146,14 @@ type HostedReconciler struct {
 }
 
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=clusters,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups="",resources=services;serviceaccounts,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=kamaji.clastix.io,resources=datastores,verbs=get;create;delete
 // +kubebuilder:rbac:groups=kamaji.clastix.io,resources=tenantcontrolplanes,verbs=list
 // +kubebuilder:rbac:groups=controlplane.cluster.x-k8s.io,resources=kamajicontrolplanes,verbs=list
@@ -180,12 +197,16 @@ func (r *HostedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	return ctrl.Result{RequeueAfter: renew}, nil
 }
 
-// release deletes the DataStore once the control plane is gone, then lets the
-// Cluster go. The etcd follows by its owner reference, its volume with it.
+// release waits until the control plane is gone, its pods included: Kamaji
+// cleans up in the etcd as the last thing, and the policies hold as long as a
+// tenant's API server runs. Then it deletes what the operator made, and lets
+// the Cluster go once that is gone, so a new cluster of the same name never
+// meets it.
 func (r *HostedReconciler) release(ctx context.Context, c *unstructured.Unstructured) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(c, finalizerDatastore) {
 		return ctrl.Result{}, nil
 	}
+	wait := ctrl.Result{RequeueAfter: 5 * time.Second}
 	for _, gvk := range hostedParts {
 		l := &unstructured.UnstructuredList{}
 		l.SetGroupVersionKind(gvk)
@@ -195,25 +216,67 @@ func (r *HostedReconciler) release(ctx context.Context, c *unstructured.Unstruct
 			return ctrl.Result{}, fmt.Errorf("listing %s of cluster %s: %w", gvk.Kind, c.GetName(), err)
 		}
 		if slices.ContainsFunc(l.Items, func(o unstructured.Unstructured) bool { return partOf(&o, c) }) {
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+			return wait, nil
 		}
+	}
+	var pods corev1.PodList
+	if err := r.APIReader.List(ctx, &pods, client.InNamespace(c.GetNamespace()),
+		client.MatchingLabels{labelKamajiDataStore: HostedDataStore(c.GetNamespace(), c.GetName())}); err != nil {
+		return ctrl.Result{}, err
+	}
+	if len(pods.Items) > 0 {
+		return wait, nil
 	}
 	ds := &unstructured.Unstructured{}
 	ds.SetGroupVersionKind(gvkDataStore)
-	key := client.ObjectKey{Name: HostedDataStore(c.GetNamespace(), c.GetName())}
-	if err := r.APIReader.Get(ctx, key, ds); err == nil {
-		if ds.GetDeletionTimestamp().IsZero() {
-			if err := r.Delete(ctx, ds); client.IgnoreNotFound(err) != nil {
-				return ctrl.Result{}, err
-			}
+	ds.SetName(HostedDataStore(c.GetNamespace(), c.GetName()))
+	objects := []client.Object{ds,
+		&appsv1.StatefulSet{ObjectMeta: hostedMeta(c, HostedEtcdSuffix)},
+		&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(),
+			Name: "data-" + c.GetName() + HostedEtcdSuffix + "-0"}},
+		&corev1.Service{ObjectMeta: hostedMeta(c, HostedEtcdSuffix)},
+		&corev1.Secret{ObjectMeta: hostedMeta(c, HostedEtcdSuffix)},
+		&corev1.ConfigMap{ObjectMeta: hostedMeta(c, hostedAuthSuffix)},
+		&networkingv1.NetworkPolicy{ObjectMeta: hostedMeta(c, HostedEtcdSuffix)},
+		&networkingv1.NetworkPolicy{ObjectMeta: hostedMeta(c, hostedPolicySuffix)},
+	}
+	for _, o := range objects {
+		// One after the other: Kamaji reads the Secret for the DataStore's
+		// last reconcile, and a volume goes after the pod that has it.
+		if gone, err := r.deleted(ctx, o, c); err != nil {
+			return ctrl.Result{}, err
+		} else if !gone {
+			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 		}
-		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil // Kamaji has a finalizer on it
-	} else if !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
-		return ctrl.Result{}, err
 	}
 	patch := client.MergeFromWithOptions(c.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	controllerutil.RemoveFinalizer(c, finalizerDatastore)
 	return ctrl.Result{}, client.IgnoreNotFound(r.Patch(ctx, c, patch))
+}
+
+// deleted deletes an object the operator made for the cluster, and tells
+// whether it is gone. One without the cluster's label is somebody else's and
+// left alone.
+func (r *HostedReconciler) deleted(ctx context.Context, o client.Object, c *unstructured.Unstructured) (bool, error) {
+	err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(o), o)
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_, claim := o.(*corev1.PersistentVolumeClaim) // labelled by the StatefulSet's selector
+	if !claim && o.GetLabels()[LabelClusterName] != c.GetName() {
+		return true, nil
+	}
+	if !o.GetDeletionTimestamp().IsZero() {
+		return false, nil
+	}
+	if err := r.Delete(ctx, o); client.IgnoreNotFound(err) != nil {
+		return false, err
+	}
+	err = r.APIReader.Get(ctx, client.ObjectKeyFromObject(o), o)
+	return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 }
 
 // partOf tells whether a control plane object is the Cluster's: by Cluster
@@ -227,11 +290,13 @@ func hostedMeta(c *unstructured.Unstructured, suffix string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + suffix}
 }
 
-// own labels an object of the cluster's and ties its life to the Cluster's.
+// own labels an object as the cluster's. It gets no owner reference: whoever
+// deletes a Cluster chooses what the garbage collector does with its
+// dependents, and could so take the policies and the etcd from under a running
+// control plane (foreground) or leave them running (orphan). release deletes
+// them; the Cluster's finalizer makes sure of it.
 func own(o client.Object, c *unstructured.Unstructured, tenantName string) {
 	o.SetLabels(map[string]string{LabelTenant: tenantName, LabelClusterName: c.GetName()})
-	o.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: gvkCluster.GroupVersion().String(), Kind: kindCluster,
-		Name: c.GetName(), UID: c.GetUID(), Controller: new(true)}})
 }
 
 func etcdSelector(c *unstructured.Unstructured) map[string]string {
@@ -261,7 +326,7 @@ func (r *HostedReconciler) ensurePolicies(ctx context.Context, c *unstructured.U
 		apiPorts = append(apiPorts, port(p, corev1.ProtocolTCP))
 	}
 	specs := map[string]networkingv1.NetworkPolicySpec{
-		"-control-plane": {
+		hostedPolicySuffix: {
 			PodSelector: controlPlane, PolicyTypes: both,
 			Ingress: ingressOn(apiPorts),
 			Egress: []networkingv1.NetworkPolicyEgressRule{
@@ -387,7 +452,8 @@ func (r *ClusterReconciler) giveHostedPorts(ctx context.Context, c *unstructured
 	if err != nil || p == 0 {
 		return false, err
 	}
-	value["hosted"] = map[string]any{"apiPort": int64(p), "konnectivityPort": int64(p + 1)}
+	value["hosted"] = map[string]any{"apiPort": int64(p), "konnectivityPort": int64(p + 1),
+		"dataStore": HostedDataStore(c.GetNamespace(), c.GetName())}
 	return true, nil
 }
 
@@ -561,8 +627,6 @@ func (r *HostedReconciler) ensureDataStore(ctx context.Context, c *unstructured.
 		return fmt.Errorf("reading Kamaji's DataStore %s (kurnik init --hosted installs Kamaji): %w", name, err)
 	}
 	ds.SetName(name)
-	// No owner reference: a cluster-scoped object cannot have a namespaced
-	// owner. release deletes it.
 	ds.SetLabels(map[string]string{LabelTenant: tenantName, LabelClusterName: c.GetName()})
 	ds.Object["spec"] = spec
 	return client.IgnoreAlreadyExists(r.Create(ctx, ds))
@@ -641,12 +705,18 @@ func newCertificate(template *x509.Certificate, caCert, caKey []byte, now time.T
 func (r *HostedReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(gvkCluster)
+	toCluster := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []ctrl.Request {
+		name := o.GetLabels()[LabelClusterName]
+		if name == "" || (o.GetName() != name+HostedEtcdSuffix && o.GetName() != name+hostedPolicySuffix) {
+			return nil
+		}
+		return []ctrl.Request{{NamespacedName: client.ObjectKey{Namespace: o.GetNamespace(), Name: name}}}
+	})
 	return ctrl.NewControllerManagedBy(mgr).
 		For(u).
-		Owns(&appsv1.StatefulSet{}).
-		Owns(&networkingv1.NetworkPolicy{}).
-		Watches(&corev1.Secret{}, handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(), u,
-			handler.OnlyControllerOwner())).
+		Watches(&appsv1.StatefulSet{}, toCluster).
+		Watches(&networkingv1.NetworkPolicy{}, toCluster).
+		Watches(&corev1.Secret{}, toCluster).
 		Named("hosted-control-plane").
 		Complete(r)
 }

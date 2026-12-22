@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,8 +30,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -232,6 +236,41 @@ func TestHostedLeavesOthersAlone(t *testing.T) {
 	}
 }
 
+func TestHostedDataStoreName(t *testing.T) {
+	if n := HostedDataStore("tenant-team-a", "web"); n != "tenant-team-a.web" {
+		t.Error(n)
+	}
+	long := strings.Repeat("a", 32)
+	a, b := HostedDataStore("tenant-"+long, long), HostedDataStore("tenant-"+long, long+"b")
+	if a == b || len(validation.IsValidLabelValue(a)) > 0 || len(validation.IsDNS1123Subdomain(a)) > 0 {
+		t.Errorf("%q, %q", a, b)
+	}
+}
+
+// Whoever deletes a Cluster chooses what happens to its dependents, so
+// nothing the operator makes for it may be one.
+func TestHostedNoDependents(t *testing.T) {
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(hostedCluster()).Build()
+	reconcileHosted(t, cl, time.Now())
+	n := 0
+	for _, l := range []client.ObjectList{&appsv1.StatefulSetList{}, &corev1.SecretList{}, &corev1.ServiceList{},
+		&corev1.ConfigMapList{}, &networkingv1.NetworkPolicyList{}} {
+		if err := cl.List(t.Context(), l); err != nil {
+			t.Fatal(err)
+		}
+		_ = meta.EachListItem(l, func(o runtime.Object) error {
+			n++
+			if obj := o.(client.Object); len(obj.GetOwnerReferences()) > 0 {
+				t.Errorf("%T %s has an owner", o, obj.GetName())
+			}
+			return nil
+		})
+	}
+	if n != 5 {
+		t.Errorf("%d objects", n)
+	}
+}
+
 // The etcd stays until Kamaji has cleaned up: control plane, DataStore,
 // Cluster, in this order.
 func TestHostedRelease(t *testing.T) {
@@ -262,11 +301,30 @@ func TestHostedRelease(t *testing.T) {
 	if err := cl.Delete(ctx, tcp); err != nil {
 		t.Fatal(err)
 	}
-	reconcileHosted(t, cl, time.Now())
-	if err := cl.Get(ctx, clusterKey, c); err != nil {
-		t.Fatalf("the Cluster went before its DataStore: %v", err)
+	// Its last pod may still run a tenant's API server.
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web-x7k2p-0",
+		Labels: map[string]string{labelKamajiDataStore: ns + ".web"}}}
+	if err := cl.Create(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	if res := reconcileHosted(t, cl, time.Now()); res.RequeueAfter == 0 {
+		t.Error("does not wait for the control plane's pods")
+	}
+	for _, suffix := range []string{HostedEtcdSuffix, hostedPolicySuffix} {
+		if err := cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: "web" + suffix}, &networkingv1.NetworkPolicy{}); err != nil {
+			t.Errorf("policy web%s went before the pods: %v", suffix, err)
+		}
+	}
+	if err := cl.Delete(ctx, pod); err != nil {
+		t.Fatal(err)
 	}
 	reconcileHosted(t, cl, time.Now())
+	for name, o := range map[string]client.Object{"web" + HostedEtcdSuffix: &appsv1.StatefulSet{},
+		"web" + hostedPolicySuffix: &networkingv1.NetworkPolicy{}, "web" + hostedAuthSuffix: &corev1.ConfigMap{}} {
+		if err := cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, o); !apierrors.IsNotFound(err) {
+			t.Errorf("%T %s stays: %v", o, name, err)
+		}
+	}
 	if err := cl.Get(ctx, dsKey, ds); !apierrors.IsNotFound(err) {
 		t.Errorf("the DataStore stays: %v", err)
 	}

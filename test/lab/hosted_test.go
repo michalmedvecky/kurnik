@@ -157,7 +157,7 @@ spec:
 		l.signInChecks(issuer, wl)
 	}
 	l.isolationChecks(ctx, px, installPrefix(pool, l.tenant), pool, lb, wl)
-	l.hostedReachChecks(wl)
+	l.hostedOther(wl)
 
 	// The cluster's own state survives the management cluster.
 	if out, err := wl("", "create", "configmap", "before-restore"); err != nil {
@@ -238,12 +238,46 @@ func (l *lab) hostedPodChecks() {
 	}
 }
 
+// hostedOther makes a second hosted cluster, without workers, as the
+// neighbour the first must not reach. Policies are per cluster, so one in the
+// same namespace proves the same as one of another tenant. Then it is deleted
+// the way that hurts most: the garbage collector takes a Cluster's dependents
+// at once, which must not strand its control plane.
+func (l *lab) hostedOther(wl func(string, ...string) (string, error)) {
+	l.must("", "patch", "tenant", l.tenant, "--type=merge", "-p",
+		`{"spec":{"quota":{"vcpus":8,"memoryGiB":13,"diskGiB":120,"clusters":2}}}`)
+	l.must(fmt.Sprintf(`apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata: {name: other, namespace: %s}
+spec:
+  topology:
+    classRef: {name: hosted-v0.1.0, namespace: kurnik-system}
+    version: v1.36.7
+`, l.ns), "apply", "-f", "-")
+	l.eventually("the second hosted control plane is up", 15*time.Minute, func() string {
+		if l.jsonpath("-n", l.ns, "get", "cluster", "other", "-o",
+			"jsonpath={.status.initialization.controlPlaneInitialized}") != "true" {
+			return "not initialized: " + l.jsonpath("-n", l.ns, "get", "pods", "--no-headers")
+		}
+		return ""
+	})
+	l.hostedReachChecks("other", wl)
+	l.must("", "-n", l.ns, "delete", "cluster", "other", "--cascade=foreground", "--wait=true", "--timeout=10m")
+	left := l.jsonpath("-n", l.ns, "get", "statefulsets,persistentvolumeclaims,networkpolicies,tenantcontrolplanes,pods",
+		"-o", "name") + "\n" + l.jsonpath("get", "datastores.kamaji.clastix.io", "-o", "name")
+	for o := range strings.Lines(left) {
+		if strings.Contains(o, "other") {
+			l.t.Errorf("left after the second cluster: %s", o)
+		}
+	}
+}
+
 // hostedReachChecks proves the network policies: the cluster's administrator
 // has its API server call addresses in and around the management cluster, by
 // an admission webhook with a URL, and none may answer. Each target is first
 // shown to answer from a pod without policies in the management cluster,
 // except the etcd, which has a policy of its own.
-func (l *lab) hostedReachChecks(wl func(string, ...string) (string, error)) {
+func (l *lab) hostedReachChecks(other string, wl func(string, ...string) (string, error)) {
 	t := l.t
 	t.Helper()
 	pod := func(ns, sel string) string {
@@ -252,11 +286,14 @@ func (l *lab) hostedReachChecks(wl func(string, ...string) (string, error)) {
 	}
 	endpoint := l.jsonpath("get", "proxmoxenvironment", l.environment, "-o", "jsonpath={.spec.endpoint.urls[0]}")
 	targets := map[string]string{
-		"the management API":   l.jsonpath("get", "service", "kubernetes", "-o", "jsonpath={.spec.clusterIP}") + ":443",
-		"the operator":         pod("kurnik-system", "control-plane=controller-manager") + ":9443",
-		"Kamaji":               pod("kamaji-system", "app.kubernetes.io/name=kamaji") + ":9443",
-		"the Proxmox API":      strings.TrimPrefix(strings.TrimSuffix(strings.TrimSuffix(endpoint, "/"), "/api2/json"), "https://"),
-		"its etcd's metrics":   pod(l.ns, "app.kubernetes.io/name=etcd") + ":2381",
+		"the management API": l.jsonpath("get", "service", "kubernetes", "-o", "jsonpath={.spec.clusterIP}") + ":443",
+		"the operator":       pod("kurnik-system", "control-plane=controller-manager") + ":9443",
+		"Kamaji":             pod("kamaji-system", "app.kubernetes.io/name=kamaji") + ":9443",
+		"the Proxmox API":    strings.TrimPrefix(strings.TrimSuffix(strings.TrimSuffix(endpoint, "/"), "/api2/json"), "https://"),
+		"its etcd's metrics": pod(l.ns, "app.kubernetes.io/name=etcd,app.kubernetes.io/instance=app") + ":2381",
+		"another etcd":       pod(l.ns, "app.kubernetes.io/name=etcd,app.kubernetes.io/instance="+other) + ":2379",
+		"another control plane": pod(l.ns, "component.kamaji.clastix.io/datastore="+l.ns+"."+other) + ":" +
+			l.jsonpath("-n", l.ns, "get", "cluster", other, "-o", "jsonpath={.spec.clusterNetwork.apiServerPort}"),
 		"the monitoring store": l.jsonpath("-n", "kurnik-monitoring", "get", "service", "mimir", "-o", "jsonpath={.spec.clusterIP}") + ":9009",
 	}
 	for what, addr := range targets {
@@ -267,7 +304,7 @@ func (l *lab) hostedReachChecks(wl func(string, ...string) (string, error)) {
 		}
 		out, err := l.kubectl("", "-n", "default", "run", "reach", "--image=busybox:1.37", "--restart=Never", "--rm", "-i",
 			"--quiet", "--pod-running-timeout=3m", "--command", "--", "sh", "-c", "sleep 2; nc -z -w 5 "+host+" "+port+" && echo reached")
-		if what != "its etcd's metrics" && !strings.Contains(out, "reached") {
+		if !strings.Contains(what, "etcd") && !strings.Contains(out, "reached") {
 			t.Errorf("%s at %s does not answer from an ordinary pod, so the probe would prove nothing: %v %q", what, addr, err, out)
 			continue
 		}

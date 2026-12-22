@@ -10,6 +10,7 @@ rules:
   - configmaps
   - namespaces
   - secrets
+  - services
   verbs:
   - create
   - delete
@@ -28,8 +29,20 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - persistentvolumeclaims
+  verbs:
+  - delete
+  - get
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - list
+- apiGroups:
+  - ""
+  resources:
   - serviceaccounts
-  - services
   verbs:
   - create
   - get
@@ -54,20 +67,10 @@ rules:
   - apps
   resources:
   - deployments
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
-  - apps
-  resources:
   - statefulsets
   verbs:
   - create
+  - delete
   - get
   - list
   - patch
@@ -196,6 +199,7 @@ rules:
   - networkpolicies
   verbs:
   - create
+  - delete
   - get
   - list
   - patch
