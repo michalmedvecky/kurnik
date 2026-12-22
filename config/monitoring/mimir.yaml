@@ -78,6 +78,11 @@ limits:
   ingestion_rate: 1000
   ingestion_burst_size: 10000
   compactor_blocks_retention_period: 720h
+  # An agent sends a batch again when the answer to it was lost, for example
+  # while Mimir or the management host restarts. Without this window the samples
+  # that are already in count as out of order, and the agent takes the 400 for a
+  # refusal of the whole batch (issue 178).
+  out_of_order_time_window: 10m
   # What one tenant may cost the others on the read and alerting paths.
   max_fetched_series_per_query: 100000
   max_query_parallelism: 14
