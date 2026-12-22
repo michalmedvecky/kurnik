@@ -137,6 +137,30 @@ func secret(name, sum, id, role string) *corev1.Secret {
 		Data: map[string][]byte{KeySHA256: []byte(sum), KeyTenantID: []byte(id), KeyRole: []byte(role)}}
 }
 
+// An agent drops a batch after a 4xx, so an unknown token is no 401 before
+// the credentials are in.
+func TestGatewayBeforeItsCredentials(t *testing.T) {
+	creds := &Credentials{}
+	u, _ := url.Parse("http://192.0.2.1")
+	g := New(u, creds)
+	loaded := false
+	g.Ready = func() bool { return loaded }
+	push := func() int {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/push", nil)
+		r.Header.Set("Authorization", "Bearer x")
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		return w.Code
+	}
+	if c := push(); c != http.StatusServiceUnavailable {
+		t.Errorf("before: %d", c)
+	}
+	loaded = true
+	if c := push(); c != http.StatusUnauthorized {
+		t.Errorf("after: %d", c)
+	}
+}
+
 func TestFromSecrets(t *testing.T) {
 	shared := Sum("shared")
 	m, skipped := FromSecrets([]*corev1.Secret{

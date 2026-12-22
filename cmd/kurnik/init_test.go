@@ -157,7 +157,7 @@ func TestApplyClassesOrderAndFailures(t *testing.T) {
 		}
 		return nil
 	}
-	err := applyClasses(kubectl, "/bundle")
+	err := applyClasses(kubectl, "/bundle", false)
 	firstClass := slices.IndexFunc(applied, func(f string) bool { return strings.Contains(f, "/classes/") })
 	lastAddon := -1
 	for i, f := range applied {
