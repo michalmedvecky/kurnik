@@ -220,8 +220,8 @@ The console asks before it writes: it sends the `Cluster` with
 **C8 Hosted clusters (team 1, with team 2).** Spec 4a charges a hosted
 cluster a fixed amount for its control plane; `worstCase` today charges
 `replicas + 1` control-plane VMs for every class. The amount is 1 vCPU, 2 GiB
-and 10 GiB per cluster (decision 0037), the same in every installation; the
-operator starts to count it with the class `hosted` (W13). The console shows it through the warnings of C6.
+and 10 GiB per cluster (decision 0037); the operator starts to count it with
+the class `hosted` (W13). The console shows it through the warnings of C6.
 
 ## 6. Messages and localisation
 

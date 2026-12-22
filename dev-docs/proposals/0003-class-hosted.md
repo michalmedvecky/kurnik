@@ -76,8 +76,8 @@ the hosted cluster's administrator, made its API server connect to the operator.
 all of these were blocked, in kind's own network, while the cluster went on working and took another
 worker. Credentials still guard each of those services; the policies take away the way there.
 
-- a network policy on the control plane's pods: in, only the API and Konnectivity ports; out, only its own
-  etcd and DNS (tried). Everything else goes through Konnectivity into the tenant's network;
+- a network policy on the control plane's pods: in, only the API and Konnectivity ports; out, only its
+  etcd and DNS (tried with the shared etcd Kamaji installs, not with one per cluster). Everything else goes through Konnectivity into the tenant's network;
 - the same on its etcd: in, only from that control plane (not tried);
 - no service account token in these pods (Kamaji uses the namespace's `default` account and does not turn
   the token off), Pod Security `restricted` where Kamaji's pods allow it;
@@ -94,7 +94,8 @@ and the monitoring store.
 3. The datastore per cluster, with its backup and restore.
 4. The class, its quota amount, and the policies; the lab suite runs a hosted cluster beside the
    standard one.
-5. Upgrade of the Kubernetes version, loss of a control-plane pod, load; the numbers go to issue 92.
+5. Upgrade of the Kubernetes version, loss of a control-plane pod, load; the numbers go to
+   [issue 159](https://github.com/michalmedvecky/kurnik/issues/159).
 
 Memory in CI is the limit to watch: S6 measured about 0.75 GB per idle control plane with two replicas,
 on a runner that already carries kurnik, monitoring and two nodes. The trial ran without monitoring.
