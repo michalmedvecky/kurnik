@@ -75,8 +75,10 @@ every node:
 4. Start the VM.
 
 With the OVA (`kurnik-appliance-<version>.ova`) you skip these settings, but
-the import takes a few minutes instead of seconds. Download it the same way,
-select it in the Import storage, press *Import*, and choose the storage, the
+the import takes a few minutes instead of seconds. Proxmox extracts it on a
+file-based storage with the content type *Disk image*: add that to the Import
+storage, or choose another one as *Import Working Storage* in the dialog.
+Download it the same way, select it in the Import storage, press *Import*, and choose the storage, the
 bridge and, on the General tab, a VMID outside the range kurnik will use. The
 OVA brings 4 cores, 6 GiB of memory and both disks. Before the first start:
 

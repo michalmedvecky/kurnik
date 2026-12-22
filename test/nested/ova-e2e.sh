@@ -33,6 +33,9 @@ pve "set -eu
 
 step "What Proxmox proposes for the OVA"
 volume=import/kurnik-appliance.ova
+# Proxmox extracts the OVA on a storage for disk images: docs/appliance.md.
+pve "c=\$(pvesh get /storage/local --output-format json | jq -r .content 2>/dev/null || true)
+  pvesm set local --content \"\${c:-import,iso,vztmpl,backup},images\""
 pve "mkdir -p /var/lib/vz/import && cat > /var/lib/vz/$volume" <"$OVA"
 meta="$(pve "pvesh get /nodes/pve/storage/local/import-metadata --volume $volume --output-format json")"
 jq . <<<"$meta"
