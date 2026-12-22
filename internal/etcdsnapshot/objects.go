@@ -1,0 +1,156 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package etcdsnapshot
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/rest"
+)
+
+// What a restore reads and deletes in the cluster it has restored, with the
+// same care as for a snapshot.
+
+const (
+	// maxNodeList bounds the metadata of all nodes, about 3 KiB each, and
+	// maxVolumeList the PersistentVolumes, about 2 KiB each.
+	maxNodeList   = 8 << 20
+	maxVolumeList = 16 << 20
+
+	// maxItems bounds a list's length: an empty item takes 3 bytes in the
+	// answer and many more in memory.
+	maxItems = 10000
+
+	onlyMetadata = "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"
+)
+
+// items is a list of at most maxItems.
+type items[T any] []T
+
+func (l *items[T]) UnmarshalJSON(b []byte) error {
+	d := json.NewDecoder(bytes.NewReader(b))
+	if t, err := d.Token(); err != nil || t != json.Delim('[') {
+		return errors.New("not a list")
+	}
+	for d.More() {
+		var item T
+		if err := d.Decode(&item); err != nil {
+			return err
+		}
+		if *l = append(*l, item); len(*l) > maxItems {
+			return errors.New("too many items")
+		}
+	}
+	return nil
+}
+
+// Node is what a Node's metadata says of the Machine it was made for. Cluster
+// API writes these annotations.
+type Node struct {
+	Name        string    `json:"name"`
+	UID         types.UID `json:"uid"`
+	Annotations struct {
+		Cluster   string `json:"cluster.x-k8s.io/cluster-name"`
+		Namespace string `json:"cluster.x-k8s.io/cluster-namespace"`
+		Machine   string `json:"cluster.x-k8s.io/machine"`
+	} `json:"annotations"`
+}
+
+// Nodes lists the cluster's Nodes.
+func Nodes(ctx context.Context, config *rest.Config) ([]Node, error) {
+	a, err := newAPIServer(config)
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		Items items[struct {
+			Metadata Node `json:"metadata"`
+		}] `json:"items"`
+	}
+	if err := a.list(ctx, nil, onlyMetadata, maxNodeList, &list, "api/v1/nodes"); err != nil {
+		return nil, err
+	}
+	nodes := make([]Node, 0, len(list.Items))
+	for _, i := range list.Items {
+		nodes = append(nodes, i.Metadata)
+	}
+	return nodes, nil
+}
+
+// DeleteNode deletes a Node, unless another has its name by now.
+func DeleteNode(ctx context.Context, config *rest.Config, n Node) error {
+	if errs := validation.IsDNS1123Subdomain(n.Name); len(errs) > 0 {
+		return errors.New("the name of a node is not valid")
+	}
+	a, err := newAPIServer(config)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(metav1.DeleteOptions{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "DeleteOptions"},
+		Preconditions: &metav1.Preconditions{UID: &n.UID}})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, answerIn)
+	defer cancel()
+	resp, err := a.send(ctx, http.MethodDelete, nil, bytes.NewReader(body), http.StatusOK,
+		http.Header{"Content-Type": {"application/json"}, "Accept": {"application/json"}}, "api/v1/nodes", n.Name)
+	if err != nil {
+		if errors.Is(err, statusError(http.StatusNotFound)) || errors.Is(err, statusError(http.StatusConflict)) {
+			return nil
+		}
+		return fmt.Errorf("deleting node %s: %w", n.Name, err)
+	}
+	return resp.Body.Close()
+}
+
+// Volumes lists the volumes that the cluster's PersistentVolumes name for a
+// CSI driver.
+func Volumes(ctx context.Context, config *rest.Config, driver string) ([]string, error) {
+	a, err := newAPIServer(config)
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		Items items[struct {
+			Spec struct {
+				CSI struct {
+					Driver       string `json:"driver"`
+					VolumeHandle string `json:"volumeHandle"`
+				} `json:"csi"`
+			} `json:"spec"`
+		}] `json:"items"`
+	}
+	if err := a.list(ctx, nil, "application/json", maxVolumeList, &list, "api/v1/persistentvolumes"); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, i := range list.Items {
+		if i.Spec.CSI.Driver == driver {
+			out = append(out, i.Spec.CSI.VolumeHandle)
+		}
+	}
+	return out, nil
+}

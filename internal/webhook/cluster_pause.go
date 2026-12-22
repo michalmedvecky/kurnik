@@ -155,6 +155,12 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 		}
 	}
 	refs := restorePlatformFields(oldU, newU)
+	restored, denied, err := p.admitRestore(ctx, oldU, newU)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	} else if denied != "" {
+		return admission.Denied(denied)
+	}
 	// Before the version check, whose advice is not for a cluster that moves.
 	moved, denied, err := p.admitClassMove(ctx, oldU, newU)
 	if err != nil {
@@ -174,7 +180,7 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 	if denied != "" {
 		return admission.Denied(denied)
 	}
-	if !restore && oldOIDC == nil && !ownOIDC && !refs && !moved && raise == "" {
+	if !restore && oldOIDC == nil && !ownOIDC && !refs && !moved && !restored && raise == "" {
 		return admission.Allowed("")
 	}
 	if raise != "" {

@@ -101,7 +101,6 @@ rules:
   - cluster.x-k8s.io
   resources:
   - machinedeployments
-  - machines
   verbs:
   - get
   - list
@@ -115,6 +114,16 @@ rules:
   - get
   - list
 - apiGroups:
+  - cluster.x-k8s.io
+  resources:
+  - machines
+  verbs:
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
   - controlplane.cluster.x-k8s.io
   resources:
   - kubeadmcontrolplanes
@@ -123,6 +132,12 @@ rules:
   - list
   - patch
   - watch
+- apiGroups:
+  - controlplane.cluster.x-k8s.io
+  resources:
+  - kubeadmcontrolplanes/status
+  verbs:
+  - patch
 - apiGroups:
   - infrastructure.cluster.x-k8s.io
   resources:

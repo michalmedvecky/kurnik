@@ -130,6 +130,8 @@ type BackupStore interface {
 	Put(ctx context.Context, key string, body io.ReaderAt, size int64) error
 	List(ctx context.Context, prefix string, oneLevel bool) ([]objectstore.Object, error)
 	Delete(ctx context.Context, key string) error
+	Get(ctx context.Context, key string) (io.ReadCloser, error)
+	Presign(key string, ttl time.Duration) (string, error)
 }
 
 // EtcdBackupReconciler takes and deletes the snapshots of one tenant's
@@ -447,6 +449,10 @@ func (r *EtcdBackupReconciler) nextDue(b *tenantBackups) (*backedUpCluster, stri
 		if reason, _ := notBackedUp(b.tenant, c.Unstructured); reason != "" || !c.GetDeletionTimestamp().IsZero() || !initialised(c.Unstructured) {
 			continue
 		}
+		// From here on the old state goes, and a snapshot could be of either.
+		if m, err := ReadEtcdRestore(c.Unstructured); err != nil || (m != nil && m.Phase != RestoreSaving) {
+			continue
+		}
 		at, reason := b.dueAt(*c, now)
 		// A move waits only a few minutes for its snapshot, so the failure of
 		// another one does not put it off.
@@ -481,11 +487,14 @@ func (b *tenantBackups) dueAt(c backedUpCluster, now time.Time) (time.Time, stri
 }
 
 // changeAhead tells whether the cluster is changing its class release or
-// Kubernetes version. It returns the reason of the snapshot to take before
+// Kubernetes version, or goes back to a snapshot. It returns the reason of the snapshot to take before
 // that, and the time from which a snapshot counts as taken before it.
 func changeAhead(c backedUpCluster) (string, time.Time) {
 	if m, err := ReadClassMove(c.Unstructured); err == nil && m != nil && m.Phase == MovePreparing {
 		return etcdarchive.ReasonBefore + m.To, m.Since.Time
+	}
+	if m, err := ReadEtcdRestore(c.Unstructured); err == nil && m != nil {
+		return etcdarchive.ReasonRestore, m.Started.Time
 	}
 	if want := wantedVersion(c.Unstructured); want != c.running {
 		return etcdarchive.ReasonBefore + want, time.Time{}
@@ -585,7 +594,11 @@ func (r *EtcdBackupReconciler) readExpiry(ctx context.Context, b *tenantBackups)
 // after a while those of clusters that are gone.
 func (r *EtcdBackupReconciler) deleteExpired(ctx context.Context, b *tenantBackups) error {
 	drop := map[string]bool{}
+	restoring := map[string]bool{}
 	for _, c := range b.clusters {
+		if m, err := ReadEtcdRestore(c.Unstructured); err == nil && m != nil {
+			restoring[m.Snapshot] = true
+		}
 		scheduled, extra := b.of(c)
 		// 0 is "off", which deletes nothing.
 		if _, keep, _ := BackupSchedule(c.Unstructured); keep > 0 && len(scheduled) > keep {
@@ -602,7 +615,7 @@ func (r *EtcdBackupReconciler) deleteExpired(ctx context.Context, b *tenantBacku
 	}
 	left := make([]etcdarchive.Snapshot, 0, len(b.stored))
 	for _, s := range b.stored {
-		if !drop[s.Key()] {
+		if !drop[s.Key()] || restoring[s.Name()] {
 			left = append(left, s)
 			continue
 		}
@@ -770,7 +783,7 @@ func (r *EtcdBackupReconciler) sweep(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	return sweepDownloads(ctx, r.Client, store, inst.ID)
 }
 
 // SetupWithManager sets up the controller with the Manager.

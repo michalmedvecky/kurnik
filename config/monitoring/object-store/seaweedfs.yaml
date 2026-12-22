@@ -92,6 +92,9 @@ spec:
   - from:
     - podSelector:
         matchLabels: { app.kubernetes.io/name: mimir }
+    # The gateway hands a node the snapshot of etcd it restores.
+    - podSelector:
+        matchLabels: { app.kubernetes.io/name: kurnik-monitoring-gateway }
     - namespaceSelector:
         matchLabels: { kubernetes.io/metadata.name: kurnik-system }
       podSelector:

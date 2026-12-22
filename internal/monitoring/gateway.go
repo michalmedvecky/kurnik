@@ -125,7 +125,9 @@ type credentialKey struct{}
 // Gateway is the HTTP handler in front of Mimir.
 type Gateway struct {
 	Credentials *Credentials
-	proxy       *httputil.ReverseProxy
+	// Downloads serves the snapshots of restores; nil serves none.
+	Downloads *Downloads
+	proxy     *httputil.ReverseProxy
 }
 
 // New returns a gateway that passes allowed requests to upstream, Mimir's
@@ -163,6 +165,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	raw := r.URL.EscapedPath()
 	if badPath.MatchString(raw) {
 		http.Error(w, "path not allowed", http.StatusBadRequest)
+		return
+	}
+	if g.Downloads != nil && raw == DownloadPath {
+		g.Downloads.ServeHTTP(w, r)
 		return
 	}
 	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")

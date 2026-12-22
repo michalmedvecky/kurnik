@@ -85,10 +85,23 @@ func run() error {
 		return err
 	}
 	creds := &monitoring.Credentials{}
-	synced, err := watchCredentials(ctx, cs, *namespace, creds)
+	synced, err := watchSecrets(ctx, cs, *namespace, monitoring.LabelCredential, func(list []*corev1.Secret) (int, []string) {
+		m, skipped := monitoring.FromSecrets(list)
+		creds.Set(m)
+		return len(m), skipped
+	})
 	if err != nil {
 		return err
 	}
+	downloads := monitoring.NewDownloads()
+	if _, err := watchSecrets(ctx, cs, *namespace, monitoring.LabelDownload, func(list []*corev1.Secret) (int, []string) {
+		skipped := downloads.Set(list)
+		return len(list) - len(skipped), skipped
+	}); err != nil {
+		return err
+	}
+	gateway := monitoring.New(up, creds)
+	gateway.Downloads = downloads
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -102,7 +115,7 @@ func run() error {
 	healthSrv := &http.Server{Addr: *health, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	srv := &http.Server{
 		Addr:              *listen,
-		Handler:           monitoring.New(up, creds),
+		Handler:           gateway,
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certs.get},
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       2 * time.Minute,
@@ -136,11 +149,12 @@ func run() error {
 	return srv.Shutdown(shutdown)
 }
 
-// watchCredentials keeps creds equal to the labelled Secrets of namespace.
-// It returns whether the first list is in.
-func watchCredentials(ctx context.Context, cs kubernetes.Interface, namespace string,
-	creds *monitoring.Credentials) (func() bool, error) {
-	sel := labels.Set{monitoring.LabelCredential: "true"}.AsSelector().String()
+// watchSecrets calls use with all Secrets of namespace that have the label,
+// at the start and when one changes. use returns how many it took and the
+// names of those it did not. watchSecrets returns whether the first list is in.
+func watchSecrets(ctx context.Context, cs kubernetes.Interface, namespace, label string,
+	use func([]*corev1.Secret) (int, []string)) (func() bool, error) {
+	sel := labels.Set{label: "true"}.AsSelector().String()
 	f := informers.NewSharedInformerFactoryWithOptions(cs, 10*time.Minute, informers.WithNamespace(namespace),
 		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = sel }))
 	inf := f.Core().V1().Secrets()
@@ -150,15 +164,14 @@ func watchCredentials(ctx context.Context, cs kubernetes.Interface, namespace st
 		defer mu.Unlock()
 		list, err := inf.Lister().Secrets(namespace).List(labels.Everything())
 		if err != nil {
-			slog.Error("listing credentials", "error", err)
+			slog.Error("listing Secrets", "label", label, "error", err)
 			return
 		}
-		m, skipped := monitoring.FromSecrets(list)
-		creds.Set(m)
+		n, skipped := use(list)
 		if len(skipped) > 0 {
-			slog.Warn("credential Secrets skipped: not well-formed, or a token claimed twice", "secrets", skipped)
+			slog.Warn("Secrets skipped: not well-formed, or a token claimed twice", "label", label, "secrets", skipped)
 		}
-		slog.Info("credentials loaded", "count", len(m))
+		slog.Info("Secrets loaded", "label", label, "count", n)
 	}
 	h := cache.ResourceEventHandlerFuncs{
 		AddFunc: func(any) { reload() },
