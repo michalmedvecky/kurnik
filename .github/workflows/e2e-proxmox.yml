@@ -72,6 +72,8 @@ jobs:
           sudo apt-get install -yq python3-venv qemu-system-x86 qemu-utils xorriso >/dev/null
           sudo chown "$USER" /mnt
           "$SCRIPT" /mnt/node-image.qcow2 2>&1 | tee /mnt/node-image.log
+          # The base image's checksum, to pin it (node-image-flatcar.sh).
+          sed -n 's/^\(Flatcar .*sha256 .*\)/::notice::\1/p' /mnt/node-image.log
 
       - name: Show the end of the log
         if: failure()
@@ -87,6 +89,9 @@ jobs:
   e2e:
     name: Lab suite on nested Proxmox (${{ matrix.node_os }})
     needs: node-image
+    # One system's failed image does not stop the other's suite; without its
+    # own image a suite fails at the cache.
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:

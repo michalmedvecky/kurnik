@@ -317,7 +317,7 @@ spec:
 
 	images, _ := wl("", "get", "nodes", "-o", "jsonpath={range .items[*]}{.status.nodeInfo.osImage}{\"\\n\"}{end}")
 	want := map[string]string{"ubuntu": "Ubuntu ", "flatcar": "Flatcar "}[nodeOS()]
-	if n := strings.Count(images, want); want == "" || n < 2 {
+	if n := strings.Count(images, want); want == "" || n < 2 || n != len(strings.Split(strings.TrimSpace(images), "\n")) {
 		t.Errorf("nodes run %q, want every one on %s", images, nodeOS())
 	}
 
@@ -348,6 +348,28 @@ spec:
 		}
 		return ""
 	})
+
+	// 3e. Add-ons let the cluster autoscaler empty their node: each budget
+	// finds its pods, and those with a volume are marked as movable.
+	l.eventually("the add-ons' disruption budgets find their pods", 5*time.Minute, func() string {
+		out, _ := wl("", "-n", "kube-system", "get", "pdb", "-o",
+			"jsonpath={range .items[*]}{.metadata.name}={.status.expectedPods}{\"\\n\"}{end}")
+		for _, name := range []string{"coredns", "metrics-server", "kubelet-csr-approver", "cilium-operator"} {
+			_, rest, ok := strings.Cut(out, "kurnik-"+name+"=")
+			if !ok || rest == "" || rest[0] < '1' || rest[0] > '9' {
+				return fmt.Sprintf("%s: %q", name, out)
+			}
+		}
+		return ""
+	})
+	for _, args := range [][]string{{"kube-system", "app.kubernetes.io/name=metrics-server"},
+		{"kurnik-monitoring", "app.kubernetes.io/name=kurnik-metrics"}} {
+		out, err := wl("", "-n", args[0], "get", "pods", "-l", args[1], "-o",
+			`jsonpath={.items[*].metadata.annotations.cluster-autoscaler\.kubernetes\.io/safe-to-evict}`)
+		if err != nil || !strings.Contains(out, "true") {
+			t.Errorf("pods %s in %s are not marked safe to evict: %v %q", args[1], args[0], err, out)
+		}
+	}
 
 	// 4. A workload with a volume behind a LoadBalancer.
 	if out, err := wl(smokeYAML, "apply", "-f", "-"); err != nil {

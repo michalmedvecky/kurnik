@@ -74,7 +74,7 @@ disk="$(ls "$BUILD"/out/* | head -1)"
 
 # A clone must run Ignition as on a first boot, get its own machine ID and
 # know neither the build's user nor its SSH setting.
-nbd=/dev/nbd0 mnt="$BUILD/mnt"
+nbd="${NBD:-/dev/nbd0}" mnt="$BUILD/mnt"
 sudo modprobe nbd max_part=16
 sudo qemu-nbd -c "$nbd" "$disk"
 trap 'sudo umount "$mnt" 2>/dev/null || true; sudo qemu-nbd -d "$nbd" >/dev/null' EXIT
@@ -88,7 +88,7 @@ sudo touch "$mnt/flatcar/first_boot"
 sudo umount "$mnt"
 sudo mount "$(part ROOT)" "$mnt"
 sudo rm -f "$mnt/etc/machine-id" "$mnt/etc/ssh/sshd_config.d/01-build.conf"
-for f in passwd shadow; do
+for f in passwd shadow passwd- shadow-; do
   if sudo grep '^builder:' "$mnt/etc/$f" 2>/dev/null | grep -q '\$6\$'; then
     echo "the build's user still has a password in the image" >&2
     exit 1

@@ -8,7 +8,16 @@ an update replaces it with one from a newer template.
 You need class `standard-v0.4.0` or newer, and a Flatcar node template beside
 the Ubuntu one (or instead of it, when no cluster uses Ubuntu).
 
-## 1. Make the template
+## 1. Prepare an older installation
+
+Skip this if you installed with the kurnik that brought this page. Otherwise
+update the source and build the CLI and the images again
+([install page](install.md), step 4), then run `kurnik init` with the same
+options as before. It adds class `standard-v0.4.0` and turns on what Flatcar
+needs in Cluster API (the feature gate `KubeadmBootstrapFormatIgnition`,
+alpha upstream), and says so: `turning on KubeadmBootstrapFormatIgnition`.
+
+## 2. Make the template
 
 On the machine that builds node images (step 6 of the
 [install page](install.md) says what it needs), with `sudo` rights, because
@@ -32,13 +41,6 @@ kurnik image import --environment environment.yaml --token-file token \
 
 The template is called `kurnik-flatcar-kube-v1.36.7` and has the tag
 `os-flatcar` besides the two of every node template.
-
-## 2. Allow it in an older installation
-
-`kurnik init` turns on what Flatcar needs in Cluster API (the feature gate
-`KubeadmBootstrapFormatIgnition`, alpha upstream). If your installation was
-made by an older kurnik, run `kurnik init` of the new version again with the
-same options; it says `turning on KubeadmBootstrapFormatIgnition`.
 
 ## 3. Choose it for a cluster
 
@@ -79,4 +81,5 @@ kubectl get nodes -o wide   # OS-IMAGE says Flatcar Container Linux
   switched off: a node would reboot behind Cluster API's back. Build a new
   template instead.
 - Choose the operating system when you create the cluster or the pool.
-  Changing it later replaces the nodes and has not been tested.
+  Changing it later replaces the nodes and has not been tested, and neither
+  has a cluster with pools of both systems.
