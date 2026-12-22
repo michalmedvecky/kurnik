@@ -19,6 +19,7 @@ limitations under the License.
 package lab
 
 import (
+	"context"
 	"encoding/xml"
 	"fmt"
 	"os"
@@ -90,19 +91,34 @@ spec:
 	}
 	start := time.Now()
 	// Ginkgo runs the tests marked Serial alone, after the others.
-	out, err := exec.CommandContext(t.Context(), "hydrophone", "--conformance", "--parallel", "3",
-		"--kubeconfig", kubeconfig, "--output-dir", dir).CombinedOutput()
-	if werr := os.WriteFile(filepath.Join(dir, "hydrophone.log"), out, 0o600); werr != nil {
-		t.Error(werr)
+	ctx := t.Context()
+	if end, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end.Add(-10*time.Minute))
+		defer cancel()
 	}
-	passed, failed, rerr := junitResults(filepath.Join(dir, "junit_01.xml"))
+	log, err := os.Create(filepath.Join(dir, "hydrophone.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, "hydrophone", "--conformance", "--parallel", "3",
+		"--kubeconfig", kubeconfig, "--output-dir", dir)
+	cmd.Stdout, cmd.Stderr = log, log
+	err = cmd.Run()
+	_ = log.Close()
+	out, _ := os.ReadFile(log.Name())
+	passed, skipped, failed, rerr := junitResults(filepath.Join(dir, "junit_01.xml"))
 	if rerr != nil {
 		t.Fatalf("no results: %v; hydrophone: %v\n%s", rerr, err, tail(string(out), 3000))
 	}
-	measured(t, "conformance of %s %s: %d passed, %d failed, %s", l.jsonpath("-n", l.ns, "get", "cluster", cluster,
-		"-o", "jsonpath={.spec.topology.classRef.name}"), version, passed, len(failed), time.Since(start).Round(time.Minute))
+	measured(t, "conformance of %s %s: %d passed, %d failed, %d skipped, %s", l.jsonpath("-n", l.ns, "get", "cluster", cluster,
+		"-o", "jsonpath={.spec.topology.classRef.name}"), version, passed, len(failed), len(skipped), time.Since(start).Round(time.Minute))
 	for _, name := range failed {
 		t.Errorf("conformance test failed: %s", name)
+	}
+	// Nothing here asks to skip a conformance test: it skipped itself, or never ran.
+	for _, name := range skipped {
+		t.Errorf("conformance test skipped: %s", name)
 	}
 	if err != nil && len(failed) == 0 {
 		t.Errorf("hydrophone: %v\n%s", err, tail(string(out), 3000))
@@ -115,12 +131,12 @@ spec:
 
 func tail(s string, n int) string { return s[max(0, len(s)-n):] }
 
-// junitResults reads how many tests passed and the names of those that did
-// not. Skipped tests are left out: the file lists every test of Kubernetes.
-func junitResults(path string) (passed int, failed []string, err error) {
+// junitResults reads how many conformance tests passed and the names of those
+// that did not. The file lists every other test of Kubernetes as skipped.
+func junitResults(path string) (passed int, skipped, failed []string, err error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	var res struct {
 		Suites []struct {
@@ -134,17 +150,20 @@ func junitResults(path string) (passed int, failed []string, err error) {
 		} `xml:"testsuite"`
 	}
 	if err := xml.Unmarshal(b, &res); err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	for _, s := range res.Suites {
 		for _, c := range s.Cases {
 			switch {
 			case c.Failure != nil || c.Error != nil:
 				failed = append(failed, c.Name)
-			case c.Skipped == nil && strings.Contains(c.Name, "[Conformance]"):
+			case !strings.Contains(c.Name, "[Conformance]"):
+			case c.Skipped != nil:
+				skipped = append(skipped, c.Name)
+			default:
 				passed++
 			}
 		}
 	}
-	return passed, failed, nil
+	return passed, skipped, failed, nil
 }

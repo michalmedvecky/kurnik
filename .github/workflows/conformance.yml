@@ -122,6 +122,7 @@ jobs:
             $HOSTED 2>&1 | tee "$WORK/logs/60-init.log"
 
       - name: Conformance tests
+        timeout-minutes: 325
         env:
           KURNIK_LAB_CONTEXT: kind-kurnik
           KURNIK_LAB_ENVIRONMENT: ci
