@@ -123,9 +123,21 @@ certificate before it sends the token anywhere:
   the wizard checks the certificate against it.
 - Without the CA, compare the fingerprint with the one in Proxmox under the
   node's System, Certificates, and confirm it. The token then goes only to
-  that certificate. The installation itself, though, then trusts the
-  endpoint without checking it (`insecureSkipVerify`), so paste the CA when
-  you can.
+  that certificate. Over that connection the wizard reads the cluster's CA
+  (`pve-root-ca.pem`) and, when the certificate is signed by it for the
+  address you gave, the installation verifies Proxmox with that CA. When
+  it is not (a certificate of your own, or an address the certificate
+  does not name), the wizard says so, and the installation would trust the
+  endpoint without checking it (`insecureSkipVerify`): paste the CA that
+  signed the certificate instead.
+
+  The installation then trusts only that CA. If you later give Proxmox a
+  certificate signed by another CA (your own, or ACME), put that CA into
+  the environment first (`sudo kubectl edit proxmoxenvironment <name>`,
+  `spec.endpoint.caBundle`; leave it empty for a publicly trusted one), or
+  kurnik's controllers lose the connection to Proxmox. An upgrade keeps the
+  installed environment: an appliance installed before kurnik read the CA
+  stays on `insecureSkipVerify` until you set `caBundle` this way.
 
 Then paste the token as one line: the `full-tokenid` that `pveum` printed,
 `=`, and its `value`, for example `kurnik-setup@pve!setup=<value>`. The
