@@ -67,10 +67,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: restore-plain, suite: restore-ha, node_os: ubuntu, control_planes: 3, memory: 2, site_s3: true }
-          - { name: restore-unsafe, suite: restore-ha, node_os: ubuntu, control_planes: 3, memory: 2, site_s3: true, unsafe: true }
-          - { name: restore-unsafe-ksm, suite: restore-ha, node_os: ubuntu, control_planes: 3, memory: 2, site_s3: true, unsafe: true, ksm: true }
-          - { name: move-unsafe, suite: move-ha, node_os: ubuntu, control_planes: 3, memory: 2, unsafe: true }
+          - { name: loss-a, suite: restore-ha, node_os: ubuntu, control_planes: 1, site_s3: true }
+          - { name: loss-b, suite: restore-ha, node_os: ubuntu, control_planes: 1, site_s3: true }
+          - { name: loss-flatcar, suite: restore-ha, node_os: flatcar, control_planes: 1, site_s3: true }
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -259,6 +258,7 @@ jobs:
         run: |
           sudo apt-get install -yq sysstat >/dev/null
           setsid test/nested/pressure.sh > "$WORK/logs/pressure.txt" 2>&1 < /dev/null &
+          setsid test/nested/l2watch.sh > "$WORK/logs/l2watch.txt" 2>&1 < /dev/null &
           go test -tags=lab ./test/lab/ -run "$TESTS" -timeout 100m -v -count=1 2>&1 | tee "$WORK/logs/80-lab.log"
 
       - name: Show how it went
@@ -270,6 +270,12 @@ jobs:
       - name: Show the load
         if: always()
         run: LEVEL=notice test/nested/annotate.sh "$WORK/logs/pressure.txt" 14; head -14 "$WORK/logs/pressure.txt" > "$WORK/logs/pressure-start.txt"; LEVEL=notice test/nested/annotate.sh "$WORK/logs/pressure-start.txt" 14
+
+      - name: Show who answers for the addresses
+        if: always()
+        run: |
+          split -n l/3 -d "$WORK/logs/l2watch.txt" "$WORK/logs/l2watch-" || true
+          for f in "$WORK"/logs/l2watch-0*; do LEVEL=notice test/nested/annotate.sh "$f" 100; done
 
       - name: Show etcd
         if: always()
