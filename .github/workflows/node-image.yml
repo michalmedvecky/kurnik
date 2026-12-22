@@ -13,6 +13,10 @@ on:
         description: The image's operating system, ubuntu or flatcar.
         type: string
         default: ubuntu
+      kubernetes-version:
+        description: The image's Kubernetes version.
+        type: string
+        default: v1.36.7
     outputs:
       key:
         description: Cache key of /mnt/node-image.qcow2.
@@ -28,7 +32,7 @@ defaults:
     shell: bash
 
 env:
-  KUBERNETES_VERSION: v1.36.7
+  KUBERNETES_VERSION: ${{ inputs.kubernetes-version }}
   IMAGE_BUILDER_REF: v0.1.55
   SCRIPT: test/nested/node-image${{ inputs.node-os == 'flatcar' && '-flatcar' || '' }}.sh
 
