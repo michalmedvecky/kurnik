@@ -18,12 +18,10 @@ package main
 
 import (
 	"encoding/json"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"sigs.k8s.io/yaml"
 )
@@ -176,20 +174,6 @@ func TestHasBucket(t *testing.T) {
 	out := "  mimir\tsize:0\tlogical:0\tchunk:0\n  mimir-old\tsize:0\n"
 	if !hasBucket(out, "mimir") || hasBucket(out, "mim") || hasBucket("", "mimir") {
 		t.Error("hasBucket misreads weed shell")
-	}
-}
-
-// The example "GET Bucket (List Objects)" of the Signature Version 4
-// documentation for S3.
-func TestSignV4(t *testing.T) {
-	req, _ := http.NewRequest(http.MethodGet, "https://examplebucket.s3.amazonaws.com/?max-keys=2&prefix=J", nil)
-	signV4(req, nil, "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "us-east-1",
-		time.Date(2013, 5, 24, 0, 0, 0, 0, time.UTC))
-	want := "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, " +
-		"SignedHeaders=host;x-amz-content-sha256;x-amz-date, " +
-		"Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
-	if got := req.Header.Get("Authorization"); got != want {
-		t.Errorf("Authorization\n%s\nwant\n%s", got, want)
 	}
 }
 

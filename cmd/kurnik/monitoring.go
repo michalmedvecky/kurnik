@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -432,7 +433,8 @@ func hashEnv(env map[string]string) string {
 		return ""
 	}
 	b, _ := json.Marshal(env) // map keys are sorted
-	return sha256Hex(b)[:16]
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])[:16]
 }
 
 // objectStoreSecrets writes the S3 settings Mimir reads, and for the
