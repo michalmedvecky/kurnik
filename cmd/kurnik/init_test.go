@@ -78,9 +78,14 @@ func TestClusterctlConfig(t *testing.T) {
 		t.Errorf("%d images for the providers %s", len(images), versions)
 	}
 	for component, i := range images {
-		// The image is that of the version clusterctl installs.
+		// The image is that of the version clusterctl installs: the
+		// component's name without the provider's type, and its version.
 		version, digest, _ := strings.Cut(i["tag"], "@")
-		if len(digest) != len("sha256:")+64 || !strings.Contains(versions, ":"+version) {
+		provider := component
+		for _, kind := range []string{"bootstrap-", "control-plane-", "infrastructure-", "ipam-", "addon-"} {
+			provider = strings.TrimPrefix(provider, kind)
+		}
+		if len(digest) != len("sha256:")+64 || !strings.Contains(versions, " "+provider+":"+version) {
 			t.Errorf("%s: %v", component, i)
 		}
 	}

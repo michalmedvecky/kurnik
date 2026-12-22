@@ -33,8 +33,8 @@ suite signs in to the workload cluster as an owner and as a stranger; and
 the narrow platform token, which `kurnik init` makes with the setup token.
 Pinned here: the Debian and Dex images by digest, `clusterctl` and the
 Proxmox keyring by checksum, image-builder and CAPMOX by release tag. The
-images kurnik installs and the suite's own are pinned by tag. Proxmox's
-packages are not pinned: each run gets the current ones, on purpose.
+images kurnik installs are pinned by digest, except those of cert-manager and
+of released add-on sets; the suite's own are pinned by tag. Proxmox's packages are not pinned: each run gets the current ones, on purpose.
 
 The workflow skips pull requests that change only documentation, so do not
 make its check required as it is.

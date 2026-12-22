@@ -89,7 +89,7 @@ func TestManagerKeepsItsVolumes(t *testing.T) {
 func TestImagesArePinned(t *testing.T) {
 	unpinned := []string{"hosted-v0.1.0", "hosted-v0.2.0", "standard-v0.1.0", "standard-v0.2.0", "standard-v0.3.0",
 		"standard-v0.3.1", "standard-v0.4.0", "standard-v0.5.0", "standard-v0.6.0"}
-	image := regexp.MustCompile(`(?m)^[ -]+image: +([^ \n]+:[^ \n]+)`)
+	image := regexp.MustCompile(`(?m)^[ -]+image: +([^ \n]+)$`)
 	pinned := regexp.MustCompile(`:[^@]+@sha256:[0-9a-f]{64}$`)
 	found := 0
 	err := fs.WalkDir(Manifests, ".", func(p string, d fs.DirEntry, err error) error {
@@ -102,6 +102,11 @@ func TestImagesArePinned(t *testing.T) {
 		}
 		b, err := fs.ReadFile(Manifests, p)
 		for _, m := range image.FindAllStringSubmatch(string(b), -1) {
+			// Not a pod's image: a repository in the schema of Kamaji's
+			// CRD, to which Kamaji adds the tag.
+			if strings.HasPrefix(m[1], "registry.k8s.io/kas-network-proxy/") && !strings.Contains(m[1], ":") {
+				continue
+			}
 			found++
 			if m[1] != "controller:latest" && !pinned.MatchString(m[1]) {
 				t.Errorf("%s: image %s has no digest", p, m[1])
