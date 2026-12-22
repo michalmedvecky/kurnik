@@ -23,7 +23,8 @@ or [the Flatcar page](flatcar.md) says, with the new `KUBERNETES_VERSION`,
 cluster uses its version.
 
 **Do this first.** Without the template the first new machine stays
-`Provisioning` and the upgrade waits; it goes on once the template is there.
+`Provisioning`, is replaced by another every 15 minutes, and the upgrade
+waits; it goes on once the template is there.
 
 ## 3. Change the version
 
@@ -47,15 +48,19 @@ kubectl get nodes
 ## What stops meanwhile
 
 - **The API** of a cluster with one control-plane node is away while the new
-  node takes over. That of a hosted cluster stays, but for a second or two.
+  node takes over. With three nodes it can be away for about 15 seconds when
+  the node that holds its address goes. That of a hosted cluster stays, but
+  for a second or two.
 - **Pods** move to the new nodes. A workload with two replicas and a
   PodDisruptionBudget keeps answering at its `LoadBalancer` address, apart
-  from a few seconds while the address moves. A single pod, such as one with a
-  volume, is away until it starts on its new node.
+  from a few seconds while the address moves; in a class older than
+  `standard-v0.3.1` that takes [up to about 40 seconds](troubleshooting.md). A
+  single pod, such as one with a volume, is away until it starts on its new
+  node.
 - A PodDisruptionBudget that never lets a pod go stops the upgrade at that
   node. `kubectl -n tenant-<tenant> describe machines` names the pod.
 
 To take the control plane first and the workers at another time, add the
 annotation `topology.cluster.x-k8s.io/defer-upgrade: ""` under `metadata` of
-the pool in `spec.topology.workers.machineDeployments`, and remove it when the
-workers should follow.
+the pool in `spec.topology.workers.machineDeployments` before you change the
+version, or in the same change. Remove it when the workers should follow.

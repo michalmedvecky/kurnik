@@ -122,22 +122,45 @@ spec:
 		t.Fatalf("writing to the volume: %v %s", err, out)
 	}
 
-	stop, silent := make(chan struct{}), make(chan time.Duration, 1)
-	go func() { silent <- longestSilence("http://"+roll, stop) }()
+	// The address is watched in two parts, because they fail for different
+	// reasons: without an API its node cannot renew the lease on it, and the
+	// worker that announces it goes later.
+	watch := func(what string) func() {
+		stop, silent := make(chan struct{}), make(chan time.Duration, 1)
+		go func() { silent <- longestSilence("http://"+roll, stop) }()
+		return func() {
+			close(stop)
+			gap := <-silent
+			measured(t, "a LoadBalancer address was silent for at most %s while the %s was replaced", gap.Round(100*time.Millisecond), what)
+			if gap > maxSilence {
+				t.Errorf("address %s did not answer for %s while the %s was replaced; want at most %s", roll, gap, what, maxSilence)
+			}
+		}
+	}
+	const controlPlane = "node-role.kubernetes.io/control-plane"
+	oldControlPlane, err := wl("", "get", "nodes", "-l", controlPlane, "-o", "name")
+	if err != nil || strings.Count(oldControlPlane, "node/") != 1 {
+		t.Fatalf("want one control-plane node: %v %s", err, oldControlPlane)
+	}
+	watched := watch("control-plane node")
 	start := time.Now()
 	gapWithin(t, "upgrade from "+from+" to "+to, upgradeAPIGap, wl, func() {
 		// As an owner does it: the version alone.
 		l.must("", "-n", l.ns, "patch", "cluster", "app", "--type=merge", "-p",
 			`{"spec":{"topology":{"version":"`+to+`"}}}`, "--as=e2e-owner", "--as-group="+l.owners)
-		l.nodesAt(to, 2, strings.Fields(old), 40*time.Minute, wl)
+		l.eventually("the control-plane node is replaced", 25*time.Minute, func() string {
+			out, err := wl("", "get", "nodes", "-l", controlPlane, "-o", "name")
+			if err != nil || strings.Count(out, "node/") != 1 || out == oldControlPlane {
+				return fmt.Sprintf("%v %s", err, out)
+			}
+			return ""
+		})
+		watched()
+		watched = watch("worker")
+		l.nodesAt(to, 2, strings.Fields(old), 25*time.Minute, wl)
 	})
 	measured(t, "upgrade of a control-plane node and a worker took %s", time.Since(start).Round(time.Second))
-	close(stop)
-	gap := <-silent
-	measured(t, "a LoadBalancer address was silent for at most %s", gap.Round(100*time.Millisecond))
-	if gap > maxSilence {
-		t.Errorf("address %s did not answer for %s during the upgrade; want at most %s", roll, gap, maxSilence)
-	}
+	watched()
 	l.upgradedWorkChecks(smoke, wl)
 	if m, err := poolMembers(ctx, px, pool); err != nil || len(m) != 2 {
 		t.Errorf("%d VMs in the pool after the upgrade, want 2: %+v %v", len(m), m, err)
