@@ -45,7 +45,19 @@ const (
 	// up: the label reaches the node, Cilium there releases its leases, and
 	// another node takes them at its next try, every 2 seconds.
 	addressHandover = 10 * time.Second
+	// nodeSettle is how long a node must have been Ready before a leaving
+	// one gives its addresses up. Cilium's agent stands for the leases as
+	// soon as it starts, before its programs answer on the node's network
+	// device: a node that wins one then keeps the address silent, for up to
+	// 24 seconds after the node was Ready in CI (issue #176).
+	nodeSettle = 45 * time.Second
+	// maxSettleWait bounds that wait from the Machine's deletion, so a node
+	// that never gets Ready does not keep another from being removed.
+	maxSettleWait = 3 * time.Minute
+	settlePoll    = 5 * time.Second
 )
+
+const labelCAPIControlPlane = "cluster.x-k8s.io/control-plane"
 
 // annotationCAPIPaused stops Cluster API's controllers on the object that has it.
 const annotationCAPIPaused = "cluster.x-k8s.io/paused"
@@ -54,9 +66,10 @@ var gvkMachine = gvkCluster.GroupVersion().WithKind("Machine")
 
 // AddressHandoverReconciler moves LoadBalancer addresses off a node before it
 // is removed. One node announces an address; when that node just goes, the
-// address is silent until the lease runs out. It waits a fixed time and does
-// not ask the node, so a dead node is held no longer than a living one. Only a
-// paused cluster waits longer: nothing moves there.
+// address is silent until the lease runs out. It waits until the cluster's
+// other workers can take over, then a fixed time; both waits are bounded and
+// neither asks the leaving node, so a dead node is held no longer than a living
+// one. Only a paused cluster waits longer: nothing moves there.
 type AddressHandoverReconciler struct {
 	client.Client
 	Recorder record.EventRecorder
@@ -88,6 +101,11 @@ func (r *AddressHandoverReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// A missing or unreadable time, or one in the future, starts the wait anew.
 	left := time.Unix(since, 0).Add(addressHandover).Sub(now())
 	if err != nil || left > addressHandover {
+		if now().Before(m.GetDeletionTimestamp().Add(maxSettleWait)) {
+			if settled, err := r.othersSettled(ctx, m, now()); err != nil || !settled {
+				return ctrl.Result{RequeueAfter: settlePoll}, err
+			}
+		}
 		labels := m.GetLabels()
 		if labels == nil {
 			labels = map[string]string{}
@@ -126,6 +144,45 @@ func (r *AddressHandoverReconciler) paused(ctx context.Context, m *unstructured.
 		return false, client.IgnoreNotFound(err)
 	}
 	return clusterPaused(c), nil
+}
+
+// othersSettled tells whether every other worker that has a node, and is not
+// leaving too, has been Ready for nodeSettle: any of them may take an address.
+// Control-plane nodes announce none.
+func (r *AddressHandoverReconciler) othersSettled(ctx context.Context, m *unstructured.Unstructured, now time.Time) (bool, error) {
+	l := &unstructured.UnstructuredList{}
+	l.SetGroupVersionKind(gvkMachine.GroupVersion().WithKind("MachineList"))
+	if err := r.List(ctx, l, client.InNamespace(m.GetNamespace()),
+		client.MatchingLabels{LabelClusterName: m.GetLabels()[LabelClusterName]}); err != nil {
+		return false, fmt.Errorf("listing the machines of the cluster: %w", err)
+	}
+	for i := range l.Items {
+		o := &l.Items[i]
+		_, controlPlane := o.GetLabels()[labelCAPIControlPlane]
+		node, _, _ := unstructured.NestedString(o.Object, "status", "nodeRef", "name")
+		if o.GetName() == m.GetName() || controlPlane || node == "" || !o.GetDeletionTimestamp().IsZero() {
+			continue
+		}
+		if since, ready := nodeReadySince(o); !ready || now.Before(since.Add(nodeSettle)) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// nodeReadySince returns since when the Machine's node is Ready.
+func nodeReadySince(m *unstructured.Unstructured) (time.Time, bool) {
+	conditions, _, _ := unstructured.NestedSlice(m.Object, "status", "conditions")
+	for _, c := range conditions {
+		c, ok := c.(map[string]any)
+		if !ok || c["type"] != "NodeReady" || c["status"] != "True" {
+			continue
+		}
+		at, _ := c["lastTransitionTime"].(string)
+		since, err := time.Parse(time.RFC3339, at)
+		return since, err == nil
+	}
+	return time.Time{}, false
 }
 
 // awaitsHandover tells whether the Machine is being deleted and still holds

@@ -144,6 +144,72 @@ func TestAddressHandoverPaused(t *testing.T) {
 	}
 }
 
+// The hand-over waits for the cluster's other workers: a node that has just
+// joined can take an address before it answers for it.
+func TestAddressHandoverWaitsForOthers(t *testing.T) {
+	deleted := time.Unix(1_800_000_000, 0)
+	other := func(name, cluster, node, ready string, since time.Time) *unstructured.Unstructured {
+		m := newMachine()
+		m.SetNamespace("tenant-a")
+		m.SetName(name)
+		m.SetLabels(map[string]string{LabelClusterName: cluster})
+		status := map[string]any{"conditions": []any{
+			map[string]any{"type": "Ready", "status": "True", "lastTransitionTime": "2020-01-01T00:00:00Z"},
+			map[string]any{"type": "NodeReady", "status": ready, "lastTransitionTime": since.UTC().Format(time.RFC3339)},
+		}}
+		if node != "" {
+			status["nodeRef"] = map[string]any{"name": node}
+		}
+		m.Object["status"] = status
+		return m
+	}
+	fresh := func(name string) *unstructured.Unstructured {
+		return other(name, "web", name, "True", deleted.Add(-20*time.Second))
+	}
+	controlPlane := fresh("web-cp")
+	controlPlane.SetLabels(map[string]string{LabelClusterName: "web", labelCAPIControlPlane: ""})
+	leaving := fresh("web-3")
+	leaving.SetFinalizers([]string{"machine.cluster.x-k8s.io"})
+	at := metav1.NewTime(deleted)
+	leaving.SetDeletionTimestamp(&at)
+	for name, tc := range map[string]struct {
+		other     *unstructured.Unstructured
+		after     time.Duration
+		wantLabel bool
+	}{
+		"a worker ready for long": {other("web-2", "web", "n", "True", deleted.Add(-time.Hour)), 0, true},
+		"a fresh worker":          {fresh("web-2"), 24 * time.Second, false},
+		"a worker that settled":   {fresh("web-2"), 25 * time.Second, true},
+		"a worker not ready":      {other("web-2", "web", "n", "False", deleted.Add(-time.Hour)), time.Minute, false},
+		"one that never gets ready does not block": {
+			other("web-2", "web", "n", "False", deleted.Add(-time.Hour)), maxSettleWait, true},
+		"a machine without a node": {other("web-2", "web", "", "Unknown", deleted), 0, true},
+		"a control-plane node":     {controlPlane, 0, true},
+		"another leaving worker":   {leaving, 0, true},
+		"another cluster's worker": {other("db-1", "db", "n", "True", deleted), 0, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := handoverMachine("", true, true)
+			m.SetDeletionTimestamp(&at)
+			c := fake.NewClientBuilder().WithObjects(m, tc.other).Build()
+			r := &AddressHandoverReconciler{Client: c, Recorder: record.NewFakeRecorder(1),
+				Now: func() time.Time { return deleted.Add(tc.after) }}
+			key := client.ObjectKeyFromObject(m)
+			res, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+			if err != nil || res.RequeueAfter == 0 {
+				t.Fatalf("got %v %v, want to look again later", res, err)
+			}
+			got := newMachine()
+			if err := c.Get(t.Context(), key, got); err != nil {
+				t.Fatal(err)
+			}
+			if _, found := got.GetLabels()[LabelNodeLeaving]; found != tc.wantLabel {
+				t.Errorf("labelled: %t, want %t", found, tc.wantLabel)
+			}
+		})
+	}
+}
+
 // A machine that is gone, for example after a forced deletion, is no error.
 func TestAddressHandoverMachineGone(t *testing.T) {
 	r := &AddressHandoverReconciler{Client: fake.NewClientBuilder().Build(), Recorder: record.NewFakeRecorder(1)}
