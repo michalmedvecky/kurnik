@@ -261,3 +261,33 @@ func TestRefuseConflictRecordsNothing(t *testing.T) {
 		t.Errorf("Available written for a refusal that was not saved: %+v", av)
 	}
 }
+
+// A cluster its owner paused is not deleted while it is paused, and its owner
+// may not unpause it before it is granted.
+func TestDeletedClusterIsUnpaused(t *testing.T) {
+	for name, c := range map[string]struct{ platform, granted, paused bool }{
+		"paused by the platform":           {true, false, false},
+		"paused by its owner":              {false, false, false},
+		"granted, and paused by its owner": {false, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			u := refusedTestCluster(true)
+			ann := map[string]string{}
+			if c.platform {
+				ann[AnnotationPausedByPlatform] = valueTrue
+			}
+			if c.granted {
+				ann[AnnotationGranted] = valueTrue
+			}
+			u.SetAnnotations(ann)
+			cl := refusedTestClient(t, u)
+			r := &ClusterReconciler{Client: cl}
+			if err := r.releaseRefused(context.Background(), getTestCluster(t, cl)); err != nil {
+				t.Fatal(err)
+			}
+			if paused, _, _ := unstructured.NestedBool(getTestCluster(t, cl).Object, "spec", "paused"); paused != c.paused {
+				t.Fatalf("paused = %v, want %v", paused, c.paused)
+			}
+		})
+	}
+}
