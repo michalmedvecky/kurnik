@@ -132,7 +132,7 @@ spec:
 		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != 2 {
 			return fmt.Sprintf("machines %v (%v)", m, err)
 		}
-		if out := l.chartsNotReady(from); out != "" {
+		if out := l.chartsNotReady(from, 5); out != "" {
 			return out
 		}
 		return l.notSettled()
@@ -223,7 +223,7 @@ spec:
 			t.Errorf("machine %s was not replaced", m)
 		}
 	}
-	if out := l.chartsNotReady(moveFixed); out != "" {
+	if out := l.chartsNotReady(moveFixed, 6); out != "" {
 		t.Errorf("add-ons after the move: %s", out)
 	}
 	if after := cilium(); ciliumBefore == "" || after != ciliumBefore {
@@ -314,8 +314,9 @@ func (l *lab) machineParts() map[string]string {
 }
 
 // chartsNotReady says which charts of a release are not deployed, or whether
-// records of another release are left.
-func (l *lab) chartsNotReady(release string) string {
+// records of another release are left. least is how many the release has at
+// least; the first had five.
+func (l *lab) chartsNotReady(release string, least int) string {
 	var records struct {
 		Items []struct {
 			Metadata struct {
@@ -335,7 +336,7 @@ func (l *lab) chartsNotReady(release string) string {
 		return err.Error()
 	}
 	var bad []string
-	if len(records.Items) < 6 {
+	if len(records.Items) < least {
 		bad = append(bad, fmt.Sprintf("only %d charts", len(records.Items)))
 	}
 	for _, r := range records.Items {
