@@ -55,6 +55,7 @@ const (
 	labelInstance                     = "app.kubernetes.io/instance"
 	labelAppName                      = "app.kubernetes.io/name"
 	capabilityAll   corev1.Capability = "ALL"
+	nameEtcd                          = "etcd"
 )
 
 var reInstallationID = regexp.MustCompile(`^[a-z0-9]{5}$`)

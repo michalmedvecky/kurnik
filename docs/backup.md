@@ -19,7 +19,11 @@ One file, `kurnik-backup-<installation>-<time>.tar.gz.age`, with:
 - a list of the kurnik and Cluster API objects with their UIDs, which restore
   checks.
 
-It does **not** hold volumes inside the management cluster. After a restore
+With hosted clusters it also holds a snapshot of each one's etcd. If one of
+them cannot be read, `kurnik backup` saves the archive, deletes no old one and
+fails, naming the cluster.
+
+It does **not** hold other volumes inside the management cluster. After a restore
 managed monitoring starts again with the platform's default alerts, and:
 
 - with the bundled object store, everything it kept is gone: the metrics so far

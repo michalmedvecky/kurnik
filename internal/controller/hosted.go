@@ -219,7 +219,7 @@ func own(o client.Object, c *unstructured.Unstructured, tenantName string) {
 }
 
 func etcdSelector(c *unstructured.Unstructured) map[string]string {
-	return map[string]string{labelAppName: "etcd", labelInstance: c.GetName()}
+	return map[string]string{labelAppName: nameEtcd, labelInstance: c.GetName()}
 }
 
 // ensurePolicies closes the network around the control plane: its API server
@@ -377,7 +377,7 @@ func etcdPodSpec(secret, host string) corev1.PodSpec {
 			Items: []corev1.KeyToPath{{Key: keyCACert, Path: keyCACert}, {Key: keyServerCert, Path: keyServerCert},
 				{Key: keyServerKey, Path: keyServerKey}}}}}},
 		Containers: []corev1.Container{{
-			Name: "etcd", Image: ImageHostedEtcd, Command: []string{"etcd"},
+			Name: nameEtcd, Image: ImageHostedEtcd, Command: []string{nameEtcd},
 			// No peers, so no peer port: it listens on localhost only.
 			// Compaction is the API server's (the DataStore is exclusive).
 			Args: []string{
@@ -424,7 +424,7 @@ func (r *HostedReconciler) ensureDataStore(ctx context.Context, c *unstructured.
 		return map[string]any{"secretReference": map[string]any{"namespace": c.GetNamespace(), fieldName: secret, "keyPath": key}}
 	}
 	spec := map[string]any{
-		"driver":    "etcd",
+		"driver":    nameEtcd,
 		"exclusive": true,
 		"endpoints": []any{fmt.Sprintf("%s.%s.svc:%d", secret, c.GetNamespace(), hostedEtcdPort)},
 		"tlsConfig": map[string]any{
