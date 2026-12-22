@@ -456,7 +456,9 @@ func (r *EtcdBackupReconciler) nextDue(b *tenantBackups) (*backedUpCluster, stri
 		at, reason := b.dueAt(*c, now)
 		// A move waits only a few minutes for its snapshot, so the failure of
 		// another one does not put it off.
-		if f, failed := r.failure(*c); failed && f.before == reason && f.retry.After(at) {
+		// Nor does a failure from before the change that is ahead now.
+		_, from := changeAhead(*c)
+		if f, failed := r.failure(*c); failed && f.before == reason && f.retry.After(at) && !f.retry.Add(-f.wait).Before(from) {
 			at = f.retry
 		}
 		if at.After(now) {

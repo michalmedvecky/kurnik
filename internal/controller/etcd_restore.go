@@ -153,6 +153,9 @@ type EtcdRestore struct {
 	// Again says that this restore took the place of one that had removed
 	// the control plane already: there is no way back from it.
 	Again bool `json:"again,omitempty"`
+	// Replaced is the restore whose place this one took, if that had brought
+	// the cluster's API back: it goes on when this one cannot be prepared.
+	Replaced *EtcdRestore `json:"replaced,omitempty"`
 }
 
 // Cancellable tells whether the restore has not changed the cluster yet.
@@ -288,13 +291,44 @@ func (r *EtcdRestoreReconciler) save(ctx context.Context, c *unstructured.Unstru
 		if !failed && time.Since(m.Since.Time) < saveFor {
 			return "a snapshot of the present state is taken first, if etcd still answers", nil
 		}
-		if r.answers(ctx, c) == nil {
+		dead, err := r.dead(ctx, c)
+		if err != nil {
+			return "", err
+		}
+		if !dead {
 			return "", r.callOff(ctx, c, m, "etcd answers, but no snapshot of its present state could be stored; the condition "+
 				ConditionEtcdBackup+" says why. To restore without one, turn backups off first with annotation "+AnnotationBackupKeep+
 				`: "0"`)
 		}
 	}
 	return "", r.enter(ctx, c, m, RestorePreparing)
+}
+
+// deadAfter is how many times in a row an API server has to be silent to be
+// taken for dead, with probePause in between.
+const deadAfter = 4
+
+var probePause = 5 * time.Second
+
+// dead tells whether the cluster's API server, and so perhaps its etcd, is
+// silent for longer than a short disturbance.
+func (r *EtcdRestoreReconciler) dead(ctx context.Context, c *unstructured.Unstructured) (bool, error) {
+	if _, err := r.Backups.workloadConfig(ctx, c); err != nil {
+		return false, err // that says nothing about the cluster
+	}
+	for i := range deadAfter {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return false, ctx.Err()
+			case <-time.After(probePause):
+			}
+		}
+		if r.answers(ctx, c) == nil {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // answers asks the cluster's API server whether it is ready, for which etcd
@@ -345,6 +379,14 @@ func (r *EtcdRestoreReconciler) prepare(ctx context.Context, c *unstructured.Uns
 		why := "the operator's log tells the platform's administrator why"
 		if final {
 			why = string(off)
+		}
+		if m.Replaced != nil && (final || time.Since(m.Since.Time) > prepareFor) {
+			r.Recorder.Eventf(c, corev1.EventTypeWarning, "EtcdNotRestored",
+				"The snapshot %s could not be prepared: %s. The restore from %s goes on.", m.Snapshot, why, m.Replaced.Snapshot)
+			if err := m.Replaced.Write(c); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{}, r.Update(ctx, c)
 		}
 		return ctrl.Result{RequeueAfter: prepareRetry}, r.show(ctx, c, m, "the snapshot could not be prepared yet: "+why+
 			". It is tried again; you can also start the restore of another snapshot")
@@ -567,9 +609,15 @@ func downloadSecret(c *unstructured.Unstructured) *corev1.Secret {
 	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: CredentialsNamespace, Name: "etcd-restore-" + string(c.GetUID())}}
 }
 
-// closeDownload ends the download and makes the script do nothing again.
+// closeDownload ends the download and makes the script do nothing again. Where
+// that is done already it does nothing.
 func (r *EtcdRestoreReconciler) closeDownload(ctx context.Context, c *unstructured.Unstructured) error {
-	if err := client.IgnoreNotFound(r.Delete(ctx, downloadSecret(c))); err != nil {
+	if err := r.Delete(ctx, downloadSecret(c)); apierrors.IsNotFound(err) {
+		script := restoreSecret(c, "")
+		if err := r.Get(ctx, client.ObjectKeyFromObject(script), script); err == nil && string(script.Data[keyRestoreScript]) == noRestore {
+			return nil // what may be left in the store is the sweep's
+		}
+	} else if err != nil {
 		return err
 	}
 	if err := r.writeScript(ctx, c, noRestore); err != nil {
@@ -755,17 +803,25 @@ func (r *EtcdRestoreReconciler) start(ctx context.Context, c *unstructured.Unstr
 	}
 	if err := r.answers(ctx, c); err != nil {
 		logf.FromContext(ctx).V(1).Info("the restored cluster does not answer yet", "cluster", c.GetName(), "error", brief(err))
-		return "the new control plane's first node restores etcd; waiting for the cluster's API", r.signAgain(ctx, c)
+		msg := "the new control plane's first node restores etcd; waiting for the cluster's API"
+		if time.Since(m.Since.Time) > stuckFor {
+			msg += ". " + restoreAgain
+		}
+		return msg, r.signAgain(ctx, c)
 	}
 	r.cleanNodes(ctx, c)
 	if err := r.applyAgain(ctx, c); err != nil {
 		return "", err
 	}
-	if err := r.closeDownload(ctx, c); err != nil {
-		return "", err
-	}
+	// The script and the download stay until the next phase is written: until
+	// then a lost node makes the control plane begin anew, and without them it
+	// would begin empty.
 	return "", r.enter(ctx, c, m, RestoreCompleting)
 }
+
+// restoreAgain is the way on when a new control plane does not come up.
+const restoreAgain = "If its node was lost or cannot start, restore the snapshot again: remove annotation " +
+	AnnotationRestoreSnapshot + ", then start the restore as before"
 
 // uninitialise takes back that the control plane was initialised. Only then
 // does Cluster API run kubeadm init again.
@@ -871,6 +927,9 @@ func (r *EtcdRestoreReconciler) deleteLostNodes(ctx context.Context, c *unstruct
 
 // complete waits for the rest of the control plane and ends the restore.
 func (r *EtcdRestoreReconciler) complete(ctx context.Context, c *unstructured.Unstructured, m *EtcdRestore) (string, error) {
+	if err := r.closeDownload(ctx, c); err != nil {
+		return "", err
+	}
 	planes, err := r.parts().partsOf(ctx, c, gvkControlPlane)
 	if err != nil {
 		return "", err
@@ -881,8 +940,7 @@ func (r *EtcdRestoreReconciler) complete(ctx context.Context, c *unstructured.Un
 			msg := fmt.Sprintf("etcd is restored; %d of %d control-plane nodes are ready",
 				min(statusCount(p, "availableReplicas"), specReplicas(p)), specReplicas(p))
 			if time.Since(m.Since.Time) > stuckFor {
-				msg += ". If a new node was lost, or cannot be made, restore the snapshot again: remove annotation " +
-					AnnotationRestoreSnapshot + ", then start the restore as before"
+				msg += ". " + restoreAgain
 			}
 			return msg, nil
 		}

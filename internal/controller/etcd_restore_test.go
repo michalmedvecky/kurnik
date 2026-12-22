@@ -388,6 +388,7 @@ func (w *restoreWorld) nodesCleaned() {
 	applied := appliedRecord(w.get())
 	w.do(w.cl.Create(t.Context(), applied))
 	w.until(RestoreCompleting)
+	w.step() // which closes the download
 	left := make([]string, 0, len(w.nodes))
 	for _, n := range w.nodes {
 		left = append(left, n.Name)
@@ -457,6 +458,8 @@ func (w *restoreWorld) initialise() {
 func TestRestoreWithoutPresentState(t *testing.T) {
 	w := newRestoreWorld(t)
 	w.takeErr, w.apiUp = errors.New("etcd is dead"), false
+	probePause = 0
+	t.Cleanup(func() { probePause = 5 * time.Second })
 	w.ask(w.snapshot)
 	w.step()
 	if w.phase() != RestoreSaving {
@@ -535,6 +538,54 @@ func TestRestoreAgain(t *testing.T) {
 	if c := w.condition(); c.Reason != ReasonRestored || !strings.Contains(c.Message, "could not be deleted") ||
 		!strings.Contains(c.Message, "before the restore is in the snapshot") {
 		t.Errorf("condition %+v", c)
+	}
+}
+
+// stopsBeforeCompleting fails the write that ends the phase before.
+type stopsBeforeCompleting struct{ client.Client }
+
+func (s stopsBeforeCompleting) Update(ctx context.Context, o client.Object, opts ...client.UpdateOption) error {
+	if strings.Contains(o.GetAnnotations()[AnnotationEtcdRestore], string(RestoreCompleting)) {
+		return errors.New("the operator is stopped here")
+	}
+	return s.Client.Update(ctx, o, opts...)
+}
+
+// When the first node is lost just as its API has answered, and the operator
+// has not written that down, the next one must not begin an empty cluster.
+func TestRestoreKeepsItsScriptUntilThePhaseIsWritten(t *testing.T) {
+	w := newRestoreWorld(t)
+	w.ask(w.snapshot)
+	w.round()
+	w.until(RestoreRemoving)
+	w.step()
+	w.gone("web-cp-1", "web-cp-2", "web-cp-3")
+	w.until(RestoreStarting)
+	w.machine("web-cp-4", true)
+	w.r.Client = stopsBeforeCompleting{w.cl}
+	for range 3 {
+		_, _ = w.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(w.get())})
+	}
+	if w.phase() != RestoreStarting || w.script() == noRestore || w.download() == nil || len(w.prepared()) != 1 {
+		t.Errorf("phase %s, download %v, script %.40q", w.phase(), w.download(), w.script())
+	}
+}
+
+// A restore that took the place of one that had brought the API back, and
+// cannot be prepared, leaves the field to that one.
+func TestRestoreFallsBackToTheReplacedOne(t *testing.T) {
+	w := newRestoreWorld(t)
+	w.ask(w.snapshot)
+	w.state(func(m *EtcdRestore) {
+		first := *m
+		first.Phase = RestoreCompleting
+		*m = EtcdRestore{Snapshot: "nope", Phase: RestorePreparing, Started: m.Started, Since: m.Since, Again: true, Replaced: &first}
+	})
+	w.step()
+	m, err := ReadEtcdRestore(w.get())
+	w.do(err)
+	if m == nil || m.Phase != RestoreCompleting || m.Snapshot != w.snapshot {
+		t.Errorf("restore %+v", m)
 	}
 }
 

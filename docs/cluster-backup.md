@@ -163,7 +163,8 @@ done. If it waits, the message says what for:
   also downloads and unpacks the snapshot, before it is replaced.
 - **A new node is lost before the restore is done, or the snapshot was the
   wrong one.** Start a restore again, of the same snapshot or another. It
-  takes the place of the one under way. For the same one, remove the annotation
+  takes the place of the one under way; if its snapshot cannot be read, the
+  one before goes on. For the same one, remove the annotation
   `kurnik.run/etcd-restore-snapshot` first; the command does that for you.
 
 ## For the administrator

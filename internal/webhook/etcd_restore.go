@@ -89,8 +89,14 @@ func (p ClusterPause) admitRestore(ctx context.Context, oldU, newU *unstructured
 		// first restore stays the way back.
 		next.Phase, next.Started, next.Again, next.WithoutCopy = controller.RestorePreparing, running.Started, true, running.WithoutCopy
 		noCopy = "a restore is under way already"
+		switch running.Phase {
+		case controller.RestoreCompleting:
+			next.Replaced = running
+		case controller.RestorePreparing:
+			next.Replaced = running.Replaced
+		}
 	}
-	if confirmed != want {
+	if _, old := oldU.GetAnnotations()[controller.AnnotationRestoreConfirm]; old || confirmed != want {
 		loss, err := p.lossOf(ctx, oldU, s, noCopy)
 		return false, loss, err
 	}

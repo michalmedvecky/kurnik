@@ -119,9 +119,11 @@ func createRules(u *unstructured.Unstructured) []string {
 				"Remove it and apply the cluster again.", reasonPlatformField, name, k))
 		}
 	}
-	if _, found := u.GetAnnotations()[controller.AnnotationRestoreSnapshot]; found {
-		broken = append(broken, refuseRestore(u, "is new and cannot be restored from a snapshot; only the cluster that a snapshot is of can. "+
-			"Remove annotation %s and apply the cluster again.", controller.AnnotationRestoreSnapshot))
+	for _, k := range []string{controller.AnnotationRestoreSnapshot, controller.AnnotationRestoreConfirm} {
+		if _, found := u.GetAnnotations()[k]; found {
+			broken = append(broken, refuseRestore(u, "is new and cannot be restored from a snapshot; only the cluster that a snapshot is of can. "+
+				"Remove annotation %s and apply the cluster again.", k))
+		}
 	}
 	return append(broken, backupRules(u)...)
 }

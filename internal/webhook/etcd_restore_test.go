@@ -113,6 +113,8 @@ func TestRestoreAdmission(t *testing.T) {
 			"rights and Secrets", controller.AnnotationRestoreConfirm + " to good"}},
 		{name: "another one confirmed", old: web(withHook, confirm("old")), new: web(withHook, want("good"), confirm("old")),
 			refused: []string{"To confirm"}},
+		{name: "confirmed long before", old: web(withHook, confirm("good")), new: web(withHook, want("good"), confirm("good")),
+			refused: []string{"To confirm"}},
 		{name: "the same file again", old: web(withHook, want("good")), new: web(withHook, want("good"), confirm("good"))},
 		{name: "the confirmation again during a restore", old: web(withHook, at(controller.RestoreStarting)),
 			new: web(withHook, at(controller.RestoreStarting), confirm("good"))},
@@ -198,7 +200,7 @@ func TestRestoreAdmission(t *testing.T) {
 				phase, started = controller.RestorePreparing, begun
 			}
 			if state.Phase != phase || state.Started.Sub(started).Abs() > time.Minute || state.Time.Unix() != taken.Unix() ||
-				state.Again != tc.again || state.WithoutCopy != tc.noCopy {
+				state.Again != tc.again || (state.Replaced != nil) != (tc.name == "again") || state.WithoutCopy != tc.noCopy {
 				t.Errorf("state %+v", state)
 			}
 		})
@@ -208,8 +210,10 @@ func TestRestoreAdmission(t *testing.T) {
 	if r.Allowed || !strings.HasPrefix(r.Result.Message, reasonPlatformField) {
 		t.Errorf("an owner writes the state: allowed=%v %v", r.Allowed, r.Result)
 	}
-	fresh := cluster(map[string]string{controller.AnnotationRestoreSnapshot: "good"}, false)
-	if r := handle(t, p, admissionv1.Create, nil, fresh); r.Allowed || !strings.Contains(r.Result.Message, "is new and cannot be restored") {
-		t.Errorf("a new cluster with a restore: allowed=%v %v", r.Allowed, r.Result)
+	for _, k := range []string{controller.AnnotationRestoreSnapshot, controller.AnnotationRestoreConfirm} {
+		fresh := cluster(map[string]string{k: "good"}, false)
+		if r := handle(t, p, admissionv1.Create, nil, fresh); r.Allowed || !strings.Contains(r.Result.Message, "is new and cannot be restored") {
+			t.Errorf("a new cluster with %s: allowed=%v %v", k, r.Allowed, r.Result)
+		}
 	}
 }
