@@ -1,0 +1,253 @@
+//go:build lab
+
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package lab
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	cisImage     = "docker.io/aquasec/kube-bench:v0.17.0@sha256:6ec44f70a156bc2b622a421c6848b280bfd514fd28ae198d8e78ea1c943984ea"
+	cisBenchmark = "cis-2.0"
+)
+
+// cisSetup gives kube-bench a view of what its policy checks list, and no
+// Secrets. It is deleted afterwards.
+const cisSetup = `apiVersion: v1
+kind: Namespace
+metadata: {name: cis, labels: {pod-security.kubernetes.io/enforce: privileged}}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: kube-bench, namespace: cis}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: cis-kube-bench}
+rules:
+- {apiGroups: [""], resources: [pods, serviceaccounts, namespaces, configmaps, nodes], verbs: [get, list]}
+- {apiGroups: [rbac.authorization.k8s.io], resources: [roles, clusterroles, rolebindings, clusterrolebindings], verbs: [get, list]}
+- {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [get, list]}
+# kubectl auth can-i --as=system:authenticated
+- {apiGroups: [""], resources: [users], resourceNames: ["system:authenticated"], verbs: [impersonate]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: cis-kube-bench}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cis-kube-bench}
+subjects: [{kind: ServiceAccount, name: kube-bench, namespace: cis}]
+`
+
+// cisJob runs kube-bench on one node: %[1]s its short name, %[2]s the node,
+// %[3]s the targets, %[4]s the image, %[5]s the benchmark.
+const cisJob = `apiVersion: batch/v1
+kind: Job
+metadata: {name: %[1]s, namespace: cis}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      nodeName: %[2]s
+      hostPID: true
+      restartPolicy: Never
+      serviceAccountName: kube-bench
+      tolerations: [{operator: Exists}]
+      containers:
+      - name: kube-bench
+        image: %[4]s
+        command:
+        - sh
+        - -c
+        # Of itself kubectl uses the pod's account only without --as, which some
+        # checks pass, so it gets a kubeconfig.
+        - |
+          sa=/var/run/secrets/kubernetes.io/serviceaccount
+          { kubectl config set-cluster c --server="https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT" --certificate-authority=$sa/ca.crt &&
+            kubectl config set-credentials u --token="$(cat $sa/token)" &&
+            kubectl config set-context c --cluster=c --user=u &&
+            kubectl config use-context c &&
+            kube-bench run --benchmark %[5]s --targets %[3]s --json --outputfile /tmp/r.json; } >/tmp/log 2>&1 ||
+            { cat /tmp/log; exit 1; }
+          cat /tmp/r.json
+        env: [{name: KUBECONFIG, value: /tmp/kubeconfig}]
+        volumeMounts:
+        - {name: etc-kubernetes, mountPath: /etc/kubernetes, readOnly: true}
+        - {name: etc-systemd, mountPath: /etc/systemd, readOnly: true}
+        - {name: lib-systemd, mountPath: /lib/systemd, readOnly: true}
+        - {name: kubelet, mountPath: /var/lib/kubelet, readOnly: true}
+        - {name: cni, mountPath: /etc/cni/net.d, readOnly: true}
+        - {name: var-lib, mountPath: /var/lib/etcd, subPath: etcd, readOnly: true}
+      volumes:
+      - {name: etc-kubernetes, hostPath: {path: /etc/kubernetes}}
+      - {name: etc-systemd, hostPath: {path: /etc/systemd}}
+      - {name: lib-systemd, hostPath: {path: /usr/lib/systemd}}
+      - {name: kubelet, hostPath: {path: /var/lib/kubelet}}
+      - {name: cni, hostPath: {path: /etc/cni/net.d}}
+      - {name: var-lib, hostPath: {path: /var/lib}}
+`
+
+// cisDoc is the published result. The test holds the clusters to it.
+const cisDoc = "../../docs/cis-benchmark.md"
+
+// cisChecks runs the CIS Kubernetes Benchmark against the cluster and compares
+// what does not pass with the table in docs/cis-benchmark.md, both ways: a
+// check that begins to fail and a row that no longer holds are errors.
+func (l *lab) cisChecks(family string, wl func(string, ...string) (string, error)) {
+	l.t.Helper()
+	results := l.cisNodes(wl)
+	if l.t.Failed() {
+		l.t.Log("the benchmark's results are not compared: something failed before")
+		return
+	}
+	doc, err := os.ReadFile(cisDoc)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	// Some checks run on both kinds of node; one that fails counts.
+	open, text := map[string]string{}, map[string]string{}
+	for _, r := range results {
+		text[r.ID] = r.Text
+		if r.Status != "PASS" {
+			open[r.ID] = r.Status
+		}
+	}
+	listed := cisListed(string(doc), family)
+	for _, id := range slices.Sorted(maps.Keys(open)) {
+		if !listed[id] {
+			l.t.Errorf("CIS %s (%s) is %s and has no row for class %s in docs/cis-benchmark.md", id, text[id], open[id], family)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(listed)) {
+		if open[id] == "" {
+			l.t.Errorf("CIS %s (%s) passes: take class %s out of its row in docs/cis-benchmark.md", id, text[id], family)
+		}
+	}
+	failed := 0
+	for _, s := range open {
+		if s == "FAIL" {
+			failed++
+		}
+	}
+	l.t.Logf("measured: %s, class %s: %d of %d checks pass, %d fail, %d are for a person to judge",
+		cisBenchmark, family, len(text)-len(open), len(text), failed, len(open)-failed)
+}
+
+// cisListed reads the rows "| ids | classes | verdict | why |" of the table
+// for one class family; ids are separated by commas.
+func cisListed(doc, family string) map[string]bool {
+	ids := map[string]bool{}
+	for line := range strings.Lines(doc) {
+		cells := strings.Split(strings.TrimSpace(line), "|")
+		if len(cells) < 6 || !strings.Contains(cells[2], family) {
+			continue
+		}
+		for id := range strings.SplitSeq(cells[1], ",") {
+			if id = strings.TrimSpace(id); id != "" && id[0] >= '1' && id[0] <= '5' {
+				ids[id] = true
+			}
+		}
+	}
+	return ids
+}
+
+type cisResult struct {
+	ID     string `json:"test_number"`
+	Text   string `json:"test_desc"`
+	Status string `json:"status"`
+}
+
+func parseCIS(out string) ([]cisResult, error) {
+	var doc struct {
+		Controls []struct {
+			Tests []struct {
+				Results []cisResult `json:"results"`
+			} `json:"tests"`
+		} `json:"Controls"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		return nil, fmt.Errorf("%w: %.500s", err, out)
+	}
+	var all []cisResult
+	for _, c := range doc.Controls {
+		for _, g := range c.Tests {
+			all = append(all, g.Results...)
+		}
+	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("no results: %.500s", out)
+	}
+	return all, nil
+}
+
+// cisNodes runs kube-bench on one control-plane node, if the cluster has any,
+// and on one worker. The policy checks look at the whole cluster and run on
+// the worker.
+func (l *lab) cisNodes(wl func(string, ...string) (string, error)) []cisResult {
+	l.t.Helper()
+	if out, err := wl(cisSetup, "apply", "-f", "-"); err != nil {
+		l.t.Fatalf("kube-bench: %v\n%s", err, out)
+	}
+	defer func() {
+		_, _ = wl(cisSetup, "delete", "--wait=false", "--ignore-not-found", "-f", "-")
+	}()
+	res := []cisResult{}
+	for part, sel := range map[string]string{
+		"control-plane": "node-role.kubernetes.io/control-plane",
+		"worker":        "!node-role.kubernetes.io/control-plane",
+	} {
+		out, _ := wl("", "get", "nodes", "-l", sel, "-o", "jsonpath={.items[*].metadata.name}")
+		names := strings.Fields(out)
+		if len(names) == 0 {
+			continue
+		}
+		targets, job := "node,policies", cisJob
+		if part == "control-plane" {
+			targets = "master,etcd,controlplane,node"
+		} else {
+			// No etcd there; asking for its directory would make it.
+			job = strings.Replace(job, "        - {name: var-lib, mountPath: /var/lib/etcd, subPath: etcd, readOnly: true}\n", "", 1)
+			job = strings.Replace(job, "      - {name: var-lib, hostPath: {path: /var/lib}}\n", "", 1)
+		}
+		if out, err := wl(fmt.Sprintf(job, part, names[0], targets, cisImage, cisBenchmark), "apply", "-f", "-"); err != nil {
+			l.t.Fatalf("kube-bench: %v\n%s", err, out)
+		}
+		l.eventually("kube-bench on a "+part+" node", 10*time.Minute, func() string {
+			s, _ := wl("", "-n", "cis", "get", "job", part, "-o", "jsonpath={.status.succeeded}/{.status.failed}")
+			if s == "/" {
+				pods, _ := wl("", "-n", "cis", "get", "pods", "--no-headers")
+				return "running: " + pods
+			}
+			return ""
+		})
+		out, _ = wl("", "-n", "cis", "logs", "job/"+part)
+		r, err := parseCIS(out)
+		if err != nil {
+			l.t.Errorf("kube-bench on a %s node: %v", part, err)
+			continue
+		}
+		res = append(res, r...)
+	}
+	return res
+}
