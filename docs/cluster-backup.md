@@ -59,7 +59,8 @@ metadata:
 Turning backups off keeps the snapshots there are. kurnik also takes a
 snapshot before each upgrade of Kubernetes and each move to a newer class
 release, and keeps the last four of these besides the others. Snapshots of a
-deleted cluster are deleted a week after they were taken.
+deleted cluster stay for a week after its deletion and count in the tenant's
+quota until then; the list shows when they go (`spec.expires`).
 
 ## For the administrator
 
@@ -89,7 +90,8 @@ spec:
 **Who can open them.** Every archive is encrypted with a key of the tenant,
 which kurnik makes and keeps in the management cluster (Secret
 `etcd-backup-key-<UID of the Tenant>` in `kurnik-system`). `kurnik backup`
-saves it with the rest. The key goes when the tenant is deleted.
+saves it with the rest. The key goes when the tenant is deleted, and
+the tenant's snapshots go a week after they were taken.
 
 To open archives also when the management cluster and its backups are gone,
 give public keys of your own, made as for
@@ -103,10 +105,32 @@ This counts for snapshots taken from then on.
 
 ### Open an archive by hand
 
-With the private key and [age](https://age-encryption.org) 1.4 or newer:
+First get the archive. From your own S3 store, download it with any S3 client;
+its path is `etcd/<installation>/<tenant>_<UID>/<cluster>_<UID>/`. From the
+bundled store, with the AWS CLI:
 
 ```shell
-mkdir web && age -d -i kurnik-backup.key 20261221T180005Z_scheduled_*.tar.gz.age | tar -xz -C web
+kubectl -n kurnik-monitoring port-forward svc/seaweedfs 8333 &
+export AWS_ACCESS_KEY_ID=kurnik-etcd AWS_DEFAULT_REGION=us-east-1
+export AWS_SECRET_ACCESS_KEY=$(kubectl -n kurnik-system get secret kurnik-etcd-store \
+  -o jsonpath='{.data.secretAccessKey}' | base64 -d)
+aws --endpoint-url http://127.0.0.1:8333 s3 ls --recursive s3://kurnik-etcd/etcd/
+aws --endpoint-url http://127.0.0.1:8333 s3 cp s3://kurnik-etcd/<path from the list> .
+```
+
+Then the private key: your offline one, if you gave `--backup-recipients-file`,
+or the tenant's own from the management cluster:
+
+```shell
+uid=$(kubectl get tenant team-a -o jsonpath='{.metadata.uid}')
+(umask 077; kubectl -n kurnik-system get secret "etcd-backup-key-$uid" \
+  -o jsonpath='{.data.identity}' | base64 -d > team-a.key)
+```
+
+With the key and [age](https://age-encryption.org) 1.4 or newer:
+
+```shell
+mkdir web && age -d -i team-a.key 20261221T180005Z_scheduled_*.tar.gz.age | tar -xz -C web
 cat web/etcd/snapshot.db.* > snapshot.db
 sha256sum snapshot.db    # snapshotSHA256 in web/manifest.json
 ```
@@ -114,3 +138,16 @@ sha256sum snapshot.db    # snapshotSHA256 in web/manifest.json
 `snapshot.db` is a plain etcd snapshot for `etcdutl`, and `web/pki` holds the
 cluster's certificate authorities. Both are as sensitive as the cluster
 itself.
+
+### When the key is missing
+
+After a restore of the management cluster from a backup older than a tenant's
+first snapshot, the key of that tenant is gone while its snapshots are still
+in the store. kurnik then makes no new key and takes no snapshots, and the
+clusters' condition `EtcdBackup` says that the key is missing. Either:
+
+- restore a newer backup of the management cluster, which has the key; or
+- when the old snapshots are not needed, or your offline key opens them, copy
+  those you want elsewhere and delete the tenant's folder,
+  `etcd/<installation>/<tenant>_<UID>/`, from the store. kurnik then makes a
+  new key and starts again.

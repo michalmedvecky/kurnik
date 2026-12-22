@@ -30,6 +30,7 @@ import (
 
 	"filippo.io/age"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -49,6 +50,7 @@ import (
 type memStore struct {
 	objects map[string][]byte
 	refuse  error
+	silent  error // of the list
 }
 
 func (m *memStore) Put(_ context.Context, key string, body io.ReaderAt, size int64) error {
@@ -61,6 +63,9 @@ func (m *memStore) Put(_ context.Context, key string, body io.ReaderAt, size int
 }
 
 func (m *memStore) List(_ context.Context, prefix string, _ bool) ([]objectstore.Object, error) {
+	if m.silent != nil {
+		return nil, m.silent
+	}
 	var out []objectstore.Object
 	for k, b := range m.objects {
 		if strings.HasPrefix(k, prefix) {
@@ -460,11 +465,14 @@ func TestBackupNotForEveryCluster(t *testing.T) {
 	f.wantState("web", ReasonBackupNoStore, "kurnik init")
 }
 
-// A deleted cluster's snapshots stay for a week, also when a new cluster has
-// its name. The store decides what is listed.
+// A deleted cluster's snapshots stay for a week from its deletion, also when a
+// new cluster has its name. The store decides what is listed.
 func TestBackupOfDeletedCluster(t *testing.T) {
 	f := newBackupFixture(t, "web")
 	f.settle()
+	// Its last snapshot is older than a week when it goes.
+	f.annotate("web", AnnotationBackupKeep, "0")
+	f.now = f.now.Add(10 * keepOrphans)
 	f.change("web", func(c *unstructured.Unstructured) { c.SetAnnotations(nil) })
 	if err := f.cl.Delete(t.Context(), f.cluster("web")); err != nil {
 		t.Fatal(err)
@@ -472,16 +480,93 @@ func TestBackupOfDeletedCluster(t *testing.T) {
 	if err := f.cl.Create(t.Context(), &kurnikv1.EtcdSnapshot{ObjectMeta: metav1.ObjectMeta{Namespace: TenantNamespace("team-a"), Name: "made-up"}}); err != nil {
 		t.Fatal(err)
 	}
-	f.now = f.now.Add(keepOrphans)
-	f.settle()
-	got := f.snapshots()
-	if len(got) != 1 || got[0].Spec.Expires == nil || !got[0].Spec.Expires.Time.Equal(backupStart.Add(keepOrphans)) {
-		t.Errorf("snapshots %+v", got)
+	expires := f.now.Add(keepOrphans)
+	for range 2 {
+		f.settle()
+		got := f.snapshots()
+		if len(got) != 1 || got[0].Spec.Expires == nil || !got[0].Spec.Expires.Time.Equal(expires) {
+			t.Errorf("snapshots %+v", got)
+		}
+		f.now = expires
 	}
 	f.now = f.now.Add(time.Second)
 	f.settle()
 	if len(f.snapshots()) != 0 || len(f.store.objects) != 0 {
 		t.Errorf("still there: %v", f.store.objects)
+	}
+}
+
+// A store that does not answer is told on the cluster and counts for the
+// alert, also when there never was a snapshot.
+func TestBackupStoreSilent(t *testing.T) {
+	f := newBackupFixture(t, "web")
+	f.annotate("web", AnnotationBackupHours, "1")
+	try := func() {
+		t.Helper()
+		f.store.silent = errors.New("dial tcp store.example.com: connection refused")
+		if _, err := f.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "team-a"}}); err == nil {
+			t.Error("no error, so nothing tries again")
+		}
+		f.wantState("web", ReasonBackupFailed, "store for backups does not answer")
+		f.store.silent = nil
+	}
+	try()
+	f.now = f.now.Add(2 * time.Hour)
+	gauges, err := backupGauges(t.Context(), f.cl, &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}, f.now)
+	if err != nil || gauges[len(gauges)-1].Name != "kurnik_cluster_etcd_backup_overdue" || gauges[len(gauges)-1].Value != 1 {
+		t.Errorf("gauges %v, %v", gauges, err)
+	}
+	f.settle()
+	f.wantState("web", ReasonBackupStored, "The last snapshot")
+	try() // it does not go on saying that all is well
+}
+
+// A new key would hide that the stored snapshots can no longer be opened.
+func TestBackupKeyMissing(t *testing.T) {
+	f := newBackupFixture(t, "web")
+	f.settle()
+	key := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: "etcd-backup-key-t1"}}
+	if err := f.cl.Delete(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(6 * time.Hour)
+	f.settle()
+	f.wantState("web", ReasonBackupFailed, "key to this tenant's stored backups is missing")
+	if err := f.cl.Get(t.Context(), client.ObjectKeyFromObject(key), key); !apierrors.IsNotFound(err) || len(f.store.objects) != 1 {
+		t.Errorf("a new key: %v; %d stored", err, len(f.store.objects))
+	}
+}
+
+// A clock that was wrong once does not stop the backups.
+func TestBackupFromTheFuture(t *testing.T) {
+	f := newBackupFixture(t, "web")
+	f.now = f.now.Add(1000 * time.Hour)
+	f.settle()
+	f.now = backupStart
+	if next := f.settle(); next != backupResync || len(f.store.objects) != 2 {
+		t.Errorf("%d stored, the next in %s", len(f.store.objects), next)
+	}
+}
+
+// The snapshot before a move does not wait for the retry of a scheduled one.
+func TestFailureDoesNotDelayMove(t *testing.T) {
+	f := newBackupFixture(t, "web")
+	f.takeErr = errors.New("no\n answer" + strings.Repeat("\xff long", 1000))
+	for range 5 {
+		f.now = f.now.Add(f.settle())
+	}
+	f.settle()
+	cond := meta.FindStatusCondition(clusterConditions(f.cluster("web")), ConditionEtcdBackup)
+	if len(cond.Message) > maxErrorText+200 || !strings.Contains(cond.Message, "no answer? long") {
+		t.Errorf("message %q", cond.Message)
+	}
+	f.takeErr = nil
+	f.change("web", func(c *unstructured.Unstructured) {
+		_ = ClassMove{From: []string{"standard-v0.5.0"}, To: "standard-v0.6.0", Phase: MovePreparing, Since: metav1.NewTime(f.now)}.Write(c)
+	})
+	f.settle()
+	if got := f.snapshots(); len(got) == 0 || got[0].Spec.Reason != "before-standard-v0.6.0" {
+		t.Errorf("snapshots %+v", got)
 	}
 }
 

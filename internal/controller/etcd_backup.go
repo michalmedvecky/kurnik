@@ -68,7 +68,9 @@ const (
 	defaultBackupKeep  = 28
 	maxBackupHours     = 168
 	maxBackupKeep      = 1000
-	defaultBackupGiB   = 10
+	// DefaultBackupGiB is what a tenant's backups may take without a quota of
+	// its own.
+	DefaultBackupGiB = 10
 
 	// EtcdStoreSecret, in the system namespace, names the object store of the
 	// backups. kurnik init writes it.
@@ -94,7 +96,9 @@ const (
 	// keepExtra is how many of the snapshots before upgrades, moves and
 	// restores are kept, besides the scheduled ones.
 	keepExtra = 4
-	// keepOrphans is how long a snapshot of a deleted cluster stays.
+	// keepOrphans is how long the snapshots of a deleted cluster stay after
+	// the deletion was noticed, and those of a deleted tenant after they were
+	// taken.
 	keepOrphans = 7 * 24 * time.Hour
 
 	// backupResync is how often the store is listed when nothing is due.
@@ -102,6 +106,12 @@ const (
 	backupRetry    = time.Minute
 	maxBackupRetry = 30 * time.Minute
 	sweepEvery     = 6 * time.Hour
+	// clockSkew is how far ahead a snapshot's time may be. One further ahead
+	// is of a clock that was wrong, and does not put off the next.
+	clockSkew = 5 * time.Minute
+	// maxErrorText bounds an error's text in a condition, an event and the
+	// log. A tenant's cluster can have a part in it.
+	maxErrorText = 500
 
 	kindKubeadmControlPlane = "KubeadmControlPlane"
 )
@@ -111,6 +121,8 @@ var (
 	// platform's business and not the tenant's.
 	errStore = errors.New("the platform's store for backups does not take the snapshot")
 	errQuota = errors.New("the tenant's quota for backups is used up")
+	errKey   = errors.New("the key to this tenant's stored backups is missing; the platform's administrator has to bring it back " +
+		"(docs/cluster-backup.md, \"When the key is missing\")")
 )
 
 // BackupStore is what the backups need from an object store.
@@ -143,6 +155,8 @@ type backupFailure struct {
 	retry           time.Time
 	wait            time.Duration
 	reason, message string
+	// before is what the snapshot was for, as in etcdarchive.Snapshot.Reason.
+	before string
 }
 
 // +kubebuilder:rbac:groups=kurnik.run,resources=etcdsnapshots,verbs=get;list;watch;create;update;patch;delete
@@ -160,7 +174,10 @@ type tenantBackups struct {
 	owner    etcdarchive.Owner // without the cluster
 	clusters []backedUpCluster
 	// stored are the tenant's snapshots, the oldest first.
-	stored   []etcdarchive.Snapshot
+	stored []etcdarchive.Snapshot
+	// expires is when the snapshots of deleted clusters go, by their name. An
+	// EtcdSnapshot keeps it from round to round.
+	expires  map[string]time.Time
 	settings *corev1.Secret
 	store    BackupStore
 }
@@ -177,7 +194,7 @@ func backupQuota(t *kurnikv1.Tenant) int64 {
 	if q := t.Spec.Quota.EtcdBackups.StorageGiB; q != nil {
 		return int64(*q) * gib
 	}
-	return defaultBackupGiB * gib
+	return DefaultBackupGiB * gib
 }
 
 // of lists a cluster's snapshots, the oldest first.
@@ -221,21 +238,33 @@ func (r *EtcdBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	unreachable := func(err error) error {
+		return errors.Join(err, r.showBackups(ctx, b, func(c backedUpCluster) (string, string) {
+			if reason, message := notBackedUp(b.tenant, c.Unstructured); reason != "" {
+				return reason, message
+			}
+			return ReasonBackupFailed, "The platform's store for backups does not answer, so there are no new snapshots and it is not " +
+				"known which are stored. The operator's log tells the platform's administrator why."
+		}))
+	}
 	b.owner = etcdarchive.Owner{Installation: inst.ID, Tenant: b.tenant.Name, TenantUID: string(b.tenant.UID)}
 	if b.store, err = r.openStore(b.settings); err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, unreachable(err)
 	}
 	if b.stored, err = listSnapshots(ctx, b.store, b.owner.TenantPrefix()); err != nil {
-		return ctrl.Result{}, fmt.Errorf("listing the backups of tenant %s: %w", b.tenant.Name, err)
+		return ctrl.Result{}, unreachable(fmt.Errorf("listing the backups of tenant %s: %w", b.tenant.Name, err))
 	}
 	c, reason, next := r.nextDue(b)
 	if c != nil {
 		s, err := r.snapshot(ctx, b, *c, reason)
-		r.remember(ctx, *c, err)
+		r.remember(ctx, *c, reason, err)
 		if err == nil {
 			b.stored = append(b.stored, s)
 		}
 		next = time.Second // for the other clusters
+	}
+	if err := r.readExpiry(ctx, b); err != nil {
+		return ctrl.Result{}, err
 	}
 	if err := r.deleteExpired(ctx, b); err != nil {
 		return ctrl.Result{}, err
@@ -418,8 +447,10 @@ func (r *EtcdBackupReconciler) nextDue(b *tenantBackups) (*backedUpCluster, stri
 		if reason, _ := notBackedUp(b.tenant, c.Unstructured); reason != "" || !c.GetDeletionTimestamp().IsZero() || !initialised(c.Unstructured) {
 			continue
 		}
-		at, reason := b.dueAt(*c)
-		if f, failed := r.failure(*c); failed && f.retry.After(at) {
+		at, reason := b.dueAt(*c, now)
+		// A move waits only a few minutes for its snapshot, so the failure of
+		// another one does not put it off.
+		if f, failed := r.failure(*c); failed && f.before == reason && f.retry.After(at) {
 			at = f.retry
 		}
 		if at.After(now) {
@@ -432,12 +463,15 @@ func (r *EtcdBackupReconciler) nextDue(b *tenantBackups) (*backedUpCluster, stri
 }
 
 // dueAt is when the cluster's next snapshot is due and why.
-func (b *tenantBackups) dueAt(c backedUpCluster) (time.Time, string) {
+func (b *tenantBackups) dueAt(c backedUpCluster, now time.Time) (time.Time, string) {
 	scheduled, extra := b.of(c)
 	if reason, from := changeAhead(c); reason != "" && !slices.ContainsFunc(extra, func(s etcdarchive.Snapshot) bool {
 		return s.Reason == reason && !s.Time.Before(from)
 	}) {
 		return time.Time{}, reason
+	}
+	for len(scheduled) > 0 && scheduled[len(scheduled)-1].Time.After(now.Add(clockSkew)) {
+		scheduled = scheduled[:len(scheduled)-1]
 	}
 	if len(scheduled) == 0 {
 		return c.GetCreationTimestamp().Time, etcdarchive.ReasonScheduled
@@ -473,15 +507,18 @@ func (r *EtcdBackupReconciler) failure(c backedUpCluster) (backupFailure, bool) 
 
 // remember notes how a snapshot ended. After a failure the next try waits
 // longer each time.
-func (r *EtcdBackupReconciler) remember(ctx context.Context, c backedUpCluster, err error) {
+func (r *EtcdBackupReconciler) remember(ctx context.Context, c backedUpCluster, before string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err == nil {
 		delete(r.failures, c.GetUID())
 		return
 	}
-	logf.FromContext(ctx).Error(err, "no snapshot of the cluster's etcd", "cluster", c.GetName())
-	f := backupFailure{wait: min(max(2*r.failures[c.GetUID()].wait, backupRetry), maxBackupRetry), reason: ReasonBackupFailed}
+	logf.FromContext(ctx).Error(errors.New(brief(err)), "no snapshot of the cluster's etcd", "cluster", c.GetName())
+	f := backupFailure{wait: backupRetry, reason: ReasonBackupFailed, before: before}
+	if last, found := r.failures[c.GetUID()]; found && last.before == before {
+		f.wait = min(2*last.wait, maxBackupRetry)
+	}
 	switch {
 	case errors.Is(err, errQuota):
 		f.reason, f.wait = ReasonBackupQuota, maxBackupRetry
@@ -491,7 +528,7 @@ func (r *EtcdBackupReconciler) remember(ctx context.Context, c backedUpCluster, 
 	case errors.Is(err, errStore):
 		f.message = "No new snapshot: " + errStore.Error() + ". The operator's log tells the platform's administrator why."
 	default:
-		f.message = "No new snapshot: " + err.Error()
+		f.message = "No new snapshot: " + brief(err)
 	}
 	f.retry = r.now().Add(f.wait)
 	if r.failures == nil {
@@ -503,13 +540,52 @@ func (r *EtcdBackupReconciler) remember(ctx context.Context, c backedUpCluster, 
 	}
 }
 
+// brief is an error's text in one line and of a bounded length.
+func brief(err error) string {
+	s := strings.Join(strings.Fields(strings.ToValidUTF8(err.Error(), "?")), " ")
+	if len(s) > maxErrorText {
+		s = strings.ToValidUTF8(s[:maxErrorText], "") + " ..."
+	}
+	return s
+}
+
+// readExpiry finds when the snapshots of deleted clusters go: a week after
+// the first round that finds the cluster gone. Counted from the snapshot, the
+// last one of a cluster whose backups had stopped would go at once.
+func (r *EtcdBackupReconciler) readExpiry(ctx context.Context, b *tenantBackups) error {
+	var have kurnikv1.EtcdSnapshotList
+	if err := r.List(ctx, &have, client.InNamespace(TenantNamespace(b.tenant.Name))); err != nil {
+		return err
+	}
+	known := map[string]time.Time{}
+	for _, o := range have.Items {
+		if o.Spec.Expires != nil {
+			known[o.Name] = o.Spec.Expires.Time
+		}
+	}
+	alive := map[string]bool{}
+	for _, c := range b.clusters {
+		alive[string(c.GetUID())] = true
+	}
+	b.expires = map[string]time.Time{}
+	for _, s := range b.stored {
+		if alive[s.ClusterUID] {
+			continue
+		}
+		at, found := known[s.Name()]
+		if !found {
+			at = r.now().Add(keepOrphans).Truncate(time.Second)
+		}
+		b.expires[s.Name()] = at
+	}
+	return nil
+}
+
 // deleteExpired deletes the snapshots beyond those a cluster keeps, and
 // after a while those of clusters that are gone.
 func (r *EtcdBackupReconciler) deleteExpired(ctx context.Context, b *tenantBackups) error {
 	drop := map[string]bool{}
-	alive := map[string]bool{}
 	for _, c := range b.clusters {
-		alive[string(c.GetUID())] = true
 		scheduled, extra := b.of(c)
 		// 0 is "off", which deletes nothing.
 		if _, keep, _ := BackupSchedule(c.Unstructured); keep > 0 && len(scheduled) > keep {
@@ -520,7 +596,7 @@ func (r *EtcdBackupReconciler) deleteExpired(ctx context.Context, b *tenantBacku
 		}
 	}
 	for _, s := range b.stored {
-		if !alive[s.ClusterUID] && r.now().Sub(s.Time) > keepOrphans {
+		if at, orphan := b.expires[s.Name()]; orphan && r.now().After(at) {
 			drop[s.Key()] = true
 		}
 	}
@@ -551,10 +627,6 @@ func (r *EtcdBackupReconciler) showSnapshots(ctx context.Context, b *tenantBacku
 	if err := r.List(ctx, &have, client.InNamespace(ns)); err != nil {
 		return err
 	}
-	alive := map[string]bool{}
-	for _, c := range b.clusters {
-		alive[string(c.GetUID())] = true
-	}
 	want := map[string]bool{}
 	for _, s := range b.stored {
 		want[s.Name()] = true
@@ -563,8 +635,8 @@ func (r *EtcdBackupReconciler) showSnapshots(ctx context.Context, b *tenantBacku
 			o.Labels = map[string]string{LabelTenant: b.tenant.Name, LabelClusterName: s.Cluster}
 			o.Spec = kurnikv1.EtcdSnapshotSpec{ClusterName: s.Cluster, ClusterUID: s.ClusterUID, Time: metav1.NewTime(s.Time),
 				Reason: s.Reason, KubernetesVersion: s.KubernetesVersion, Class: s.Class, SizeBytes: s.Size}
-			if !alive[s.ClusterUID] {
-				o.Spec.Expires = new(metav1.NewTime(s.Time.Add(keepOrphans)))
+			if at, orphan := b.expires[s.Name()]; orphan {
+				o.Spec.Expires = new(metav1.NewTime(at))
 			}
 			return nil
 		}); err != nil {

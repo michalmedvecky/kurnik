@@ -24,8 +24,9 @@ One file, `kurnik-backup-<installation>-<time>.tar.gz.age`, with:
 It does **not** hold volumes inside the management cluster. After a restore
 managed monitoring starts again with the platform's default alerts, and:
 
-- with the bundled object store, everything it kept is gone: the metrics so far
-  and the alert rules and Alertmanager configurations tenants made themselves;
+- with the bundled object store, everything it kept is gone: the metrics so far,
+  the alert rules and Alertmanager configurations tenants made themselves, and
+  the [backups of the tenants' clusters](cluster-backup.md);
 - with a site's own S3 store, only what was not uploaded there yet is gone:
   about the last three hours of metrics.
 
@@ -242,6 +243,12 @@ without those ports cannot get them later, so make it again:
   and delete them. A tenant whose Proxmox token was rotated after the backup
   has a token that Proxmox already deleted; until the operator re-makes it on
   its own (planned), the tenant's clusters cannot change.
+- **Backups of clusters made after the backup** look like those of deleted
+  clusters: kurnik deletes them a week after the restore, and those of a
+  tenant it does not know a week after they were taken. If you need one, copy
+  it from the store before that. A tenant whose
+  [key is missing](cluster-backup.md#when-the-key-is-missing) gets no new
+  backups until you decide what to do with the old ones.
 - Take a new backup.
 - The API server has a new port on this host: `kind export kubeconfig --name
   kurnik` writes the new address. Administrators' credentials stay valid,

@@ -83,6 +83,22 @@ func siteEtcdStore(env map[string]string) map[string]string {
 	}
 }
 
+// siteOfBackups is siteEtcdStore the other way round: Mimir's settings for the
+// site's store that so far only the backups use, or nil.
+func siteOfBackups(prev map[string][]byte) map[string][]byte {
+	if e := string(prev[controller.KeyStoreEndpoint]); e == "" || e == bundledEndpoint {
+		return nil
+	}
+	return map[string][]byte{
+		mimirEndpoint:  prev[controller.KeyStoreEndpoint],
+		mimirBucket:    prev[controller.KeyStoreBucket],
+		mimirRegion:    prev[controller.KeyStoreRegion],
+		mimirAccessKey: prev[controller.KeyStoreAccessKey],
+		mimirSecretKey: prev[controller.KeyStoreSecretKey],
+		mimirInsecure:  prev[controller.KeyStoreInsecure],
+	}
+}
+
 // applyEtcdStore tells the operator where the backups go and who, besides the
 // operator, can open them.
 func (o monitoringOptions) applyEtcdStore(ctx string, store map[string]string, prev map[string][]byte) error {
@@ -104,9 +120,12 @@ func (o monitoringOptions) applyEtcdStore(ctx string, store map[string]string, p
 	if err := apply(ctx, b); err != nil {
 		return err
 	}
-	if was := string(prev[controller.KeyStoreEndpoint]); was != "" && was != store[controller.KeyStoreEndpoint] {
-		fmt.Printf("  Backups of clusters' etcd now go to %s. Those at %s are no longer listed and\n  cannot be restored.\n",
-			store[controller.KeyStoreEndpoint], was)
+	place := func(endpoint, bucket string) string { return "bucket " + bucket + " at " + endpoint }
+	now := place(store[controller.KeyStoreEndpoint], store[controller.KeyStoreBucket])
+	was := place(string(prev[controller.KeyStoreEndpoint]), string(prev[controller.KeyStoreBucket]))
+	if prev != nil && was != now {
+		fmt.Printf("  Backups of clusters' etcd now go to %s. Those in %s\n"+
+			"  are no longer listed and cannot be restored.\n", now, was)
 	}
 	if store[controller.KeyStoreEndpoint] == bundledEndpoint {
 		fmt.Println("  WARNING: backups of clusters' etcd go to the bundled object store, which is lost together with the\n" +

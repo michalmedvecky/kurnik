@@ -35,6 +35,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/yaml"
 
 	"github.com/michalmedvecky/kurnik"
@@ -381,6 +382,17 @@ func (o monitoringOptions) install(ctx, dir, image string) error {
 	}
 	if !o.enabled {
 		if o.s3.endpoint == "" {
+			if o.backupRecipients != "" {
+				if prevEtcd == nil {
+					return errors.New("--backup-recipients-file without a store for backups: without managed monitoring, " +
+						"name your own S3 store with --monitoring-s3-endpoint and the options with it")
+				}
+				store := map[string]string{}
+				for k, v := range prevEtcd {
+					store[k] = string(v)
+				}
+				return o.applyEtcdStore(ctx, store, prevEtcd)
+			}
 			if prevEtcd == nil {
 				fmt.Println("  Clusters' etcd is not backed up: without managed monitoring that needs your own S3 store,\n" +
 					"  --monitoring-s3-endpoint and the options with it.")
@@ -405,6 +417,9 @@ func (o monitoringOptions) install(ctx, dir, image string) error {
 	prev, err := readPrevious(ctx)
 	if err != nil {
 		return err
+	}
+	if prev.endpoint() == "" {
+		prev.s3 = siteOfBackups(prevEtcd)
 	}
 	o.fill(prev)
 	env, etcd, err := o.objectStoreSecrets(ctx, prev, prevEtcd)
@@ -460,6 +475,7 @@ func (o monitoringOptions) install(ctx, dir, image string) error {
 		}
 	}
 	o.warnOvercommit(ctx)
+	o.warnBackupRoom(ctx)
 	if o.address == "" {
 		fmt.Printf("  No --monitoring-address: clusters get no managed monitoring until it is set. Run kurnik init\n"+
 			"  again with --monitoring-address <management cluster address>[:%d].\n", gatewayNodePort)
@@ -497,7 +513,7 @@ func (o monitoringOptions) objectStoreSecrets(ctx string, prev previous, prevEtc
 		for k, v := range prev.s3 {
 			env[k] = string(v)
 		}
-		return env, siteEtcdStore(env), nil
+		return env, siteEtcdStore(env), apply(ctx, secretManifest("mimir-s3", env))
 	}
 	if o.s3.endpoint != "" {
 		if env, err = o.siteStore(); err != nil {
@@ -684,6 +700,39 @@ func (o monitoringOptions) warnOvercommit(ctx string) {
 			"  sized for. Run kurnik init again with --monitoring-series %d, or lower spec.quota.metrics.activeSeries\n"+
 			"  of some tenants (docs/monitoring-sizing.md).\n", sum, series, sum)
 	}
+}
+
+// warnBackupRoom says when the tenants' quotas for backups add up to more than
+// the bundled store holds: backups could then take the room of the metrics.
+func (o monitoringOptions) warnBackupRoom(ctx string) {
+	size, err := resource.ParseQuantity(o.storageSize)
+	if err != nil || o.site() {
+		return
+	}
+	out, err := output("kubectl", flagContext, ctx, "get", "tenants",
+		"-o", "jsonpath={range .items[*]}q{.spec.quota.etcdBackups.storageGiB}{\"\\n\"}{end}")
+	if err != nil {
+		return
+	}
+	if sum := sumBackupQuotas(out); sum<<30 > size.Value() {
+		fmt.Printf("  Warning: the tenants' quotas for backups add up to %d GiB, more than the %s of the bundled object\n"+
+			"  store, which the metrics share. Give your own S3 store (--monitoring-s3-endpoint), a larger\n"+
+			"  --monitoring-storage-size, or lower spec.quota.etcdBackups.storageGiB of some tenants.\n", sum, o.storageSize)
+	}
+}
+
+// sumBackupQuotas adds the tenants' quotas in GiB, one per line after a "q".
+// A tenant without one has the default.
+func sumBackupQuotas(lines string) (sum int64) {
+	for l := range strings.SplitSeq(lines, "\n") {
+		q, found := strings.CutPrefix(strings.TrimSpace(l), "q")
+		if n, err := strconv.ParseInt(q, 10, 64); err == nil {
+			sum += n
+		} else if found {
+			sum += controller.DefaultBackupGiB
+		}
+	}
+	return sum
 }
 
 // sumQuotas adds the tenants' activeSeries, one per line.

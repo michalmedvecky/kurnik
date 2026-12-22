@@ -24,6 +24,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -67,8 +68,8 @@ func (r *EtcdBackupReconciler) snapshot(ctx context.Context, b *tenantBackups, c
 		KubernetesVersion: c.running, Class: runningClass(c.Unstructured)}
 	s.Cluster, s.ClusterUID = c.GetName(), string(c.GetUID())
 	// The time is in the EtcdSnapshot's name, so no two may have the same.
-	if last := lastOf(b.of(c)); !s.Time.After(last) {
-		s.Time = last.Add(time.Second)
+	for slices.ContainsFunc(b.stored, func(o etcdarchive.Snapshot) bool { return o.Name() == s.Name() }) {
+		s.Time = s.Time.Add(time.Second)
 	}
 	room := backupQuota(b.tenant) - b.used()
 	if room <= 0 {
@@ -194,7 +195,7 @@ func (r *EtcdBackupReconciler) clusterPKI(ctx context.Context, c *unstructured.U
 // recipients are those who can open the tenant's archives: the tenant's key,
 // which only the operator has, and the administrator's offline keys.
 func (r *EtcdBackupReconciler) recipients(ctx context.Context, b *tenantBackups) ([]age.Recipient, error) {
-	id, err := r.tenantKey(ctx, b.tenant)
+	id, err := r.tenantKey(ctx, b.tenant, len(b.stored) > 0)
 	if err != nil {
 		return nil, err
 	}
@@ -209,14 +210,18 @@ func (r *EtcdBackupReconciler) recipients(ctx context.Context, b *tenantBackups)
 }
 
 // tenantKey returns the tenant's key and makes it the first time. It goes
-// with the Tenant, and with it all that only this key opens.
-func (r *EtcdBackupReconciler) tenantKey(ctx context.Context, t *kurnikv1.Tenant) (*age.HybridIdentity, error) {
+// with the Tenant, and with it all that only this key opens. When there are
+// snapshots already, their key is lost and a new one would hide that.
+func (r *EtcdBackupReconciler) tenantKey(ctx context.Context, t *kurnikv1.Tenant, stored bool) (*age.HybridIdentity, error) {
 	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: backupKeyPrefix + string(t.UID),
 		Labels: map[string]string{LabelTenant: t.Name},
 		OwnerReferences: []metav1.OwnerReference{{APIVersion: kurnikv1.GroupVersion.String(), Kind: "Tenant",
 			Name: t.Name, UID: t.UID}}}}
 	err := r.Get(ctx, client.ObjectKeyFromObject(s), s)
 	if apierrors.IsNotFound(err) {
+		if stored {
+			return nil, errKey
+		}
 		id, err := age.GenerateHybridIdentity()
 		if err != nil {
 			return nil, err

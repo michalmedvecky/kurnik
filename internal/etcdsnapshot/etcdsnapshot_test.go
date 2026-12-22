@@ -163,8 +163,8 @@ func startEtcd(ctx context.Context, t *testing.T) (string, CA, *clientv3.Client)
 		"--listen-client-urls=https://"+address, "--advertise-client-urls=https://"+address,
 		"--listen-peer-urls="+peer, "--initial-advertise-peer-urls="+peer, "--initial-cluster=m="+peer,
 		"--cert-file="+cert, "--key-file="+key, "--client-cert-auth", "--trusted-ca-file="+filepath.Join(dir, "ca.crt"))
-	var log bytes.Buffer
-	cmd.Stderr = &log
+	var output bytes.Buffer
+	cmd.Stderr = &output
 	if err := cmd.Start(); err != nil {
 		cancel()
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func startEtcd(ctx context.Context, t *testing.T) (string, CA, *clientv3.Client)
 	t.Cleanup(func() { _ = c.Close() })
 	if _, err := c.Put(ctx, "/registry/x", "marker-of-the-test"); err != nil {
 		stop()
-		t.Fatalf("%v\n%s", err, log.String())
+		t.Fatalf("%v\n%s", err, output.String())
 	}
 	return address, ca, c
 }
