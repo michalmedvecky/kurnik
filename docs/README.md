@@ -10,6 +10,8 @@ this folder: if they have to read code, the page is wrong.
 - [Troubleshooting](troubleshooting.md): known failures and their fixes.
 - [Quick start](poc-quickstart.md): the reference behind the install page,
   each feature in depth.
+- [Autoscaling node pools](autoscaling.md): nodes that come and go with the
+  load, from zero.
 - [Sizing managed monitoring](monitoring-sizing.md): series, memory, disk and
   object store for managed monitoring.
 - [Flatcar nodes](flatcar.md): nodes on an operating system that is replaced,
