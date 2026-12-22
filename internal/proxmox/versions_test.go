@@ -18,6 +18,7 @@ package proxmox
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"testing"
 )
@@ -39,15 +40,17 @@ func TestCompareVersions(t *testing.T) {
 
 func TestPackageVersionsAndTooOld(t *testing.T) {
 	c := fakeProxmox(t, map[string]string{"/api2/json/nodes/pve1/apt/versions": `[
-		{"Package":"pve-manager","Version":"9.3.1"},
-		{"Package":"libpve-access-control","Version":"9.2.2"},
-		{"Package":"proxmox-ve","Version":"9.1.0"}]`})
+		{"Package":"pve-manager","CurrentState":"Installed","OldVersion":"9.3.1","Version":"9.3.1"},
+		{"Package":"libpve-access-control","CurrentState":"Installed","OldVersion":"9.2.2","Version":"9.2.4"},
+		{"Package":"proxmox-ve","CurrentState":"NotInstalled","Version":"9.1.0"}]`})
 	got, err := c.PackageVersions(context.Background(), "pve1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got["pve-manager"] != "9.3.1" || len(got) != 3 {
-		t.Fatalf("versions = %v", got)
+	// The installed version counts, not the update the node could install,
+	// and a package that is only available is not there.
+	if want := map[string]string{"pve-manager": "9.3.1", "libpve-access-control": "9.2.2"}; !maps.Equal(got, want) {
+		t.Fatalf("versions = %v, want %v", got, want)
 	}
 	old := TooOld(map[string]map[string]string{"pve1": got, "pve2": {"pve-manager": "9.3.1",
 		"libpve-access-control": "9.2.4"}, "pve3": {"pve-manager": "9.2.9"}})
