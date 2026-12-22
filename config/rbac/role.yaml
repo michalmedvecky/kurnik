@@ -64,6 +64,16 @@ rules:
   - update
   - watch
 - apiGroups:
+  - addons.cluster.x-k8s.io
+  resources:
+  - helmreleaseproxies
+  verbs:
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
   - apps
   resources:
   - deployments
@@ -125,6 +135,15 @@ rules:
   - kamajicontrolplanes
   verbs:
   - list
+- apiGroups:
+  - controlplane.cluster.x-k8s.io
+  resources:
+  - kubeadmcontrolplanes
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
 - apiGroups:
   - infrastructure.cluster.x-k8s.io
   resources:

@@ -26,12 +26,8 @@ import (
 
 const reasonNativeRoutingNotAllowed = "[NativeRoutingNotAllowed]"
 
-// checkTopology refuses a move to another class, a version the class does
-// not offer, then native routing the tenant may not use.
+// checkTopology refuses a version the class does not offer, then native routing the tenant may not use.
 func (p ClusterPause) checkTopology(ctx context.Context, ns string, oldU, newU *unstructured.Unstructured) (string, error) {
-	if denied := checkClassMove(oldU, newU); denied != "" {
-		return denied, nil
-	}
 	if denied, err := p.checkVersion(ctx, oldU, newU); err != nil || denied != "" {
 		return denied, err
 	}
