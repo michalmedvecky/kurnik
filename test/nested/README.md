@@ -14,7 +14,8 @@ stands in a dummy package for Proxmox's own kernel. GitHub's standard Linux
 runners have `/dev/kvm`; a public repository's runner has 4 vCPUs and 16 GB.
 Every node gets 3 GiB (`KURNIK_LAB_NODE_MEMORY_GIB`).
 
-The suite runs twice, side by side: with Ubuntu nodes and with Flatcar nodes
+The suite runs side by side on runners of its own: with Ubuntu nodes, with
+the class move test alone (`TestClassMove`), and with Flatcar nodes
 (`KURNIK_LAB_NODE_OS`).
 
 CI installs what a real installation has: managed monitoring at 192.0.2.1,

@@ -18,6 +18,8 @@ this folder: if they have to read code, the page is wrong.
   never patched, instead of Ubuntu.
 - [Backing up and restoring the management cluster](backup.md): encrypted
   etcd backups off the host, and how to restore them.
+- [Move a cluster to a newer class](class-moves.md): newer add-ons and node
+  settings for a running cluster, in place.
 - [Backups of your clusters](cluster-backup.md): the etcd snapshots kurnik
   takes of every tenant cluster, where they go and how to change them.
 - [Install with the appliance](appliance.md): import the kurnik VM into

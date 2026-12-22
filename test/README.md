@@ -22,6 +22,11 @@ Proxmox, so the restored cluster names a token Proxmox no longer knows and
 the operator must make a new one (issue #143); this adds about 17 minutes.
 `backup/kind.sh` checks backup and restore on kind alone, without Proxmox.
 
+`lab/move_test.go` (`KURNIK_LAB_MOVE=1`, a leg of its own in CI) moves a
+running cluster from the oldest class release to a copy of the newest one:
+first to a copy with a broken chart, where no node may change, then on to a
+good one. An application and the API are asked all the while.
+
 `lab/upgrade_test.go` checks that `kurnik init` of a new version leaves a
 running cluster alone (decision 0033): run it with `KURNIK_LAB_UPGRADE=before`
 against the old installation, run `kurnik init` of the new version, then run

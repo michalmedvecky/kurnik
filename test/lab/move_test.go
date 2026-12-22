@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	moveFrom = "standard-v0.3.0"
+	moveFrom = oldestClass
 	// Two releases made from the newest one for this test: the first has a
 	// chart that does not exist, the second is its fix.
 	moveBroken = "standard-v0.98.0"
@@ -140,8 +140,8 @@ spec:
 	go func() { api <- longestAPISilence("https://"+endpoint+":6443/readyz", stop) }()
 
 	// 1. A release that does not take the cluster refuses it.
-	if out, err := l.moveTo("standard-v0.1.0"); err == nil || !strings.Contains(out, "[ClassChange]") {
-		t.Errorf("a move backwards was not refused with [ClassChange]: %v %s", err, out)
+	if out, err := l.moveTo("standard-v0.2.0"); err == nil || !strings.Contains(out, "[ClassChange]") {
+		t.Errorf("a move to a release that does not take it was not refused with [ClassChange]: %v %s", err, out)
 	}
 
 	// 2. To the broken release: the condition names the chart, no node goes.
@@ -247,8 +247,8 @@ func (l *lab) testRelease(name, movesFrom, badChart string) (class, addons strin
 		}
 		return strings.ReplaceAll(s, old, repl)
 	}
-	class = change(read("classes/standard/"+newestClass+".yaml"), "    kurnik.run/kubernetes-versions:",
-		"    kurnik.run/moves-from: "+movesFrom+"\n    kurnik.run/kubernetes-versions:")
+	class = change(read("classes/standard/"+newestClass+".yaml"), "    kurnik.run/moves-from: ",
+		"    kurnik.run/moves-from: "+movesFrom+",")
 	// A command of the control plane's nodes and of the workers' before they join.
 	class = change(class, ` > /etc/default/kubelet"`, ` > /etc/default/kubelet; echo `+name+`"`)
 	addons = read("addons/" + newestClass + "/addons.yaml")

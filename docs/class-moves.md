@@ -1,0 +1,78 @@
+# Move a cluster to a newer class
+
+A cluster keeps the release of its class, for example `standard-v0.3.0`, until
+its owner moves it. kurnik never moves a cluster by itself. A newer release
+brings newer add-ons and node settings; its Kubernetes version stays yours to
+choose.
+
+A move happens in place. The API address, certificates, kubeconfigs, volumes
+and applications stay. Every node is replaced once: first the add-ons are
+upgraded, then the control-plane nodes are replaced one by one, then the
+workers. Expect about 10 minutes for a cluster with one control-plane node and
+one worker, and more for each further node.
+
+## Before you start
+
+- **There is no way back.** Until the add-ons start to change you can cancel.
+  After that, a cluster goes only forward, to the same or a newer release.
+- The cluster must be at rest: no other change under way, not paused.
+- With one control-plane node the API does not answer for a few minutes while
+  that node is replaced. Applications go on running.
+- Applications with one replica stop while their pod moves to a new node. Give
+  what must not stop at least two replicas and a `PodDisruptionBudget`.
+- The move needs room for one more node in the tenant's quota of addresses and
+  on Proxmox, as an upgrade does.
+
+kurnik takes a [backup](cluster-backup.md) by itself before the move.
+
+## Start it
+
+See which releases there are, and which take yours:
+
+```shell
+kubectl get clusterclass -n kurnik-system \
+  -o custom-columns='CLASS:.metadata.name,TAKES:.metadata.annotations.kurnik\.run/moves-from'
+```
+
+Change the class in the cluster's file and apply it, or:
+
+```shell
+kubectl patch cluster web -n tenant-team-a --type=merge \
+  -p '{"spec":{"topology":{"classRef":{"name":"standard-v0.5.0"}}}}'
+```
+
+Change nothing else in the same edit. If the cluster cannot move, the answer
+begins with `[ClassChange]` and says why.
+
+## Watch it
+
+```shell
+kubectl get cluster web -n tenant-team-a \
+  -o jsonpath='{.status.conditions[?(@.type=="ClassMove")].reason}: {.status.conditions[?(@.type=="ClassMove")].message}{"\n"}'
+```
+
+| Reason of `ClassMove` | What happens |
+| --- | --- |
+| `Preparing` | kurnik takes the backup and gets the add-ons ready. The cluster is paused. You can still cancel. |
+| `Cancelling` | kurnik takes back what it prepared. |
+| `UpdatingAddons` | The add-ons are upgraded. No node changes. |
+| `ReplacingControlPlane` | Control-plane nodes are replaced. |
+| `ReplacingWorkers` | Workers are replaced, at the pace of an upgrade. |
+
+The condition disappears when the move is over.
+
+## Cancel it
+
+While the reason is `Preparing`, set the old class name again. Later that is
+refused.
+
+## If it stops
+
+The message of the condition says what the move waits for.
+
+- **An add-on is not ready.** The nodes stay as they are and the cluster works.
+  When the release itself is at fault, the platform's administrator installs a
+  fixed newer one, and you set its name: the cluster goes on to that one.
+- **A node is not replaced.** The usual reasons are those of an upgrade: no
+  free memory on Proxmox, no free address, or a `PodDisruptionBudget` that
+  allows no pod to go. See [troubleshooting](troubleshooting.md).

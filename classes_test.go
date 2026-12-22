@@ -160,3 +160,95 @@ func TestAddressHandoverMatchesTheOperator(t *testing.T) {
 		t.Error("no class hands addresses over")
 	}
 }
+
+// TestMovesKeepTheCharts checks the releases that a class takes running
+// clusters from (decision 0038): they exist, and each of their charts is in
+// the new add-on set under the same release name and namespace. A renamed one
+// would be uninstalled in a running cluster.
+func TestMovesKeepTheCharts(t *testing.T) {
+	charts := func(release string) map[string]bool {
+		t.Helper()
+		found := map[string]bool{}
+		for _, u := range decodeAll(t, "addons/"+release+"/addons.yaml") {
+			if u.GetKind() != "HelmChartProxy" {
+				continue
+			}
+			name, _, _ := unstructured.NestedString(u.Object, "spec", "releaseName")
+			ns, _, _ := unstructured.NestedString(u.Object, "spec", "namespace")
+			found[ns+"/"+name] = true
+		}
+		return found
+	}
+	files, err := fs.Glob(Manifests, "classes/*/*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moves := 0
+	for _, p := range files {
+		for _, u := range decodeAll(t, p) {
+			from := u.GetAnnotations()[webhook.AnnotationMovesFrom]
+			if u.GetKind() != "ClusterClass" || from == "" {
+				continue
+			}
+			have := charts(u.GetName())
+			for old := range strings.SplitSeq(from, ",") {
+				moves++
+				for c := range charts(strings.TrimSpace(old)) {
+					if !have[c] {
+						t.Errorf("%s takes clusters from %s, but has no chart %s", u.GetName(), old, c)
+					}
+				}
+			}
+		}
+	}
+	if moves == 0 {
+		t.Error("no class takes running clusters")
+	}
+}
+
+// TestRestoreHookMatchesTheOperator checks that a class that says its
+// clusters' etcd can be restored runs the script of the Secret that the
+// operator writes, and lets kubeadm start with what the script leaves.
+func TestRestoreHookMatchesTheOperator(t *testing.T) {
+	files, err := fs.Glob(Manifests, "classes/*/*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range files {
+		b, err := fs.ReadFile(Manifests, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		says := strings.Contains(string(b), controller.AnnotationClassRestores+`: "true"`)
+		for _, part := range []string{`{{ .builtin.cluster.name }}` + controller.RestoreSecretSuffix + `", key: script }`,
+			"value: bash /etc/kurnik-etcd-restore.sh", "ignorePreflightErrors: [DirAvailable--var-lib-etcd]"} {
+			if strings.Contains(string(b), part) != says {
+				t.Errorf("%s: says that etcd can be restored: %t, but has %q: %t", p, says, part, !says)
+			}
+		}
+		found = found || says
+	}
+	if !found {
+		t.Error("no class can be restored")
+	}
+}
+
+func decodeAll(t *testing.T, p string) (out []*unstructured.Unstructured) {
+	t.Helper()
+	f, err := Manifests.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	dec := utilyaml.NewYAMLOrJSONDecoder(f, 4096)
+	for {
+		u := &unstructured.Unstructured{}
+		if err := dec.Decode(&u.Object); errors.Is(err, io.EOF) {
+			return out
+		} else if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		out = append(out, u)
+	}
+}

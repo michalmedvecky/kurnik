@@ -208,7 +208,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	}
 	// Before the Cluster changes locally: clearRefusal reads the platform's
 	// pause annotation and spec.paused.
-	if err := r.clearRefusal(ctx, c); err != nil {
+	if err := errors.Join(r.ensureRestoreScript(ctx, c), r.clearRefusal(ctx, c)); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := setVariable(c, variableKurnik, value); err != nil {
