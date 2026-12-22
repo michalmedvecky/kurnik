@@ -26,7 +26,8 @@ every node:
 - a node template per Kubernetes version, in a pool such as
   `kurnik-images`. The appliance does not make one yet: build and import it
   from a workstation as [Node templates](poc-quickstart.md#node-templates)
-  describes. Without one, kurnik installs but cannot make clusters;
+  describes, after the install (see [the end of step 6](#node-template)).
+  Without one, kurnik installs but cannot make clusters;
 - a storage with the content type Import (Datacenter, Storage, the storage,
   Content), to upload the image to;
 - an address for the appliance on a network that reaches the Proxmox API
@@ -140,7 +141,8 @@ Choose them, give the name of this Proxmox cluster in kurnik (default
 `main`; tenants name it as `environmentName`), the pool of node templates
 (default `kurnik-images`) and the DNS servers for the clusters. You may also give the size of managed
 monitoring ([Sizing managed monitoring](monitoring-sizing.md)) and an OpenID
-Connect issuer for sign-in to clusters. The wizard writes the
+Connect issuer for sign-in to clusters. Note the template VMID the wizard
+suggests under the range: you need it for the node template (below). The wizard writes the
 `ProxmoxEnvironment` and runs `kurnik init` with it. The appliance's address
 becomes the address where tenant clusters send their metrics.
 
@@ -195,6 +197,19 @@ the wizard forgets it, deletes the setup code and switches itself off for
 good. kurnik's operator works with the narrow platform token that
 `kurnik init` made.
 
+<a id="node-template"></a>For the node template, `kurnik image import` on
+your workstation takes the appliance's environment file and a token with
+`Administrator` on `/` (make one as in step 3, and delete it afterwards). As
+`--vmid`, use the template VMID the wizard suggested, outside the range of
+cluster VMIDs:
+
+```shell
+ssh kurnik@<address> sudo cat /var/lib/kurnik-appliance/environment.yaml > environment.yaml
+kurnik image import --environment environment.yaml --token-file token \
+  --file ~/images/kube-v1.36.7/ubuntu-2404-kube-v1.36.7 --kubernetes-version v1.36.7 \
+  --vmid 1001 --import-storage local
+```
+
 To work with the management cluster, sign in with `ssh kurnik@<address>` and
 use `sudo kubectl ...` (the kubeconfig is root's). Next: a tenant and a
 cluster, as in the [quick start](poc-quickstart.md#a-tenant-and-a-cluster),
@@ -228,7 +243,9 @@ in upgrade mode.
    Do not touch `scsi1`, the data disk. If backups go to a network share,
    mount it again after the VM is up, as
    [backup.md](backup.md#on-the-appliance) describes: the mount lived on
-   the old OS disk, and backups fail until it is back.
+   the old OS disk, and backups fail until it is back. The same goes for
+   anything you kept in `/home/kurnik` or changed outside the management
+   cluster: only the data disk is kept, so copy such files off first.
 4. The console shows a new setup code. Open the wizard, enter the code and
    connect with a new short-lived administrator token, as for the install.
    The address of Proxmox must be one of the installation's endpoints.
