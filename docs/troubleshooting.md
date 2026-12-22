@@ -65,8 +65,8 @@ the gateway's node port 30443 in it, and pass `--monitoring-address
 ### `kurnik init` says the environment did not become ready
 
 It prints the environment's conditions. Usual causes: the API URL or its
-certificate (set `caBundle`, or `insecureSkipVerify: true` on a test
-system), a token that is not `Administrator` on `/` or has privilege
+certificate (`caBundle` must be the CA that issued it, and the URL a name or
+address in it: the node's own, not an alias), a token that is not `Administrator` on `/` or has privilege
 separation on, a node name in `nodes` that does not exist, the SDN zone
 missing or not applied (Datacenter, SDN, Apply). Fix it and run `kurnik
 init` again with the same options; it keeps the installation.
