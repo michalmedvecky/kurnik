@@ -66,6 +66,22 @@ for t in sorted(tasks, key=lambda t: t["starttime"])[-20:]:
     print(time.strftime("%H:%M:%S", time.gmtime(t["starttime"])), t["type"], t.get("id", ""), took, t.get("status", ""))
 ' "$OUT/pve-tasks.json"
 } > "$OUT/timing.txt" 2>&1
+# Why a machine has no node: what the objects and the providers say.
+{
+  k get kubeadmcontrolplanes,machinedeployments,machines,kubeadmconfigs,proxmoxmachines -A -o json 2>&1 | python3 -I -c '
+import json, sys
+for o in json.load(sys.stdin)["items"]:
+    bad = [c for c in o.get("status", {}).get("conditions", []) if c["status"] != "True" and c.get("message")]
+    if bad:
+        print(o["kind"], o["metadata"]["name"])
+    for c in bad:
+        print("  %s %s: %s" % (c["type"], c.get("reason", ""), " ".join(c["message"].split())[:300]))
+' 2>&1 | head -45
+  for ns in capmox capi-kubeadm-bootstrap capi-kubeadm-control-plane capi; do
+    echo "== $ns"
+    grep -hE '^E[0-9]|error|Error' "$OUT"/log-$ns-system-*.txt 2>/dev/null | cut -d' ' -f5- | cut -c1-300 | sort | uniq -c | sort -rn | head -4
+  done
+} > "$OUT/machines.txt" 2>&1
 # A short summary, for readers who see only the run's annotations.
 {
   k get clusters,machines,proxmoxmachines -A --no-headers 2>&1 | cut -c1-150
@@ -73,7 +89,8 @@ for t in sorted(tasks, key=lambda t: t["starttime"])[-20:]:
   k get events -A --field-selector type=Warning --sort-by=.lastTimestamp 2>&1 | tail -8 | cut -c1-250
   k get events -A --field-selector reason=FirewallFailed -o jsonpath='{range .items[*]}{.message}{"\n"}{end}' 2>&1 | tail -3 | cut -c1-600
   k -n kurnik-system logs deploy/kurnik-controller-manager --tail=3000 2>&1 | grep -i "firewall" | tail -4 | cut -c1-400
-  pve 'qm list; free -m | head -2
+  pve 'exec 2> >(grep -v uninitialized >&2)
+    qm list; free -m | head -2
     for id in $(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1}"); do
       echo "VM $id: $(qm status $id --verbose | grep -E "^(cpu|uptime|qmpstatus|agent)" | tr "\n" " ")"
       echo "  $(qm config $id | grep -E "^(cpu|cores|agent|boot|ide[02]|scsi0|net0|args):" | tr "\n" " " | cut -c1-300)"
