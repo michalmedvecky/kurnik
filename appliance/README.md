@@ -1,7 +1,8 @@
 # appliance
 
-The kurnik appliance: a disk image (qcow2, or an OVA made from it) that an administrator imports into
-Proxmox VE and starts, to install kurnik from inside Proxmox
+The kurnik appliance: a disk image (qcow2, or an OVA made from it) that an
+administrator imports into Proxmox VE and starts, to install kurnik from
+inside Proxmox
 ([proposal 0002](../dev-docs/proposals/0002-proxmox-appliance.md)). Built and tested in CI by
 [`.github/workflows/appliance.yml`](../.github/workflows/appliance.yml).
 Owned by team 5 (build, CI, signing); the console parts are team 4's.
