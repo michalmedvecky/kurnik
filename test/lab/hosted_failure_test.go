@@ -89,7 +89,7 @@ func gapWithin(t *testing.T, what string, limit time.Duration, wl func(string, .
 	stopped = true
 	measured(t, "%s: the API was silent for at most %s, %d requests failed", what, gap.Round(100*time.Millisecond), failed)
 	if gap > limit {
-		t.Errorf("%s: the hosted API was silent for %s, more than %s", what, gap, limit)
+		t.Errorf("%s: the API was silent for %s, more than %s", what, gap, limit)
 	}
 }
 
@@ -241,12 +241,16 @@ func (l *lab) hostedMemory() map[string]int64 {
 }
 
 // hostedUpgradeCheck upgrades the control plane by a patch release while the
-// pool stays, as Cluster API's defer-upgrade allows: the installation has no
-// second node template. Nodes and the LoadBalancer must not notice.
+// pool stays, as Cluster API's defer-upgrade allows. Nodes and the
+// LoadBalancer must not notice. Then the pool follows, when the installation
+// has node templates of that version (KURNIK_LAB_UPGRADE_TO).
 func (l *lab) hostedUpgradeCheck(lb string, wl func(string, ...string) (string, error)) {
 	t := l.t
 	t.Helper()
-	const to = "v1.36.8"
+	to := upgradeTo()
+	if to == "" {
+		to = "v1.36.8"
+	}
 	l.hostedReady("")
 	start := time.Now()
 	gapWithin(t, "upgrade of the control plane to "+to, upgradeGap, wl, func() {
@@ -278,4 +282,19 @@ func (l *lab) hostedUpgradeCheck(lb string, wl func(string, ...string) (string, 
 		}
 		return ""
 	})
+	if upgradeTo() == "" {
+		return
+	}
+	old, _ := wl("", "get", "nodes", "-o", "name")
+	if out, err := wl("", "exec", "deploy/smoke", "--", "sh", "-c", "echo "+l.tenant+" > /usr/share/nginx/html/kept && sync"); err != nil {
+		t.Fatalf("writing to the volume: %v %s", err, out)
+	}
+	start = time.Now()
+	gapWithin(t, "upgrade of two workers to "+to, upgradeGap, wl, func() {
+		l.must("", "-n", l.ns, "patch", "cluster", "app", "--type=json", "-p",
+			`[{"op":"remove","path":"/spec/topology/workers/machineDeployments/0/metadata"}]`)
+		l.nodesAt(to, 2, strings.Fields(old), 30*time.Minute, wl)
+	})
+	measured(t, "upgrade of two workers took %s", time.Since(start).Round(time.Second))
+	l.upgradedWorkChecks(lb, wl)
 }
