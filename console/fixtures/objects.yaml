@@ -385,3 +385,74 @@ data:
     -----END CERTIFICATE-----
   oidcIssuerURL: https://login.example.com/realms/kurnik
   oidcClientID: kurnik
+---
+# A tenant on the newest class releases: a hosted cluster with Flatcar nodes
+# and an autoscaled pool. Only an administrator sees it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-team-c
+  labels:
+    kurnik.run/tenant: team-c
+---
+apiVersion: kurnik.run/v1alpha1
+kind: Tenant
+metadata:
+  name: team-c
+spec:
+  environmentName: main
+  quota: { vcpus: 100, memoryGiB: 200, diskGiB: 2000, clusters: 5 }
+  network:
+    subnets:
+    - cidr: 192.0.2.0/24
+      gateway: 192.0.2.1
+      addresses: [192.0.2.100-192.0.2.199]
+  storage: [shared]
+  owners: [user:carol@example.com]
+status:
+  namespace: tenant-team-c
+  usage:
+    reserved: { vcpus: 21, memoryGiB: 42, diskGiB: 310, clusters: 1 }
+    measured: { vcpus: 4, memoryGiB: 8, diskGiB: 60 }
+    measuredTime: "2026-12-22T09:55:00Z"
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: Ready
+    message: ""
+    lastTransitionTime: "2026-12-22T08:05:00Z"
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: api
+  namespace: tenant-team-c
+  annotations:
+    kurnik.run/granted: "true"
+    kurnik.run/reserved: '{"vcpus":21,"memoryGiB":42,"diskGiB":310,"clusters":1}'
+spec:
+  controlPlaneEndpoint: { host: 192.0.2.1, port: 30000 }
+  topology:
+    classRef: { name: hosted-v0.2.0, namespace: kurnik-system }
+    version: v1.37.4
+    variables:
+    - { name: nodeOS, value: flatcar }
+    workers:
+      machineDeployments:
+      - class: worker
+        name: base
+        replicas: 1
+      - class: worker
+        name: burst
+        metadata:
+          annotations:
+            cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size: "0"
+            cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size: "2"
+        variables:
+          overrides:
+          - { name: nodeOS, value: ubuntu }
+status:
+  phase: Provisioned
+  conditions:
+  - { type: Available, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-22T09:00:00Z" }
+  - { type: ControlPlaneInitialized, status: "True", reason: Initialized, message: "", lastTransitionTime: "2026-12-22T08:40:00Z" }

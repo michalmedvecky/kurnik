@@ -50,6 +50,7 @@ import { useHistory, useParams } from 'react-router-dom';
 import { stringify } from 'yaml';
 import { AdmissionAnswer, createCluster } from '../api';
 import {
+  newestReleases,
   OfferedClass,
   offeredClasses,
   SizeSchema,
@@ -68,7 +69,7 @@ import {
 import { parseReason } from '../lib/reasons';
 import { ClusterClass, Tenant } from '../resources/kubeObjects';
 import { ClusterClassObject } from '../resources/types';
-import { ReasonAlert } from './common';
+import { nodeOSText, ReasonAlert } from './common';
 import { routeCluster } from './TenantOverview';
 
 export const routeNewCluster = 'kurnik-new-cluster';
@@ -396,9 +397,12 @@ export function NewClusterForm({
       version: first?.versions[0] ?? '',
       controlPlaneReplicas: 1,
       controlPlaneSize: defaultSize(cc ? sizeSchema(cc, 'controlPlaneSize') : null, fallbackCP),
+      nodeOS: '',
       pools: [initialPool(cc, 'default')],
     };
   });
+  const [allReleases, setAllReleases] = useState(false);
+  const newest = newestReleases(offered);
   const cc = classOf(form.className);
   const cpSchema = cc ? sizeSchema(cc, 'controlPlaneSize') : null;
   const workerSchema = cc ? sizeSchema(cc, 'workerSize') : null;
@@ -447,6 +451,7 @@ export function NewClusterForm({
       className: name,
       version: o?.versions.includes(f.version) ? f.version : o?.versions[0] ?? f.version,
       controlPlaneSize: defaultSize(c ? sizeSchema(c, 'controlPlaneSize') : null, fallbackCP),
+      nodeOS: o?.nodeOS.includes(f.nodeOS) ? f.nodeOS : '',
       pools: f.pools.map(p => ({
         ...p,
         workerClass: o?.workerClasses.includes(p.workerClass)
@@ -497,9 +502,9 @@ export function NewClusterForm({
         <RadioGroup
           value={form.className}
           onChange={e => chooseClass(e.target.value)}
-          sx={{ mb: 2 }}
+          sx={{ mb: 1 }}
         >
-          {offered.map(o => (
+          {(allReleases ? offered : newest).map(o => (
             <FormControlLabel
               key={o.name}
               value={o.name}
@@ -517,6 +522,26 @@ export function NewClusterForm({
             />
           ))}
         </RadioGroup>
+        {newest.length < offered.length && (
+          <FormControlLabel
+            sx={{ mb: 2, display: 'block' }}
+            control={
+              <Switch
+                size="small"
+                checked={allReleases}
+                onChange={e => {
+                  setAllReleases(e.target.checked);
+                  // A release that is no longer listed cannot stay chosen.
+                  if (!e.target.checked && !newest.some(o => o.name === form.className)) {
+                    const same = newest.find(o => o.family === chosen?.family) ?? newest[0];
+                    chooseClass(same.name);
+                  }
+                }}
+              />
+            }
+            label={t('Show older releases')}
+          />
+        )}
 
         {chosen && chosen.versions.length > 0 ? (
           <TextField
@@ -543,21 +568,56 @@ export function NewClusterForm({
         )}
 
         <Typography variant="h6">{t('Control plane')}</Typography>
-        <ToggleButtonGroup
-          exclusive
-          value={form.controlPlaneReplicas}
-          onChange={(_, v) => v && setForm({ ...form, controlPlaneReplicas: v })}
-          sx={{ my: 1 }}
-        >
-          <ToggleButton value={1}>{t('1 node, for development')}</ToggleButton>
-          <ToggleButton value={3}>{t('3 nodes, survives the loss of one')}</ToggleButton>
-        </ToggleButtonGroup>
-        <SizeFields
-          value={form.controlPlaneSize}
-          schema={cpSchema}
-          onChange={controlPlaneSize => setForm({ ...form, controlPlaneSize })}
-          idPrefix="cp"
-        />
+        {chosen?.hosted ? (
+          <Alert severity="info" sx={{ my: 1 }}>
+            {t(
+              'The platform runs the control plane on the management host, so it needs no nodes of yours and has no size to choose. While the management host is off, the API of this cluster does not answer; your applications keep running, but their LoadBalancer addresses can go silent.'
+            )}
+          </Alert>
+        ) : (
+          <>
+            <ToggleButtonGroup
+              exclusive
+              value={form.controlPlaneReplicas}
+              onChange={(_, v) => v && setForm({ ...form, controlPlaneReplicas: v })}
+              sx={{ my: 1 }}
+            >
+              <ToggleButton value={1}>{t('1 node, for development')}</ToggleButton>
+              <ToggleButton value={3}>{t('3 nodes, survives the loss of one')}</ToggleButton>
+            </ToggleButtonGroup>
+            <SizeFields
+              value={form.controlPlaneSize}
+              schema={cpSchema}
+              onChange={controlPlaneSize => setForm({ ...form, controlPlaneSize })}
+              idPrefix="cp"
+            />
+          </>
+        )}
+
+        {chosen && chosen.nodeOS.length > 1 && (
+          <TextField
+            select
+            label={t('Operating system of the nodes')}
+            value={form.nodeOS || chosen.nodeOS[0]}
+            onChange={e =>
+              setForm({
+                ...form,
+                nodeOS: e.target.value === chosen.nodeOS[0] ? '' : e.target.value,
+              })
+            }
+            helperText={t(
+              'Choose it now: changing it later is not tested. The platform needs a node image of this system for the Kubernetes version.'
+            )}
+            fullWidth
+            sx={{ mt: 3 }}
+          >
+            {chosen.nodeOS.map(os => (
+              <MenuItem key={os} value={os}>
+                {nodeOSText(os)}
+              </MenuItem>
+            ))}
+          </TextField>
+        )}
 
         <Typography variant="h6" sx={{ mt: 3 }}>
           {t('Node pools')}
@@ -567,6 +627,13 @@ export function NewClusterForm({
             'Workers run your applications. An autoscaled pool grows and shrinks between its minimum and maximum.'
           )}
         </Typography>
+        {form.pools.length > 0 && form.pools.every(p => p.autoscale) && (
+          <Alert severity="info" sx={{ mb: 2 }}>
+            {t(
+              "Keep one pool with a fixed number of nodes: the cluster's own add-ons need a worker and would hold a node of an autoscaled pool."
+            )}
+          </Alert>
+        )}
         {form.pools.map((p, i) => (
           <PoolCard
             key={i}

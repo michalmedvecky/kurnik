@@ -33,8 +33,10 @@ import { useState } from 'react';
 import { useParams } from 'react-router-dom';
 import {
   clusterState,
+  controlPlaneNodes,
   deletionProgress,
   findCondition,
+  nodeOS,
   PoolRow,
   poolRows,
 } from '../lib/clusterState';
@@ -57,7 +59,7 @@ import {
   MachineDeploymentObject,
   MachineObject,
 } from '../resources/types';
-import { PhaseLabel, ReasonAlert } from './common';
+import { nodeOSText, PhaseLabel, ReasonAlert } from './common';
 import { DeleteClusterDialog, DeletionSection } from './DeleteCluster';
 import { routeHome } from './Landing';
 
@@ -216,6 +218,7 @@ export function ClusterDetailView({
   const deletion = deletionProgress(cluster, machines);
   const topo = cluster.spec.topology;
   const reserved = clusterReserved(cluster);
+  const controlPlanes = controlPlaneNodes(cluster);
   return (
     <>
       <SectionBox
@@ -247,7 +250,14 @@ export function ClusterDetailView({
             { name: t('State'), value: <PhaseLabel phase={state.phase} /> },
             { name: t('Kubernetes version'), value: topo?.version ?? '' },
             { name: t('Class'), value: topo?.classRef.name ?? '' },
-            { name: t('Control plane nodes'), value: String(topo?.controlPlane?.replicas ?? 1) },
+            {
+              name: controlPlanes === null ? t('Control plane') : t('Control plane nodes'),
+              value:
+                controlPlanes === null
+                  ? t('hosted: the platform runs it, without nodes of yours')
+                  : String(controlPlanes),
+            },
+            { name: t('Node operating system'), value: nodeOSText(nodeOS(cluster)) },
             {
               name: t('Reserved quota'),
               value: reserved
@@ -284,6 +294,7 @@ export function ClusterDetailView({
               getter: (p: PoolRow) =>
                 p.current === undefined ? '—' : `${p.ready ?? 0} / ${p.current}`,
             },
+            { label: t('Operating system'), getter: (p: PoolRow) => nodeOSText(p.nodeOS) },
           ]}
           data={poolRows(cluster, deployments)}
           emptyMessage={t('This cluster has no node pools.')}

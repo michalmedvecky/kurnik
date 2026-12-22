@@ -87,6 +87,7 @@ applied. The fixtures hold:
 | `Cluster` `shop` | granted, autoscaled pool growing, one worker still provisioning |
 | `Cluster` `batch` | waiting for quota, with the refusal and its event |
 | `Tenant` `team-b` | empty |
+| `Tenant` `team-c`, `Cluster` `api` | the newest classes: hosted control plane, Flatcar nodes, a pool that scales from 0 |
 
 `fixtures/rbac.yaml` copies (by hand, so keep it in step) what the operator grants the owners of team-a,
 so the owner's view can be tried with impersonation

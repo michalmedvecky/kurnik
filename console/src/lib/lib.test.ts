@@ -16,11 +16,19 @@
 
 import { describe, expect, it } from 'vitest';
 import { ClusterClassObject, ClusterObject, TenantObject } from '../resources/types';
-import { compareReleases, offeredClass, offeredClasses, sizeSchema } from './classes';
+import {
+  compareReleases,
+  newestReleases,
+  offeredClass,
+  offeredClasses,
+  sizeSchema,
+} from './classes';
 import { buildCluster, ClusterForm, formProblems, parseReservation } from './clusterSpec';
 import {
   clusterState,
+  controlPlaneNodes,
   deletionProgress,
+  nodeOS,
   poolRows,
   poolSizes,
   workerCountLabel,
@@ -288,6 +296,8 @@ describe('deletion progress', () => {
 describe('classes', () => {
   it('reads family, release and versions', () => {
     expect(offeredClass(cc('standard-v0.1.0', 'standard', 'v0.1.0', 'v1.36.7, v1.36.8'))).toEqual({
+      hosted: false,
+      nodeOS: [],
       name: 'standard-v0.1.0',
       family: 'standard',
       release: 'v0.1.0',
@@ -399,6 +409,7 @@ describe('cluster spec', () => {
     namespace: 'tenant-team-a',
     className: 'standard-v0.1.0',
     version: 'v1.36.7',
+    nodeOS: '',
     controlPlaneReplicas: 1,
     controlPlaneSize: { vcpus: 2, memoryGiB: 4, diskGiB: 40 },
     pools: [
@@ -505,5 +516,103 @@ describe('cluster spec', () => {
       left: { vcpus: 8, memoryGiB: 16, diskGiB: 440 },
     });
     expect(parseReservation('Cluster "shop" reserves something')).toBeNull();
+  });
+});
+
+describe('hosted classes and node operating systems', () => {
+  const cls = (name: string, family: string, release: string, os?: unknown) =>
+    ({
+      metadata: {
+        name,
+        labels: { 'kurnik.run/class-family': family, 'kurnik.run/release': release },
+      },
+      spec: {
+        variables: os ? [{ name: 'nodeOS', schema: { openAPIV3Schema: os } }] : [],
+      },
+    } as ClusterClassObject);
+  const size = { vcpus: 2, memoryGiB: 4, diskGiB: 40 };
+  const form: ClusterForm = {
+    name: 'api',
+    namespace: 'tenant-team-a',
+    className: 'hosted-v0.2.0',
+    version: 'v1.36.7',
+    controlPlaneReplicas: 3,
+    controlPlaneSize: { vcpus: NaN, memoryGiB: 4, diskGiB: 40 },
+    nodeOS: 'flatcar',
+    pools: [],
+  };
+  const defaults = { controlPlaneSize: size, workerSize: size };
+
+  it('offers the operating systems a class declares, its default first', () => {
+    const os = { type: 'string', default: 'ubuntu', enum: ['flatcar', 'ubuntu'] };
+    expect(offeredClass(cls('standard-v0.6.0', 'standard', 'v0.6.0', os)).nodeOS).toEqual([
+      'ubuntu',
+      'flatcar',
+    ]);
+    expect(offeredClass(cls('standard-v0.1.0', 'standard', 'v0.1.0')).nodeOS).toEqual([]);
+  });
+  it('shows the newest release of each family first', () => {
+    const offered = offeredClasses([
+      cls('hosted-v0.1.0', 'hosted', 'v0.1.0'),
+      cls('standard-v0.3.1', 'standard', 'v0.3.1'),
+      cls('standard-v0.6.0', 'standard', 'v0.6.0'),
+      cls('own-a', '', ''),
+      cls('own-b', '', ''),
+      cls('hosted-v0.2.0', 'hosted', 'v0.2.0'),
+    ]);
+    expect(newestReleases(offered).map(o => o.name)).toEqual([
+      'standard-v0.6.0',
+      'hosted-v0.2.0',
+      'own-a',
+      'own-b',
+    ]);
+  });
+  it('writes a hosted cluster without a control plane of its own', () => {
+    expect(formProblems(form)).toEqual({});
+    const topo = buildCluster(form, defaults).spec.topology;
+    expect(topo).not.toHaveProperty('controlPlane');
+    expect(topo?.variables).toEqual([{ name: 'nodeOS', value: 'flatcar' }]);
+  });
+  it('writes the operating system only when it is not the default', () => {
+    const standard = { ...form, className: 'standard-v0.6.0', controlPlaneSize: size };
+    expect(buildCluster({ ...standard, nodeOS: '' }, defaults).spec.topology).not.toHaveProperty(
+      'variables'
+    );
+    const topo = buildCluster({ ...standard, controlPlaneSize: { ...size, vcpus: 4 } }, defaults)
+      .spec.topology;
+    expect(topo?.controlPlane).toEqual({ replicas: 3 });
+    expect(topo?.variables?.map(v => v.name)).toEqual(['controlPlaneSize', 'nodeOS']);
+  });
+  it('reads them back from a cluster and its pools', () => {
+    const c = buildCluster(form, defaults);
+    c.spec.topology!.workers!.machineDeployments = [
+      { class: 'worker', name: 'a' },
+      {
+        class: 'worker',
+        name: 'b',
+        variables: { overrides: [{ name: 'nodeOS', value: 'ubuntu' }] },
+      },
+    ];
+    expect(controlPlaneNodes(c)).toBeNull();
+    expect([nodeOS(c), nodeOS(c, 'a'), nodeOS(c, 'b')]).toEqual(['flatcar', 'flatcar', 'ubuntu']);
+    c.spec.topology!.classRef.name = 'standard-v0.1.0';
+    delete c.spec.topology!.variables;
+    expect(controlPlaneNodes(c)).toBe(1);
+    expect(nodeOS(c)).toBe('ubuntu');
+  });
+  it('does not call a pool with replicas and bounds autoscaled', () => {
+    const annotations = {
+      'cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size': '0',
+      'cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size': '3',
+    };
+    const c = buildCluster(form, defaults);
+    c.spec.topology!.workers!.machineDeployments = [
+      { class: 'worker', name: 'a', metadata: { annotations } },
+      { class: 'worker', name: 'b', replicas: 2, metadata: { annotations } },
+    ];
+    expect(poolSizes(c)).toEqual([
+      { name: 'a', class: 'worker', min: 0, max: 3 },
+      { name: 'b', class: 'worker', replicas: 2 },
+    ]);
   });
 });

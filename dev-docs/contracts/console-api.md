@@ -37,7 +37,7 @@ the product owner decided.
 
 | Who | Object | Fields |
 | --- | --- | --- |
-| Tenant owner | `Cluster` (`cluster.x-k8s.io/v1beta2`) in `tenant-<tenant>`: create, update, delete | `metadata.name`; `spec.topology.classRef.name`; `spec.topology.classRef.namespace`, always `kurnik-system`; `spec.topology.version`; `spec.topology.controlPlane.replicas`; variable `controlPlaneSize`; `spec.topology.workers.machineDeployments[]`: `class`, `name`, `replicas`, the autoscaler annotations `cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size` and `-max-size`, the override of `workerSize` |
+| Tenant owner | `Cluster` (`cluster.x-k8s.io/v1beta2`) in `tenant-<tenant>`: create, update, delete | `metadata.name`; `spec.topology.classRef.name`; `spec.topology.classRef.namespace`, always `kurnik-system`; `spec.topology.version`; `spec.topology.controlPlane.replicas` and variable `controlPlaneSize`, neither for a class `hosted-*`; variable `nodeOS` ([decision 0036](../decisions/0036-node-os-variable.md)); `spec.topology.workers.machineDeployments[]`: `class`, `name`, `replicas`, the autoscaler annotations `cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size` and `-max-size`, the override of `workerSize` |
 | Platform administrator | `Tenant` (`kurnik.run/v1alpha1`) | the whole `spec` |
 | Platform administrator | `ProxmoxEnvironment` | nothing in the first console; read only |
 
@@ -144,7 +144,8 @@ versions a release offers. Agreed (teams 1, 2 and 4):
   the class changes; an update that keeps both is not checked, so a cluster
   on a version a newer release dropped can still be scaled;
 - the console reads the size limits for its forms from the class's variable
-  schema (`controlPlaneSize`, `workerSize`).
+  schema (`controlPlaneSize`, `workerSize`), and the operating systems to
+  choose from from the `enum` of `nodeOS`; a class without it has only Ubuntu.
 
 Implemented: the refusals start with `[UnsupportedVersion]`, or
 `[ClassNotFound]` when the class does not exist in `kurnik-system`. A class

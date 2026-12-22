@@ -52,6 +52,12 @@ export function reasonTitle(t: T, reason: string): string | null {
       return t('Invalid cluster shape');
     case 'ManagedTopologyOnly':
       return t('Only clusters with a cluster class are allowed');
+    case 'ReservedName':
+      return t('This cluster name cannot be used');
+    case 'HostedNotInstalled':
+      return t('Hosted control planes are not set up here');
+    case 'NoHostedPort':
+      return t('No room for another hosted cluster');
     case 'TooManyWaiting':
       return t('Too many clusters wait for quota');
     case 'OverPoolMaximum':
@@ -103,6 +109,19 @@ export function PhaseLabel({ phase }: { phase: ClusterPhase }) {
   // Waiting and creating are normal: no colour. Not available is worth a look.
   const status = phase === 'ready' ? 'success' : phase === 'unavailable' ? 'warning' : '';
   return <StatusLabel status={status}>{phaseText(t, phase)}</StatusLabel>;
+}
+
+/** The name of a node operating system (class variable nodeOS). */
+export function nodeOSText(os: string): string {
+  switch (os) {
+    // Product names, the same in every language.
+    case 'ubuntu':
+      return 'Ubuntu';
+    case 'flatcar':
+      return 'Flatcar Container Linux';
+    default:
+      return os;
+  }
 }
 
 export function quotaLabel(t: T, key: QuotaKey): string {

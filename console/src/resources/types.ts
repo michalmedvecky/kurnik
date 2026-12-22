@@ -203,6 +203,7 @@ export interface SizeVariableSchema {
   minimum?: number;
   maximum?: number;
   default?: unknown;
+  enum?: unknown[];
   properties?: Record<string, SizeVariableSchema>;
 }
 
