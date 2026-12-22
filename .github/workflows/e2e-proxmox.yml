@@ -189,7 +189,7 @@ jobs:
       - name: Show how it went
         if: always()
         run: |
-          grep -E "_test\.go:[0-9]+:|^(---|ok|FAIL)" "$WORK/logs/80-lab.log" | grep -vE " after [0-9hms.]+$" > "$WORK/logs/result.txt" || true
+          test/nested/results.sh "$WORK/logs/80-lab.log" > "$WORK/logs/result.txt" || true
           LEVEL=notice test/nested/annotate.sh "$WORK/logs/result.txt" 60
 
       - name: Show what was measured
