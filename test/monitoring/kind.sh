@@ -11,7 +11,8 @@
 #   4. the read API (monitoring.kurnik.run): through the Kubernetes API, a
 #      user allowed `get tenants/prometheus` on one Tenant reads its metrics
 #      and no other tenant's, and the gateway authorizes the caller itself;
-#   5. network policies: from another namespace, Mimir and the object store
+#   5. a batch of samples that an agent sends again is taken;
+#   6. network policies: from another namespace, Mimir and the object store
 #      are unreachable and the gateway answers.
 #
 # Usage: KIND_CLUSTER=monitoring IMAGE=kurnik-operator:e2e test/monitoring/kind.sh
@@ -190,6 +191,24 @@ code=$(fpcall bob)
 code=$(fpcall alice)
 [[ $code == 200 ]] && echo "PASS  the read API serves alice through the front-proxy certificate: 200" ||
   { echo "FAIL  alice through the front-proxy certificate: $code" >&2; exit 1; }
+
+echo
+echo "== a batch sent again is taken"
+# An agent whose answer was lost sends the same samples again; the older one of
+# the series is then out of order.
+now=$(date +%s)
+batch='{"resourceMetrics":[{"resource":{},"scopeMetrics":[{"metrics":[{"name":"kurnik_again_probe","gauge":{"dataPoints":['
+batch+="{\"asDouble\":1,\"timeUnixNano\":\"$((now - 60))000000000\"},{\"asDouble\":2,\"timeUnixNano\":\"${now}000000000\"}]}}]}]}]}"
+for try in first second; do
+  # shellcheck disable=SC2086
+  out=$(curl -s -w ' %{http_code}' --cacert "$ca" $resolve -H "Authorization: Bearer $wa" \
+    -H 'Content-Type: application/json' -X POST "$gw/otlp/v1/metrics" -d "$batch" | tr -d '\0')
+  if [[ $out == *" 200" ]] && ! grep -qiE 'rejected|err-mimir' <<<"$out"; then
+    echo "PASS  the $try time: 200"
+  else
+    echo "FAIL  the $try time: $out" >&2; exit 1
+  fi
+done
 
 echo
 echo "== a revoked credential is refused at once"

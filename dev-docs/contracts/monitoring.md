@@ -112,6 +112,8 @@ tenant's metrics, which their cluster does anyway.
   encoded slashes, dots or backslashes, dot segments or empty segments with
   400; a missing or unknown token with 401, and any with 503 until the
   gateway has read its credentials, so that an agent tries again. Bodies over 16 MiB are cut.
+- Samples up to an hour older than the tenant's newest are taken out of
+  order, so a batch may be sent again; older ones get 400.
 - `GET /etcd-restore/v1/snapshot` is for one new control-plane node during a
   restore of etcd (decision 0039). The operator writes Secret
   `etcd-restore-<UID of the Cluster>` with label

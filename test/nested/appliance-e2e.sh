@@ -357,9 +357,6 @@ metrics_after() {
   if [ "$f" != 0 ]; then # which answer, and what the gateway knew then
     wl -n kurnik-monitoring logs deploy/kurnik-metrics -c prometheus --tail=-1 2>&1 | grep -i 'non-recoverable' | tail -n 5 || true
     vm sudo -H kubectl -n kurnik-monitoring logs -l app.kubernetes.io/name=kurnik-monitoring-gateway --prefix --timestamps --tail=20 || true
-    echo "The refusals, counted by their reason:"
-    wl -n kurnik-monitoring logs deploy/kurnik-metrics -c prometheus --tail=-1 2>&1 |
-      sed -n 's/.*non-recoverable.*returned HTTP status \(.*\)/\1/p' | sed 's/timestamp.*//' | cut -c1-280 | sort | uniq -c | tail -n 5 || true
   fi
   [ "$f" = 0 ] || fail "the appliance's gateway refused ${f:-an unknown number of} samples of cluster web"
   echo "the appliance took the cluster's metrics, the last batch sent at $s, none refused"
