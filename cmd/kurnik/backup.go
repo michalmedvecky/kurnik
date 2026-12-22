@@ -240,6 +240,9 @@ func (o backupOptions) run() error {
 	if m.NodeImage, err = k.nodeImage(); err != nil {
 		return err
 	}
+	if m.HostedPorts, err = k.publishesHosted(); err != nil {
+		return err
+	}
 	if m.KubernetesVersion, err = k.serverVersion(); err != nil {
 		return err
 	}
@@ -306,8 +309,11 @@ type restoreOptions struct {
 	identity string
 	pkiDir   string
 	yes      bool
-	timeout  time.Duration
-	s3       siteS3
+	// hosted publishes the ports of hosted clusters, also when the backed-up
+	// cluster did not.
+	hosted  bool
+	timeout time.Duration
+	s3      siteS3
 }
 
 func runRestore(args []string) error {
@@ -318,6 +324,8 @@ func runRestore(args []string) error {
 	flags.StringVar(&o.identity, "identity", "", "file with the age private key (required)")
 	flags.StringVar(&o.pkiDir, "pki-dir", "", "directory that keeps the restored cluster's CA, mounted into "+
 		"its node (default ~/.kurnik/<kind cluster>/pki)")
+	flags.BoolVar(&o.hosted, "hosted", false,
+		"publish the ports kurnik init --hosted needs, when the backed-up cluster was made without them")
 	flags.BoolVar(&o.yes, "yes", false, "the old management cluster is switched off for good; restore")
 	flags.DurationVar(&o.timeout, "timeout", 15*time.Minute, "how long to wait for the restored cluster")
 	s3Flags(flags, &o.s3)
@@ -437,7 +445,7 @@ func (o restoreOptions) run() error {
 
 	step("New kind cluster %q with the backed-up CA", o.kindName)
 	images := localImages(m.Images)
-	if err := createKindFrom(o.kindName, m.NodeImage, o.pkiDir); err != nil {
+	if err := createKindFrom(o.kindName, m.NodeImage, o.pkiDir, o.hosted || m.HostedPorts); err != nil {
 		return err
 	}
 	for _, img := range images {
@@ -520,18 +528,18 @@ func placePKI(from, dir string) error {
 
 // restoreKindConfig is the kind configuration of kurnik init with the
 // CA directory mounted where kubeadm looks for it.
-func restoreKindConfig(pkiDir string) []byte {
-	return fmt.Appendf(monitoringKind(), "  extraMounts:\n  - hostPath: %q\n    containerPath: %s\n",
+func restoreKindConfig(pkiDir string, hosted bool) []byte {
+	return fmt.Appendf(kindConfig(hosted), "  extraMounts:\n  - hostPath: %q\n    containerPath: %s\n",
 		pkiDir, nodePKI)
 }
 
-func createKindFrom(name, image, pkiDir string) error {
+func createKindFrom(name, image, pkiDir string, hosted bool) error {
 	cfg, err := os.CreateTemp("", "kind-*.yaml")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(cfg.Name()) }()
-	if _, err := cfg.Write(restoreKindConfig(pkiDir)); err != nil {
+	if _, err := cfg.Write(restoreKindConfig(pkiDir, hosted)); err != nil {
 		return err
 	}
 	_ = cfg.Close()

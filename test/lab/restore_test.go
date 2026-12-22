@@ -80,6 +80,22 @@ func (l *lab) restoreCheck(cluster, lb string, wl func(string, ...string) (strin
 		backedUp = l.rotateTokenAway(proxmox.ComponentCSI)
 		rotatedTo = l.tokenID(proxmox.ComponentCSI)
 	}
+	ports := func() string {
+		out, err := exec.Command("docker", "inspect", "--format", "{{json .HostConfig.PortBindings}}",
+			kind+"-control-plane").Output()
+		if err != nil {
+			t.Fatalf("docker inspect of the kind node: %v", err)
+		}
+		// The API server's port is random.
+		var p map[string]any
+		if err := json.Unmarshal(out, &p); err != nil {
+			t.Fatal(err)
+		}
+		delete(p, "6443/tcp")
+		b, _ := json.Marshal(p)
+		return string(b)
+	}
+	published := ports()
 	if out, err := exec.Command("kind", "delete", "cluster", "--name", kind).CombinedOutput(); err != nil {
 		t.Fatalf("kind delete cluster: %v\n%s", err, out)
 	}
@@ -90,6 +106,9 @@ func (l *lab) restoreCheck(cluster, lb string, wl func(string, ...string) (strin
 	}
 	kurnik("restore", "--from", filepath.Join(dir, "backups")+"/", "--identity", filepath.Join(dir, "key.txt"),
 		"--pki-dir", filepath.Join(dir, "pki"), "--yes")
+	if got := ports(); got != published {
+		t.Errorf("ports published after restore:\n%s\nbefore:\n%s", got, published)
+	}
 
 	if got := l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.metadata.uid}"); got != tenantUID {
 		t.Fatalf("tenant UID after restore %q, before %q", got, tenantUID)

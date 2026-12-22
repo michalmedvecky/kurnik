@@ -40,7 +40,7 @@ k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines -A -o yaml >
 k get events -A --sort-by=.lastTimestamp > "$OUT/events.txt" 2>&1
 k get pods -A -o wide > "$OUT/pods.txt" 2>&1
 for ns in kurnik-system capi-system capmox-system capi-kubeadm-bootstrap-system capi-kubeadm-control-plane-system \
-  caaph-system capi-ipam-in-cluster-system kurnik-monitoring; do
+  caaph-system capi-ipam-in-cluster-system kamaji-system kurnik-monitoring; do
   for d in $(k -n "$ns" get deploy -o name 2>/dev/null); do
     k -n "$ns" logs "$d" --all-containers --tail=3000 > "$OUT/log-$ns-${d#*/}.txt" 2>&1
   done

@@ -127,10 +127,16 @@ jobs:
         run: |
           kurnik init --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
             --operator-image kurnik-operator:dev --capmox-image "$CAPMOX_IMAGE" --load-images \
-            --monitoring-address 192.0.2.1 --monitoring-series 20000 \
+            --monitoring-address 192.0.2.1 --monitoring-series 20000 --hosted \
             --oidc-issuer-url https://192.0.2.1:5556/dex --oidc-client-id kubernetes \
             --oidc-ca-file "$WORK/idp-ca.crt" 2>&1 |
             tee "$WORK/logs/60-init.log"
+          # Again, without --hosted and --oidc-*: it keeps both.
+          kurnik init --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
+            --operator-image kurnik-operator:dev --load-images \
+            --monitoring-address 192.0.2.1 --monitoring-series 20000 2>&1 | tee "$WORK/logs/61-init-again.log"
+          grep -q "Hosted control planes" "$WORK/logs/61-init-again.log"
+          kubectl -n kamaji-system get deploy
           kubectl get proxmoxenvironment,clusterclass -A
           # The operator works with the narrow platform token (decision 0030),
           # not with the Administrator token given to kurnik init.

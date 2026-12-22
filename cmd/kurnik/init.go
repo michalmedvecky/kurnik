@@ -70,6 +70,8 @@ type initOptions struct {
 	newPlatformToken bool
 	oidc             oidcOptions
 	monitoring       monitoringOptions
+	// hosted installs Kamaji for hosted control planes.
+	hosted bool
 }
 
 // oidcOptions is the identity provider workload clusters trust (console
@@ -152,6 +154,9 @@ func parseInit(args []string) (initOptions, bool, error) {
 	flags.StringVar(&o.oidc.groupsClaim, "oidc-groups-claim", "", "token claim with the groups (default groups)")
 	flags.StringVar(&o.oidc.caFile, "oidc-ca-file", "",
 		"PEM file with the CA of the issuer's TLS certificate, if it is not a public one")
+	flags.BoolVar(&o.hosted, "hosted", false,
+		"install Kamaji for hosted control planes and publish their ports (in development: no cluster class uses "+
+			"them yet); a later run without it keeps them")
 	o.monitoring.flags(flags)
 	flags.Usage = func() {
 		_, _ = fmt.Fprint(flags.Output(), "Usage: kurnik init --environment FILE --token-file FILE [options]\n\n")
@@ -206,20 +211,17 @@ func (o initOptions) run() error {
 	step("Local management cluster (kind %q)", o.kindName)
 	out, _ := output("kind", "get", "clusters")
 	if !containsLine(out, o.kindName) {
-		if err := createKind(o.kindName, o.kindImage); err != nil {
+		if err := createKind(o.kindName, o.kindImage, o.hosted); err != nil {
 			return err
 		}
 	}
 	ctx := "kind-" + o.kindName
+	if err := o.prepareHosted(); err != nil {
+		return err
+	}
 	kubectl := func(args ...string) error { return run("kubectl", append([]string{flagContext, ctx}, args...)...) }
-	if o.loadImages {
-		for _, img := range []string{o.operatorImage, o.capmoxImage} {
-			if img != "" {
-				if err := run("kind", "load", "docker-image", flagName, o.kindName, img); err != nil {
-					return err
-				}
-			}
-		}
+	if err := o.loadLocalImages(); err != nil {
+		return err
 	}
 
 	step("Cluster API and the Proxmox provider")
@@ -318,6 +320,12 @@ func (o initOptions) run() error {
 		return err
 	}
 
+	if o.hosted {
+		if err := installHosted(ctx, dir, kubectl); err != nil {
+			return fmt.Errorf("hosted control planes: %w; run kurnik init again once it is fixed", err)
+		}
+	}
+
 	if err := o.monitoring.install(ctx, dir, o.operatorImage); err != nil {
 		return fmt.Errorf("managed monitoring: %w; run kurnik init again once it is fixed, or with --monitoring=false", err)
 	}
@@ -333,6 +341,21 @@ kurnik is installed (installation %s). Next:
   kubectl --context %s apply -f tenant.yaml     # a Tenant in environment %q
   kubectl --context %s apply -f cluster.yaml    # a Cluster in the tenant's namespace
 `, id, ctx, envName, ctx)
+	return nil
+}
+
+// loadLocalImages loads the images of --load-images into the kind cluster.
+func (o initOptions) loadLocalImages() error {
+	if !o.loadImages {
+		return nil
+	}
+	for _, img := range []string{o.operatorImage, o.capmoxImage} {
+		if img != "" {
+			if err := run("kind", "load", "docker-image", flagName, o.kindName, img); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -448,13 +471,13 @@ func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret 
 // createKind creates the kind cluster, with the given node image or kind's
 // default when it is empty. It publishes the monitoring gateway's port on
 // this host, also when monitoring comes later.
-func createKind(name, image string) error {
+func createKind(name, image string, hosted bool) error {
 	cfg, err := os.CreateTemp("", "kind-*.yaml")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(cfg.Name()) }()
-	if _, err := cfg.Write(monitoringKind()); err != nil {
+	if _, err := cfg.Write(kindConfig(hosted)); err != nil {
 		return err
 	}
 	_ = cfg.Close()

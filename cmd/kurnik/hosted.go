@@ -1,0 +1,152 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// Hosted control planes (proposal 0003, decision 0037): Kamaji and its
+// Cluster API provider in the management cluster, and ports of this host at
+// which tenant networks reach the hosted API servers.
+const (
+	kamajiNS             = "kamaji-system"
+	kamajiProvider       = "v0.22.0"
+	kamajiProviderImage  = "docker.io/clastix/cluster-api-control-plane-provider-kamaji"
+	kamajiProviderDigest = "sha256:5226f8beb5574d28eb4fa78934ceefee594d36b5583dff0a0ff2d72023a9cea4"
+	kamajiProviderDeploy = "deploy/capi-kamaji-controller-manager"
+	// hostedFirstPort is the first of the published node ports, two per
+	// cluster: API server and Konnectivity. Kubernetes gives nobody a node
+	// port below 30086 by itself, so these stay free for hosted clusters.
+	hostedFirstPort = 30000
+	hostedClusters  = 20
+)
+
+// kindConfig is the kind configuration of the management cluster. It
+// publishes the monitoring gateway's port on this host, so tenant networks
+// reach it at the host's address, and with hosted the ports of hosted
+// clusters.
+func kindConfig(hosted bool) []byte {
+	var b bytes.Buffer
+	b.WriteString("kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n" +
+		"- role: control-plane\n  extraPortMappings:\n")
+	publish := func(port int) {
+		fmt.Fprintf(&b, "  - containerPort: %d\n    hostPort: %d\n    listenAddress: 0.0.0.0\n    protocol: TCP\n",
+			port, port)
+	}
+	publish(gatewayNodePort)
+	if hosted {
+		for i := range 2 * hostedClusters {
+			publish(hostedFirstPort + i)
+		}
+	}
+	return b.Bytes()
+}
+
+// publishesHosted is true when the kind cluster's node was made with the
+// ports of hosted clusters.
+func (k kindCluster) publishesHosted() (bool, error) {
+	out, err := output("docker", "inspect", "--format", "{{json .HostConfig.PortBindings}}", k.node())
+	if err != nil {
+		return false, fmt.Errorf("cannot inspect the node container %s: %w", k.node(), err)
+	}
+	return hostedPortsIn(out)
+}
+
+// hostedPortsIn reads docker's port bindings (JSON).
+func hostedPortsIn(bindings string) (bool, error) {
+	var ports map[string]any
+	if err := json.Unmarshal([]byte(bindings), &ports); err != nil {
+		return false, fmt.Errorf("port bindings %q: %w", bindings, err)
+	}
+	for i := range 2 * hostedClusters {
+		if _, ok := ports[strconv.Itoa(hostedFirstPort+i)+"/tcp"]; !ok {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// prepareHosted turns hosted on where the kind cluster has the ports: an
+// earlier run made it so. Asked for in a kind cluster without them, it
+// refuses, because kind cannot add ports later.
+func (o *initOptions) prepareHosted() error {
+	published, err := kindCluster(o.kindName).publishesHosted()
+	if err != nil {
+		return err
+	}
+	o.hosted, err = hostedOrRefuse(o.kindName, o.hosted, published)
+	return err
+}
+
+func hostedOrRefuse(kindName string, asked, published bool) (bool, error) {
+	if asked && !published {
+		return false, fmt.Errorf("the kind cluster %q was made without the ports of hosted clusters (%d to %d), and "+
+			"kind cannot add them later. Make it again from a backup, as docs/backup.md says under \"Adding hosted "+
+			"control planes\", and run this again", kindName, hostedFirstPort, hostedFirstPort+2*hostedClusters-1)
+	}
+	return published, nil
+}
+
+// installHosted installs or updates Kamaji from the manifests in dir, then
+// its Cluster API provider. In this order: the provider looks for Kamaji's
+// CRDs only when it starts, and without them never watches control planes.
+func installHosted(ctx, dir string, kubectl func(...string) error) error {
+	step("Hosted control planes (Kamaji)")
+	manifests := filepath.Join(dir, "config", "hosted")
+	if err := kubectl("apply", "--server-side", "-f", filepath.Join(manifests, "namespace.yaml")); err != nil {
+		return err
+	}
+	if err := kubectlUntilWebhooksAnswer(ctx, "apply", "--server-side", "-n", kamajiNS, "-f",
+		filepath.Join(manifests, "kamaji.yaml")); err != nil {
+		return err
+	}
+	if err := kubectl("-n", kamajiNS, "rollout", "status", "deploy/kamaji", "--timeout=5m"); err != nil {
+		return err
+	}
+	image, err := output("kubectl", flagContext, ctx, "-n", kamajiNS, "get", kamajiProviderDeploy,
+		"--ignore-not-found", "-o", "jsonpath={.spec.template.spec.containers[0].image}")
+	if err != nil {
+		return fmt.Errorf("cannot look for the Kamaji provider: %w", err)
+	}
+	image = strings.TrimSpace(image)
+	if image == "" {
+		cmd := exec.Command("clusterctl", "init", "--kubeconfig-context", ctx, "--control-plane",
+			"kamaji:"+kamajiProvider, "--wait-providers")
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("clusterctl init of the Kamaji provider: %w", err)
+		}
+	} else if !strings.HasPrefix(image+"@", kamajiProviderImage+":"+kamajiProvider+"@") {
+		return fmt.Errorf("the installed Kamaji provider runs %s, this kurnik needs %s; run "+
+			"clusterctl upgrade apply --kubeconfig-context %s --control-plane %s/kamaji:%s, then this again",
+			image, kamajiProvider, ctx, kamajiNS, kamajiProvider)
+	}
+	// clusterctl installs the image by tag; the digest pins it.
+	if err := kubectl("-n", kamajiNS, "set", "image", kamajiProviderDeploy,
+		"*="+kamajiProviderImage+":"+kamajiProvider+"@"+kamajiProviderDigest); err != nil {
+		return err
+	}
+	return kubectl("-n", kamajiNS, "rollout", "status", kamajiProviderDeploy, "--timeout=5m")
+}
