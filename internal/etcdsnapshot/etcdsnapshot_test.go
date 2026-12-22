@@ -23,24 +23,31 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 )
 
 func TestCopyChecked(t *testing.T) {
@@ -139,13 +146,13 @@ func freeAddress(t *testing.T) string {
 	return l.Addr().String()
 }
 
-// A real etcd that wants client certificates of its CA, as in a workload
-// cluster, gives a snapshot with what was written to it.
-func TestSnapshotOfRealEtcd(t *testing.T) {
+// startEtcd runs an etcd that wants client certificates of its CA, as in a
+// workload cluster, and writes one key to it.
+func startEtcd(ctx context.Context, t *testing.T) (string, *tls.Config, *clientv3.Client) {
+	t.Helper()
 	bin, dir := etcdBinary(t), t.TempDir()
 	ca, cert, key := newCA(t, dir)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
+	ctx, cancel := context.WithCancel(ctx)
 	address, peer := freeAddress(t), "http://"+freeAddress(t)
 	cmd := exec.CommandContext(ctx, bin, "--name=m", "--data-dir="+filepath.Join(dir, "data"),
 		"--listen-client-urls=https://"+address, "--advertise-client-urls=https://"+address,
@@ -154,9 +161,11 @@ func TestSnapshotOfRealEtcd(t *testing.T) {
 	var log bytes.Buffer
 	cmd.Stderr = &log
 	if err := cmd.Start(); err != nil {
+		cancel()
 		t.Fatal(err)
 	}
-	defer func() { cancel(); _ = cmd.Wait() }()
+	stop := sync.OnceFunc(func() { cancel(); _ = cmd.Wait() })
+	t.Cleanup(stop)
 
 	conf, err := clientTLS(ca, time.Now())
 	if err != nil {
@@ -166,12 +175,19 @@ func TestSnapshotOfRealEtcd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = c.Close() }()
+	t.Cleanup(func() { _ = c.Close() })
 	if _, err := c.Put(ctx, "/registry/x", "marker-of-the-test"); err != nil {
-		cancel()
-		_ = cmd.Wait()
+		stop()
 		t.Fatalf("%v\n%s", err, log.String())
 	}
+	return address, conf, c
+}
+
+// A real etcd gives a snapshot with what was written to it.
+func TestSnapshotOfRealEtcd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	address, conf, _ := startEtcd(ctx, t)
 	var out bytes.Buffer
 	info, err := snapshot(ctx, address, conf, &out)
 	if err != nil {
@@ -183,10 +199,12 @@ func TestSnapshotOfRealEtcd(t *testing.T) {
 	if !bytes.Contains(out.Bytes(), []byte("marker-of-the-test")) {
 		t.Error("the snapshot lacks what was written")
 	}
-
+	if _, err := snapshot(ctx, address, conf, &counter{w: io.Discard, max: 1000}); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("a snapshot over the limit: %v", err)
+	}
 	// A certificate of another CA opens nothing.
 	other, _, _ := newCA(t, t.TempDir())
-	foreign, err := clientTLS(CA{Certificate: other.Certificate, Key: other.Key}, time.Now())
+	foreign, err := clientTLS(other, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,4 +214,74 @@ func TestSnapshotOfRealEtcd(t *testing.T) {
 	if _, err := snapshot(short, address, foreign, io.Discard); err == nil {
 		t.Error("etcd gave a snapshot to a certificate of another CA")
 	}
+}
+
+// Damaged data is not kept as a backup. A full database is.
+func TestSnapshotWithAlarms(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	address, conf, c := startEtcd(ctx, t)
+	status, err := c.Status(ctx, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raise := func(alarm etcdserverpb.AlarmType) {
+		t.Helper()
+		if _, err := etcdserverpb.NewMaintenanceClient(c.ActiveConnection()).Alarm(ctx, &etcdserverpb.AlarmRequest{
+			Action: etcdserverpb.AlarmRequest_ACTIVATE, MemberID: status.Header.GetMemberId(), Alarm: alarm}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raise(etcdserverpb.AlarmType_NOSPACE)
+	if _, err := snapshot(ctx, address, conf, io.Discard); err != nil {
+		t.Errorf("a full database gave no snapshot: %v", err)
+	}
+	raise(etcdserverpb.AlarmType_CORRUPT)
+	if _, err := snapshot(ctx, address, conf, io.Discard); err == nil || !strings.Contains(err.Error(), "CORRUPT") {
+		t.Errorf("a member with damaged data: %v", err)
+	}
+}
+
+// The API server is the tenant's: one that takes the port-forward and never
+// answers must not hold the operator, nor keep the connection.
+func TestTakeEndsWithContext(t *testing.T) {
+	asked, left := make(chan struct{}, 1), make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/portforward") {
+			asked <- struct{}{}
+			<-r.Context().Done() // the client closed the connection
+			left <- struct{}{}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"kind":"PodList","apiVersion":"v1","items":[{"metadata":{"name":"etcd-a"},`+
+			`"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := Take(ctx, &rest.Config{Host: srv.URL}, CA{}, 1<<20, io.Discard)
+		done <- err
+	}()
+	wait := func(what string, c <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-c:
+		case <-time.After(5 * time.Second):
+			t.Fatal(what)
+		}
+	}
+	wait("no port-forward was asked for", asked)
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("no error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waiting after the context ended")
+	}
+	wait("the connection was left open", left)
 }

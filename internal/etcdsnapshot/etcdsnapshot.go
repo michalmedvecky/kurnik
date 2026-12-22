@@ -31,15 +31,18 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
+	"regexp"
 	"slices"
-	"strings"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
@@ -48,19 +51,30 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/transport/spdy"
+	httpstreamspdy "k8s.io/streaming/pkg/httpstream/spdy"
 )
 
 const (
 	etcdPort = 2379
 	// certificateLife bounds how long the client certificate made for one
 	// snapshot is good for.
-	certificateLife = time.Hour
+	certificateLife = 15 * time.Minute
 	// answerIn is how long etcd has for a question that is not the snapshot.
 	answerIn = 15 * time.Second
+	// stalledAfter is how long the snapshot may bring nothing new.
+	stalledAfter = 30 * time.Second
+	// maxMessage bounds one message of etcd, which sends a snapshot in pieces
+	// of 32 KiB. What answers may be a tenant's own program.
+	maxMessage = 4 << 20
 	// pageSize is the least size of a page of etcd's database file, whose
 	// length is a multiple of it.
 	pageSize = 512
 )
+
+// ErrTooLarge is the error for a snapshot larger than the caller allows.
+var ErrTooLarge = errors.New("the snapshot is larger than allowed")
+
+var versionRE = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-[0-9A-Za-z.-]{1,32})?$`)
 
 // Info describes a snapshot.
 type Info struct {
@@ -76,10 +90,14 @@ type Info struct {
 // CA is the certificate authority of a cluster's etcd, in PEM.
 type CA struct{ Certificate, Key []byte }
 
-// Take writes a snapshot of the cluster's etcd to w: the database alone, once
-// its checksum fits. The cluster is reached with config. What w has received
-// is worthless when Take returns an error.
-func Take(ctx context.Context, config *rest.Config, ca CA, w io.Writer) (Info, error) {
+// Take writes a snapshot of the cluster's etcd to w: the database alone, of at
+// most maxSize bytes. The cluster is reached with config. What w has received
+// is worthless when Take returns an error. The cluster is its tenant's and may
+// answer slowly, wrongly or never: Take ends when nothing new comes for a
+// while, and at the latest when ctx does.
+func Take(ctx context.Context, config *rest.Config, ca CA, maxSize int64, w io.Writer) (Info, error) {
+	config = rest.CopyConfig(config)
+	config.Timeout = answerIn
 	client, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		return Info{}, err
@@ -90,7 +108,7 @@ func Take(ctx context.Context, config *rest.Config, ca CA, w io.Writer) (Info, e
 	}
 	var failed []error
 	for _, name := range readyPods(pods.Items) {
-		written := &counter{w: w}
+		written := &counter{w: w, max: maxSize}
 		info, err := takeFrom(ctx, client, config, name, ca, written)
 		if err == nil {
 			return info, nil
@@ -122,12 +140,16 @@ func readyPods(pods []corev1.Pod) []string {
 	return names
 }
 
+// counter counts what it passes on, and stops at max.
 type counter struct {
-	w io.Writer
-	n int64
+	w      io.Writer
+	n, max int64
 }
 
 func (c *counter) Write(b []byte) (int, error) {
+	if int64(len(b)) > c.max-c.n {
+		return 0, fmt.Errorf("%w (%d bytes)", ErrTooLarge, c.max)
+	}
 	n, err := c.w.Write(b)
 	c.n += int64(n)
 	return n, err
@@ -136,36 +158,29 @@ func (c *counter) Write(b []byte) (int, error) {
 // takeFrom takes the snapshot from one etcd pod, through a port of this
 // process's own loopback address. Only etcd's TLS decides who may use it.
 func takeFrom(ctx context.Context, client kubernetes.Interface, config *rest.Config, pod string, ca CA, w io.Writer) (Info, error) {
-	transport, upgrader, err := spdy.RoundTripperFor(config)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	transport, upgrader, err := upgradeTransport(ctx, config)
 	if err != nil {
 		return Info{}, err
 	}
 	url := client.CoreV1().RESTClient().Post().Resource("pods").Namespace(metav1.NamespaceSystem).Name(pod).
 		SubResource("portforward").URL()
 	stop, ready := make(chan struct{}), make(chan struct{})
-	var said bytes.Buffer
+	defer close(stop)
 	forward, err := portforward.NewOnAddresses(spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, url),
-		[]string{"127.0.0.1"}, []string{fmt.Sprintf("0:%d", etcdPort)}, stop, ready, io.Discard, &said)
+		[]string{"127.0.0.1"}, []string{fmt.Sprintf("0:%d", etcdPort)}, stop, ready, io.Discard, io.Discard)
 	if err != nil {
 		return Info{}, err
 	}
 	done := make(chan error, 1)
 	go func() { done <- forward.ForwardPorts() }()
-	stopped := false
-	finish := func() error {
-		if !stopped {
-			stopped = true
-			close(stop)
-			return <-done
-		}
-		return nil
-	}
-	defer func() { _ = finish() }()
 	select {
 	case <-ready:
 	case err := <-done:
-		stopped = true
-		return Info{}, fmt.Errorf("reaching etcd through the API server: %w", err)
+		return Info{}, fmt.Errorf("reaching etcd through the API server: %w", errors.Join(ctx.Err(), err))
+	case <-time.After(answerIn):
+		return Info{}, errors.New("the API server does not answer a port-forward to etcd")
 	case <-ctx.Done():
 		return Info{}, ctx.Err()
 	}
@@ -179,12 +194,36 @@ func takeFrom(ctx context.Context, client kubernetes.Interface, config *rest.Con
 	}
 	info, err := snapshot(ctx, fmt.Sprintf("127.0.0.1:%d", ports[0].Local), conf, w)
 	if err != nil {
-		// The forwarder's own words say more than the broken connection's.
-		if ferr := finish(); ferr != nil || said.Len() > 0 {
-			err = fmt.Errorf("%w (port-forward: %v %s)", err, ferr, strings.TrimSpace(said.String()))
+		select {
+		case ferr := <-done:
+			err = fmt.Errorf("%w (the port-forward ended: %v)", err, ferr)
+		default:
 		}
 	}
 	return info, err
+}
+
+// upgradeTransport is spdy.RoundTripperFor with connections that end with ctx.
+// The original waits for the API server's answer without a limit.
+func upgradeTransport(ctx context.Context, config *rest.Config) (http.RoundTripper, spdy.Upgrader, error) {
+	conf, err := rest.TLSConfigFor(config)
+	if err != nil {
+		return nil, nil, err
+	}
+	dial := func(dialCtx context.Context, network, address string) (net.Conn, error) {
+		conn, err := (&net.Dialer{Timeout: answerIn}).DialContext(dialCtx, network, address)
+		if err == nil {
+			context.AfterFunc(ctx, func() { _ = conn.Close() })
+		}
+		return conn, err
+	}
+	upgrader, err := httpstreamspdy.NewRoundTripperWithConfig(httpstreamspdy.RoundTripperConfig{PingPeriod: 5 * time.Second,
+		UpgradeTransport: &http.Transport{TLSClientConfig: conf, DialContext: dial}})
+	if err != nil {
+		return nil, nil, err
+	}
+	wrapped, err := rest.HTTPWrappersForConfig(config, upgrader)
+	return wrapped, spdy.NewUpgraderForStreaming(upgrader), err
 }
 
 // clientTLS makes a client certificate that lives for one snapshot. The name
@@ -226,32 +265,68 @@ func clientTLS(ca CA, now time.Time) (*tls.Config, error) {
 
 // snapshot asks the etcd member at address for its database.
 func snapshot(ctx context.Context, address string, conf *tls.Config, w io.Writer) (Info, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	c, err := clientv3.New(clientv3.Config{Endpoints: []string{address}, TLS: conf, DialTimeout: answerIn,
-		Context: ctx, Logger: zap.NewNop()})
+		MaxCallRecvMsgSize: maxMessage, Context: ctx, Logger: zap.NewNop()})
 	if err != nil {
 		return Info{}, err
 	}
 	defer func() { _ = c.Close() }()
-	short, cancel := context.WithTimeout(ctx, answerIn)
-	defer cancel()
+	short, cancelShort := context.WithTimeout(ctx, answerIn)
+	defer cancelShort()
+	// A read that the majority confirms: this member has all that is written.
+	if _, err := c.Get(short, "kurnik", clientv3.WithCountOnly()); err != nil {
+		return Info{}, fmt.Errorf("asking etcd whether it is up to date: %w", err)
+	}
 	status, err := c.Status(short, address)
 	if err != nil {
 		return Info{}, fmt.Errorf("asking etcd for its state: %w", err)
 	}
-	if status.IsLearner || status.Leader == 0 {
-		// Its data may be old.
-		return Info{}, errors.New("this member of etcd is not in step with the others")
+	if !versionRE.MatchString(status.Version) {
+		return Info{}, errors.New("etcd gives no version that can be read")
+	}
+	alarms, err := c.AlarmList(short)
+	if err != nil {
+		return Info{}, fmt.Errorf("asking etcd for its alarms: %w", err)
+	}
+	for _, a := range alarms.Alarms {
+		// The other alarm, no space, is when a snapshot is wanted most.
+		if a.Alarm == etcdserverpb.AlarmType_CORRUPT {
+			return Info{}, errors.New("etcd reports that its data is damaged (alarm CORRUPT)")
+		}
 	}
 	r, err := c.Snapshot(ctx)
 	if err != nil {
 		return Info{}, err
 	}
 	defer func() { _ = r.Close() }()
-	size, sum, err := copyChecked(w, r)
+	watch := time.AfterFunc(stalledAfter, func() {
+		cancel(fmt.Errorf("etcd sent nothing more of the snapshot for %s", stalledAfter))
+	})
+	defer watch.Stop()
+	size, sum, err := copyChecked(w, &progress{r: r, watch: watch})
 	if err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			err = cause
+		}
 		return Info{}, err
 	}
-	return Info{Version: status.Version, Revision: status.Header.GetRevision(), Size: size, SHA256: fmt.Sprintf("%x", sum)}, nil
+	return Info{Version: status.Version, Revision: status.Header.GetRevision(), Size: size, SHA256: hex.EncodeToString(sum)}, nil
+}
+
+// progress puts the watch off whenever something comes.
+type progress struct {
+	r     io.Reader
+	watch *time.Timer
+}
+
+func (p *progress) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.watch.Reset(stalledAfter)
+	}
+	return n, err
 }
 
 // copyChecked copies a snapshot without the checksum that etcd puts at its
