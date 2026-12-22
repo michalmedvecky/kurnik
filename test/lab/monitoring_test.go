@@ -205,11 +205,16 @@ func (l *lab) monitoringData() func() {
 		return func() {}
 	}
 	tenant := l.tenant + "_" + l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.metadata.uid}")
-	// The platform's default alerts are there (contract section 7).
-	if code, out := l.mimirCall("GET", "/prometheus/config/v1/rules/kurnik-platform", tenant, ""); code != 200 ||
-		!strings.Contains(out, monitoring.PlatformRuleGroup) {
-		l.t.Errorf("the tenant's platform rules lack %s: %d %s", monitoring.PlatformRuleGroup, code, out)
-	}
+	// The platform's default alerts are there (contract section 7). After
+	// `kurnik restore` Mimir starts empty, and the operator, which may find
+	// it not up yet, writes them again a minute later.
+	l.eventually("the platform's default alerts are in Mimir", 3*time.Minute, func() string {
+		code, out := l.mimirCall("GET", "/prometheus/config/v1/rules/kurnik-platform", tenant, "")
+		if code != 200 || !strings.Contains(out, monitoring.PlatformRuleGroup) {
+			return fmt.Sprintf("the tenant's platform rules lack %s: %d %.200s", monitoring.PlatformRuleGroup, code, out)
+		}
+		return ""
+	})
 	// ... and Mimir's ruler evaluates them without errors.
 	l.eventually("the platform rules evaluate", 5*time.Minute, func() string {
 		code, out := l.mimirCall("GET", "/prometheus/api/v1/rules", tenant, "")
