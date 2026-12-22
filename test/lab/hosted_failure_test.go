@@ -240,7 +240,7 @@ func (l *lab) hostedMemory() map[string]int64 {
 	return sum
 }
 
-// hostedUpgradeCheck upgrades the control plane by a patch release while the
+// hostedUpgradeCheck upgrades the control plane to a newer version while the
 // pool stays, as Cluster API's defer-upgrade allows. Nodes and the
 // LoadBalancer must not notice. Then the pool follows, when the installation
 // has node templates of that version (KURNIK_LAB_UPGRADE_TO).

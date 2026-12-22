@@ -43,14 +43,15 @@ jobs:
     with:
       node-os: flatcar
 
-  # The version the upgrade tests go to; the classes must offer it.
+  # The newest version the classes offer: the upgrade tests go to it, and the
+  # flatcar leg runs the whole suite on it.
   node-image-ubuntu-next:
     name: Next node image (ubuntu)
     permissions:
       contents: read
     uses: ./.github/workflows/node-image.yml
     with:
-      kubernetes-version: v1.36.8
+      kubernetes-version: v1.37.4
 
   node-image-flatcar-next:
     name: Next node image (flatcar)
@@ -59,7 +60,7 @@ jobs:
     uses: ./.github/workflows/node-image.yml
     with:
       node-os: flatcar
-      kubernetes-version: v1.36.8
+      kubernetes-version: v1.37.4
 
   e2e:
     name: Lab suite on nested Proxmox (${{ matrix.suite }})
@@ -72,7 +73,7 @@ jobs:
       matrix:
         include:
           - { suite: ubuntu, node_os: ubuntu }
-          - { suite: flatcar, node_os: flatcar }
+          - { suite: flatcar, node_os: flatcar, image: flatcar-next }
           # A running cluster moves to a newer class release (decision 0038).
           - { suite: move, node_os: ubuntu }
           # A hosted control plane (class hosted), on its own runner.
@@ -87,8 +88,8 @@ jobs:
     timeout-minutes: 150
     env:
       WORK: /mnt/kurnik-ci
-      IMAGE_KEY: ${{ needs[format('node-image-{0}', matrix.node_os)].outputs.key }}
-      KUBERNETES_VERSION: ${{ needs[format('node-image-{0}', matrix.node_os)].outputs.kubernetes-version }}
+      IMAGE_KEY: ${{ needs[format('node-image-{0}', matrix.image || matrix.node_os)].outputs.key }}
+      KUBERNETES_VERSION: ${{ needs[format('node-image-{0}', matrix.image || matrix.node_os)].outputs.kubernetes-version }}
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -229,6 +230,7 @@ jobs:
           KURNIK_LAB_STORAGE: ci-thin
           KURNIK_LAB_NODE_MEMORY_GIB: "3"
           KURNIK_LAB_NODE_OS: ${{ matrix.node_os }}
+          KURNIK_LAB_KUBERNETES_VERSION: ${{ env.KUBERNETES_VERSION }}
           KURNIK_LAB_MOVE: ${{ matrix.suite == 'move' && '1' || '' }}
           KURNIK_LAB_HOSTED: ${{ matrix.suite == 'hosted' && '1' || '' }}
           KURNIK_LAB_MIXED_OS: ${{ matrix.suite == 'upgrade-flatcar' && '1' || '' }}

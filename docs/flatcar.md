@@ -49,7 +49,7 @@ Set the variable `nodeOS` when you create the cluster:
 ```yaml
 spec:
   topology:
-    classRef: { name: standard-v0.5.0, namespace: kurnik-system }
+    classRef: { name: standard-v0.6.0, namespace: kurnik-system }
     variables:
     - { name: nodeOS, value: flatcar }
 ```

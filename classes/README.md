@@ -58,6 +58,26 @@ an exception from kubeadm's check that etcd's directory is empty. It is also
 the first release that running clusters can move to. Its add-on set is that of
 v0.4.0.
 
+`standard/standard-v0.6.0.yaml` is v0.5.0 offering Kubernetes 1.37 besides
+1.36. Kubernetes 1.37 brings etcd 3.7, whose
+[upgrade guide](https://etcd.io/docs/v3.7/upgrades/upgrade_3_7/) wants every
+member at 3.6.11 or later first, while kubeadm gives 1.36 etcd 3.6.8. So the
+class sets etcd 3.6.17 for clusters of 1.36: a new cluster starts with it, and
+one that moves from an older release gets it with the move, before it can go to
+1.37. The node templates hold only kubeadm's own etcd image, so a
+control-plane node of 1.36 pulls 3.6.17 from registry.k8s.io when it is made,
+and so does a restore; an installation without that registry needs the image in
+its template. Look at this again with every Kubernetes minor version a class adds.
+`hosted/hosted-v0.2.0.yaml` is hosted-v0.1.0 offering 1.37 as well; its etcd is
+the operator's and stays at 3.6 for both. The add-on sets of the two releases
+are those of their predecessors. Cilium 1.20 names 1.36 as the
+newest version it is tested with; the end-to-end suite runs it on 1.37. The
+recommended version stays 1.36.7, whose node image the installation guide
+builds. Clusters of class `hosted` cannot move between releases yet
+(decision 0038), so one made from hosted-v0.1.0 stays on 1.36. The suite goes
+from 1.36.7 to 1.37.4; the step to 1.36.8 passed with v0.4.0 and is not run any
+more.
+
 ## Releases never change
 
 A class release and its add-on set never change once they are on `main`

@@ -15,7 +15,7 @@ class release has its own set. Set `standard-v0.3.1` lets only workers that
 stay announce `LoadBalancer` addresses. Set `standard-v0.4.0` adds disruption
 budgets and marks the pods whose volume holds nothing to keep, so the cluster
 autoscaler can remove a node they run on. Set `standard-v0.5.0` is the same as
-`standard-v0.4.0`.
+`standard-v0.4.0`, and set `standard-v0.6.0` too.
 A released set never changes
 ([decision 0033](../dev-docs/decisions/0033-class-releases-never-change.md),
 `classes/released.sha256`).
