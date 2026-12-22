@@ -1,6 +1,7 @@
 # Proposal 0003: building the class `hosted`
 
-Status: **draft**, 2026-12-22, for the product owner. Issue
+Status: **accepted** by the product owner on 2026-12-22: option A, and the quota amount of
+[decision 0037](../decisions/0037-hosted-endpoints-and-quota.md). Issue
 [159](https://github.com/michalmedvecky/kurnik/issues/159) (work packages W13, W14).
 
 Hosted control planes are decided ([0003](../decisions/0003-hosted-control-planes-kamaji.md), spec
@@ -98,9 +99,7 @@ and the monitoring store.
 Memory in CI is the limit to watch: S6 measured about 0.75 GB per idle control plane with two replicas,
 on a runner that already carries kurnik, monitoring and two nodes. The trial ran without monitoring.
 
-## 5. Decisions asked for
+## 5. Decisions
 
-| # | Question | Recommendation |
-| --- | --- | --- |
-| 1 | Where hosted API servers are reached while the management cluster is kind | A, ports on the management host |
-| 2 | The fixed quota amount ([issue 92](https://github.com/michalmedvecky/kurnik/issues/92)) | Asked separately |
+Both decided on 2026-12-22 ([0037](../decisions/0037-hosted-endpoints-and-quota.md)): ports on the management
+host while the management cluster is kind, and 1 vCPU, 2 GiB and 10 GiB of quota per hosted cluster.

@@ -256,7 +256,9 @@ the management cluster. Only the workers are VMs in the tenant's pool.
   hosted clusters (their workloads keep running). It needs real sizing, three control-plane nodes, dedicated worker nodes
   for tenant control planes, persistent storage for the datastores, and tested backup and restore (section 11).
 - One reachable address per hosted cluster, taken from the range `hostedControlPlaneAddresses` of the
-  `ProxmoxEnvironment` and served from the management cluster (LoadBalancer through Cilium LB IPAM). One shared
+  `ProxmoxEnvironment` and served from the management cluster (LoadBalancer through Cilium LB IPAM). While the
+  management cluster runs in kind, two ports per cluster on the management host's address instead (decided
+  2026-12-22, decision 0037). One shared
   address with routing by server name is "Later". And a tunnel from API server to kubelets (konnectivity), because workers and control plane are in different networks.
 - Tenant control planes share nodes: they need network policies, resource limits and Pod Security between tenants.
 - The datastore: one etcd per cluster with persistent volumes (isolation, more moving parts) or a shared one (cheaper,
@@ -295,7 +297,8 @@ control planes, its kubeadm workers are unverified and Proxmox is not documented
 - Datastore: one dedicated etcd per cluster by default, shared etcd as an option for small clusters.
 
 `standard` and `standard-ha` (dedicated control-plane VMs) stay: for clusters that must not share anything, and for the
-management cluster itself. The quota charges a hosted cluster a fixed amount for its control plane.
+management cluster itself. The quota charges a hosted cluster a fixed amount for its control plane:
+1 vCPU, 2 GiB of memory and 10 GiB of disk (decided 2026-12-22, decision 0037).
 
 ## 5. Autoscaling
 
@@ -351,7 +354,8 @@ management cluster itself. The quota charges a hosted cluster a fixed amount for
   of them (a class variable with a small default); the operator claims that many from the tenant's
   `loadBalancerAddresses` and renders the Cilium pool from the claimed addresses. Nothing is sliced in advance.
 - The API server of a hosted cluster has an address from the environment's `hostedControlPlaneAddresses`, in the
-  management network (section 4a).
+  management network, or two ports on the management host's address while the management cluster runs in kind
+  (section 4a, decision 0037).
 - Cilium runs in tunnel mode (VXLAN) by default, so every packet a node sends carries the node's own address and the
   Proxmox IP filter can hold each node VM to its tenant's subnet. Native routing, which avoids a tunnel inside a tunnel
   on Proxmox SDN (VXLAN) networks, is the class variable `nativeRouting`; it turns the IP filter off, so a tenant may
@@ -359,12 +363,12 @@ management cluster itself. The quota charges a hosted cluster a fixed amount for
 - **One network per tenant, from 0.1** (decided 2026-12-09). The `ProxmoxEnvironment` names an SDN zone (VLAN or VXLAN)
   and a tag range; for each tenant the operator creates a vnet and subnet in it, applies the SDN configuration, and
   grants the tenant token use of that vnet and no other. Default firewall policy: tenants cannot reach each other or the
-  Proxmox hosts; allowed are the tenant's gateway, the management cluster's API and hosted control plane addresses,
+  Proxmox hosts; allowed are the tenant's gateway, the management cluster's API and hosted control plane addresses (or ports),
   the monitoring gateway's address and port (0.2, decision 0031), and what the tenant spec opens. Nothing in a
   tenant network needs the Proxmox API, because every component that calls it runs in the management cluster
   (section 6). A network prepared by the administrator can be named instead (`existingVnet`).
 - Paths the platform needs: management cluster to the Proxmox API; management cluster to the API server of every
-  workload cluster; tenant nodes to the hosted control plane addresses.
+  workload cluster; tenant nodes to the hosted control plane addresses or ports.
 - Not kurnik's job: routing between tenant networks, the management network and the outside. The site provides the
   gateway; the prerequisites check (section 12) tests that the management cluster and a tenant network reach each other.
 - Open until the spike S8: which SDN privileges the operator and a tenant token need, whether vnet-level firewall rules
