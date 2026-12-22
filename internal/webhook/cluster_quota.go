@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -41,6 +42,7 @@ const (
 	reasonInvalidTopology = "[InvalidTopology]"
 	reasonTenantNotFound  = "[TenantNotFound]"
 	reasonChangePending   = "[ChangePending]"
+	reasonTooManyWaiting  = "[TooManyWaiting]"
 )
 
 // tenantOf returns the Tenant whose namespace ns is, or nil when ns belongs
@@ -76,6 +78,47 @@ func (p ClusterPause) reservedByOthers(ctx context.Context, ns, self string) (ku
 		return kurnikv1.Quota{}, err
 	}
 	return controller.ReservedByOthers(all.Items, self), nil
+}
+
+// minWaiting is how many clusters any tenant may have waiting for its quota.
+const minWaiting = 10
+
+// checkWaiting refuses a new cluster of a tenant that has too many clusters
+// waiting for its quota already: twice as many as it may have running, or
+// minWaiting when that is more. A waiting cluster reserves nothing, so without
+// a limit a tenant could fill the management cluster with them. A waiting
+// cluster being deleted counts until it is gone: its owner can hold it with a
+// finalizer. Clusters created at the same moment may each fit and together
+// pass the limit; every later one is refused. name exists already when a
+// create of it is about to fail with AlreadyExists, which says more.
+func (p ClusterPause) checkWaiting(ctx context.Context, ns, name string) (string, error) {
+	t, err := p.tenantOf(ctx, ns)
+	if err != nil || t == nil {
+		return "", err
+	}
+	all := &unstructured.UnstructuredList{}
+	all.SetAPIVersion("cluster.x-k8s.io/v1beta2")
+	all.SetKind("ClusterList")
+	if err := p.Reader.List(ctx, all, client.InNamespace(ns)); err != nil {
+		return "", err
+	}
+	waiting := 0
+	for _, c := range all.Items {
+		if name != "" && c.GetName() == name {
+			return "", nil
+		}
+		if c.GetAnnotations()[controller.AnnotationGranted] != annotationTrue {
+			waiting++
+		}
+	}
+	limit := max(minWaiting, 2*min(t.Spec.Quota.Clusters, math.MaxInt/2))
+	if waiting < limit {
+		return "", nil
+	}
+	return fmt.Sprintf("%s Cluster %q was not created: tenant %q has %d clusters waiting already, and at most %d may "+
+		"wait. Delete some that wait (those without granted: true in kubectl get tenant %s -o "+
+		"jsonpath='{.status.clusters}'), or ask a platform administrator to raise the tenant's quota so that they start.",
+		reasonTooManyWaiting, name, t.Name, waiting, limit, t.Name), nil
 }
 
 // checkGrowth decides an update of a granted cluster (console contract,

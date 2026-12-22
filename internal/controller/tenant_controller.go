@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -478,24 +479,49 @@ func (r *TenantReconciler) writeTokenSecret(ctx context.Context, t *kurnikv1.Ten
 		} else {
 			delete(s.Annotations, AnnotationPreviousToken)
 		}
-		insecure := "false"
-		if env.Spec.Endpoint.InsecureSkipVerify {
-			insecure = valueTrue
-		}
 		// Data, not StringData: the whole content is replaced, so nothing
 		// of the previous token's Secret is left behind.
-		s.Data = map[string][]byte{
-			"url":      []byte(strings.TrimRight(env.Spec.Endpoint.URLs[0], "/")),
-			"token":    []byte(tok.ID),
-			"secret":   []byte(tok.Secret),
-			"insecure": []byte(insecure),
-		}
-		if env.Spec.Endpoint.CABundle != "" {
-			s.Data["root_ca"] = []byte(env.Spec.Endpoint.CABundle)
-		}
+		s.Data = map[string][]byte{"token": []byte(tok.ID), "secret": []byte(tok.Secret)}
+		setEndpoint(s, env)
 		return nil
 	})
 	return err
+}
+
+// Keys of a token Secret that say how to reach the Proxmox API and verify it;
+// CAPMOX reads them under these names.
+const (
+	keyURL      = "url"
+	keyInsecure = "insecure"
+	keyRootCA   = "root_ca"
+)
+
+// setEndpoint writes the environment's endpoint, and how to verify it, into a
+// token Secret, and tells whether that changed it. A CA is always used:
+// insecureSkipVerify counts only without one.
+func setEndpoint(s *corev1.Secret, env *kurnikv1.ProxmoxEnvironment) bool {
+	ep := env.Spec.Endpoint
+	want := map[string][]byte{
+		keyURL:      []byte(strings.TrimRight(ep.URLs[0], "/")),
+		keyInsecure: []byte(strconv.FormatBool(ep.InsecureSkipVerify && ep.CABundle == "")),
+	}
+	if ep.CABundle != "" {
+		want[keyRootCA] = []byte(ep.CABundle)
+	}
+	changed := false
+	for _, k := range []string{keyURL, keyInsecure, keyRootCA} {
+		v, ok := want[k]
+		if have, had := s.Data[k]; had == ok && bytes.Equal(have, v) {
+			continue
+		}
+		changed = true
+		if ok {
+			s.Data[k] = v
+		} else {
+			delete(s.Data, k)
+		}
+	}
+	return changed
 }
 
 func (r *TenantReconciler) ensurePools(ctx context.Context, t *kurnikv1.Tenant, ns string) error {

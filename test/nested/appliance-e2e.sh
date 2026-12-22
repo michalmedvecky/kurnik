@@ -279,7 +279,7 @@ kind: Cluster
 metadata: {name: web, namespace: tenant-team-a}
 spec:
   topology:
-    classRef: {name: standard-v0.3.0, namespace: kurnik-system}
+    classRef: {name: standard-v0.3.1, namespace: kurnik-system}
     version: $KUBE
     controlPlane: {replicas: 1}
     workers:
