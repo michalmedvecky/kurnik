@@ -523,7 +523,10 @@ func trustProxmoxCA(spec *corev1.PodSpec) {
 	for i := range spec.Containers {
 		c := &spec.Containers[i]
 		if slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == cloudConfigVolume }) {
-			c.Env = append(c.Env, corev1.EnvVar{Name: "SSL_CERT_FILE", Value: "/etc/proxmox/" + proxmoxCAFile})
+			c.Env = append(c.Env, corev1.EnvVar{Name: "SSL_CERT_FILE", Value: "/etc/proxmox/" + proxmoxCAFile},
+				// Without it the image's public CAs, in Go's default
+				// directories, would count too.
+				corev1.EnvVar{Name: "SSL_CERT_DIR", Value: "/etc/proxmox"})
 		}
 	}
 }

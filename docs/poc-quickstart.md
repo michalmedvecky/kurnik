@@ -147,7 +147,9 @@ spec:
 check the API's certificate against. To add it to an installation that has
 `insecureSkipVerify: true`, replace that line in the file and run `kurnik
 init` again with the same options; the clusters' controllers restart with it
-within minutes. `insecureSkipVerify` is for test systems only.
+within minutes. With `caBundle` set the certificate is always checked, also
+when `insecureSkipVerify: true` is still there. `insecureSkipVerify` is for
+test systems only.
 
 Keep the VMIDs of templates outside `vmidRange`. Put the token in a file
 readable only by you, one line `user@realm!name=secret`, and run:

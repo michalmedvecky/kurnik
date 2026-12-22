@@ -142,7 +142,8 @@ func TestTrustProxmoxCA(t *testing.T) {
 		trustProxmoxCA(&spec)
 		var got []string
 		for _, c := range spec.Containers {
-			if slices.Contains(c.Env, corev1.EnvVar{Name: "SSL_CERT_FILE", Value: "/etc/proxmox/root_ca.pem"}) {
+			if slices.Contains(c.Env, corev1.EnvVar{Name: "SSL_CERT_FILE", Value: "/etc/proxmox/root_ca.pem"}) &&
+				slices.Contains(c.Env, corev1.EnvVar{Name: "SSL_CERT_DIR", Value: "/etc/proxmox"}) {
 				got = append(got, c.Name)
 			}
 		}
