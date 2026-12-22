@@ -382,6 +382,8 @@ spec:
 		csiUser, _, _ := strings.Cut(csiToken, "!")
 		l.foreignGrantCheck(ctx, px, status.Proxmox.Pool, paramUsers, csiUser)
 	}
+	// 4d'. A pool from zero to its maximum and back (spec section 5).
+	l.autoscalerCheck("app", wl)
 	// 4e. The metrics collector writes to managed monitoring, a change of
 	// its class variables reaches it (contract monitoring.md, section 5),
 	// and the operator's figures reach the tenant's metrics (section 7a).

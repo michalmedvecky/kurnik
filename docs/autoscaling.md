@@ -1,0 +1,80 @@
+# Autoscaling node pools
+
+Give a worker pool a minimum and a maximum, and kurnik adds nodes when pods do
+not fit and removes them when they are not needed. There is nothing to install:
+kurnik runs one [cluster autoscaler](https://github.com/kubernetes/autoscaler/tree/master/cluster-autoscaler)
+per cluster, in the management cluster beside its other controllers.
+
+## Turn it on
+
+Leave `replicas` out and set the two bounds as annotations of the pool. The
+minimum may be 0.
+
+```yaml
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata: { name: web, namespace: tenant-team-a }
+spec:
+  topology:
+    classRef: { name: standard-v0.3.0, namespace: kurnik-system }
+    version: v1.36.7
+    controlPlane: { replicas: 1 }
+    workers:
+      machineDeployments:
+      - { class: worker, name: base, replicas: 1 }   # always there
+      - class: worker
+        name: burst
+        metadata:
+          annotations:
+            cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size: "0"
+            cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size: "3"
+```
+
+- Keep one pool with fixed `replicas`. The cluster's own add-ons need a worker
+  and would hold a node of `burst` otherwise.
+- Do not set `replicas` on an autoscaled pool: Cluster API would keep setting
+  it back.
+- The quota counts the pool at its maximum from the start (see
+  [the quota](install.md#the-quota)), so scaling up never meets the quota. A
+  maximum the quota cannot hold is refused when you apply the file.
+- To turn it off, remove both annotations and set `replicas`.
+
+Check it from the management cluster and from the workload cluster:
+
+```sh
+kubectl -n tenant-team-a get deployment web-autoscaler     # 1/1
+kubectl -n tenant-team-a get machinedeployments            # the pools and their size
+kubectl -n kube-system get configmap cluster-autoscaler-status -o yaml   # in the workload cluster
+```
+
+## When nodes come and go
+
+- A node is added when a pod is `Pending` because no node has room for its
+  **requests**. Pods without requests never add a node. A new node is `Ready`
+  a few minutes later.
+- A node is removed when its pods ask for less than half of it and fit
+  elsewhere, for 10 minutes, and no sooner than 10 minutes after the last
+  node was added.
+
+To change that for one pool, add upstream's annotations beside the bounds, for
+example `cluster.x-k8s.io/autoscaling-options-scaledownunneededtime: "5m"` or
+`cluster.x-k8s.io/autoscaling-options-scaledownutilizationthreshold: "0.7"`.
+
+For a pool at 0 kurnik tells the autoscaler what a node will offer: the vCPUs
+and, a little below the pool's `workerSize`, memory and disk. A pod that asks
+for nearly the whole memory of a node may therefore not start the first one;
+choose a larger `workerSize`. The labels it knows are the region, the zone
+when the environment has one Proxmox node, and the pool's labels that Cluster
+API copies to nodes, such as `node.cluster.x-k8s.io/pool: burst`; use one as
+the pod's `nodeSelector` to aim at a pool.
+
+## When it does not scale
+
+`kubectl describe pod <pending pod>` shows the autoscaler's reason.
+
+| You see | Do |
+| --- | --- |
+| `max node group size reached` | Raise the maximum, and the quota if it is refused. |
+| `Insufficient cpu` or `memory` | No pool has nodes large enough for the pod: raise the pool's `workerSize`. |
+| No `web-autoscaler` deployment | The pool lacks one of the two annotations, or both are the same number. |
+| A node that is hardly used stays | A pod on it may not be moved: one with an `emptyDir`, without a controller, or in `kube-system` without a PodDisruptionBudget. With class `standard-v0.3.0` that includes the add-ons `kurnik-metrics` and `metrics-server` when they run there. Allow it for your own pods with the annotation `cluster-autoscaler.kubernetes.io/safe-to-evict: "true"`. |
