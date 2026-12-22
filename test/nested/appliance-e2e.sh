@@ -354,6 +354,10 @@ metrics_after() {
     sleep 15
   done
   f="$(remote samples_failed_total)"
+  if [ "$f" != 0 ]; then # which answer, and what the gateway knew then
+    wl -n kurnik-monitoring logs deploy/kurnik-metrics -c prometheus --tail=-1 2>&1 | grep -i 'non-recoverable\|server returned' | tail -n 5 || true
+    vm sudo -H kubectl -n kurnik-monitoring logs deploy/kurnik-monitoring-gateway --timestamps --tail=20 || true
+  fi
   [ "$f" = 0 ] || fail "the appliance's gateway refused ${f:-an unknown number of} samples of cluster web"
   echo "the appliance took the cluster's metrics, the last batch sent at $s, none refused"
 }
