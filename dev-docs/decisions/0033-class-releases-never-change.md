@@ -1,8 +1,9 @@
 # 0033 Class releases never change; a running cluster keeps its release
 
 Status: accepted. The product owner chose on 2026-12-19 to refuse moving a running cluster to
-another class release until an add-on hand-over exists (follow-up: issue 101). The rest is to be
-approved by the leads of teams 1 and 4.
+another class release until an add-on hand-over exists (follow-up: issue 101). On 2026-12-22 the product
+owner decided to build that hand-over: decision [0038](0038-class-moves.md) replaces the refusal once it is
+released. The rest is to be approved by the leads of teams 1 and 4.
 
 ## Context
 

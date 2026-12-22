@@ -40,6 +40,8 @@ the platform's default rules. Read-side limits (query cost) were configured but 
 3. **What a tenant can reach. Accepted 2026-12-18:** the monitoring gateway's address and port
    become an allowed destination of the default firewall policy (spec section 7) for every tenant
    network, and nothing else of the management cluster is added.
+   Since 2026-12-22 the gateway also serves an etcd snapshot to a cluster that is being restored
+   (decision [0039](0039-workload-etcd-backup.md)).
 4. **Tenant API. Accepted 2026-12-18:** the Tenant's quota gets a metrics part, set by the
    administrator (for example active series and retention; the fields are settled in the
    `kurnik.run` contract), which the operator writes into Mimir's per-tenant limits.
