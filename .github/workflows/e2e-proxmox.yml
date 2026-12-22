@@ -140,7 +140,7 @@ jobs:
       - name: Share equal memory between the nodes
         if: matrix.control_planes == 3
         run: |
-          echo 1000 | sudo tee /sys/kernel/mm/ksm/pages_to_scan
+          # At the kernel's own pace: a faster scan takes a CPU from the nodes.
           echo 1 | sudo tee /sys/kernel/mm/ksm/run
 
       - name: Restore the node image

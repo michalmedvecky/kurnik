@@ -40,13 +40,19 @@ const (
 )
 
 // moveStart is the release the cluster starts on, and its file: the oldest, or
-// the first one with Flatcar nodes. The older ones have no variable nodeOS.
+// the first one that does for Flatcar nodes or for several control-plane nodes.
+// Those before standard-v0.4.0 have no variable nodeOS.
 func (l *lab) moveStart() (release, file string) {
 	file = l.clusterFile(moveName, 1)
 	release = oldestClass
 	if nodeOS() == "flatcar" {
 		release = "standard-v0.4.0"
 	} else {
+		if controlPlanes(l.t) > 1 {
+			// The first with kubeadm timeouts that nodes on a slow machine
+			// meet when they join (issue #108).
+			release = "standard-v0.3.0"
+		}
 		file = strings.Replace(file, "    - {name: nodeOS, value: "+nodeOS()+"}\n", "", 1)
 	}
 	return release, strings.Replace(file, newestClass, release, 1)

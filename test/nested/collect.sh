@@ -12,10 +12,12 @@ pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o Co
   -i "$WORK/id_ed25519" root@192.0.2.10 "$@"; }
 
 { free -m; uptime; top -bn1 -o %CPU | sed -n 7,20p; } > "$OUT/runner-load.txt" 2>&1
-# Why a node VM never answered: stop the first running node VM
-# and read its disk. Safe here because the suite has ended and
-# the run keeps nothing. First, before the test's cleanup removes the VM.
-pve 'id=$(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1; exit}")
+# Why a node VM never answered: stop the first running node VM, or of more
+# than two (several control-plane nodes) the one started last, and read its
+# disk. Safe here because the suite has ended and the run keeps nothing.
+# First, before the test's cleanup removes the VM.
+pve 'ids=$(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1}"); id=$(echo "$ids" | head -1)
+  [ "$(echo "$ids" | wc -l)" -le 2 ] || id=$(for i in $ids; do echo "$(qm status $i --verbose | sed -n "s/^uptime: //p") $i"; done | sort -n | awk "NR == 1 {print \$2}")
   [ -n "$id" ] || exit 0
   echo "== VM $id: $(qm status $id --verbose | grep -E "^(uptime|qmpstatus)" | tr "\n" " ")"; qm stop "$id" --timeout 30 >/dev/null 2>&1
   disk=$(qm config "$id" | sed -n "s/^scsi0: \([^,]*\).*/\1/p"); path=$(pvesm path "$disk")
