@@ -11,7 +11,7 @@ kubectl -n kurnik-system get clusterclasses -o \
   custom-columns='NAME:.metadata.name,VERSIONS:.metadata.annotations.kurnik\.run/kubernetes-versions'
 ```
 
-Kubernetes 1.37 needs class `standard-v0.6.0` or `hosted-v0.2.0`. [Move the
+Kubernetes 1.37 needs class `standard-v0.6.0` or `hosted-v0.2.0`, or a newer release. [Move the
 cluster to a newer class](class-moves.md) first if yours does not offer the
 version; hosted clusters cannot move yet.
 
