@@ -21,6 +21,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -98,6 +99,7 @@ func createRules(u *unstructured.Unstructured) []string {
 	}
 	broken = append(broken, topologyRules(u)...)
 	broken = append(broken, topologyMetadataRules(u)...)
+	broken = append(broken, poolBoundsRules(nil, u)...)
 	for _, f := range platformFields {
 		if platformField(u, f) != nil {
 			broken = append(broken, fmt.Sprintf("%s Cluster %q sets spec.%s, which the platform fills in from the "+
@@ -198,6 +200,71 @@ func topologyMetadataRules(u *unstructured.Unstructured) []string {
 	return broken
 }
 
+// poolBoundsRules refuses autoscaler bounds that do not work, on pools that
+// are new or whose size settings changed: with one such pool the autoscaler stops for the whole
+// cluster, or it and Cluster API set the pool's size in turns. A pool a
+// cluster has had since before this rule does not hold up its other changes.
+// Bounds that are not numbers are the quota's to report.
+func poolBoundsRules(oldU, newU *unstructured.Unstructured) []string {
+	pools := func(u *unstructured.Unstructured) map[string]map[string]any {
+		out := map[string]map[string]any{}
+		if u == nil {
+			return out
+		}
+		mds, _, _ := unstructured.NestedSlice(u.Object, "spec", "topology", "workers", "machineDeployments")
+		for _, x := range mds {
+			if md, ok := x.(map[string]any); ok {
+				name, _ := md["name"].(string)
+				out[name] = md
+			}
+		}
+		return out
+	}
+	var broken []string
+	olds, news := pools(oldU), pools(newU)
+	for _, name := range slices.Sorted(maps.Keys(news)) {
+		md := news[name]
+		lo, hasMin, _ := unstructured.NestedString(md, "metadata", "annotations", annotationMinSize)
+		hi, hasMax, _ := unstructured.NestedString(md, "metadata", "annotations", annotationMaxSize)
+		if (!hasMin && !hasMax) || (olds[name] != nil && samePoolSize(olds[name], md)) {
+			continue
+		}
+		refuse := func(what string) {
+			broken = append(broken, fmt.Sprintf("%s Cluster %q, worker pool %q: %s", reasonInvalidTopology, newU.GetName(), name, what))
+		}
+		if !hasMin || !hasMax {
+			refuse(fmt.Sprintf("autoscaling needs both a minimum and a maximum. Set the annotations %s and %s, or neither.",
+				annotationMinSize, annotationMaxSize))
+			continue
+		}
+		loN, errLo := strconv.Atoi(lo)
+		hiN, errHi := strconv.Atoi(hi)
+		if errLo == nil && errHi == nil && (hiN < 1 || loN > hiN) {
+			refuse(fmt.Sprintf("the autoscaler's minimum is %d and its maximum %d. Set a maximum of at least 1 and "+
+				"not below the minimum.", loN, hiN))
+		}
+		if replicas, set := md["replicas"]; set && replicas != nil {
+			refuse("it sets replicas and autoscaler bounds, so its size would be set back each time it is scaled. " +
+				"Remove replicas, or both annotations.")
+		}
+	}
+	return broken
+}
+
+// samePoolSize reports whether two versions of a pool have the same bounds and
+// replicas.
+func samePoolSize(a, b map[string]any) bool {
+	for _, path := range [][]string{{"replicas"}, {"metadata", "annotations", annotationMinSize},
+		{"metadata", "annotations", annotationMaxSize}} {
+		x, _, _ := unstructured.NestedFieldNoCopy(a, path...)
+		y, _, _ := unstructured.NestedFieldNoCopy(b, path...)
+		if !reflect.DeepEqual(x, y) {
+			return false
+		}
+	}
+	return true
+}
+
 // updateRules lists every rule an update breaks that can be decided from the
 // old and new object alone: what only the platform may write. Without them a
 // tenant owner, who may update its Clusters, could grant itself, move its
@@ -219,6 +286,7 @@ func updateRules(oldU, newU *unstructured.Unstructured, restoreKurnik bool) []st
 	}
 	broken = append(broken, topologyRules(newU)...)
 	broken = append(broken, topologyMetadataRules(newU)...)
+	broken = append(broken, poolBoundsRules(oldU, newU)...)
 	for _, f := range platformFields {
 		// A field left out is put back (restorePlatformFields), as a
 		// client-side apply of the user's own file leaves it out.

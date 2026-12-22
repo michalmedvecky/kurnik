@@ -235,7 +235,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.ensureOwnerRBAC(ctx, &t, ns); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := ensureWorkloadOwners(ctx, r.Client, &t, ns, inst); err != nil {
+	if err := ensureWorkloadAccess(ctx, r.Client, &t, ns, inst); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -589,14 +589,14 @@ func (r *TenantReconciler) ensureAddonSets(ctx context.Context, t *kurnikv1.Tena
 }
 
 func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tenant, ns string) error {
-	read := []string{verbGet, "list", "watch"}
+	read := readVerbs()
 	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "kurnik:tenant-owner"}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
 		role.Labels = tenantLabels(t)
 		role.Rules = []rbacv1.PolicyRule{
 			{APIGroups: []string{groupCAPI}, Resources: []string{"clusters"},
-				Verbs: append(slices.Clone(read), "create", "update", "patch", "delete")},
-			{APIGroups: []string{groupCAPI}, Resources: []string{"machines", "machinedeployments", "machinesets"},
+				Verbs: append(slices.Clone(read), "create", verbUpdate, "patch", "delete")},
+			{APIGroups: []string{groupCAPI}, Resources: []string{resourceMachines, "machinedeployments", "machinesets"},
 				Verbs: read},
 			{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: read},
 			// Console contract C7: <cluster>-access. The namespace holds no
@@ -726,8 +726,14 @@ const classReaderName = "kurnik:clusterclass-reader"
 // owners read it.
 func tenantReaderName(tenant string) string { return "kurnik:tenant-reader:" + tenant }
 
-// verbGet is the RBAC verb get.
-const verbGet = "get"
+// RBAC verbs and resources used in several rules.
+const (
+	verbGet          = "get"
+	verbUpdate       = "update"
+	resourceMachines = "machines"
+)
+
+func readVerbs() []string { return []string{verbGet, "list", "watch"} }
 
 func tenantMetricsReaderName(tenant string) string { return "kurnik:tenant-metrics-reader:" + tenant }
 

@@ -53,7 +53,8 @@ const (
 	// tenant's owners cluster-admin in each of its workload clusters.
 	ownersName = "kurnik-owners"
 
-	fieldName = "name"
+	fieldName     = "name"
+	kindConfigMap = "ConfigMap"
 )
 
 var gvkClusterResourceSet = schema.GroupVersionKind{Group: "addons.cluster.x-k8s.io", Version: versionV1beta2,
@@ -97,14 +98,29 @@ func ensureWorkloadOwners(ctx context.Context, c client.Client, t *kurnikv1.Tena
 	}
 	_, err = controllerutil.CreateOrUpdate(ctx, c, crs, func() error {
 		crs.SetLabels(tenantLabels(t))
-		crs.Object["spec"] = map[string]any{
-			"strategy":        "Reconcile",
-			"clusterSelector": map[string]any{"matchLabels": map[string]any{LabelTenant: t.Name}},
-			"resources":       []any{map[string]any{fieldKind: "ConfigMap", fieldName: ownersName}},
-		}
+		crs.Object["spec"] = resourceSetSpec(LabelTenant, t.Name, kindConfigMap, ownersName)
 		return nil
 	})
 	return err
+}
+
+// resourceSetSpec is the spec of a ClusterResourceSet that keeps one object,
+// a ConfigMap or Secret of manifests, applied in the clusters with a label.
+func resourceSetSpec(label, value, kind, name string) map[string]any {
+	return map[string]any{
+		"strategy":        "Reconcile",
+		"clusterSelector": map[string]any{"matchLabels": map[string]any{label: value}},
+		"resources":       []any{map[string]any{fieldKind: kind, fieldName: name}},
+	}
+}
+
+// ensureWorkloadAccess gives the tenant's owners and its autoscalers their
+// rights in the tenant's workload clusters.
+func ensureWorkloadAccess(ctx context.Context, c client.Client, t *kurnikv1.Tenant, ns string, inst Installation) error {
+	if err := ensureWorkloadOwners(ctx, c, t, ns, inst); err != nil {
+		return err
+	}
+	return ensureAutoscalerRBAC(ctx, c, t, ns)
 }
 
 // ownersBinding is the ClusterRoleBinding applied in each workload cluster.

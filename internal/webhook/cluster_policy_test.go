@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 func TestClusterWithoutManagedTopologyIsRefused(t *testing.T) {
@@ -247,5 +248,64 @@ func TestGeneratedNamesFollowTheRules(t *testing.T) {
 		if r.Allowed != (want == "") || want != "" && !strings.Contains(r.Result.Message, want) {
 			t.Errorf("%s: allowed %v, %v; want %q", prefix, r.Allowed, r.Result, want)
 		}
+	}
+}
+
+func TestPoolBounds(t *testing.T) {
+	cluster := func(replicas any, lo, hi string) map[string]any {
+		c := sized("web", 1, reservation(1))
+		md := map[string]any{"class": "worker", "name": "burst"}
+		ann := map[string]any{}
+		if lo != "" {
+			ann[annotationMinSize] = lo
+		}
+		if hi != "" {
+			ann[annotationMaxSize] = hi
+		}
+		md["metadata"] = map[string]any{"annotations": ann}
+		if replicas != nil {
+			md["replicas"] = replicas
+		}
+		c["spec"].(map[string]any)["topology"].(map[string]any)["workers"] = map[string]any{"machineDeployments": []any{md}}
+		return c
+	}
+	for _, tc := range []struct {
+		name     string
+		replicas any
+		lo, hi   string
+		refusal  string
+	}{
+		{"both", nil, "0", "2", ""},
+		{"equal", nil, "2", "2", ""},
+		{"neither", int64(1), "", "", ""},
+		{"minimum only", nil, "1", "", "both a minimum and a maximum"},
+		{"maximum only", nil, "", "2", "both a minimum and a maximum"},
+		{"minimum above maximum", nil, "3", "2", "minimum is 3 and its maximum 2"},
+		{"never a node", nil, "0", "0", "at least 1"},
+		{"replicas too", int64(1), "0", "2", "Remove replicas"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := &unstructured.Unstructured{Object: cluster(tc.replicas, tc.lo, tc.hi)}
+			got := denial(poolBoundsRules(nil, u))
+			if (got == "") != (tc.refusal == "") || !strings.Contains(got, tc.refusal) {
+				t.Errorf("new pool: %q, want %q", got, tc.refusal)
+			}
+			if tc.refusal != "" && !strings.HasPrefix(got, "[InvalidTopology]") {
+				t.Errorf("no reason in %q", got)
+			}
+			// A pool the cluster already had does not hold up other changes.
+			changed := u.DeepCopy()
+			mds, _, _ := unstructured.NestedSlice(changed.Object, "spec", "topology", "workers", "machineDeployments")
+			mds[0].(map[string]any)["class"] = "another"
+			_ = unstructured.SetNestedSlice(changed.Object, mds, "spec", "topology", "workers", "machineDeployments")
+			if got := poolBoundsRules(u, changed); len(got) != 0 {
+				t.Errorf("a pool whose size settings stay: %v", got)
+			}
+			// Through the webhook, a change to such bounds is refused.
+			r := handle(t, testPause(t), admissionv1.Update, cluster(nil, "0", "1"), u.Object)
+			if tc.refusal != "" && (r.Allowed || !strings.Contains(r.Result.Message, tc.refusal)) {
+				t.Errorf("update: allowed %v, %v", r.Allowed, r.Result)
+			}
+		})
 	}
 }
