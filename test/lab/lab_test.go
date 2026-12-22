@@ -448,6 +448,8 @@ spec:
 	// 4e'. Its etcd is backed up (decision 0039), before a restore of the
 	// management cluster empties the bundled store.
 	l.backupCheck("app")
+	// 4e''. The cluster's API is lost and brought back from such a backup.
+	l.etcdRestoreCheck("app", wl)
 	// 4f. The management cluster is destroyed and restored from a backup;
 	// steps 5 and 6 then run against the restored one (decision 0034).
 	l.restoreCheck("app", lb, wl)

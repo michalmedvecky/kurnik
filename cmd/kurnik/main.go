@@ -37,6 +37,8 @@ func main() {
 		err = runImage(os.Args[2:])
 	case "console":
 		err = runConsole(os.Args[2:])
+	case cmdCluster:
+		err = runCluster(os.Args[2:])
 	case "monitoring":
 		err = runMonitoring(os.Args[2:])
 	case cmdBackup:
@@ -70,6 +72,8 @@ Commands:
             its Kubernetes version clone.
   console   Start the web console in a local container, signed in with
             your kubeconfig.
+  cluster restore
+            Take a tenant cluster back to a snapshot of its etcd.
   monitoring
             Install or update managed monitoring (Mimir, its object
             store and the monitoring gateway) in an installation.

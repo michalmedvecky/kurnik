@@ -279,8 +279,7 @@ func (r *EtcdRestoreReconciler) prepare(ctx context.Context, c *unstructured.Uns
 	if err == nil {
 		return ctrl.Result{}, r.enter(ctx, c, m, RestoreRemoving)
 	}
-	var off calledOff
-	if errors.As(err, &off) {
+	if off, ok := errors.AsType[calledOff](err); ok {
 		return ctrl.Result{}, r.callOff(ctx, c, m, string(off))
 	}
 	logf.FromContext(ctx).Error(errors.New(brief(err)), "the snapshot is not ready for its restore", "cluster", c.GetName())

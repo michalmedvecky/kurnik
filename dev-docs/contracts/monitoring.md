@@ -111,6 +111,15 @@ tenant's metrics, which their cluster does anyway.
   spike's allow-list. Every other path is refused with 403; paths with
   encoded slashes, dots or backslashes, dot segments or empty segments with
   400; a missing or unknown token with 401. Bodies over 16 MiB are cut.
+- `GET /etcd-restore/v1/snapshot` is for one new control-plane node during a
+  restore of etcd (decision 0039). The operator writes Secret
+  `etcd-restore-<UID of the Cluster>` with label
+  `kurnik.run/etcd-restore-download` in `kurnik-monitoring-credentials`: the
+  hash of a token made for this restore and a presigned URL of one object. The gateway
+  passes on that object and nothing else, and learns no key of the store. The
+  object is encrypted with a key only the node has. The operator deletes the
+  Secret and the object when the API answers again. A token of section 3 is
+  refused here, and this one everywhere else.
 - Mimir and the object store are reachable only from the gateway and the
   platform (network policy).
 
@@ -121,7 +130,8 @@ tenant's metrics, which their cluster does anyway.
   3.2.7 monolithic on a volume, the gateway (two replicas, NodePort 30443),
   its certificate from a CA of its own (cert-manager), network policies:
   nothing in the namespace is reachable except the gateway; Mimir only from
-  the gateway and `kurnik-system`; the object store only from Mimir.
+  the gateway and `kurnik-system`; the object store only from Mimir, the
+  gateway and `kurnik-system`.
 - `config/monitoring/object-store/`: SeaweedFS 4.58, one pod on a volume,
   one access key allowed only on bucket `mimir`, which `kurnik init`
   creates. Left out when the installation names its own S3 store, which

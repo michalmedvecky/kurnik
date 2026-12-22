@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -252,7 +253,7 @@ func TestRestore(t *testing.T) {
 	w := newRestoreWorld(t)
 	w.ask(w.snapshot)
 
-	// 1. The present state is saved first.
+	// The present state is saved first.
 	w.step()
 	if c := w.condition(); w.phase() != RestoreSaving || c.Status != metav1.ConditionUnknown || !strings.Contains(c.Message, "present state") {
 		t.Fatalf("phase %s, condition %+v", w.phase(), c)
@@ -263,11 +264,21 @@ func TestRestore(t *testing.T) {
 		t.Fatalf("snapshots before the restore: %v", saved)
 	}
 
-	// 2. The snapshot is laid out for the node, encrypted.
+	w.laidOut()
+	w.oldGone()
+	w.begunAnew()
+	w.nodesCleaned()
+	w.reported(saved[0])
+}
+
+// laidOut checks that the snapshot waits for the node, encrypted.
+func (w *restoreWorld) laidOut() {
+	t := w.t
+	t.Helper()
 	w.until(RestoreRemoving)
 	script, download := w.script(), w.download()
-	if strings.Contains(script, "@") && strings.ContainsAny(strings.Join(leftOver(script), ""), "@") {
-		t.Errorf("not filled in: %v", leftOver(script))
+	if left := regexp.MustCompile(`@[A-Z0-9]+@`).FindAllString(script, -1); len(left) > 0 {
+		t.Errorf("not filled in: %v", left)
 	}
 	for _, want := range []string{`url = "https://192.0.2.1:30443/etcd-restore/v1/snapshot"`, "the gateway's CA\nPEM", w.snapshot} {
 		if !strings.Contains(script, want) {
@@ -288,7 +299,13 @@ func TestRestore(t *testing.T) {
 		t.Errorf("the node's etcd holds %q\n%s", got, log)
 	}
 
-	// 3. All of the old control plane goes before the new one starts.
+}
+
+// oldGone checks that all of the old control plane goes before the new one
+// starts.
+func (w *restoreWorld) oldGone() {
+	t := w.t
+	t.Helper()
 	w.step()
 	if _, held := w.plane().GetAnnotations()[annotationCAPIPaused]; !held {
 		t.Error("the control plane is not held while its machines go")
@@ -308,7 +325,13 @@ func TestRestore(t *testing.T) {
 	w.gone("web-cp-3")
 	w.until(RestoreStarting)
 
-	// 4. Cluster API begins anew, also when a controller writes the old status back.
+}
+
+// begunAnew checks that Cluster API runs kubeadm init, also when a controller
+// writes the old status back.
+func (w *restoreWorld) begunAnew() {
+	t := w.t
+	t.Helper()
 	w.step()
 	conds := clusterConditions(w.get())
 	if initialised(w.plane()) || initialised(w.get()) || meta.IsStatusConditionTrue(conds, "ControlPlaneInitialized") {
@@ -322,7 +345,7 @@ func TestRestore(t *testing.T) {
 	if initialised(w.plane()) || initialised(w.get()) {
 		t.Error("initialised again before the first node")
 	}
-	if w.r.Backups.now().IsZero() || w.script() == noRestore {
+	if w.script() == noRestore {
 		t.Error("the script is gone too early")
 	}
 	w.round()
@@ -335,13 +358,18 @@ func TestRestore(t *testing.T) {
 		t.Errorf("phase %s, %+v", w.phase(), w.condition())
 	}
 
-	// 5. The API answers: lost nodes go, others stay.
+}
+
+// nodesCleaned checks that lost nodes go as the API answers, and others stay.
+func (w *restoreWorld) nodesCleaned() {
+	t := w.t
+	t.Helper()
 	w.apiUp = true
 	foreign, own := etcdsnapshot.Node{Name: "foreign"}, etcdsnapshot.Node{Name: "by-hand"}
 	foreign.Annotations.Cluster, foreign.Annotations.Namespace, foreign.Annotations.Machine = "web", "tenant-other", "x"
 	w.nodes = append(w.nodes, foreign, own)
 	w.until(RestoreCompleting)
-	var left []string
+	left := make([]string, 0, len(w.nodes))
 	for _, n := range w.nodes {
 		left = append(left, n.Name)
 	}
@@ -352,7 +380,12 @@ func TestRestore(t *testing.T) {
 		t.Errorf("the download is still open: %v %v", w.download(), w.prepared())
 	}
 
-	// 6. The rest of the control plane, and the report.
+}
+
+// reported checks the end: the rest of the control plane, and the volumes.
+func (w *restoreWorld) reported(saved string) {
+	t := w.t
+	t.Helper()
 	w.initialise()
 	p := w.plane()
 	_ = unstructured.SetNestedField(p.Object, int64(1), "status", "availableReplicas")
@@ -370,20 +403,11 @@ func TestRestore(t *testing.T) {
 	if c.Status != metav1.ConditionTrue || c.Reason != ReasonRestored {
 		t.Errorf("condition %+v", c)
 	}
-	for _, want := range []string{"2026-12-21 18:00 UTC", saved[0], "does not delete: n1/s/vm-1-young.", "do not start: n1/s/vm-1-lost."} {
+	for _, want := range []string{"2026-12-21 18:00 UTC", saved, "does not delete: n1/s/vm-1-young.", "do not start: n1/s/vm-1-lost."} {
 		if !strings.Contains(c.Message, want) {
 			t.Errorf("the report lacks %q: %s", want, c.Message)
 		}
 	}
-}
-
-func leftOver(script string) (words []string) {
-	for _, f := range strings.FieldsFunc(script, func(r rune) bool { return strings.ContainsRune(" \n\"$", r) }) {
-		if len(f) > 2 && f[0] == '@' && strings.ToUpper(f) == f {
-			words = append(words, f)
-		}
-	}
-	return words
 }
 
 // gone finishes the deletion of machines, as Cluster API does.

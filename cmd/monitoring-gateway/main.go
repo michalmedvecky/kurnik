@@ -85,19 +85,21 @@ func run() error {
 		return err
 	}
 	creds := &monitoring.Credentials{}
-	synced, err := watchSecrets(ctx, cs, *namespace, monitoring.LabelCredential, func(list []*corev1.Secret) (int, []string) {
+	useCredentials := func(list []*corev1.Secret) (int, []string) {
 		m, skipped := monitoring.FromSecrets(list)
 		creds.Set(m)
 		return len(m), skipped
-	})
+	}
+	synced, err := watchSecrets(ctx, cs, *namespace, monitoring.LabelCredential, useCredentials)
 	if err != nil {
 		return err
 	}
 	downloads := monitoring.NewDownloads()
-	if _, err := watchSecrets(ctx, cs, *namespace, monitoring.LabelDownload, func(list []*corev1.Secret) (int, []string) {
+	useDownloads := func(list []*corev1.Secret) (int, []string) {
 		skipped := downloads.Set(list)
 		return len(list) - len(skipped), skipped
-	}); err != nil {
+	}
+	if _, err := watchSecrets(ctx, cs, *namespace, monitoring.LabelDownload, useDownloads); err != nil {
 		return err
 	}
 	gateway := monitoring.New(up, creds)

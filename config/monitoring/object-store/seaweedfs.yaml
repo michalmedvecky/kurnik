@@ -77,8 +77,9 @@ spec:
   ports:
   - { name: s3, port: 8333, targetPort: s3 }
 ---
-# Only Mimir and the operator, for the backups of clusters' etcd, reach the
-# object store.
+# Only Mimir, the operator, for the backups of clusters' etcd, and the
+# gateway, which passes one of them to a node that restores, reach the object
+# store.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

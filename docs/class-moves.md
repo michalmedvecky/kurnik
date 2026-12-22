@@ -23,7 +23,9 @@ one worker, and more for each further node.
 - The move needs room for one more node in the tenant's quota of addresses and
   on Proxmox, as an upgrade does.
 
-kurnik takes a [backup](cluster-backup.md) by itself before the move.
+kurnik takes a [backup](cluster-backup.md) by itself before the move. A
+cluster can be restored from its backups once it runs class `standard-v0.5.0`
+or newer.
 
 ## Start it
 

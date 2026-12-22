@@ -8,8 +8,8 @@ Not in these backups: the data on persistent volumes, and clusters with a
 hosted control plane, whose data is in the
 [backup of the management cluster](backup.md).
 
-Restoring a cluster from a backup is being built and comes in the same
-release. Until then an administrator can take the files out of an archive, see
+From a backup you can [take the same cluster back](#restore-a-cluster) to an
+earlier state. An administrator can also take the files out of an archive, see
 [below](#open-an-archive-by-hand).
 
 ## See the backups
@@ -61,6 +61,89 @@ snapshot before each upgrade of Kubernetes and each move to a newer class
 release, and keeps the last four of these besides the others. Snapshots of a
 deleted cluster stay for a week after its deletion and count in the tenant's
 quota until then; the list shows when they go (`spec.expires`).
+
+## Restore a cluster
+
+Do this when the control plane is lost, or when something was deleted that you
+cannot make again. The cluster goes back in place: its name, address,
+certificates and kubeconfigs stay. The owner can do it, and so can the
+platform's administrator.
+
+It needs:
+
+- a cluster on class `standard-v0.5.0` or newer. Backups of older clusters are
+  taken too, but their nodes cannot start from one: [move the
+  cluster](class-moves.md) before you need it;
+- a snapshot of the same cluster, at the same minor version of Kubernetes or
+  the one before;
+- managed monitoring in the installation. The new node fetches the snapshot
+  through its gateway.
+
+```shell
+kurnik cluster restore web --tenant team-a --snapshot web-20261222-000011
+```
+
+The command says what is lost, asks you to type the cluster's name and then
+follows the restore. Stopping the command does not stop the restore.
+
+What it means:
+
+- **All that was made or changed since the snapshot is lost.** What was deleted
+  since then comes back, also rights and Secrets that you took away.
+- **Volumes keep their present data.** Only the Kubernetes objects go back. A
+  volume made since the snapshot stays on Proxmox but the cluster no longer
+  knows it; one deleted since then is back in the list but has no disk. The
+  message at the end names both.
+- **The API does not answer for some minutes**, and nothing is rescheduled
+  meanwhile. Applications on the workers keep running. All control-plane nodes
+  are replaced, and so are workers made since the snapshot.
+- kurnik first takes a snapshot of the present state (reason
+  `before-restore`), if etcd still answers. With it you can go back again.
+
+### Without the command
+
+A restore is two annotations on the `Cluster`, both with the snapshot's name.
+Set the first alone and the refusal says what would be lost:
+
+```shell
+kubectl annotate cluster web -n tenant-team-a --overwrite \
+  kurnik.run/etcd-restore-snapshot=web-20261222-000011
+```
+
+Then set both in one edit to start it:
+
+```shell
+kubectl annotate cluster web -n tenant-team-a --overwrite \
+  kurnik.run/etcd-restore-snapshot=web-20261222-000011 \
+  kurnik.run/etcd-restore-confirm=web-20261222-000011
+```
+
+The first annotation may stay afterwards; it starts nothing again by itself.
+To restore the same snapshot once more, remove it first.
+
+### Follow and cancel
+
+The condition `EtcdRestore` of the `Cluster` says how far it is:
+
+| Status and reason | Meaning |
+| --- | --- |
+| Unknown, `SavingPresentState` | A snapshot of the present state is taken. |
+| Unknown, `PreparingSnapshot` | The snapshot is made ready for the new node. |
+| Unknown, `RemovingControlPlane` | The old control-plane nodes are deleted. |
+| Unknown, `StartingControlPlane` | The first new node starts from the snapshot. |
+| Unknown, `CompletingControlPlane` | The other nodes join. |
+| True, `Restored` | Done. The message names volumes to look at. |
+| False, `NotRestored` | Cancelled or called off before anything changed. The message says why. |
+
+During the first two you can cancel; nothing has changed yet:
+
+```shell
+kubectl annotate cluster web -n tenant-team-a kurnik.run/etcd-restore-snapshot-
+```
+
+Later there is nothing to go back to, and the restore goes on until it is
+done. If it waits, the message says what for. The usual reasons are those of
+any new node, see [troubleshooting](troubleshooting.md).
 
 ## For the administrator
 

@@ -41,18 +41,6 @@ import (
 func (l *lab) backupCheck(cluster string) {
 	t := l.t
 	t.Helper()
-	secret := func(name string) map[string]string {
-		t.Helper()
-		var s struct{ Data map[string][]byte }
-		if err := json.Unmarshal([]byte(l.must("", "-n", "kurnik-system", "get", "secret", name, "-o", "json")), &s); err != nil {
-			t.Fatal(err)
-		}
-		out := map[string]string{}
-		for k, v := range s.Data {
-			out[k] = string(v)
-		}
-		return out
-	}
 	if l.jsonpath("-n", "kurnik-system", "get", "secret", "kurnik-etcd-store", "--ignore-not-found", "-o", "name") == "" {
 		t.Log("the installation has no store for backups; the check is skipped")
 		return
@@ -105,14 +93,8 @@ func (l *lab) backupCheck(cluster string) {
 	l.must("", "-n", l.ns, "annotate", "cluster", cluster, "kurnik.run/etcd-backup-keep-")
 
 	// The archive in the store, opened with the tenant's key.
-	store := secret("kurnik-etcd-store")
-	bucket := &objectstore.Bucket{Endpoint: store["endpoint"], Name: store["bucket"], Region: store["region"],
-		AccessKey: store["accessKeyID"], Secret: store["secretAccessKey"], Insecure: store["insecure"] == "true", Timeout: time.Minute}
-	if strings.HasSuffix(strings.SplitN(bucket.Endpoint, ":", 2)[0], ".svc") {
-		address, stop := l.forward("kurnik-monitoring", "deploy/seaweedfs", 8333)
-		defer stop()
-		bucket.Endpoint = address
-	}
+	bucket, bundled, stop := l.etcdStore()
+	defer stop()
 	inst := l.jsonpath("-n", "kurnik-system", "get", "configmap", "kurnik-installation", "-o", "jsonpath={.data.id}")
 	tenantUID := l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.metadata.uid}")
 	key := etcdarchive.Snapshot{Owner: etcdarchive.Owner{Installation: inst, Tenant: l.tenant, TenantUID: tenantUID,
@@ -124,7 +106,7 @@ func (l *lab) backupCheck(cluster string) {
 		return
 	}
 	defer func() { _ = body.Close() }()
-	id, err := age.ParseHybridIdentity(secret("etcd-backup-key-" + tenantUID)["identity"])
+	id, err := age.ParseHybridIdentity(l.secret("kurnik-system", "etcd-backup-key-"+tenantUID)["identity"])
 	if err != nil {
 		t.Errorf("the tenant's key: %v", err)
 		return
@@ -142,16 +124,43 @@ func (l *lab) backupCheck(cluster string) {
 	t.Logf("the archive opens: etcd %s, revision %d, database of %d bytes", m.EtcdVersion, m.Revision, m.SnapshotSize)
 
 	// Another key of the same store opens nothing of the backups.
-	if store["endpoint"] == "seaweedfs.kurnik-monitoring.svc:8333" {
-		var s struct{ Data map[string][]byte }
-		_ = json.Unmarshal([]byte(l.must("", "-n", "kurnik-monitoring", "get", "secret", "mimir-s3", "-o", "json")), &s)
+	if bundled {
+		s := l.secret("kurnik-monitoring", "mimir-s3")
 		mimir := *bucket
-		mimir.AccessKey, mimir.Secret = string(s.Data["MIMIR_S3_ACCESS_KEY_ID"]), string(s.Data["MIMIR_S3_SECRET_ACCESS_KEY"])
+		mimir.AccessKey, mimir.Secret = s["MIMIR_S3_ACCESS_KEY_ID"], s["MIMIR_S3_SECRET_ACCESS_KEY"]
 		if b, err := mimir.Get(t.Context(), key); err == nil {
 			_ = b.Close()
 			t.Error("Mimir's key reads the backups")
 		}
 	}
+}
+
+// secret returns the data of a Secret.
+func (l *lab) secret(ns, name string) map[string]string {
+	l.t.Helper()
+	var s struct{ Data map[string][]byte }
+	if err := json.Unmarshal([]byte(l.must("", "-n", ns, "get", "secret", name, "-o", "json")), &s); err != nil {
+		l.t.Fatal(err)
+	}
+	out := map[string]string{}
+	for k, v := range s.Data {
+		out[k] = string(v)
+	}
+	return out
+}
+
+// etcdStore opens the store of the backups, and tells whether it is the
+// bundled one.
+func (l *lab) etcdStore() (b *objectstore.Bucket, bundled bool, stop func()) {
+	l.t.Helper()
+	s := l.secret("kurnik-system", "kurnik-etcd-store")
+	b = &objectstore.Bucket{Endpoint: s["endpoint"], Name: s["bucket"], Region: s["region"],
+		AccessKey: s["accessKeyID"], Secret: s["secretAccessKey"], Insecure: s["insecure"] == "true", Timeout: time.Minute}
+	if b.Endpoint != "seaweedfs.kurnik-monitoring.svc:8333" {
+		return b, false, func() {}
+	}
+	b.Endpoint, stop = l.forward("kurnik-monitoring", "deploy/seaweedfs", 8333)
+	return b, true, stop
 }
 
 // forward opens a port of the management cluster on this host.
