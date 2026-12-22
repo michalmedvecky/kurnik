@@ -172,7 +172,7 @@ status:
   - { type: ControlPlaneInitialized, status: "True", reason: Initialized, message: "", lastTransitionTime: "2026-12-16T08:40:00Z" }
   - { type: ControlPlaneAvailable, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-16T08:50:00Z" }
   - { type: WorkersAvailable, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-16T09:00:00Z" }
-  - { type: EtcdBackup, status: "True", reason: Stored, message: "Last snapshot at 2026-12-22 06:00 UTC", lastTransitionTime: "2026-12-16T09:00:00Z" }
+  - { type: EtcdBackup, status: "True", reason: Stored, message: "The last snapshot is of 2026-12-22 07:15 UTC. One is taken every 6 h and 28 are kept.", lastTransitionTime: "2026-12-16T09:00:00Z" }
 ---
 # Granted, with an autoscaled pool that is growing: one worker is still
 # being created.
@@ -206,7 +206,7 @@ status:
   - { type: ControlPlaneInitialized, status: "True", reason: Initialized, message: "", lastTransitionTime: "2026-12-16T10:40:00Z" }
   - { type: ControlPlaneAvailable, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-16T10:50:00Z" }
   - { type: WorkersAvailable, status: "False", reason: NotAvailable, message: "1 of 2 workers available", lastTransitionTime: "2026-12-17T09:30:00Z" }
-  - { type: EtcdBackup, status: "False", reason: QuotaUsedUp, message: "The last snapshot did not fit in the tenant's quota for backups, 10 GiB, and was not stored. Nothing was deleted to make room", lastTransitionTime: "2026-12-22T06:00:00Z" }
+  - { type: EtcdBackup, status: "False", reason: QuotaUsedUp, message: "The new snapshot does not fit in the tenant's quota for backups, and kurnik deletes none to make room. Lower the annotation kurnik.run/etcd-backup-keep, or ask the platform's administrator for a larger spec.quota.etcdBackups.storageGiB. There is no snapshot of this cluster.", lastTransitionTime: "2026-12-22T06:00:00Z" }
 ---
 # Admitted and paused, waiting for quota.
 apiVersion: cluster.x-k8s.io/v1beta2
