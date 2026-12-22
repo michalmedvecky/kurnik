@@ -12,8 +12,8 @@ the charts of a cluster that leaves its add-on set. An add-on hand-over avoids t
 
 ## Decision
 
-- **Running clusters can move** to another release of their class family, in 0.3. The operator hands the
-  add-ons over and upgrades them in place, then every node is replaced once, control plane first.
+- **Running clusters can move** to a newer class release, in 0.3. The cluster is upgraded in place and
+  every node is replaced once.
 - **Forward only.** A move can be cancelled, by putting the old class name back, until the add-ons begin
   to change. After that the way out of a problem is a fixed newer release.
 - **The cluster's owner starts it,** by changing `spec.topology.classRef.name`; an administrator can too.
@@ -21,8 +21,13 @@ the charts of a cluster that leaves its add-on set. An add-on hand-over avoids t
 
 ## Consequences
 
-- Class releases still never change (decision 0033). New rules for a release are in section 5 of the
-  proposal: its add-ons must work on nodes of the release before it, chart names stay, and it changes only
-  what Cluster API lets change on a running control plane.
+- The design is the team's, not part of the decision: the operator hands the add-ons over and upgrades
+  them first, then replaces the control plane, then the workers.
+- Class releases still never change (decision 0033). Each release names the releases a cluster may come
+  from, and its add-ons must work on nodes of every one of them. The other new rules for a release are in
+  section 5 of the proposal.
+- This covers releases of one class family, for families with control-plane machines. Two things stay
+  open: moving the management cluster from `standard` to `standard-ha` (spec section 11), and moves of
+  class `hosted`.
 - A move and a change of the Kubernetes version are two steps, never one edit.
 - Until the move is released, the webhook refuses it as before (`[ClassChange]`).

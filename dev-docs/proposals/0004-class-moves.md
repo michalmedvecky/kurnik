@@ -67,7 +67,8 @@ spec:
 ```
 
 1. `kubectl apply`. The webhook refuses at once what can never work, and says
-   why: another class family, an older release, a class that does not offer
+   why: another class family, a release that does not list the present one
+   (annotation `kurnik.run/moves-from` on the class, section 5), a class that does not offer
    the cluster's Kubernetes version, or a Kubernetes version change in the
    same edit. One step at a time keeps the cause of a failure clear.
 2. The cluster shows what it waits for or is doing (section 4).
@@ -94,7 +95,7 @@ it (`kurnik.run/paused-by-platform`). The move reuses that.
 
 | Step | What the operator does | If it stops here |
 | --- | --- | --- |
-| 1. Check | The webhook admits the new class and pauses the cluster. The operator checks that all machines are up to date, no rollout is running, all chart records are Ready, and the quota covers the surge machine (it already reserves one per pool). | The cluster stays as it was, paused, with the reason shown. Setting the old class name back cancels the move. |
+| 1. Check | The webhook admits the new class and pauses the cluster. The operator checks that all machines are up to date, no rollout is running, all chart records are Ready, and the quota covers the surge machine (it already reserves one per pool). | The cluster stays as it was, paused, with the reason shown. Setting the old class name back cancels the move; until step 5 the webhook allows that, and the operator then takes back what steps 3 and 4 did: nodes and chart records are no longer paused, and CAAPH puts its finalizers back. |
 | 2. Snapshot | Takes an etcd snapshot if proposal 0005 (issue #115) is built. | As above. |
 | 3. Hold nodes | Puts `cluster.x-k8s.io/paused` on the control plane and every `MachineDeployment`, so new templates replace nothing yet. | As above. |
 | 4. Detach add-ons | On each old chart record whose release name and namespace are also in the new set: pause it, then remove CAAPH's finalizer. Charts that the new set no longer has are left alone, so CAAPH uninstalls them properly. | The charts keep running. The operator goes on after a restart: each step can be repeated. |
@@ -120,10 +121,13 @@ seconds, but it is not zero. This is derived from the source, not tested. An
 
 ## 5. Rules for class releases
 
-Added to decision 0033 when this is accepted:
+They add to decision 0033:
 
-- **Add-on set N must work on nodes of release N-1**, because add-ons move
-  first. This covers what nodes get before they are replaced.
+- **Each release names the releases a cluster may come from**, in the
+  annotation `kurnik.run/moves-from` of its `ClusterClass`. Its add-on set must
+  work on nodes of every one of them, because add-ons move first. If the
+  add-on step of a move to release N fails, the nodes are still on N-1, so the
+  fixed release N+1 names both.
 - **A move is tested for each pair the release supports.** Helm cannot change
   some fields in place (a Deployment's selector, for example), and Cilium
   supports upgrades of one minor version at a time. If a chart needs a step
@@ -147,7 +151,7 @@ Two changes, to be proven by the same probe:
 1. The announcement policy skips control-plane nodes (tested in run 3) and
    nodes that are being removed. The operator marks such a node before its
    drain, through Cluster API's pre-drain hook, and waits until the lease has
-   moved. The node part is **not tested**.
+   moved. Built since, in class `standard-v0.3.1` (PR 177).
 2. If that is not enough, a shorter lease. It costs more API writes and only
    shortens the gap.
 
@@ -227,7 +231,8 @@ start it.
 
 The code is on the throwaway branch `claude/spike-class-move-etcd-restore`,
 which must not be merged: it switches the refusal off. It adds a test class
-`standard-v0.3.1`, which is `standard-v0.3.0` with a restore hook and one
+`standard-v0.3.1` (not the release of that name, which came later), which is
+`standard-v0.3.0` with a restore hook and one
 changed Cilium value, so that the chart is really upgraded.
 
 **Local**, the real CAAPH v0.6.6 against an API server without nodes:
