@@ -13,6 +13,11 @@ series="${KUBERNETES_VERSION%.*}"
 mkdir -p "$BUILD"
 git clone -q --depth 1 --branch "$IMAGE_BUILDER_REF" https://github.com/kubernetes-sigs/image-builder "$BUILD/image-builder"
 cd "$BUILD/image-builder/images/capi"
+# image-builder pulls kubeadm's images with a v1beta3 configuration, which
+# kubeadm 1.37 no longer reads. Its main branch has v1beta4, for 1.31 and later.
+config=ansible/roles/kubernetes/templates/etc/kubeadm.yml
+sed -i 's|kubeadm.k8s.io/v1beta3|kubeadm.k8s.io/v1beta4|' "$config"
+grep -q 'kubeadm.k8s.io/v1beta4' "$config"
 # image-builder needs a newer Ansible than the runner's: give it its own.
 python3 -m venv "$BUILD/venv"
 export PATH="$BUILD/venv/bin:$PWD/.local/bin:$HOME/.local/bin:$PATH"

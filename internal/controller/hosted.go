@@ -56,7 +56,8 @@ import (
 )
 
 // ImageHostedEtcd is the datastore of a hosted control plane, the version
-// kubeadm gives Kubernetes 1.36.
+// kubeadm gives Kubernetes 1.36. Clusters of 1.37 run on it too; they only
+// lack the streamed lists of etcd 3.7.
 var ImageHostedEtcd = "registry.k8s.io/etcd:3.6.8-0"
 
 const (

@@ -11,8 +11,19 @@ kubectl -n kurnik-system get clusterclasses -o \
   custom-columns='NAME:.metadata.name,VERSIONS:.metadata.annotations.kurnik\.run/kubernetes-versions'
 ```
 
+Kubernetes 1.37 needs class `standard-v0.6.0` or `hosted-v0.2.0`. [Move the
+cluster to a newer class](class-moves.md) first if yours does not offer the
+version; hosted clusters cannot move yet.
+
 Any other version is refused with `[UnsupportedVersion]`. Go up only, and by
 one minor version at a time. There is no way back to the older version.
+
+For a `standard-*` cluster, look for a fresh backup before you start:
+`kubectl -n tenant-<tenant> get etcdsnapshots`. kurnik takes one more when the
+upgrade begins, but the upgrade does not wait for it. [Restoring a
+backup](cluster-backup.md#restore-a-cluster) brings the cluster's objects back,
+on the newer version. A `hosted-*` cluster has no backups of its own; it is part
+of the [management cluster's](backup.md).
 
 ## 2. Import its node template (platform administrator)
 
@@ -32,7 +43,7 @@ In the cluster's file, then `kubectl apply`, or directly:
 
 ```shell
 kubectl -n tenant-<tenant> patch cluster <cluster> --type=merge \
-  -p '{"spec":{"topology":{"version":"v1.36.8"}}}'
+  -p '{"spec":{"topology":{"version":"v1.37.4"}}}'
 ```
 
 No extra quota is needed: the spare machine of the control plane and of each

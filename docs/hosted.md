@@ -41,7 +41,7 @@ kurnik init --environment environment.yaml --token-file token \
   `kurnik init` says so. Move it by
   [backup and restore](backup.md#adding-hosted-control-planes).
 
-**Check:** `kubectl -n kurnik-system get clusterclass` lists `hosted-v0.1.0`.
+**Check:** `kubectl -n kurnik-system get clusterclass` lists `hosted-v0.2.0`.
 
 ## Make a cluster
 
@@ -51,7 +51,7 @@ kind: Cluster
 metadata: { name: api, namespace: tenant-team-a }
 spec:
   topology:
-    classRef: { name: hosted-v0.1.0, namespace: kurnik-system }
+    classRef: { name: hosted-v0.2.0, namespace: kurnik-system }
     version: v1.36.7
     workers:
       machineDeployments:
@@ -71,7 +71,9 @@ kubeconfig as for [any other cluster](install.md).
 ## Upgrade Kubernetes
 
 As for [any other cluster](upgrade-kubernetes.md). The control plane needs no
-template, the workers do.
+template, the workers do. Kubernetes 1.37 needs class `hosted-v0.2.0`: a hosted
+cluster made from `hosted-v0.1.0` stays on 1.36, because hosted clusters cannot
+move to a newer class yet.
 
 ## Quota
 

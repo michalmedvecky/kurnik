@@ -85,7 +85,10 @@ jobs:
 
       - name: Show the end of the log
         if: failure()
-        run: test/nested/annotate.sh /mnt/node-image.log 60
+        run: |
+          grep -m 3 -A 2 'fatal:' /mnt/node-image.log > /mnt/node-image-errors.log || true
+          test/nested/annotate.sh /mnt/node-image-errors.log
+          test/nested/annotate.sh /mnt/node-image.log 60
 
       - name: Save the image
         if: steps.cache.outputs.cache-hit != 'true'
