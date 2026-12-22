@@ -85,12 +85,25 @@ func run() error {
 		return err
 	}
 	creds := &monitoring.Credentials{}
-	synced, err := watchCredentials(ctx, cs, *namespace, creds)
+	useCredentials := func(list []*corev1.Secret) (int, []string) {
+		m, skipped := monitoring.FromSecrets(list)
+		creds.Set(m)
+		return len(m), skipped
+	}
+	synced, err := watchSecrets(ctx, cs, *namespace, monitoring.LabelCredential, useCredentials)
 	if err != nil {
 		return err
 	}
-
+	downloads := monitoring.NewDownloads()
+	useDownloads := func(list []*corev1.Secret) (int, []string) {
+		skipped := downloads.Set(list)
+		return len(list) - len(skipped), skipped
+	}
+	if _, err := watchSecrets(ctx, cs, *namespace, monitoring.LabelDownload, useDownloads); err != nil {
+		return err
+	}
 	gateway := monitoring.New(up, creds)
+	gateway.Downloads = downloads
 	gateway.Ready = synced
 
 	mux := http.NewServeMux()
@@ -139,11 +152,12 @@ func run() error {
 	return srv.Shutdown(shutdown)
 }
 
-// watchCredentials keeps creds equal to the labelled Secrets of namespace.
-// It returns whether the first list is in.
-func watchCredentials(ctx context.Context, cs kubernetes.Interface, namespace string,
-	creds *monitoring.Credentials) (func() bool, error) {
-	sel := labels.Set{monitoring.LabelCredential: "true"}.AsSelector().String()
+// watchSecrets calls use with all Secrets of namespace that have the label,
+// at the start and when one changes. use returns how many it took and the
+// names of those it did not. watchSecrets returns whether the first list is in.
+func watchSecrets(ctx context.Context, cs kubernetes.Interface, namespace, label string,
+	use func([]*corev1.Secret) (int, []string)) (func() bool, error) {
+	sel := labels.Set{label: "true"}.AsSelector().String()
 	f := informers.NewSharedInformerFactoryWithOptions(cs, 10*time.Minute, informers.WithNamespace(namespace),
 		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = sel }))
 	inf := f.Core().V1().Secrets()
@@ -153,15 +167,14 @@ func watchCredentials(ctx context.Context, cs kubernetes.Interface, namespace st
 		defer mu.Unlock()
 		list, err := inf.Lister().Secrets(namespace).List(labels.Everything())
 		if err != nil {
-			slog.Error("listing credentials", "error", err)
+			slog.Error("listing Secrets", "label", label, "error", err)
 			return
 		}
-		m, skipped := monitoring.FromSecrets(list)
-		creds.Set(m)
+		n, skipped := use(list)
 		if len(skipped) > 0 {
-			slog.Warn("credential Secrets skipped: not well-formed, or a token claimed twice", "secrets", skipped)
+			slog.Warn("Secrets skipped: not well-formed, or a token claimed twice", "label", label, "secrets", skipped)
 		}
-		slog.Info("credentials loaded", "count", len(m))
+		slog.Info("Secrets loaded", "label", label, "count", n)
 	}
 	h := cache.ResourceEventHandlerFuncs{
 		AddFunc: func(any) { reload() },

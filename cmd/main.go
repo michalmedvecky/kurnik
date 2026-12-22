@@ -286,11 +286,19 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "address-handover")
 		os.Exit(1)
 	}
-	if err := (&controller.EtcdBackupReconciler{
+	backups := &controller.EtcdBackupReconciler{
 		Client: mgr.GetClient(), Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
 		SpoolDir: spoolDir,
-	}).SetupWithManager(mgr); err != nil {
+	}
+	if err := backups.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "etcd-backup")
+		os.Exit(1)
+	}
+	if err := (&controller.EtcdRestoreReconciler{
+		Client: mgr.GetClient(), Live: mgr.GetAPIReader(), Backups: backups,
+		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "etcd-restore")
 		os.Exit(1)
 	}
 	if err := vmFirewalls.SetupWithManager(mgr); err != nil {

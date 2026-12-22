@@ -125,6 +125,8 @@ type credentialKey struct{}
 // Gateway is the HTTP handler in front of Mimir.
 type Gateway struct {
 	Credentials *Credentials
+	// Downloads serves the snapshots of restores; nil serves none.
+	Downloads *Downloads
 	// Ready tells whether the credentials are loaded. Until then the gateway
 	// answers 503, not 401: an agent sends a batch again after a 5xx and
 	// drops it after a 4xx. Traffic can come before the pod is ready, when
@@ -172,6 +174,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if g.Ready != nil && !g.Ready() {
 		http.Error(w, "credentials not loaded yet, try again", http.StatusServiceUnavailable)
+		return
+	}
+	if g.Downloads != nil && raw == DownloadPath {
+		g.Downloads.ServeHTTP(w, r)
 		return
 	}
 	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")

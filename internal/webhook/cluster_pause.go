@@ -64,7 +64,7 @@ func (p ClusterPause) Handle(ctx context.Context, req admission.Request) admissi
 	switch req.Operation {
 	case admissionv1.Create:
 	case admissionv1.Update:
-		return p.checkUpdate(ctx, req)
+		return warnTooLate(req, p.checkUpdate(ctx, req))
 	default:
 		return admission.Allowed("")
 	}
@@ -164,7 +164,7 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 	}
 	refs := restorePlatformFields(oldU, newU)
 	// Before the version check, whose advice is not for a cluster that moves.
-	moved, denied, err := p.admitClassMove(ctx, oldU, newU)
+	begun, denied, err := p.admitStateChange(ctx, oldU, newU)
 	if err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
 	} else if denied != "" {
@@ -182,7 +182,7 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 	if denied != "" {
 		return admission.Denied(denied)
 	}
-	if !restore && oldOIDC == nil && !ownOIDC && !refs && !moved && raise == "" {
+	if !restore && oldOIDC == nil && !ownOIDC && !refs && !begun && raise == "" {
 		return admission.Allowed("")
 	}
 	if raise != "" {
@@ -209,6 +209,17 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
 	return admission.PatchResponseFromRaw(req.Object.Raw, out)
+}
+
+// admitStateChange decides what a restore of etcd or a move to another class
+// has to say to an update. changed says that it changed newU.
+func (p ClusterPause) admitStateChange(ctx context.Context, oldU, newU *unstructured.Unstructured) (changed bool, denied string, err error) {
+	restored, denied, err := p.admitRestore(ctx, oldU, newU)
+	if err != nil || denied != "" {
+		return false, denied, err
+	}
+	moved, denied, err := p.admitClassMove(ctx, oldU, newU)
+	return restored || moved, denied, err
 }
 
 // droppedFinalizer returns a finalizer of the platform or of Cluster API that

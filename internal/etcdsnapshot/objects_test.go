@@ -1,0 +1,109 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package etcdsnapshot
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
+)
+
+func TestObjects(t *testing.T) {
+	var deleted []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodDelete:
+			var o metav1.DeleteOptions
+			if err := json.NewDecoder(r.Body).Decode(&o); err != nil || o.Preconditions == nil || *o.Preconditions.UID != "u1" {
+				t.Errorf("deletion without the node's UID: %+v %v", o, err)
+			}
+			deleted = append(deleted, r.URL.Path)
+			if strings.HasSuffix(r.URL.Path, "/gone") {
+				w.WriteHeader(http.StatusNotFound)
+			}
+			if strings.HasSuffix(r.URL.Path, "/kept") {
+				w.WriteHeader(http.StatusForbidden)
+			}
+		case r.URL.Path == "/api/v1/nodes" && strings.Contains(r.Header.Get("Accept"), "as=PartialObjectMetadataList"):
+			_, _ = io.WriteString(w, `{"items":[{"metadata":{"name":"web-1","uid":"u1","annotations":{"other":"x",
+				"cluster.x-k8s.io/cluster-name":"web","cluster.x-k8s.io/cluster-namespace":"tenant-a","cluster.x-k8s.io/machine":"web-m"}}},
+				{"metadata":{"name":"own"}}]}`)
+		case r.URL.Path == "/api/v1/persistentvolumes":
+			_, _ = io.WriteString(w, `{"items":[{"spec":{"csi":{"driver":"d","volumeHandle":"r/n/s/vm-1-pvc"}}},
+				{"spec":{"csi":{"driver":"else","volumeHandle":"x"}}},{"spec":{"nfs":{"path":"/"}}}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	ctx, config := t.Context(), &rest.Config{Host: srv.URL}
+	nodes, err := Nodes(ctx, config)
+	if err != nil || len(nodes) != 2 || nodes[0].Name != "web-1" || nodes[0].UID != "u1" || nodes[0].Annotations.Cluster != "web" ||
+		nodes[0].Annotations.Namespace != "tenant-a" || nodes[0].Annotations.Machine != "web-m" {
+		t.Errorf("nodes %+v, %v", nodes, err)
+	}
+	if v, err := Volumes(ctx, config, "d"); err != nil || !slices.Equal(v, []string{"r/n/s/vm-1-pvc"}) {
+		t.Errorf("volumes %v, %v", v, err)
+	}
+	for name, ok := range map[string]bool{"web-1": true, "gone": true, "kept": false, "../../namespaces/kube-system": false} {
+		if err := DeleteNode(ctx, config, Node{Name: name, UID: "u1"}); (err == nil) != ok {
+			t.Errorf("deleting node %s: %v", name, err)
+		}
+	}
+	if len(deleted) != 3 {
+		t.Errorf("deletions %v", deleted)
+	}
+}
+
+// A tenant's API server cannot fill the operator's memory with a list.
+func TestHostileLists(t *testing.T) {
+	var item string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"items":[`)
+		chunk := strings.Repeat(item, 1000)
+		for range 100000 {
+			if _, err := io.WriteString(w, chunk); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	config := &rest.Config{Host: srv.URL}
+	for _, item = range []string{`{},`, `{"metadata":{"annotations":{"a":""}},"spec":{}},`} {
+		for what, f := range map[string]func() error{
+			"nodes":   func() error { _, err := Nodes(t.Context(), config); return err },
+			"volumes": func() error { _, err := Volumes(t.Context(), config, "d"); return err },
+		} {
+			var err error
+			if heap := peakHeap(func() { err = f() }); err == nil || heap > 96 {
+				t.Errorf("%s of %q: %d MiB, %v", what, item, heap, err)
+			}
+		}
+	}
+	// Many items that fit in the size.
+	var l items[Node]
+	if err := json.Unmarshal([]byte("["+strings.Repeat("{},", maxItems)+"{}]"), &l); err == nil || len(l) > maxItems+1 {
+		t.Errorf("%d items, %v", len(l), err)
+	}
+}

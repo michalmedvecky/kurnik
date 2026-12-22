@@ -8,8 +8,8 @@ Not in these backups: the data on persistent volumes, and clusters with a
 hosted control plane, whose data is in the
 [backup of the management cluster](backup.md).
 
-Restoring a cluster from a backup is being built and comes in the same
-release. Until then an administrator can take the files out of an archive, see
+From a backup you can [take the same cluster back](#restore-a-cluster) to an
+earlier state. An administrator can also take the files out of an archive, see
 [below](#open-an-archive-by-hand).
 
 ## See the backups
@@ -62,11 +62,118 @@ release, and keeps the last four of these besides the others. Snapshots of a
 deleted cluster stay for a week after its deletion and count in the tenant's
 quota until then; the list shows when they go (`spec.expires`).
 
+## Restore a cluster
+
+Do this when the control plane is lost, or when something was deleted that you
+cannot make again. The cluster goes back in place: its name, address,
+certificates and kubeconfigs stay. The owner can do it, and so can the
+platform's administrator.
+
+It needs:
+
+- a cluster on class `standard-v0.5.0` or newer. Backups of older clusters are
+  taken too, but their nodes cannot start from one: [move the
+  cluster](class-moves.md) before you need it;
+- a snapshot of the same cluster, at the same minor version of Kubernetes or
+  the one before;
+- managed monitoring in the installation. The new node fetches the snapshot
+  through its gateway.
+
+```shell
+kurnik cluster restore web --tenant team-a --snapshot web-20261222-000011
+```
+
+The command says what is lost, asks you to type the cluster's name and then
+follows the restore. Stopping the command does not stop the restore.
+
+What it means:
+
+- **All that was made or changed since the snapshot is lost.** What was deleted
+  since then comes back, also rights and Secrets that you took away.
+- **Volumes keep their present data.** Only the Kubernetes objects go back. A
+  volume made since the snapshot stays on Proxmox but the cluster no longer
+  knows it; one deleted since then is back in the list but has no disk. The
+  message at the end names both.
+- **The API does not answer for some minutes**, and nothing is rescheduled
+  meanwhile. Applications on the workers keep running. All control-plane nodes
+  are replaced, and so are workers made since the snapshot.
+- **kurnik first takes a snapshot of the present state** (reason
+  `before-restore`), with which you can go back again. If etcd no longer
+  answers, the restore goes on without it. If etcd answers but the snapshot
+  cannot be stored, the restore is called off. Only when backups are off or the
+  tenant's quota is full is none taken, and the question before the restore
+  says so.
+- **What kurnik gives the cluster is applied again** after the restore: the
+  owners' rights as they are now, not as they were, the credential for metrics
+  and the add-ons' present versions.
+
+### Without the command
+
+A restore is two annotations on the `Cluster`, both with the snapshot's name.
+Set the first alone and the refusal says what would be lost:
+
+```shell
+kubectl annotate cluster web -n tenant-team-a --overwrite \
+  kurnik.run/etcd-restore-snapshot=web-20261222-000011
+```
+
+Then set both in one edit to start it:
+
+```shell
+kubectl annotate cluster web -n tenant-team-a --overwrite \
+  kurnik.run/etcd-restore-snapshot=web-20261222-000011 \
+  kurnik.run/etcd-restore-confirm=web-20261222-000011
+```
+
+The first annotation may stay afterwards; it starts nothing again by itself.
+To restore the same snapshot once more, remove it first. The second is good
+for one edit, and kurnik takes it off at once. **Do not keep the two in a file
+that a GitOps tool applies**: whenever the first is removed, the tool would
+start the restore again.
+
+### Follow and cancel
+
+The condition `EtcdRestore` of the `Cluster` says how far it is:
+
+| Status and reason | Meaning |
+| --- | --- |
+| Unknown, `SavingPresentState` | A snapshot of the present state is taken. |
+| Unknown, `PreparingSnapshot` | The snapshot is made ready for the new node. Errors are tried again for 15 minutes. |
+| Unknown, `RemovingControlPlane` | The old control-plane nodes are deleted. |
+| Unknown, `StartingControlPlane` | The first new node starts from the snapshot. |
+| Unknown, `CompletingControlPlane` | The other nodes join. |
+| True, `Restored` | Done. The message names volumes to look at. |
+| False, `NotRestored` | Cancelled or called off before anything changed. The message says why. |
+
+During the first two you can cancel; nothing has changed yet:
+
+```shell
+kubectl annotate cluster web -n tenant-team-a kurnik.run/etcd-restore-snapshot-
+```
+
+Later there is nothing to go back to, and the restore goes on until it is
+done. If it waits, the message says what for:
+
+- **An old node is not removed.** Its VM must be gone before the new control
+  plane starts, or two would run with one address. If its Proxmox host is
+  down, the administrator brings it back, or makes sure that it stays off and
+  deletes the VM.
+- **A new node does not start.** The usual reasons are those of any node, see
+  [troubleshooting](troubleshooting.md). A node has 15 minutes, in which it
+  also downloads and unpacks the snapshot, before it is replaced.
+- **A new node is lost before the restore is done, or the snapshot was the
+  wrong one.** Start a restore again, of the same snapshot or another. It
+  takes the place of the one under way; if its snapshot cannot be read, the
+  one before goes on. For the same one, remove the annotation
+  `kurnik.run/etcd-restore-snapshot` first; the command does that for you.
+
 ## For the administrator
 
 **Where backups go.** To the object store that managed monitoring uses. With
 your own S3 store (`kurnik init --monitoring-s3-endpoint` and the options with
-it) they are in the same bucket, under `etcd/`. Otherwise they are in the
+it) they are in the same bucket, under `etcd/`; during a restore, a copy for the
+new node is under `etcd-restore/`. The key of the store must allow both.
+Otherwise they are in the
 bundled store. That one runs on the management host and is lost with it, so
 **use your own store in production**. An installation with
 `--monitoring=false` has backups only when you name your own store. If you

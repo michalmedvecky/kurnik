@@ -463,7 +463,7 @@ func (r *ClusterReconciler) machinesFit(ctx context.Context, c *unstructured.Uns
 
 // releaseDeleted ends what the platform paused of a Cluster being deleted.
 func (r *ClusterReconciler) releaseDeleted(ctx context.Context, c *unstructured.Unstructured) error {
-	if err := r.releaseMoving(ctx, c); err != nil {
+	if err := errors.Join(r.releaseMoving(ctx, c), r.releaseRestoring(ctx, c)); err != nil {
 		return err
 	}
 	return r.releaseRefused(ctx, c)
@@ -654,6 +654,9 @@ func (r *ClusterReconciler) claimLoadBalancers(ctx context.Context, c *unstructu
 // keepGranted maintains a granted cluster: its move to another class while
 // there is one, else its node prefixes and its reservation.
 func (r *ClusterReconciler) keepGranted(ctx context.Context, c *unstructured.Unstructured, tenantName string) (ctrl.Result, error) {
+	if m, err := ReadEtcdRestore(c); err != nil || m != nil {
+		return ctrl.Result{}, err // the EtcdRestoreReconciler's until it is done
+	}
 	if move, err := ReadClassMove(c); err != nil {
 		return ctrl.Result{}, err
 	} else if move != nil {

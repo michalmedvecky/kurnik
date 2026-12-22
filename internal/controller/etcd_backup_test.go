@@ -80,6 +80,18 @@ func (m *memStore) Delete(_ context.Context, key string) error {
 	return nil
 }
 
+func (m *memStore) Get(_ context.Context, key string) (io.ReadCloser, error) {
+	b, found := m.objects[key]
+	if m.silent != nil || !found {
+		return nil, errors.Join(m.silent, objectstore.ErrNotFound)
+	}
+	return io.NopCloser(bytes.NewReader(b)), nil
+}
+
+func (m *memStore) Presign(key string, _ time.Duration) (string, error) {
+	return "https://store.example.com/" + key + "?signed", nil
+}
+
 type backupFixture struct {
 	t     *testing.T
 	cl    client.Client
@@ -128,9 +140,10 @@ func newBackupFixture(t *testing.T, clusters ...string) *backupFixture {
 				Data: map[string][]byte{corev1.TLSCertKey: []byte("crt" + s), corev1.TLSPrivateKeyKey: []byte("key" + s)}})
 		}
 	}
-	anyCluster := &unstructured.Unstructured{}
+	anyCluster, anyPlane := &unstructured.Unstructured{}, &unstructured.Unstructured{}
 	anyCluster.SetGroupVersionKind(gvkCluster)
-	f.cl = fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(objs...).WithStatusSubresource(anyCluster).Build()
+	anyPlane.SetGroupVersionKind(gvkControlPlane)
+	f.cl = fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(objs...).WithStatusSubresource(anyCluster, anyPlane).Build()
 	f.r = &EtcdBackupReconciler{Client: f.cl, SpoolDir: t.TempDir(), Now: func() time.Time { return f.now },
 		Store: func(*corev1.Secret) (BackupStore, error) { return f.store, nil },
 		Take: func(_ context.Context, c *rest.Config, ca etcdsnapshot.CA, _ int64, w io.Writer) (etcdsnapshot.Info, error) {
