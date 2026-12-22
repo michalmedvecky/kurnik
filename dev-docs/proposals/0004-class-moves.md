@@ -1,4 +1,4 @@
-# Proposal 0003: moving a running cluster to a newer class release
+# Proposal 0004: moving a running cluster to a newer class release
 
 Status: **proposed**, for the product owner to decide (section 9). Nothing is
 built and nothing changes until then: the webhook still refuses the move
@@ -89,7 +89,7 @@ it (`kurnik.run/paused-by-platform`). The move reuses that.
 | Step | What the operator does | If it stops here |
 | --- | --- | --- |
 | 1. Check | The webhook admits the new class and pauses the cluster. The operator checks that all machines are up to date, no rollout is running, all chart records are Ready, and the quota covers the surge machine (it already reserves one per pool). | The cluster stays as it was, paused, with the reason shown. Setting the old class name back cancels the move. |
-| 2. Snapshot | Takes an etcd snapshot if proposal 0004 is built. | As above. |
+| 2. Snapshot | Takes an etcd snapshot if proposal 0005 (issue #115) is built. | As above. |
 | 3. Hold nodes | Puts `cluster.x-k8s.io/paused` on the control plane and every `MachineDeployment`, so new templates replace nothing yet. | As above. |
 | 4. Detach add-ons | On each old chart record whose release name and namespace are also in the new set: pause it, then remove CAAPH's finalizer. Charts that the new set no longer has are left alone, so CAAPH uninstalls them properly. | The charts keep running. The operator goes on after a restart: each step can be repeated. |
 | 5. Switch | In one update: the label `kurnik.run/addon-set`, the platform variables the new class declares, and no pause. CAAPH deletes the old records without an uninstall and upgrades the charts. | A failed chart upgrade leaves the nodes held on the old release. The cluster works. The condition names the chart. |
@@ -249,5 +249,6 @@ are marked failed or cancelled because of the later etcd part of the script,
 not the move.
 
 Not tested: three control-plane nodes, several pools, a chart whose upgrade
-fails, an operator (the sequence was a shell script), and Cilium across a
+fails, an operator (the sequence was a shell script), pools under the
+autoscaler (draft PR 171), and Cilium across a
 minor version.
