@@ -261,8 +261,12 @@ kurnik image import --environment "$WORK/appliance-environment.yaml" --token-fil
   --file "$NODE_IMAGE" --kubernetes-version "$KUBE" --vmid "$(jq .templateVMID <<<"$d")" --import-storage local
 
 step "A cluster of team-a, made by the appliance"
+# The import loads this machine (compression, upload) and with it the
+# appliance: its controllers can lose their leases and restart. Wait until
+# they are back and their webhooks answer, as a person would retry.
+vm sudo -H kubectl wait deploy -A --all --for=condition=Available --timeout=5m
 # The lab suite's cluster with 3 GiB nodes, to fit next to the appliance.
-vm sudo -H kubectl apply -f - <<EOF
+cluster_yaml="$(cat <<EOF
 apiVersion: cluster.x-k8s.io/v1beta2
 kind: Cluster
 metadata: {name: web, namespace: tenant-team-a}
@@ -278,6 +282,15 @@ spec:
     - {name: controlPlaneSize, value: {vcpus: 2, memoryGiB: 3, diskGiB: 40}}
     - {name: workerSize, value: {vcpus: 4, memoryGiB: 3, diskGiB: 60}}
 EOF
+)"
+start=$SECONDS
+until out="$(vm sudo -H kubectl apply -f - <<<"$cluster_yaml" 2>&1)"; do
+  if ! grep -q 'failed calling webhook' <<<"$out" || ((SECONDS - start >= 300)); then
+    fail "applying cluster web: $out"
+  fi
+  sleep 10
+done
+echo "$out"
 # available: the Available condition of cluster web, and its message.
 available() {
   vm sudo -H kubectl -n tenant-team-a get cluster web -o json |
