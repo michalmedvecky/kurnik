@@ -17,7 +17,6 @@ limitations under the License.
 package objectstore
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -121,7 +120,7 @@ func TestBucket(t *testing.T) {
 		}
 	}
 	for _, body := range []string{"snapshot", ""} {
-		if err := b.Put(ctx, "new key", bytes.NewReader([]byte(body))); err != nil {
+		if err := b.Put(ctx, "new key", strings.NewReader(body), int64(len(body))); err != nil {
 			t.Fatal(err)
 		}
 		r, err := b.Get(ctx, "new key")
@@ -149,5 +148,44 @@ func TestBucket(t *testing.T) {
 	b.AccessKey = "wrong"
 	if err := b.Check(ctx, "probe"); err == nil || !strings.Contains(err.Error(), "cannot list the bucket") {
 		t.Errorf("a wrong key: %v", err)
+	}
+}
+
+// A store may send a request on to another path. An upload then arrives
+// whole, or fails: it never counts as done when nothing was stored.
+func TestRedirects(t *testing.T) {
+	for status, wantStored := range map[int]bool{http.StatusTemporaryRedirect: true, http.StatusPermanentRedirect: true,
+		http.StatusMovedPermanently: false, http.StatusFound: false} {
+		stored := ""
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/moved" {
+				http.Redirect(w, r, "/moved", status)
+				return
+			}
+			b, _ := io.ReadAll(r.Body)
+			stored = r.Method + " " + string(b)
+		}))
+		b := &Bucket{Endpoint: strings.TrimPrefix(srv.URL, "http://"), Name: "b", Insecure: true}
+		err := b.Put(t.Context(), "k", strings.NewReader("data"), 4)
+		srv.Close()
+		if wantStored && (err != nil || stored != "PUT data") {
+			t.Errorf("%d: stored %q, %v", status, stored, err)
+		}
+		if !wantStored && err == nil {
+			t.Errorf("%d: the upload counts as done, but the store got %q", status, stored)
+		}
+	}
+}
+
+// A bucket that is not there must not pass for an object already deleted.
+func TestMissingBucket(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, "<Error><Code>NoSuchBucket</Code></Error>")
+	}))
+	defer srv.Close()
+	b := &Bucket{Endpoint: strings.TrimPrefix(srv.URL, "http://"), Name: "b", Insecure: true}
+	if err := b.Delete(t.Context(), "k"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("deleting in a missing bucket: %v", err)
 	}
 }

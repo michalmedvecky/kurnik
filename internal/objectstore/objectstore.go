@@ -72,36 +72,33 @@ func (b *Bucket) object(key string) string {
 	return b.url() + "/" + (&url.URL{Path: key}).EscapedPath()
 }
 
-// do sends one request and returns the answer when it is a success; the
-// caller closes its body.
-func (b *Bucket) do(ctx context.Context, method, rawURL string, body io.ReadSeeker) (*http.Response, error) {
-	var size int64
-	sum := sha256.New()
-	if body != nil {
-		// The signature covers the body's checksum, so it is read twice.
-		var err error
-		if size, err = io.Copy(sum, body); err != nil {
-			return nil, err
-		}
-		if _, err = body.Seek(0, io.SeekStart); err != nil {
-			return nil, err
-		}
-	}
-	var r io.Reader = http.NoBody
-	if size > 0 {
-		r = io.NopCloser(body)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, rawURL, r)
+// do sends one request, with the first size bytes of body, and returns the
+// answer when it is a success; the caller closes its body.
+func (b *Bucket) do(ctx context.Context, method, rawURL string, body io.ReaderAt, size int64) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, http.NoBody)
 	if err != nil {
 		return nil, err
 	}
-	req.ContentLength = size
+	// The signature covers the body's checksum, so it is read twice.
+	sum := sha256.New()
+	if size > 0 {
+		if n, err := io.Copy(sum, io.NewSectionReader(body, 0, size)); err != nil {
+			return nil, err
+		} else if n != size {
+			return nil, fmt.Errorf("the body has %d bytes, not %d", n, size)
+		}
+		// A reader of its own for each time the body is sent: for a redirect,
+		// and because the transport may still read when the answer is there.
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(io.NewSectionReader(body, 0, size)), nil }
+		req.Body, _ = req.GetBody()
+		req.ContentLength = size
+	}
 	region := b.Region
 	if region == "" {
 		region = "us-east-1"
 	}
 	signV4(req, hex.EncodeToString(sum.Sum(nil)), b.AccessKey, b.Secret, region, time.Now())
-	resp, err := (&http.Client{Timeout: b.Timeout}).Do(req)
+	resp, err := (&http.Client{Timeout: b.Timeout, CheckRedirect: sameMethod}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("the S3 store at %s does not answer: %w", b.Endpoint, err)
 	}
@@ -111,15 +108,29 @@ func (b *Bucket) do(ctx context.Context, method, rawURL string, body io.ReadSeek
 	defer func() { _ = resp.Body.Close() }()
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 	err = fmt.Errorf("%s in bucket %s at %s: %s %s", method, b.Name, b.Endpoint, resp.Status, strings.TrimSpace(string(msg)))
-	if resp.StatusCode == http.StatusNotFound {
+	// A bucket that is not there has the same status, and is no answer about
+	// the object.
+	if resp.StatusCode == http.StatusNotFound && !bytes.Contains(msg, []byte("NoSuchBucket")) {
 		err = fmt.Errorf("%w: %w", ErrNotFound, err)
 	}
 	return nil, err
 }
 
-// Put writes an object; it reads body twice.
-func (b *Bucket) Put(ctx context.Context, key string, body io.ReadSeeker) error {
-	resp, err := b.do(ctx, http.MethodPut, b.object(key), body)
+// sameMethod refuses a redirect that turns an upload or a deletion into a
+// read, whose success would say nothing.
+func sameMethod(req *http.Request, via []*http.Request) error {
+	if req.Method != via[0].Method {
+		return fmt.Errorf("a redirect to %s turns %s into %s; use the store's own address", req.URL.Host, via[0].Method, req.Method)
+	}
+	if len(via) >= 5 {
+		return errors.New("too many redirects")
+	}
+	return nil
+}
+
+// Put writes an object, the first size bytes of body.
+func (b *Bucket) Put(ctx context.Context, key string, body io.ReaderAt, size int64) error {
+	resp, err := b.do(ctx, http.MethodPut, b.object(key), body, size)
 	if err != nil {
 		return err
 	}
@@ -128,7 +139,7 @@ func (b *Bucket) Put(ctx context.Context, key string, body io.ReadSeeker) error 
 
 // Get opens an object; the caller closes it.
 func (b *Bucket) Get(ctx context.Context, key string) (io.ReadCloser, error) {
-	resp, err := b.do(ctx, http.MethodGet, b.object(key), nil)
+	resp, err := b.do(ctx, http.MethodGet, b.object(key), nil, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +148,7 @@ func (b *Bucket) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 
 // Delete removes an object; one that is not there is no error.
 func (b *Bucket) Delete(ctx context.Context, key string) error {
-	resp, err := b.do(ctx, http.MethodDelete, b.object(key), nil)
+	resp, err := b.do(ctx, http.MethodDelete, b.object(key), nil, 0)
 	if errors.Is(err, ErrNotFound) {
 		return nil
 	}
@@ -161,7 +172,7 @@ func (b *Bucket) List(ctx context.Context, prefix string, oneLevel bool) ([]Obje
 		if token != "" {
 			q.Set("continuation-token", token)
 		}
-		resp, err := b.do(ctx, http.MethodGet, b.url()+"?"+q.Encode(), nil)
+		resp, err := b.do(ctx, http.MethodGet, b.url()+"?"+q.Encode(), nil, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -200,13 +211,13 @@ func (b *Bucket) Check(ctx context.Context, probe string) error {
 		do   func() error
 	}{
 		{"list the bucket", func() error {
-			resp, err := b.do(ctx, http.MethodGet, b.url()+"?list-type=2&max-keys=1", nil)
+			resp, err := b.do(ctx, http.MethodGet, b.url()+"?list-type=2&max-keys=1", nil, 0)
 			if err != nil {
 				return err
 			}
 			return resp.Body.Close()
 		}},
-		{"write to the bucket", func() error { return b.Put(ctx, probe, bytes.NewReader([]byte("kurnik"))) }},
+		{"write to the bucket", func() error { return b.Put(ctx, probe, strings.NewReader("kurnik"), 6) }},
 		{"delete in the bucket", func() error { return b.Delete(ctx, probe) }},
 	} {
 		if err := c.do(); err != nil {

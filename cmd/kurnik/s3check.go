@@ -37,7 +37,7 @@ func checkBucket(s siteS3, access, secret string) error {
 	b := s.open(access, secret)
 	b.Timeout = 20 * time.Second
 	if err := b.Check(context.Background(), "kurnik-init-check"); err != nil {
-		return fmt.Errorf("the key in --monitoring-s3-credentials-file %w", err)
+		return fmt.Errorf("with the key in --monitoring-s3-credentials-file, kurnik %w", err)
 	}
 	return nil
 }
