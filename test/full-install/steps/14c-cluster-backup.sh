@@ -21,7 +21,7 @@ path=$(awk '/team-a_/ && /web_/ && /\.age$/ {print $4}' "$LOGS/s3ls.txt" | tail 
 rm -rf hand && mkdir hand && cd hand
 if aws --endpoint-url http://127.0.0.1:8333 s3 cp "s3://kurnik-etcd/$path" .; then ok "archive downloaded"; else bad "aws s3 cp"; fi
 kill $pf
-command -v age >/dev/null || logged age sudo apt-get -o DPkg::Lock::Timeout=600 install -y age
+GOBIN=~/.local/bin logged age go install filippo.io/age/cmd/age@v1.4.0
 echo "age $(age --version)"
 uid=$(kubectl get tenant team-a -o jsonpath='{.metadata.uid}')
 (umask 077; kubectl -n kurnik-system get secret "etcd-backup-key-$uid" -o jsonpath='{.data.identity}' | base64 -d > team-a.key)
