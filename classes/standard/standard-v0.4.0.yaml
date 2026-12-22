@@ -481,11 +481,16 @@ spec:
         path: /spec/template/spec/kubeadmConfigSpec/preKubeadmCommands/0
         value: &instance-id "sed -i \"s/@INSTANCE_ID@/${COREOS_CUSTOM_INSTANCE_ID:?}/\" /etc/kubeadm.yml"
       - op: replace
-        path: /spec/template/spec/kubeadmConfigSpec/initConfiguration/nodeRegistration/kubeletExtraArgs/0
-        value: &provider-id { name: provider-id, value: "proxmox://'@INSTANCE_ID@'" }
+        path: /spec/template/spec/kubeadmConfigSpec/initConfiguration/nodeRegistration/kubeletExtraArgs
+        # A class cannot replace one element of a list, so the whole list is
+        # here; the last two are the template's.
+        value: &kubelet-args
+        - { name: provider-id, value: "proxmox://'@INSTANCE_ID@'" }
+        - { name: cloud-provider, value: external }
+        - { name: rotate-server-certificates, value: "true" }
       - op: replace
-        path: /spec/template/spec/kubeadmConfigSpec/joinConfiguration/nodeRegistration/kubeletExtraArgs/0
-        value: *provider-id
+        path: /spec/template/spec/kubeadmConfigSpec/joinConfiguration/nodeRegistration/kubeletExtraArgs
+        value: *kubelet-args
     - selector:
         apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
         kind: KubeadmConfigTemplate
@@ -496,8 +501,8 @@ spec:
       - { op: add, path: /spec/template/spec/ignition, value: *ignition }
       - { op: add, path: /spec/template/spec/preKubeadmCommands/0, value: *instance-id }
       - op: replace
-        path: /spec/template/spec/joinConfiguration/nodeRegistration/kubeletExtraArgs/0
-        value: *provider-id
+        path: /spec/template/spec/joinConfiguration/nodeRegistration/kubeletExtraArgs
+        value: *kubelet-args
     - selector:
         apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
         kind: ProxmoxMachineTemplate
