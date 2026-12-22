@@ -177,6 +177,16 @@ func (l *lab) autoscalerCheck(cluster string, wl func(string, ...string) (string
 	})
 	lacksNoRight()
 
+	// A raised minimum adds a node with no pod waiting for one.
+	l.must("", "-n", l.ns, "patch", "cluster", cluster, "--type=json", "-p",
+		`[{"op":"add","path":"`+path+`/metadata/annotations/`+strings.ReplaceAll(bounds+"min-size", "/", "~1")+`","value":"1"}]`)
+	l.eventually("the pool grew to its minimum", 5*time.Minute, func() string {
+		if r := md(".spec.replicas"); r != "1" {
+			return "replicas " + r
+		}
+		return ""
+	})
+
 	// Without the pool the autoscaler goes too.
 	l.must("", "-n", l.ns, "patch", "cluster", cluster, "--type=json", "-p", `[{"op":"remove","path":"`+path+`"}]`)
 	l.eventually("the pool and the autoscaler are removed", 5*time.Minute, func() string {
