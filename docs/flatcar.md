@@ -81,5 +81,7 @@ kubectl get nodes -o wide   # OS-IMAGE says Flatcar Container Linux
   switched off: a node would reboot behind Cluster API's back. Build a new
   template instead.
 - Choose the operating system when you create the cluster or the pool.
-  Changing it later replaces the nodes and has not been tested, and neither
-  has a cluster with pools of both systems.
+  Changing it later replaces the nodes and has not been tested.
+- Not tested yet either: a cluster with pools of both systems, a Kubernetes
+  upgrade of Flatcar nodes, volumes on shared LVM, and more than one
+  control-plane node.

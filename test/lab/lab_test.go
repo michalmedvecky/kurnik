@@ -362,6 +362,10 @@ spec:
 		}
 		return ""
 	})
+	// A pod in two budgets cannot be evicted at all: no chart may bring its own.
+	if out, err := wl("", "-n", "kube-system", "get", "pdb", "-o", "name"); err != nil || len(strings.Fields(out)) != 4 {
+		t.Errorf("disruption budgets in kube-system: %v %q, want the add-on set's 4", err, out)
+	}
 	for _, args := range [][]string{{"kube-system", "app.kubernetes.io/name=metrics-server"},
 		{"kurnik-monitoring", "app.kubernetes.io/name=kurnik-metrics"}} {
 		out, err := wl("", "-n", args[0], "get", "pods", "-l", args[1], "-o",
