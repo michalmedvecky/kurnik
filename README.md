@@ -15,7 +15,8 @@ control planes in VMs or hosted in the management cluster; upgrades, scales,
 backs up and restores them; keeps tenants apart, each with a quota, a network
 and Proxmox tokens of its own; and brings a web console and monitoring. The
 management cluster itself runs on one Linux machine or in a
-[ready-made VM](docs/appliance.md). A management cluster on several Proxmox
+[ready-made VM](docs/appliance.md). All tests so far ran on a single Proxmox
+node. A management cluster on several Proxmox
 nodes and the offline bundle do not exist yet.
 
 - [Install it](docs/install.md), from source for now. All user pages are in

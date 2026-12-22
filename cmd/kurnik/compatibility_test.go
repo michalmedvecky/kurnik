@@ -37,8 +37,15 @@ func TestCompatibilityPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(b)
-	var want []string
-	find := func(file, pattern string) {
+	names := func(row, version string) {
+		t.Helper()
+		_, rest, ok := strings.Cut(page, "\n| "+row)
+		line, _, _ := strings.Cut(rest, "\n")
+		if !ok || !strings.Contains(line, version) {
+			t.Errorf("docs/compatibility.md: the row %q does not name %s", row, version)
+		}
+	}
+	find := func(row, file, pattern string) {
 		t.Helper()
 		b, err := fs.ReadFile(kurnik.Manifests, file)
 		if err != nil {
@@ -48,7 +55,9 @@ func TestCompatibilityPage(t *testing.T) {
 		if m == nil {
 			t.Fatalf("%s has no %s", file, pattern)
 		}
-		want = append(want, strings.Split(string(m[1]), ",")...)
+		for v := range strings.SplitSeq(string(m[1]), ",") {
+			names(row, v)
+		}
 	}
 	for _, class := range []string{"standard", "hosted"} {
 		files, err := fs.Glob(kurnik.Manifests, "classes/"+class+"/*.yaml")
@@ -60,28 +69,29 @@ func TestCompatibilityPage(t *testing.T) {
 		}
 		newest := slices.MaxFunc(files, func(a, b string) int { return semver.Compare(release(a), release(b)) })
 		name := class + "-" + release(newest)
-		want = append(want, "`"+name+"`")
+		names("| Newest classes", "`"+name+"`")
 		addons := "addons/" + name + "/addons.yaml"
-		find(newest, `kurnik.run/kubernetes-versions: "?([^"\n]+)`)
-		find(addons, `chartName: cilium\n +version: (\S+)`)
-		find(addons, `chartName: proxmox-csi-plugin\n.*\n +version: (\S+)`)
-		find(addons, `image: prom/prometheus:(\S+)`)
+		find("Kubernetes", newest, `kurnik.run/kubernetes-versions: "?([^"\n]+)`)
+		find("Cilium", addons, `chartName: cilium\n +version: (\S+)`)
+		find("Proxmox CSI plugin", addons, `chartName: proxmox-csi-plugin\n.*\n +version: (\S+)`)
+		find("Prometheus agent", addons, `image: prom/prometheus:(\S+)`)
 	}
-	for _, image := range []string{controller.ImageCCM, controller.ImageCSI, controller.ImageAutoscaler} {
-		want = append(want, image[strings.LastIndex(image, ":")+1:])
+	for row, image := range map[string]string{
+		"Proxmox cloud controller": controller.ImageCCM,
+		"Proxmox CSI plugin":       controller.ImageCSI,
+		"Cluster autoscaler":       controller.ImageAutoscaler,
+	} {
+		names(row, image[strings.LastIndex(image, ":")+1:])
 	}
+	rows := map[string]string{"cluster-api": "Cluster API", "kubeadm": "Cluster API", "proxmox": "Proxmox provider",
+		"in-cluster": "IPAM provider", "helm": "Helm add-on provider"}
 	for _, p := range providers {
-		if _, v, ok := strings.Cut(p, ":"); ok {
-			want = append(want, v)
+		if name, v, ok := strings.Cut(p, ":"); ok {
+			names(rows[name], v)
 		}
 	}
-	want = append(want, kamajiProvider)
-	find("config/hosted/kamaji.yaml", `image: clastix/kamaji:([^@\s]+)`)
-	find("config/monitoring/mimir-deployment.yaml", `image: grafana/mimir:(\S+)`)
-	find("config/monitoring/object-store/seaweedfs.yaml", `image: chrislusf/seaweedfs:(\S+)`)
-	for _, w := range want {
-		if !strings.Contains(page, w) {
-			t.Errorf("docs/compatibility.md does not name %s", w)
-		}
-	}
+	names("Kamaji", kamajiProvider)
+	find("Kamaji", "config/hosted/kamaji.yaml", `image: clastix/kamaji:([^@\s]+)`)
+	find("Grafana Mimir", "config/monitoring/mimir-deployment.yaml", `image: grafana/mimir:(\S+)`)
+	find("SeaweedFS", "config/monitoring/object-store/seaweedfs.yaml", `image: chrislusf/seaweedfs:(\S+)`)
 }
