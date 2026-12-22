@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -372,5 +373,54 @@ func TestPlaceholderForeignVMStopsCSI(t *testing.T) {
 	err := cl.Get(context.Background(), client.ObjectKey{Namespace: c.GetNamespace(), Name: "web-proxmox-csi"}, &dep)
 	if err == nil {
 		t.Error("the CSI controller still runs")
+	}
+}
+
+// A CA added, changed or removed reaches the controllers' configuration and
+// restarts them; without one their pods stay as they were.
+func TestCAReachesControllers(t *testing.T) {
+	cl, c := placeholderWorld(t, false)
+	ctx := context.Background()
+	templates := map[string]string{}
+	for _, ca := range []string{"", "A", "B", ""} {
+		tok := &corev1.Secret{}
+		if err := cl.Get(ctx, client.ObjectKey{Namespace: c.GetNamespace(), Name: SecretName("csi")}, tok); err != nil {
+			t.Fatal(err)
+		}
+		delete(tok.Data, "root_ca")
+		if ca != "" {
+			tok.Data["root_ca"] = []byte(ca)
+		}
+		if err := cl.Update(ctx, tok); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reconcileWith(t, cl, c, &fakePlaceholders{}, record.NewFakeRecorder(10)); err != nil {
+			t.Fatal(err)
+		}
+		key := client.ObjectKey{Namespace: c.GetNamespace(), Name: "web-proxmox-csi"}
+		conf, dep := &corev1.Secret{}, &appsv1.Deployment{}
+		if err := errors.Join(cl.Get(ctx, key, conf), cl.Get(ctx, key, dep)); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(conf.Data["root_ca.pem"]); got != ca {
+			t.Errorf("CA %q: the controllers' Secret has %q", ca, got)
+		}
+		raw, err := json.Marshal(dep.Spec.Template)
+		if err != nil {
+			t.Fatal(err)
+		}
+		template := string(raw)
+		if strings.Contains(template, "SSL_CERT_FILE") != (ca != "") {
+			t.Errorf("CA %q: pod template %s", ca, template)
+		}
+		if had, ok := templates[ca]; ok && had != template {
+			t.Errorf("CA %q: the pod template changed from\n%s\nto\n%s", ca, had, template)
+		}
+		for other, had := range templates {
+			if other != ca && had == template {
+				t.Errorf("CA %q and %q have the same pod template", ca, other)
+			}
+		}
+		templates[ca] = template
 	}
 }

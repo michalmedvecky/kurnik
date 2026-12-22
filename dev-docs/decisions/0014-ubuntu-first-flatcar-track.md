@@ -16,3 +16,4 @@ P1 to P3 are built on Ubuntu LTS, the reference path of image-builder, kubeadm a
 - The spike S7 no longer blocks P1. If the Flatcar track is not green by the 0.1 gate, Ubuntu LTS is the default and Flatcar moves to "Later".
 - Two node images in CI from P1 on (work package W24).
 - "Ubuntu LTS as a second node OS" leaves the "Later" list.
+- S7 passed for workers on 2026-12-22 ([report](../spikes/reports/s7-2026-12-22.md)); the rest of the track is in [issue 169](https://github.com/michalmedvecky/kurnik/issues/169).

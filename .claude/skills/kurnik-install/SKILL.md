@@ -30,7 +30,8 @@ Read these before you start, in full:
   for or from what you can read on the system; never invent an address, a
   VMID range, a storage or a node name, and never use the documentation
   examples (`192.0.2.x`, `198.51.100.x`, `203.0.113.x`, `example.com`) as
-  real values. Ask once for everything missing, in one message.
+  real values unless the person gave them to you as theirs. Ask once for
+  everything missing, in one message.
 - **Secrets.** The Proxmox token lives only in `~/kurnik-install/token`
   (mode 600), and the person writes that file themselves (step 1). Never
   ask for the secret, and never read, print or `cat` the file except

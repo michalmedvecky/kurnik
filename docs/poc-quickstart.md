@@ -27,7 +27,8 @@ On Proxmox VE 9.2 or later:
   parameter, so it is a second line, not the boundary.
 - A block of free VMIDs, for example `7000-7999`.
 - An SDN zone of type Simple for the tenant networks, for example `kurnik`.
-- A shared storage for disks, for example `shared`.
+- A storage for disks, for example `shared`: a shared one when kurnik uses
+  several nodes, any storage on one node.
 - The datacenter firewall on (Datacenter, Firewall, Options, Firewall: Yes).
   kurnik separates tenants with VM firewall rules, and Proxmox applies them
   only while the datacenter firewall is on. Check its input policy first: with
@@ -40,8 +41,8 @@ On Proxmox VE 9.2 or later:
   on and inbound traffic dropped. `kurnik image import` (below) makes such a
   template.
 
-On the workstation: Docker, `kind`, `kubectl`, `clusterctl` v1.15, Go 1.26 or
-later, and a route to the tenant networks (the SDN zone's subnets) through a
+On the workstation: Docker, `kind`, `kubectl`, `clusterctl` v1.15, Go 1.26.12
+or later, and a route to the tenant networks (the SDN zone's subnets) through a
 Proxmox node.
 
 ## Build kurnik
@@ -129,15 +130,26 @@ metadata:
 spec:
   endpoint:
     urls: [https://pve1.example.com:8006]
-    insecureSkipVerify: true        # or caBundle: <PEM>
+    caBundle: |                     # /etc/pve/pve-root-ca.pem of a node
+      -----BEGIN CERTIFICATE-----
+      ...
+      -----END CERTIFICATE-----
   nodes: [pve1]
   templatePool: kurnik-images
   storage: [shared]
   network:
     zone: kurnik
     dnsServers: [192.0.2.53]
-  vmidRange: { start: 7300, end: 7999 }
+  vmidRange: { start: 7100, end: 7999 }
 ```
+
+`caBundle` is the CA that kurnik and every controller that talks to Proxmox
+check the API's certificate against. To add it to an installation that has
+`insecureSkipVerify: true`, replace that line in the file and run `kurnik
+init` again with the same options; the clusters' controllers restart with it
+within minutes. With `caBundle` set the certificate is always checked, also
+when `insecureSkipVerify: true` is still there. `insecureSkipVerify` is for
+test systems only.
 
 Keep the VMIDs of templates outside `vmidRange`. Put the token in a file
 readable only by you, one line `user@realm!name=secret`, and run:
@@ -157,7 +169,8 @@ kubectl get proxmoxenvironment,clusterclass -A
 ```
 
 The environment shows `READY True` and the Proxmox version; the classes
-`standard-v0.1.0`, `standard-v0.2.0` and `standard-v0.3.0` are ready. Use
+`standard-v0.1.0`, `standard-v0.2.0`, `standard-v0.3.0` and
+`standard-v0.3.1` are ready. Use
 the newest for new clusters. A cluster keeps the class release it was
 created with: running `kurnik init` of a newer kurnik adds new releases and
 never changes a cluster's, and a running cluster cannot move to another
@@ -330,7 +343,7 @@ metadata:
   namespace: tenant-team-a
 spec:
   topology:
-    classRef: { name: standard-v0.3.0, namespace: kurnik-system }
+    classRef: { name: standard-v0.3.1, namespace: kurnik-system }
     version: v1.36.7
     controlPlane: { replicas: 1 }
     workers:
@@ -639,8 +652,10 @@ kubectl get events -A --field-selector reason=ForeignGrantRemoved
 ## Quota
 
 A cluster reserves quota for its largest size: the control plane and every
-node pool at its replicas or its autoscaler maximum, whichever is larger,
-plus one extra machine of each for upgrades. See what a tenant has reserved:
+node pool at its replicas or its autoscaler maximum, whichever is larger
+(a pool without `replicas` at the nodes it has, when they are more),
+plus one extra machine of each for upgrades (or a pool's own `maxSurge`, when
+it is larger). See what a tenant has reserved:
 
 ```shell
 kubectl get tenant team-a
@@ -658,11 +673,22 @@ kurnik's VMs take of it in `kubectl get proxmoxenvironment -o yaml`, under
 
 - **Creating** a cluster that does not fit is accepted: the cluster waits,
   paused, until the quota allows it, and starts on its own then. `kubectl`
-  prints warnings that say what it reserves and whether it will wait.
+  prints warnings that say what it reserves and whether it will wait. Up
+  to twice the tenant's `quota.clusters` may wait, or 10 if that is more;
+  another new cluster is then refused with `[TooManyWaiting]`, also a small
+  one that would fit.
 - **Growing** a running cluster (more replicas, a larger autoscaler maximum,
   larger nodes) is refused at once when it does not fit, with what is left.
 - **Shrinking** is always allowed. The quota comes back once the smaller
   cluster has replaced its machines.
+- **Replacing a pool** by another, or its machines by others of a different
+  size, needs quota for both for a while: old machines run on until the new
+  ones have taken over. With too little left, remove or shrink the old pool
+  first, wait until its machines are gone, then add the new one. The same
+  holds for growing back right after a shrink.
+- **`[ChangePending]`** refuses growth of a cluster with a pool that leaves
+  its replicas to the autoscaler, while Cluster API has not handled the
+  cluster's last change. Apply it again in a few seconds.
 - **Worker pools** are changed only through their `Cluster`. A
   `MachineDeployment` without the topology's labels, any `MachinePool`, and
   more replicas in a pool (all its `MachineDeployment`s together) than the

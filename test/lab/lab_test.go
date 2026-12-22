@@ -34,7 +34,13 @@ limitations under the License.
 // instead of the class defaults (4 and 8 GiB), for small test machines; the
 // vCPUs and disks, which the quota checks count, stay the class defaults.
 //
-// Run: go test -tags=lab ./test/lab/ -timeout 60m -v
+// Optional, with an identity provider (kurnik init --oidc-issuer-url) that
+// has the password grant: KURNIK_LAB_OIDC_CLIENT (id:secret),
+// KURNIK_LAB_OIDC_OWNER and KURNIK_LAB_OIDC_OTHER (user:password; both, or
+// neither) sign in to the workload cluster. KURNIK_LAB_OWNER_GROUP is then
+// the group of the first user only.
+//
+// Run: go test -tags=lab ./test/lab/ -timeout 100m -v
 package lab
 
 import (
@@ -66,6 +72,7 @@ type lab struct {
 	storage     string
 	tenant      string
 	ns          string
+	owners      string // the group that owns the tenant
 }
 
 func newLab(t *testing.T) *lab {
@@ -83,6 +90,9 @@ func newLab(t *testing.T) *lab {
 	_, _ = rand.Read(b)
 	l.tenant = fmt.Sprintf("e2e-%x", b)
 	l.ns = "tenant-" + l.tenant
+	if l.owners = os.Getenv("KURNIK_LAB_OWNER_GROUP"); l.owners == "" {
+		l.owners = l.tenant + "-owners"
+	}
 	return l
 }
 
@@ -167,7 +177,7 @@ metadata: {name: %[1]s}
 spec:
   environmentName: %[2]s
   quota: {vcpus: 12, memoryGiB: 24, diskGiB: 210, clusters: 1}
-  owners: ["group:%[1]s-owners"]
+  owners: ["group:%[5]s"]
   network:
     subnets:
     - cidr: %[3]s.0/24
@@ -176,7 +186,7 @@ spec:
       loadBalancerAddresses: [%[3]s.200-%[3]s.219]
     snat: true
   storage: [%[4]s]
-`, l.tenant, l.environment, l.subnet, l.storage), "apply", "-f", "-")
+`, l.tenant, l.environment, l.subnet, l.storage, l.owners), "apply", "-f", "-")
 	tenantDeleted := false
 	t.Cleanup(func() {
 		if !tenantDeleted && os.Getenv("KURNIK_LAB_KEEP") == "" {
@@ -277,6 +287,25 @@ spec:
 	})
 	l.must("", "-n", l.ns, "delete", "cluster", "too-big", "--wait=true")
 
+	// 2a. At most 10 clusters of so small a quota may wait. One that its owner
+	// paused is deleted like the others.
+	var waiting strings.Builder
+	names := make([]string, 0, 10)
+	for i := range 10 {
+		names = append(names, fmt.Sprintf("waiting-%d", i))
+		c := l.clusterFile(names[i], 3)
+		if i == 0 {
+			c = strings.Replace(c, "\nspec:\n", "\nspec:\n  paused: true\n", 1)
+		}
+		waiting.WriteString("---\n" + c)
+	}
+	l.must(waiting.String(), "apply", "-f", "-")
+	if out, err := l.kubectl(l.clusterFile("one-more", 1), "apply", "--dry-run=server", "-f", "-"); err == nil ||
+		!strings.Contains(out, "[TooManyWaiting]") {
+		t.Errorf("a cluster beside 10 waiting ones: want [TooManyWaiting], got %v\n%s", err, out)
+	}
+	l.must("", append([]string{"-n", l.ns, "delete", "cluster", "--wait=true", "--timeout=3m"}, names...)...)
+
 	// 3. A cluster that fits.
 	l.must(l.clusterFile("app", 1), "apply", "-f", "-")
 	dir := t.TempDir()
@@ -351,6 +380,8 @@ spec:
 	}
 	l.volumeGuardCheck(wl)
 	l.releasedVolumeCheck(wl)
+	// 4'. An address outlives the node that announces it (issue #176).
+	l.addressHandoverCheck("app", lb, wl)
 
 	// 4a. Tenant isolation: every node holds its tenant's firewall rules,
 	// the tenant reaches itself and not another tenant.
@@ -372,6 +403,8 @@ spec:
 		csiUser, _, _ := strings.Cut(csiToken, "!")
 		l.foreignGrantCheck(ctx, px, status.Proxmox.Pool, paramUsers, csiUser)
 	}
+	// 4d'. A pool from zero to its maximum and back (spec section 5).
+	l.autoscalerCheck("app", wl)
 	// 4e. The metrics collector writes to managed monitoring, a change of
 	// its class variables reaches it (contract monitoring.md, section 5),
 	// and the operator's figures reach the tenant's metrics (section 7a).
@@ -655,7 +688,7 @@ func (l *lab) hostAccessCheck(wl func(string, ...string) (string, error), gatewa
 func (l *lab) ownerAndQuotaChecks(cluster string) {
 	t := l.t
 	t.Helper()
-	owner := []string{"--as", "e2e-owner", "--as-group", l.tenant + "-owners"}
+	owner := []string{"--as", "e2e-owner", "--as-group", l.owners}
 	can := func(want string, args ...string) {
 		t.Helper()
 		out := l.jsonpath(append(append([]string{"auth", "can-i"}, args...), owner...)...)
@@ -720,7 +753,7 @@ func (l *lab) ownerAndQuotaChecks(cluster string) {
 // oidcChecks runs when the installation has an identity provider (decision
 // 0025): the cluster's API server trusts it with the oidc: prefixes, the
 // access ConfigMap names it, and the owners are cluster-admin in the
-// cluster. The issuer need not answer for these checks.
+// cluster. The issuer need not answer for these checks, only for the sign-in.
 func (l *lab) oidcChecks(cluster string, wl func(string, ...string) (string, error)) {
 	t := l.t
 	t.Helper()
@@ -751,11 +784,12 @@ func (l *lab) oidcChecks(cluster string, wl func(string, ...string) (string, err
 	l.eventually("owners are cluster-admin in the cluster", 5*time.Minute, func() string {
 		out, _ := wl("", "get", "clusterrolebinding", "kurnik:tenant-owners",
 			"-o", "jsonpath={.roleRef.name} {.subjects[*].name}")
-		if out != "cluster-admin oidc:"+l.tenant+"-owners" {
+		if out != "cluster-admin oidc:"+l.owners {
 			return "binding: " + out
 		}
 		return ""
 	})
+	l.signInChecks(issuer, wl)
 }
 
 const clusterYAML = `apiVersion: cluster.x-k8s.io/v1beta2
@@ -763,7 +797,7 @@ kind: Cluster
 metadata: {name: %s, namespace: %s}
 spec:
   topology:
-    classRef: {name: standard-v0.3.0, namespace: kurnik-system}
+    classRef: {name: standard-v0.3.1, namespace: kurnik-system}
     version: v1.36.7
     controlPlane: {replicas: 1}
     workers:

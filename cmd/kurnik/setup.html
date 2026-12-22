@@ -219,7 +219,8 @@ $("f-px").onsubmit = async (ev) => {
 
 async function loadEnv(px) {
   $("pxinfo").textContent = `Proxmox VE ${px.version} at ${px.url}, token ${px.tokenID}, certificate SHA-256 ${px.fingerprint}` +
-    (px.insecure ? " (pinned, confirmed by you)" : "");
+    (px.caFromProxmox ? " (confirmed by you; kurnik verifies it with the cluster's CA, read from Proxmox)" :
+      px.insecure ? ` (pinned, confirmed by you). Note: ${px.note}.` : "");
   $("pxwarn").hidden = !px.warning; $("pxwarn").textContent = px.warning || "";
   const d = await api("GET", "/api/discover");
   $("name").value = d.defaults.name; $("tpool").value = d.defaults.templatePool;

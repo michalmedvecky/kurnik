@@ -2,7 +2,8 @@
 
 The kurnik appliance is a VM image that holds everything kurnik needs. You
 import it into Proxmox VE, start it, and finish the install in a web wizard
-in your browser. You need no workstation tools and no environment file.
+in your browser. You need no environment file, and no workstation tools for
+kurnik itself; node templates still come from a workstation (below).
 
 The appliance runs kurnik's management cluster. That cluster holds every
 tenant's Proxmox tokens, so treat the appliance VM like a Proxmox
@@ -13,49 +14,77 @@ Nothing is released yet. Until it is, build the image as
 
 ## What you need
 
-On Proxmox VE 9.2 or later, everything the [quick start](poc-quickstart.md)
-lists under "What you need" (free VMIDs, an SDN zone, a shared storage, the
-datacenter firewall on), and also:
+On Proxmox VE 9.2 or later, with `libpve-access-control` 9.2.3 or later on
+every node:
 
-- a storage with the content type Import (Datacenter, Storage, Content), to
-  upload the image to;
+- a block of free VMIDs for clusters (the wizard suggests one);
+- an SDN zone of type Simple for the tenant networks;
+- a shared storage for VM disks;
+- the datacenter firewall on (Datacenter, Firewall, Options, Firewall: Yes).
+  Check its input policy first, as the
+  [quick start](poc-quickstart.md#what-you-need) explains;
+- a node template per Kubernetes version, in a pool such as
+  `kurnik-images`. The appliance does not make one yet: build and import it
+  from a workstation as [Node templates](poc-quickstart.md#node-templates)
+  describes, after the install (see [the end of step 6](#node-template)).
+  Without one, kurnik installs but cannot make clusters;
+- a storage with the content type Import (Datacenter, Storage, the storage,
+  Content), to upload the image to;
 - an address for the appliance on a network that reaches the Proxmox API
   (port 8006) and the tenant networks. DHCP works. Without it, give the
-  address in a cloud-init drive (below), or set it on the VM console: at
-  boot without an address the console offers a network dialog, and later
-  `sudo kurnik-appliance-network` opens it again;
-- a pool that only Proxmox administrators may see, for the appliance VM.
+  address in a cloud-init drive (below), or set it on the VM console:
+  without DHCP or a cloud-init drive, the console (tty1) asks for an
+  address, gateway, DNS and optionally an SSH key about a minute after
+  boot. The appliance keeps them on its data disk, so they survive an
+  upgrade. `sudo kurnik-appliance-network` opens the dialog again, and
+  `sudo kurnik-appliance-network --reset && sudo reboot` hands the network
+  back to cloud-init;
+- outbound HTTPS and DNS from the appliance to the internet (GitHub and
+  public container registries, Ubuntu's mirrors), for the install, every
+  upgrade and security updates;
+- a pool that only Proxmox administrators can reach, for the appliance VM,
+  for example `kurnik-admin` (`pveum pool add kurnik-admin`). A pool
+  restricts nothing by itself: anyone with a role on `/`, `/vms`,
+  `/pool/kurnik-admin` or the VM reaches the appliance. Check with
+  `pveum acl list` that only administrators have roles on those paths.
 
 ## 1. Create the VM
 
-1. Datacenter, Storage, the Import storage, *Download from URL*: paste the
-   URL of `kurnik-appliance-<version>.qcow2`, pick SHA-256 under Checksum
-   and paste the value from the release page.
+1. In the resource tree, open the Import storage under a node (for example
+   *local (node1)*), select *Import*, then *Download from URL*. Paste the URL
+   of `kurnik-appliance-<version>.qcow2`. Under *Advanced*, set *Hash
+   algorithm* to SHA-256 and paste the checksum from the release page into
+   *Checksum*.
 2. *Create VM*, with these settings:
-   - **General:** a VMID outside the range kurnik will use, and the
-     administrators-only pool. Put it in that pool **before the first
+   - **General:** a VMID outside the range kurnik will use, and as
+     *Resource Pool* the administrators-only pool. Put it in that pool **before the first
      start**: whoever can open the VM's console can install kurnik.
    - **OS:** Do not use any media.
-   - **System:** SCSI controller *VirtIO SCSI single*.
+   - **System:** SCSI controller *VirtIO SCSI single*; tick *Qemu Agent*.
    - **Disks:** delete the proposed disk. Add the first disk with *Import*
      from the Import storage, the uploaded qcow2. Add a second, empty disk of
      40 GiB. The appliance keeps all its state on the second disk.
-   - **CPU and memory:** 4 cores, 6 GiB.
-   - **Network:** *VirtIO*, on the bridge chosen above.
-3. Without DHCP: Hardware, Add, *CloudInit Drive*. Then under Cloud-Init,
-   set IP Config (address/prefix and gateway), DNS and, if you want SSH
-   access, your public SSH key.
+   - **CPU and memory:** 4 cores, Memory (MiB) 6144.
+   - **Network:** *VirtIO*, on a bridge of the network that reaches the
+     Proxmox API and the tenant networks; tick *Firewall* (see
+     [Firewall](#security)).
+3. Hardware, Add, *CloudInit Drive*. Then under Cloud-Init, leave *User*
+   empty (the appliance's user is `kurnik`), set your public SSH key, and,
+   without DHCP, IP Config (address/prefix and gateway) and DNS. You need
+   the SSH key to work with kurnik after the install.
 4. Start the VM.
 
-The same from a node's shell (documentation addresses, use yours):
+The same from a node's shell. VMID 7050, storage `shared`, import storage
+`local`, pool `kurnik-admin`, bridge `vmbr0` and the addresses are
+examples, use yours:
 
 ```shell
 qm create 7050 --name kurnik-appliance --pool kurnik-admin --ostype l26 \
   --cores 4 --memory 6144 --scsihw virtio-scsi-single \
   --scsi0 shared:0,import-from=local:import/kurnik-appliance-v0.2.0.qcow2 \
-  --scsi1 shared:40 --boot order=scsi0 --net0 virtio,bridge=vmbr0 \
-  --ide2 shared:cloudinit --ipconfig0 ip=192.0.2.10/24,gw=192.0.2.1 \
-  --nameserver 192.0.2.53
+  --scsi1 shared:40 --boot order=scsi0 --net0 virtio,bridge=vmbr0,firewall=1 \
+  --agent 1 --ide2 shared:cloudinit --ipconfig0 ip=192.0.2.10/24,gw=192.0.2.1 \
+  --nameserver 192.0.2.53 --sshkeys ~/.ssh/id_ed25519.pub
 qm start 7050
 ```
 
@@ -71,8 +100,9 @@ Open the address in your browser. The certificate is self-signed: check
 that the browser shows the same fingerprint, then continue. Enter the setup
 code.
 
-The code works once and for an hour. After that, or after five wrong tries,
-the console shows a new one. Wrong codes slow sign-in down.
+The console shows until when the code is valid (an hour). The code works
+once. After it expires, or after five wrong tries, the next attempt makes a
+new one on the console. Wrong codes slow sign-in down.
 
 ## 3. Connect to Proxmox
 
@@ -93,10 +123,24 @@ certificate before it sends the token anywhere:
   the wizard checks the certificate against it.
 - Without the CA, compare the fingerprint with the one in Proxmox under the
   node's System, Certificates, and confirm it. The token then goes only to
-  that certificate. The installation trusts the endpoint without a CA
-  (`insecureSkipVerify`), as an installation without a CA does today.
+  that certificate. Over that connection the wizard reads the cluster's CA
+  (`pve-root-ca.pem`) and, when the certificate is signed by it for the
+  address you gave, the installation verifies Proxmox with that CA. When
+  it is not (a certificate of your own, or an address the certificate
+  does not name), the wizard says so, and the installation would trust the
+  endpoint without checking it (`insecureSkipVerify`): paste the CA that
+  signed the certificate instead.
 
-Then paste the token, one line `kurnik-setup@pve!setup=<secret>`. The
+  The installation then trusts only that CA. If you later give Proxmox a
+  certificate signed by another CA (your own, or ACME), put that CA into
+  the environment first (`sudo kubectl edit proxmoxenvironment <name>`,
+  `spec.endpoint.caBundle`; leave it empty for a publicly trusted one), or
+  kurnik's controllers lose the connection to Proxmox. An upgrade keeps the
+  installed environment: an appliance installed before kurnik read the CA
+  stays on `insecureSkipVerify` until you set `caBundle` this way.
+
+Then paste the token as one line: the `full-tokenid` that `pveum` printed,
+`=`, and its `value`, for example `kurnik-setup@pve!setup=<value>`. The
 wizard refuses a token that lacks Administrator on `/`, and warns about a
 token that does not expire. It keeps the token in memory only: never on
 disk, never in the cluster.
@@ -104,10 +148,13 @@ disk, never in the cluster.
 ## 4. Choose what kurnik may use
 
 The wizard reads your cluster and offers its nodes, the storages that hold
-VM disks, the SDN zones and a free block of VMIDs. Choose them, and give the
-DNS servers for the clusters. You may also give the size of managed
+VM disks, the SDN zones (use one of type Simple) and a free block of VMIDs.
+Choose them, give the name of this Proxmox cluster in kurnik (default
+`main`; tenants name it as `environmentName`), the pool of node templates
+(default `kurnik-images`) and the DNS servers for the clusters. You may also give the size of managed
 monitoring ([Sizing managed monitoring](monitoring-sizing.md)) and an OpenID
-Connect issuer for sign-in to clusters. The wizard writes the
+Connect issuer for sign-in to clusters. Note the template VMID the wizard
+suggests under the range: you need it for the node template (below). The wizard writes the
 `ProxmoxEnvironment` and runs `kurnik init` with it. The appliance's address
 becomes the address where tenant clusters send their metrics.
 
@@ -119,7 +166,9 @@ again from the wizard: it is safe to repeat.
 The appliance holds every tenant's Proxmox token: back it up every hour, to
 a place that survives the appliance. Before this step, on your own computer,
 make a key pair with `age-keygen` of [age](https://github.com/FiloSottile/age/releases)
-1.4 or newer, and keep the private key safe, away from the appliance:
+1.4 or newer (1.3 with `-pq`; kurnik takes only `age1pq1...` keys, and
+older distribution packages make keys it refuses), and keep the private key
+safe, away from the appliance:
 
 ```shell
 age-keygen -o kurnik-backup.key
@@ -132,7 +181,11 @@ administrator should be able to restore) and say where backups go:
 - `s3://bucket/prefix`, with the S3 endpoint and an access key that may
   list, write and delete there; or
 - a directory on a network share mounted on the appliance (NFS, SMB). The
-  wizard refuses a directory on the appliance's own disks.
+  image has no NFS or SMB client: install one (`sudo apt-get install
+  nfs-common`) and mount the share yourself. That mount is set up on the OS
+  disk, so after an upgrade, mount it again before the next hourly backup.
+  The wizard refuses a directory on the appliance's own disks. S3 needs
+  none of this.
 
 The wizard takes a first backup right away and shows its output; only when
 that works does it switch on the hourly backup (the `kurnik-backup.timer`
@@ -156,8 +209,23 @@ the wizard forgets it, deletes the setup code and switches itself off for
 good. kurnik's operator works with the narrow platform token that
 `kurnik init` made.
 
-Next: a tenant and a cluster, as in the
-[quick start](poc-quickstart.md#a-tenant-and-a-cluster).
+<a id="node-template"></a>For the node template, `kurnik image import` on
+your workstation takes the appliance's environment file and a token with
+`Administrator` on `/` (make one as in step 3, and delete it afterwards). As
+`--vmid`, use the template VMID the wizard suggested, outside the range of
+cluster VMIDs:
+
+```shell
+ssh kurnik@<address> sudo cat /var/lib/kurnik-appliance/environment.yaml > environment.yaml
+kurnik image import --environment environment.yaml --token-file token \
+  --file ~/images/kube-v1.36.7/ubuntu-2404-kube-v1.36.7 --kubernetes-version v1.36.7 \
+  --vmid 1001 --import-storage local
+```
+
+To work with the management cluster, sign in with `ssh kurnik@<address>` and
+use `sudo kubectl ...` (the kubeconfig is root's). Next: a tenant and a
+cluster, as in the [quick start](poc-quickstart.md#a-tenant-and-a-cluster),
+with the name you gave in step 4 as the Tenant's `environmentName`.
 
 ## Upgrade
 
@@ -168,9 +236,12 @@ in upgrade mode.
 
 1. Download the new `kurnik-appliance-<version>.qcow2` to the Import storage,
    as in [Create the VM](#1-create-the-vm).
-2. Back up the management cluster first. A backup of the VM taken while it
-   runs is only crash-consistent.
-3. Shut the VM down and replace its OS disk, here VM 7050 on storage
+2. Back up the management cluster first:
+   `sudo systemctl start kurnik-backup.service`, then check
+   `journalctl -u kurnik-backup.service` (see [backup.md](backup.md)). A
+   Proxmox backup of the VM taken while it runs is only crash-consistent.
+3. Shut the VM down (Shutdown in Proxmox; it can take two minutes while
+   the management cluster stops) and replace its OS disk, here VM 7050 on storage
    `shared` (documentation names, use yours):
 
    ```shell
@@ -181,14 +252,19 @@ in upgrade mode.
    qm start 7050
    ```
 
-   Do not touch `scsi1`, the data disk.
+   Do not touch `scsi1`, the data disk. If backups go to a network share,
+   mount it again after the VM is up, as
+   [backup.md](backup.md#on-the-appliance) describes: the mount lived on
+   the old OS disk, and backups fail until it is back. The same goes for
+   anything you kept in `/home/kurnik` or changed outside the management
+   cluster: only the data disk is kept, so copy such files off first.
 4. The console shows a new setup code. Open the wizard, enter the code and
    connect with a new short-lived administrator token, as for the install.
    The address of Proxmox must be one of the installation's endpoints.
 5. Click *Upgrade kurnik*. The wizard runs `kurnik init` of the new version
    with the installation's environment, which keeps everything that exists
    and adds the new class releases; clusters keep theirs. Then delete the
-   token as in [step 5](#5-delete-the-token).
+   token as in [step 6](#6-delete-the-token).
 
 The monitoring address, the size of managed monitoring and the OpenID
 Connect provider stay as installed. When the versions match, the wizard
@@ -198,16 +274,56 @@ supported.
 
 ## Security
 
-- **The appliance holds every tenant.** Whoever has `VM.Console`,
-  `VM.Monitor`, `VM.Config.*` or `VM.Backup` on the appliance VM, can read
-  its backups, or has `Sys.Console` or root on a node that holds its disk,
-  can reach every tenant's Proxmox tokens. Keep it in an
+- **The appliance holds every tenant.** Anyone who has one of these can
+  reach every tenant's Proxmox tokens: `VM.Console`, `VM.Config.*`,
+  `VM.Backup` or, with the guest agent on, `VM.GuestAgent.*` (file read and
+  write, commands as root) on the appliance VM; `Sys.Modify` on `/` (the
+  QEMU monitor); read access to its backups; `Sys.Console` or root on a
+  node that holds its disks. Keep it in an
   administrators-only pool, and encrypt its backups.
 - **Back up the management cluster off the appliance** (step 5). A Proxmox
   backup of the VM is only crash-consistent; see
   [Backing up and restoring the management cluster](backup.md).
-- **The setup code is on the console.** It is also in the console banner
-  file, readable by any local user of the appliance. The appliance has no
-  local users other than the administrator's.
-- **Network.** Tenant VMs need to reach only the monitoring port (30443) of
-  the appliance. Allow nothing else from tenant networks.
+- **Who can read the setup code.** Anyone with `VM.Console` on the
+  appliance VM (directly or through its pool), with
+  `VM.GuestAgent.FileRead` or more (it is in a file on the appliance), and
+  any local user of the appliance (the banner file). The appliance has no
+  local users other than the administrator's. That is why the VM goes into
+  the administrators-only pool before its first start. The code works once
+  and for an hour, and it is deleted when the wizard switches itself off.
+  Until then, whoever reads a new code on the console can take over the
+  wizard, including the connection made with your token.
+- **What the appliance exposes.** The management cluster's API listens on
+  the appliance itself only (127.0.0.1); administrators reach it with SSH.
+  On the network:
+
+  | Port | Open | For whom |
+  | --- | --- | --- |
+  | 443 (TCP) | until the wizard switches itself off; again in upgrade mode | administrators: the wizard |
+  | 22 (TCP) | always; sign-in only with the SSH key given in cloud-init or the console dialog | administrators |
+  | 30443 (TCP) | always, once kurnik is installed | tenant cluster VMs: metrics to managed monitoring |
+
+  The appliance itself connects to the Proxmox API (8006), to the API
+  servers of tenant clusters on the tenant networks, to your backup target,
+  and to the internet over HTTPS (install, upgrades, security updates).
+  Nothing needs to reach it except the ports above.
+- **Firewall.** The appliance has no firewall of its own. Use the Proxmox VM
+  firewall: tick *Firewall* on its network device and allow only the ports
+  above, here administrators on 192.0.2.0/24 and one tenant network
+  198.51.100.0/24 (documentation ranges, use yours), in
+  `/etc/pve/firewall/7050.fw`:
+
+  ```text
+  [OPTIONS]
+  enable: 1
+  dhcp: 1
+  policy_in: DROP
+
+  [RULES]
+  IN ACCEPT -source 192.0.2.0/24 -p tcp -dport 443
+  IN ACCEPT -source 192.0.2.0/24 -p tcp -dport 22
+  IN ACCEPT -source 198.51.100.0/24 -p tcp -dport 30443
+  ```
+
+  Add a line for port 30443 for each tenant network. `dhcp: 1` lets DHCP
+  through when the appliance gets its address that way.

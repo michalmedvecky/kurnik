@@ -10,7 +10,8 @@
 #   - SDN zone "kurnik" (Simple), datacenter firewall on (input policy ACCEPT);
 #   - API token kurnik@pve!ci with Administrator on /.
 #
-# It writes into $WORK: environment.yaml (ProxmoxEnvironment "ci"), token
+# It writes into $WORK: environment.yaml (ProxmoxEnvironment "ci", with the
+# CA of Proxmox's certificate, also in pve-root-ca.pem), token
 # (user@realm!name=secret) and id_ed25519 (root SSH key into the container).
 # Needs root (sudo), docker, curl, ssh, losetup, lvm2. It is meant for throwaway CI
 # machines and runs once per machine: it changes this machine's network and
@@ -62,7 +63,8 @@ step "Debian 13 container with systemd"
 mkdir -p image
 cp id_ed25519.pub image/authorized_keys
 cat > image/Dockerfile <<'EOT'
-FROM debian:trixie
+# trixie on 2026-12-21; Proxmox's packages come from its own repository.
+FROM debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
       systemd systemd-sysv dbus curl ca-certificates iproute2 iptables kmod openssh-server equivs \
     && rm -rf /var/lib/apt/lists/*
@@ -93,6 +95,9 @@ pve 'set -eu
   export DEBIAN_FRONTEND=noninteractive
   curl -fsSLo /usr/share/keyrings/proxmox-archive-keyring.gpg \
     https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.gpg
+  # The hash in Proxmox'"'"'s administration guide, "Secure Apt".
+  echo "136673be77aba35dcce385b28737689ad64fd785a797e57897589aed08db6e45  /usr/share/keyrings/proxmox-archive-keyring.gpg" |
+    sha256sum -c --quiet -
   cat > /etc/apt/sources.list.d/pve.sources <<EOT
 Types: deb
 URIs: http://download.proxmox.com/debian/pve
@@ -119,6 +124,12 @@ EOT
   lvmconfig activation/udev_rules | grep -qx "udev_rules=0"
   lvmconfig devices/obtain_device_list_from_udev | grep -qx "obtain_device_list_from_udev=0"
   for s in pve-cluster pvedaemon pveproxy pvestatd pve-firewall; do systemctl restart "$s"; done
+  # Proxmox starts QEMU with -no-shutdown: after a guest powers off, qmeventd
+  # ends QEMU. Without it a VM shut down from inside never stops.
+  systemctl enable --now qmeventd >/dev/null 2>&1 || true
+  if ! systemctl is-active --quiet qmeventd; then
+    systemctl status qmeventd --no-pager || true; journalctl -u qmeventd -n 30 --no-pager || true; exit 1
+  fi
   for _ in $(seq 30); do pvesh get /version >/dev/null 2>&1 && break; sleep 2; done
   pvesh get /version >/dev/null
   pveversion; test -e /dev/kvm
@@ -131,7 +142,17 @@ loop="$(sudo losetup -f --show "$WORK/data.img")"
 # in the container then makes, activates and removes thin volumes in it.
 sudo pvcreate -q "$loop"
 sudo vgcreate -q ci "$loop"
-sudo lvcreate -q -l 95%FREE --thinpool data ci
+# udev on the host opens new volumes to probe them, and lvcreate then fails to
+# deactivate them ("Manual intervention required"): start again from an empty
+# VG. No spare metadata volume either; this pool never lives to be repaired.
+for try in 1 2 3; do
+  sudo udevadm settle || true
+  sudo lvcreate -q -l 95%FREE --poolmetadataspare n --thinpool data ci && break
+  [ "$try" -lt 3 ] || { echo "no thin pool after $try attempts" >&2; exit 1; }
+  sudo udevadm settle || true
+  sudo vgremove -q -f -y ci
+  sudo vgcreate -q ci "$loop"
+done
 # From here only the container drives this VG: the host neither activates
 # nor monitors it.
 sudo vgchange -q --setautoactivation n ci
@@ -157,6 +178,7 @@ python3 -I -c 'import json,sys; t=json.load(open(sys.argv[1])); print(t["full-to
 rm token.json
 chmod 600 token
 
+pve cat /etc/pve/pve-root-ca.pem > pve-root-ca.pem
 cat > environment.yaml <<EOF
 apiVersion: kurnik.run/v1alpha1
 kind: ProxmoxEnvironment
@@ -165,7 +187,8 @@ metadata:
 spec:
   endpoint:
     urls: [https://$PVE_IP:8006]
-    insecureSkipVerify: true
+    caBundle: |
+$(sed 's/^/      /' pve-root-ca.pem)
   nodes: [pve]
   templatePool: kurnik-images
   storage: [ci-thin]
@@ -175,5 +198,5 @@ spec:
   vmidRange: { start: 7100, end: 7999 }
 EOF
 
-curl -fsSk --retry 10 --retry-connrefused --retry-delay 2 "https://$PVE_IP:8006/api2/json/version" -H "Authorization: PVEAPIToken=$(cat token)" >/dev/null
+curl -fsS --cacert pve-root-ca.pem --retry 10 --retry-connrefused --retry-delay 2 "https://$PVE_IP:8006/api2/json/version" -H "Authorization: PVEAPIToken=$(cat token)" >/dev/null
 step "Proxmox VE is ready at https://$PVE_IP:8006"

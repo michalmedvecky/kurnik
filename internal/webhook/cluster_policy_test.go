@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 func TestClusterWithoutManagedTopologyIsRefused(t *testing.T) {
@@ -111,5 +112,200 @@ func TestOverflowingGrowthIsRefused(t *testing.T) {
 	r := handle(t, testPause(t), admissionv1.Update, sized("web", 1, reservation(1)), huge)
 	if r.Allowed {
 		t.Fatalf("an overflowing pool was allowed to grow, patches %v", r.Patches)
+	}
+}
+
+func TestEndpointIsThePlatforms(t *testing.T) {
+	with := func(endpoint map[string]any, ann string) map[string]any {
+		c := sized("web", 1, ann)
+		c["spec"].(map[string]any)["controlPlaneEndpoint"] = endpoint
+		return c
+	}
+	set := map[string]any{"host": "192.0.2.20", "port": int64(6443)}
+	mine := map[string]any{"host": "198.51.100.7", "port": int64(6443)}
+	empty := map[string]any{"host": "", "port": int64(0)}
+	granted := reservation(1)
+	cases := []struct {
+		name     string
+		op       admissionv1.Operation
+		old, new map[string]any
+		allowed  bool
+		restored bool
+	}{
+		{"set on create", admissionv1.Create, nil, with(mine, ""), false, false},
+		{"empty on create", admissionv1.Create, nil, with(empty, ""), true, false},
+		{"set before the platform does", admissionv1.Update, sized("web", 1, granted), with(mine, granted), false, false},
+		{"changed", admissionv1.Update, with(set, granted), with(mine, granted), false, false},
+		{"unchanged", admissionv1.Update, with(set, granted), with(set, granted), true, false},
+		{"left out", admissionv1.Update, with(set, granted), sized("web", 1, granted), true, true},
+		{"emptied", admissionv1.Update, with(set, granted), with(empty, granted), true, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := handle(t, testPause(t), c.op, c.old, c.new)
+			if r.Allowed != c.allowed {
+				t.Fatalf("allowed %v, %v", r.Allowed, r.Result)
+			}
+			if !c.allowed && !strings.Contains(r.Result.Message, "spec.controlPlaneEndpoint") {
+				t.Fatalf("message %q", r.Result.Message)
+			}
+			if got := strings.Contains(string(mustJSON(t, r.Patches)), "192.0.2.20"); got != c.restored {
+				t.Fatalf("restored %v, want %v: %v", got, c.restored, r.Patches)
+			}
+		})
+	}
+}
+
+func TestPlatformLabels(t *testing.T) {
+	with := func(value, ann string) map[string]any {
+		c := sized("web", 1, ann)
+		c["metadata"].(map[string]any)["labels"] = map[string]any{"team": value, "kurnik.run/addon-set": value}
+		return c
+	}
+	granted := reservation(1)
+	own := with("a", granted)
+	own["metadata"].(map[string]any)["labels"].(map[string]any)["team"] = "b"
+	for name, c := range map[string]struct {
+		op       admissionv1.Operation
+		old, new map[string]any
+		allowed  bool
+	}{
+		"set on create":         {admissionv1.Create, nil, with("a", ""), false},
+		"changed":               {admissionv1.Update, with("a", granted), with("b", granted), false},
+		"added":                 {admissionv1.Update, sized("web", 1, granted), with("a", granted), false},
+		"added empty":           {admissionv1.Update, sized("web", 1, granted), with("", granted), false},
+		"another label changed": {admissionv1.Update, with("a", granted), own, true},
+	} {
+		r := handle(t, testPause(t), c.op, c.old, c.new)
+		if r.Allowed != c.allowed || !c.allowed && !strings.Contains(r.Result.Message, "label kurnik.run/addon-set") {
+			t.Errorf("%s: allowed %v, %v", name, r.Allowed, r.Result)
+		}
+	}
+}
+
+func TestLeftOutPlatformLabelIsPutBack(t *testing.T) {
+	old := sized("web", 1, reservation(1))
+	old["metadata"].(map[string]any)["labels"] = map[string]any{"kurnik.run/tenant": "a",
+		"kurnik.run/addon-set": "standard", "kurnik.run/monitoring-cluster": "web", "team": "x"}
+	r := handle(t, testPause(t), admissionv1.Update, old, sized("web", 1, reservation(1)))
+	patches := string(mustJSON(t, r.Patches))
+	if !r.Allowed || strings.Contains(patches, "team") {
+		t.Fatalf("allowed %v, %v, patches %s", r.Allowed, r.Result, patches)
+	}
+	for _, l := range []string{"tenant", "addon-set", "monitoring-cluster"} {
+		if !strings.Contains(patches, l) {
+			t.Errorf("label %s not put back: %s", l, patches)
+		}
+	}
+}
+
+func TestTopologyMetadata(t *testing.T) {
+	const paused, pool = "cluster.x-k8s.io/paused", "topology.cluster.x-k8s.io/deployment-name"
+	for name, c := range map[string]struct {
+		kind, key string
+		refused   bool
+	}{
+		"a pause":                   {"annotations", paused, true},
+		"a deletion hook":           {"annotations", "pre-terminate.delete.hook.machine.cluster.x-k8s.io/x", true},
+		"a drain hook":              {"annotations", "pre-drain.delete.hook.machine.cluster.x-k8s.io/x", true},
+		"a pool's label":            {"labels", pool, true},
+		"the control plane's label": {"labels", "cluster.x-k8s.io/control-plane", true},
+		"the leaving nodes' label":  {"labels", "node.cluster.x-k8s.io/kurnik-leaving", true},
+		"a label for the nodes":     {"labels", "node.cluster.x-k8s.io/disk", false},
+		"an upgrade held back":      {"annotations", "topology.cluster.x-k8s.io/defer-upgrade", false},
+		"the user's own":            {"annotations", "example.com/a", false},
+	} {
+		meta := func() map[string]any { return map[string]any{c.kind: map[string]any{c.key: ""}} }
+		cp, md := sized("web", 1, reservation(1)), sized("web", 1, reservation(1))
+		cp["spec"].(map[string]any)["topology"].(map[string]any)["controlPlane"].(map[string]any)["metadata"] = meta()
+		workers := md["spec"].(map[string]any)["topology"].(map[string]any)["workers"].(map[string]any)
+		workers["machineDeployments"].([]any)[0].(map[string]any)["metadata"] = meta()
+		for part, u := range map[string]map[string]any{"the control plane": cp, `worker pool "pool-1"`: md} {
+			r := handle(t, testPause(t), admissionv1.Update, sized("web", 1, reservation(1)), u)
+			if r.Allowed == c.refused || c.refused && (!strings.Contains(r.Result.Message, part) ||
+				!strings.Contains(r.Result.Message, c.key)) {
+				t.Errorf("%s on %s: allowed %v, %v", name, part, r.Allowed, r.Result)
+			}
+			delete(u["metadata"].(map[string]any), "annotations")
+			if r = handle(t, testPause(t), admissionv1.Create, nil, u); r.Allowed == c.refused {
+				t.Errorf("%s on %s at creation: allowed %v, %v", name, part, r.Allowed, r.Result)
+			}
+		}
+	}
+}
+
+func TestGeneratedNamesFollowTheRules(t *testing.T) {
+	for prefix, want := range map[string]string{
+		"web-":                  "",
+		"kurnik-":               "[ReservedName]",
+		strings.Repeat("x", 27): "",
+		strings.Repeat("x", 28): "[NameTooLong]",
+	} {
+		c := sized("", 1, "")
+		delete(c["metadata"].(map[string]any), "name")
+		c["metadata"].(map[string]any)["generateName"] = prefix
+		r := handle(t, testPause(t), admissionv1.Create, nil, c)
+		if r.Allowed != (want == "") || want != "" && !strings.Contains(r.Result.Message, want) {
+			t.Errorf("%s: allowed %v, %v; want %q", prefix, r.Allowed, r.Result, want)
+		}
+	}
+}
+
+func TestPoolBounds(t *testing.T) {
+	cluster := func(replicas any, lo, hi string) map[string]any {
+		c := sized("web", 1, reservation(1))
+		md := map[string]any{"class": "worker", "name": "burst"}
+		ann := map[string]any{}
+		if lo != "" {
+			ann[annotationMinSize] = lo
+		}
+		if hi != "" {
+			ann[annotationMaxSize] = hi
+		}
+		md["metadata"] = map[string]any{"annotations": ann}
+		if replicas != nil {
+			md["replicas"] = replicas
+		}
+		c["spec"].(map[string]any)["topology"].(map[string]any)["workers"] = map[string]any{"machineDeployments": []any{md}}
+		return c
+	}
+	for _, tc := range []struct {
+		name     string
+		replicas any
+		lo, hi   string
+		refusal  string
+	}{
+		{"both", nil, "0", "2", ""},
+		{"equal", nil, "2", "2", ""},
+		{"neither", int64(1), "", "", ""},
+		{"minimum only", nil, "1", "", "both a minimum and a maximum"},
+		{"maximum only", nil, "", "2", "both a minimum and a maximum"},
+		{"minimum above maximum", nil, "3", "2", "minimum is 3 and its maximum 2"},
+		{"never a node", nil, "0", "0", "at least 1"},
+		{"replicas too", int64(1), "0", "2", "Remove replicas"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := &unstructured.Unstructured{Object: cluster(tc.replicas, tc.lo, tc.hi)}
+			got := denial(poolBoundsRules(nil, u))
+			if (got == "") != (tc.refusal == "") || !strings.Contains(got, tc.refusal) {
+				t.Errorf("new pool: %q, want %q", got, tc.refusal)
+			}
+			if tc.refusal != "" && !strings.HasPrefix(got, "[InvalidTopology]") {
+				t.Errorf("no reason in %q", got)
+			}
+			// A pool the cluster already had does not hold up other changes.
+			changed := u.DeepCopy()
+			mds, _, _ := unstructured.NestedSlice(changed.Object, "spec", "topology", "workers", "machineDeployments")
+			mds[0].(map[string]any)["class"] = "another"
+			_ = unstructured.SetNestedSlice(changed.Object, mds, "spec", "topology", "workers", "machineDeployments")
+			if got := poolBoundsRules(u, changed); len(got) != 0 {
+				t.Errorf("a pool whose size settings stay: %v", got)
+			}
+			// Through the webhook, a change to such bounds is refused.
+			r := handle(t, testPause(t), admissionv1.Update, cluster(nil, "0", "1"), u.Object)
+			if tc.refusal != "" && (r.Allowed || !strings.Contains(r.Result.Message, tc.refusal)) {
+				t.Errorf("update: allowed %v, %v", r.Allowed, r.Result)
+			}
+		})
 	}
 }

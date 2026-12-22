@@ -85,6 +85,7 @@
   "Cluster class not found": "Třída clusteru nenalezena",
   "Invalid cluster shape": "Neplatné složení clusteru",
   "Only clusters with a cluster class are allowed": "Povolené jsou jen clustery s třídou",
+  "Too many clusters wait for quota": "Na kvótu čeká příliš mnoho clusterů",
   "Node pool above its maximum": "Skupina uzlů nad svým maximem",
   "Native routing is not allowed for this cluster": "Nativní routing není pro tento cluster povolen",
   "Usage could not be measured": "Využití se nepodařilo změřit",

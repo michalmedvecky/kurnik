@@ -30,9 +30,10 @@ import (
 )
 
 func TestCheckPackages(t *testing.T) {
+	// pve2 has the update available, but not installed.
 	versions := map[string]string{
-		"pve1": `[{"Package":"pve-manager","Version":"9.3.1"},{"Package":"libpve-access-control","Version":"9.2.4"}]`,
-		"pve2": `[{"Package":"pve-manager","Version":"9.3.1"},{"Package":"libpve-access-control","Version":"9.2.2"}]`,
+		"pve1": `[{"Package":"pve-manager","OldVersion":"9.3.1","Version":"9.3.1"},{"Package":"libpve-access-control","OldVersion":"9.2.4","Version":"9.2.4"}]`,
+		"pve2": `[{"Package":"pve-manager","OldVersion":"9.3.1","Version":"9.3.1"},{"Package":"libpve-access-control","OldVersion":"9.2.2","Version":"9.2.4"}]`,
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		node := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api2/json/nodes/"), "/apt/versions")

@@ -190,11 +190,7 @@ func (r *MonitoringCredentialsReconciler) Reconcile(ctx context.Context, req ctr
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, crs, func() error {
 		crs.SetLabels(labels)
 		crs.SetOwnerReferences(withOwner(crs.GetOwnerReferences(), owner))
-		crs.Object["spec"] = map[string]any{
-			"strategy":        "Reconcile",
-			"clusterSelector": map[string]any{"matchLabels": map[string]any{LabelMonitoringCluster: c.GetName()}},
-			"resources":       []any{map[string]any{fieldKind: kindSecret, fieldName: res.Name}},
-		}
+		crs.Object["spec"] = resourceSetSpec(LabelMonitoringCluster, c.GetName(), kindSecret, res.Name)
 		return nil
 	}); err != nil {
 		return ctrl.Result{}, err

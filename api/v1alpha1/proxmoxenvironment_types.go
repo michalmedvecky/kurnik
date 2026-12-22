@@ -25,11 +25,14 @@ type Endpoint struct {
 	// urls of members of one Proxmox VE cluster, e.g. https://pve1.example.com:8006.
 	// +kubebuilder:validation:MinItems=1
 	URLs []string `json:"urls"`
-	// caBundle is PEM; empty means the system trust store.
+	// caBundle is the CA of the API's certificate, PEM; empty means the system
+	// trust store. For a Proxmox cluster with its own certificates it is
+	// /etc/pve/pve-root-ca.pem on any node.
 	// +optional
 	CABundle string `json:"caBundle,omitempty"`
-	// insecureSkipVerify skips TLS verification. For test systems with
-	// self-signed certificates only. PoC field, not in the API contract.
+	// insecureSkipVerify skips TLS verification, when caBundle is empty. For
+	// test systems only: whoever controls the network to Proxmox can read
+	// the tokens. PoC field, not in the API contract.
 	// +optional
 	InsecureSkipVerify bool `json:"insecureSkipVerify,omitempty"`
 }

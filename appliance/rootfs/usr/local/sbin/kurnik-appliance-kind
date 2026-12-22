@@ -3,9 +3,10 @@
 # and stops it cleanly before Docker stops at shutdown. kurnik init creates
 # the cluster (named kurnik); until then this does nothing.
 #
-# kind gives its node the restart policy on-failure, so Docker does not start
-# a node that was stopped cleanly; hence the start here. Without the stop,
-# Docker kills the node at shutdown (exit 137) and etcd has to recover.
+# kind gives its node the restart policy on-failure, so Docker may or may
+# not start it again at boot (it does after exit 130); hence the start
+# here. Without the stop, Docker kills the node at shutdown (exit 137)
+# and etcd has to recover.
 set -uo pipefail
 node=kurnik-control-plane
 log=/var/lib/kurnik-appliance/appliance.log
@@ -21,8 +22,28 @@ start)
   ;;
 stop)
   exists && running || exit 0
-  docker stop -t "${KIND_STOP_TIMEOUT:-90}" "$node" >/dev/null
-  say "node stopped, exit code $(docker container inspect -f '{{.State.ExitCode}}' "$node")"
+  # Stop the kubelet, then every container in the node (etcd and the API
+  # server get SIGTERM and finish), so that the node's own systemd has
+  # nothing left to wait for. Without this, a node with kurnik installed
+  # did not stop within 90 s and Docker killed it (issue #152).
+  # Budget, under the 150 s of the unit and Proxmox's default 180 s guest
+  # shutdown timeout: 30 s kubelet, 30 s containers (in parallel, 20 s each
+  # before crictl kills one), 60 s for the node's systemd to halt.
+  t0=$SECONDS
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  timeout 30 docker exec "$node" systemctl stop kubelet >/dev/null 2>&1 || say "could not stop the kubelet"
+  timeout 30 docker exec "$node" sh -c 'crictl ps -q | xargs -r -P 0 -n 1 crictl stop --timeout 20' >/dev/null 2>&1 ||
+    say "could not stop the node's containers"
+  docker stop -t 60 "$node" >/dev/null
+  code="$(docker container inspect -f '{{.State.ExitCode}}' "$node")"
+  # Clean means the node's systemd halted by itself ("Halting system" on its
+  # console); Docker reports 0 or 130 for that. 137 means Docker killed it.
+  console="$(docker logs --since "$since" "$node" 2>&1)"
+  if grep -q 'Halting system' <<<"$console"; then
+    say "node stopped cleanly in $((SECONDS - t0)) s, exit code $code"
+  else
+    say "node did not stop cleanly in $((SECONDS - t0)) s, exit code $code"
+  fi
   ;;
 *)
   echo "usage: $0 start|stop" >&2
