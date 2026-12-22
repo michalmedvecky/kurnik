@@ -186,6 +186,8 @@ jobs:
           [[ "$user" =~ ^kurnik-[a-z0-9]+-platform@pve! ]]
 
       - name: A service in another tenant
+        env:
+          KURNIK_LAB_NODE_OS: ${{ matrix.node_os }}
         run: |
           addr="$(test/nested/foreign.sh 2> >(tee "$WORK/logs/70-foreign.log" >&2))"
           echo "KURNIK_LAB_FOREIGN_ADDRESS=$addr" >> "$GITHUB_ENV"
