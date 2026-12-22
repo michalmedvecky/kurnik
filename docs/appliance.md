@@ -101,8 +101,9 @@ that the browser shows the same fingerprint, then continue. Enter the setup
 code.
 
 The console shows until when the code is valid (an hour). The code works
-once. After it expires, or after five wrong tries, the next attempt makes a
-new one on the console. Wrong codes slow sign-in down.
+once. After it expires, the next attempt makes a new one on the console.
+Wrong codes delay the next try from the same address, by a second at first
+and up to about a minute.
 
 ## 3. Connect to Proxmox
 
