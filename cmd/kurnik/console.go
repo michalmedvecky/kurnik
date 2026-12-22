@@ -180,10 +180,13 @@ func (o consoleOptions) run() error {
 		return fmt.Errorf("%w\nIs the image there? Build it from the repository: docker build -t %s console/",
 			err, o.image)
 	}
-	url := "http://" + consoleListenAddr + ":" + port + path
 	if err := consoleReady(o.port, path, 60*time.Second); err != nil {
-		return fmt.Errorf("the console does not answer at %s: %w\nIts last log lines:\n%s", url, err, consoleLogs(o.name))
+		// One that starts late would answer at a path nobody was given.
+		logs := consoleLogs(o.name)
+		return errors.Join(fmt.Errorf("the console does not answer on %s:%s: %w\nIts last log lines:\n%s",
+			consoleListenAddr, port, err, logs), o.removeContainer())
 	}
+	url := "http://" + consoleListenAddr + ":" + port + path
 	fmt.Printf("The console is at %s/ showing %s.\n", url, strings.Join(contexts, ", "))
 	fmt.Println("Whoever knows this address acts with your kubeconfig: keep it to yourself.")
 	fmt.Println("From another machine: ssh -L " + port + ":127.0.0.1:" + port +

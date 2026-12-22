@@ -755,7 +755,8 @@ included, then open the cluster and choose **kurnik** in the sidebar.
   `~/.config/kurnik/console/kubeconfig`, readable by you only. After a
   reboot, after the management cluster is installed again, or when your
   credentials change, run `kurnik console` again: it replaces the console
-  with a new copy and a new address.
+  with a new copy and a new address. Do not start the old container by hand:
+  it would answer at its old address.
 - **Stop.** `kurnik console --stop` removes the container and the copy.
 - **Linux, rootful Docker.** It runs on Linux, like `kurnik init`. The
   container runs as you to read the copy, so rootless Docker and Podman,

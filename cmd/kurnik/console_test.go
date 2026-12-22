@@ -203,12 +203,18 @@ func TestConsoleRun(t *testing.T) {
 }
 
 func TestConsoleRunNotReady(t *testing.T) {
-	fakeConsole(t, "", errors.New("connection refused"))
+	ran := fakeConsole(t, "abc123\n", errors.New("connection refused"))
 	o := consoleOptions{kubeconfig: writeKubeconfig(t), port: 4466, image: "i", name: "kurnik-console",
 		dir: t.TempDir()}
 	err := o.run()
 	if err == nil || !strings.Contains(err.Error(), "headlamp: boom") {
 		t.Fatalf("got %v, want the container's log", err)
+	}
+	if last := (*ran)[len(*ran)-1]; last != "docker rm --force kurnik-console" {
+		t.Errorf("the container that does not answer stays; ran last: %s", last)
+	}
+	if strings.Contains(err.Error(), os.Getenv(consoleBaseURLEnv)) {
+		t.Errorf("the error shows the console's path: %v", err)
 	}
 }
 
