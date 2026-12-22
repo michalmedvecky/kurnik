@@ -11,8 +11,8 @@ Use it to answer an auditor, and to see what is left for you to decide.
 | Tool | [kube-bench](https://github.com/aquasecurity/kube-bench) v0.17.0 |
 
 The end-to-end suite runs the benchmark on every change of the code and
-compares it with the table below. A check that begins to fail, or a row that is
-no longer true, fails the suite. Ubuntu and Flatcar nodes give the same results.
+compares which checks do not pass with the table below. A check that begins to
+fail, or a row whose checks pass by now, fails the suite. Ubuntu and Flatcar nodes give the same results.
 
 ## What does not pass
 
@@ -62,17 +62,17 @@ Every check that is not in this table passes. The verdicts:
 
 ## Run it yourself
 
-As an administrator of the cluster:
+[kube-bench.yaml](examples/kube-bench.yaml) is what the end-to-end suite runs. As
+an administrator of the cluster, from the root of the kurnik repository:
 
 ```shell
-kubectl create namespace cis
-kubectl label namespace cis pod-security.kubernetes.io/enforce=privileged
-kubectl apply -n cis -f https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/job.yaml
-kubectl wait -n cis --for=condition=Complete job/kube-bench --timeout=5m
-kubectl logs -n cis job/kube-bench
-kubectl delete namespace cis
+kubectl apply -f docs/examples/kube-bench.yaml
+kubectl wait -n cis --for=condition=Complete job --all --timeout=5m
+kubectl logs -n cis job/control-plane
+kubectl logs -n cis job/worker
+kubectl delete -f docs/examples/kube-bench.yaml
 ```
 
-The job runs on one node, a worker, and picks the newest benchmark it knows for
-your version of Kubernetes. For the control plane, download the file and give
-its pod the node's name (`nodeName`) and `tolerations: [{operator: Exists}]`.
+**Check:** the lines `[FAIL]` and `[WARN]` name the checks of the table above.
+kube-bench's own `job.yaml` has no access to the cluster's API, so its results of
+section 5 say nothing. What your applications add shows up in section 5.

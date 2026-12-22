@@ -1,0 +1,114 @@
+# The CIS Kubernetes Benchmark, run by kube-bench on a control-plane node and on
+# a worker: see docs/cis-benchmark.md. The end-to-end suite uses this file.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cis
+  labels:
+    # kube-bench looks at the node's processes and files.
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: kube-bench, namespace: cis}
+---
+# What the policy checks list; no Secrets.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: cis-kube-bench}
+rules:
+- {apiGroups: [""], resources: [pods, serviceaccounts, namespaces, configmaps, nodes], verbs: [get, list]}
+- {apiGroups: [rbac.authorization.k8s.io], resources: [roles, clusterroles, rolebindings, clusterrolebindings], verbs: [get, list]}
+- {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [get, list]}
+# kubectl auth can-i --as=system:authenticated
+- {apiGroups: [""], resources: [users], resourceNames: ["system:authenticated"], verbs: [impersonate]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: cis-kube-bench}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cis-kube-bench}
+subjects: [{kind: ServiceAccount, name: kube-bench, namespace: cis}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: kube-bench, namespace: cis}
+data:
+  run.sh: |
+    # kubectl uses the pod's account by itself only without --as, which some
+    # checks pass, so it gets a kubeconfig.
+    sa=/var/run/secrets/kubernetes.io/serviceaccount
+    {
+      kubectl config set-cluster c --server="https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT" --certificate-authority=$sa/ca.crt &&
+      kubectl config set-credentials u --token="$(cat $sa/token)" &&
+      kubectl config set-context c --cluster=c --user=u &&
+      kubectl config use-context c
+    } >/dev/null || exit 1
+    kube-bench run --benchmark cis-2.0 --targets "$1" $FORMAT
+---
+# The control plane, its etcd and its node.
+apiVersion: batch/v1
+kind: Job
+metadata: {name: control-plane, namespace: cis}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+      tolerations: [{operator: Exists}]
+      hostPID: true
+      restartPolicy: Never
+      serviceAccountName: kube-bench
+      containers:
+      - name: kube-bench
+        image: docker.io/aquasec/kube-bench:v0.17.0@sha256:6ec44f70a156bc2b622a421c6848b280bfd514fd28ae198d8e78ea1c943984ea
+        command: [sh, /run/cis/run.sh, "master,etcd,controlplane,node"]
+        env: [{name: KUBECONFIG, value: /tmp/kubeconfig}, {name: FORMAT, value: ""}] # or --json, --junit
+        volumeMounts:
+        - {name: script, mountPath: /run/cis, readOnly: true}
+        - {name: etc-kubernetes, mountPath: /etc/kubernetes, readOnly: true}
+        - {name: etc-systemd, mountPath: /etc/systemd, readOnly: true}
+        - {name: lib-systemd, mountPath: /lib/systemd, readOnly: true}
+        - {name: kubelet, mountPath: /var/lib/kubelet, readOnly: true}
+        - {name: var-lib, mountPath: /var/lib/etcd, subPath: etcd, readOnly: true}
+      volumes:
+      - {name: script, configMap: {name: kube-bench}}
+      - {name: etc-kubernetes, hostPath: {path: /etc/kubernetes}}
+      - {name: etc-systemd, hostPath: {path: /etc/systemd}}
+      - {name: lib-systemd, hostPath: {path: /usr/lib/systemd}}
+      - {name: kubelet, hostPath: {path: /var/lib/kubelet}}
+      - {name: var-lib, hostPath: {path: /var/lib}}
+---
+# A worker, and the policies of the whole cluster.
+apiVersion: batch/v1
+kind: Job
+metadata: {name: worker, namespace: cis}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions: [{key: node-role.kubernetes.io/control-plane, operator: DoesNotExist}]
+      tolerations: [{operator: Exists}]
+      hostPID: true
+      restartPolicy: Never
+      serviceAccountName: kube-bench
+      containers:
+      - name: kube-bench
+        image: docker.io/aquasec/kube-bench:v0.17.0@sha256:6ec44f70a156bc2b622a421c6848b280bfd514fd28ae198d8e78ea1c943984ea
+        command: [sh, /run/cis/run.sh, "node,policies"]
+        env: [{name: KUBECONFIG, value: /tmp/kubeconfig}, {name: FORMAT, value: ""}] # or --json, --junit
+        volumeMounts:
+        - {name: script, mountPath: /run/cis, readOnly: true}
+        - {name: etc-kubernetes, mountPath: /etc/kubernetes, readOnly: true}
+        - {name: etc-systemd, mountPath: /etc/systemd, readOnly: true}
+        - {name: lib-systemd, mountPath: /lib/systemd, readOnly: true}
+        - {name: kubelet, mountPath: /var/lib/kubelet, readOnly: true}
+      volumes:
+      - {name: script, configMap: {name: kube-bench}}
+      - {name: etc-kubernetes, hostPath: {path: /etc/kubernetes}}
+      - {name: etc-systemd, hostPath: {path: /etc/systemd}}
+      - {name: lib-systemd, hostPath: {path: /usr/lib/systemd}}
+      - {name: kubelet, hostPath: {path: /var/lib/kubelet}}

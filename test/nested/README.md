@@ -36,7 +36,8 @@ Proxmox keyring by checksum, image-builder and CAPMOX by release tag. The
 images kurnik installs and the suite's own are pinned by tag. Proxmox's
 packages are not pinned: each run gets the current ones, on purpose.
 
-The workflow skips pull requests that change only documentation, so do not
+The workflow skips pull requests that change only documentation, except the two
+files the suite reads (the CIS benchmark), so do not
 make its check required as it is.
 
 | Script | Does |
