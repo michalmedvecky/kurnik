@@ -179,6 +179,24 @@ func TestMonitoringDataDeletesTenant(t *testing.T) {
 	}
 }
 
+// Mimir may not be up yet, for example after `kurnik restore`.
+func TestMonitoringDataRetriesRules(t *testing.T) {
+	ctx := context.Background()
+	r, m, _ := newDataFixture(t, true)
+	if _, err := r.Reconcile(ctx, teamA); err != nil {
+		t.Fatal(err)
+	}
+	m.err = errors.New("connection refused")
+	if res, err := r.Reconcile(ctx, teamA); err != nil || res.RequeueAfter != time.Minute {
+		t.Fatalf("Mimir down: %v %+v, want another try in a minute", err, res)
+	}
+	m.err = nil
+	m.rules = nil
+	if _, err := r.Reconcile(ctx, teamA); err != nil || len(m.rules) != 1 {
+		t.Fatalf("Mimir back: %v, rules written for %v", err, m.rules)
+	}
+}
+
 func TestMonitoringDataWithoutMonitoring(t *testing.T) {
 	ctx := context.Background()
 	r, m, cl := newDataFixture(t, false)

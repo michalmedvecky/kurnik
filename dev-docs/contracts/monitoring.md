@@ -112,6 +112,8 @@ tenant's metrics, which their cluster does anyway.
   encoded slashes, dots or backslashes, dot segments or empty segments with
   400; a missing or unknown token with 401, and any with 503 until the
   gateway has read its credentials, so that an agent tries again. Bodies over 16 MiB are cut.
+- Samples up to an hour older than the tenant's newest are taken out of
+  order, so a batch may be sent again; older ones get 400.
 - `GET /etcd-restore/v1/snapshot` is for one new control-plane node during a
   restore of etcd (decision 0039). The operator writes Secret
   `etcd-restore-<UID of the Cluster>` with label
@@ -259,7 +261,9 @@ read it but cannot change it, and the gateway drops the override header.
 The operator writes it directly at Mimir, again every hour (a Mimir moved
 to another object store gets it back), and deletes the groups of earlier
 versions there: the group's name carries a version (`kurnik-default-v4`),
-raised whenever its rules change.
+raised whenever its rules change. If Mimir does not take it, the operator
+tries again every minute, so the alerts can be missing for a few minutes
+after `kurnik restore`, which starts Mimir empty.
 
 The alerts use series of the collector of section 5 and keep its
 `cluster` label: a scrape target down, a node not Ready, a node filesystem
