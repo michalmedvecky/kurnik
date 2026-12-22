@@ -232,7 +232,7 @@ Tenant status shows used and reserved amounts; the same numbers are Prometheus m
 | Scale by hand | change `replicas` | machines are added or drained and removed |
 | Autoscale | set min/max annotations | section 5 |
 | Upgrade Kubernetes | change `topology.version` | rolling replacement: new machine from the new image joins, old one is drained and deleted; control plane first, then pools; one minor version per step |
-| Upgrade the node OS or add-ons | move the cluster to a new release of the class | same rolling replacement; add-ons by Helm upgrade |
+| Upgrade the node OS or add-ons | move the cluster to a new release of the class | add-ons first, by Helm upgrade in place, then the same rolling replacement; only to a newer release, started by the cluster's owner or an administrator, never by itself (decided 2026-12-22, decision 0038). Moving to another class family, such as the management cluster to `standard-ha` (section 11), is not covered yet |
 | Repair | automatic | `MachineHealthCheck` replaces a node that stays unhealthy; Proxmox HA restarts VMs of a failed host first |
 | Delete | delete the `Cluster` | volumes are deleted or retained according to their reclaim policy; the webhook refuses while retained volumes exist unless an explicit annotation is set |
 
