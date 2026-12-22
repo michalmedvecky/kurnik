@@ -171,7 +171,8 @@ func (o consoleOptions) run() error {
 	// can read the kubeconfig copy, which only that user may read. Docker
 	// does not start it again: a console that stops frees its port to other
 	// users, and a path sent there must be good for nothing.
-	args := []string{"run", "--detach", flagName, o.name, "--network=host", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+	args := []string{"run", "--detach", flagName, o.name,
+		"--network=host", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 		"--env", "HOME=/tmp", "--env", consoleBaseURLEnv,
 		"--volume", file + ":" + consoleContainerPath + ":ro",
 		o.image,
