@@ -149,11 +149,32 @@ spec:
 		}
 		measured(t, "%s: silent%s", what, strings.TrimSuffix(said+" (end)", ", (end)"))
 	}
-	noAPI := func(who string) {
-		watch(who+", API away for 6 min", func() {
-			pve("qm stop " + vms[control])
-			time.Sleep(6 * time.Minute)
-			pve("qm start " + vms[control])
+	guest := func(cmd string) string {
+		return pve("qm guest exec " + vms[control] + " --timeout 60 -- bash -c '" + cmd + "'")
+	}
+	noAPI := func(who string, vm bool) {
+		how := "API server and etcd stopped"
+		if vm {
+			how = "control-plane VM stopped"
+		}
+		watch(who+", "+how+" for 6 min, router forgets the address after 120 s and 240 s", func() {
+			if vm {
+				pve("qm stop " + vms[control])
+			} else {
+				t.Log(guest("mkdir -p /root/away && mv /etc/kubernetes/manifests/kube-apiserver.yaml /etc/kubernetes/manifests/etcd.yaml /root/away/"))
+			}
+			for range 2 {
+				time.Sleep(2 * time.Minute)
+				t.Log(pve("ip neigh show to " + addr + "; d=$(ip -o neigh show to " + addr + " | sed \"s/.* dev \\([^ ]*\\).*/\\1/\"); " +
+					"ip neigh del " + addr + " dev $d; ip neigh show to " + addr))
+			}
+			time.Sleep(2 * time.Minute)
+			t.Log(pve("ip neigh show to " + addr))
+			if vm {
+				pve("qm start " + vms[control])
+			} else {
+				t.Log(guest("mv /root/away/*.yaml /etc/kubernetes/manifests/"))
+			}
 			l.eventually("the nodes are Ready again", 15*time.Minute, nodesReady)
 		})
 	}
@@ -175,8 +196,8 @@ spec:
 	}
 
 	workload()
-	noAPI("Cilium")
-	deadNode("Cilium")
+	noAPI("Cilium", false)
+	noAPI("Cilium", true)
 	deadNode("Cilium")
 
 	try(app, "delete", "--wait=true")
@@ -211,8 +232,8 @@ spec:
 	out, _ := wl("", "top", "pod", "-n", "metallb-system", "--no-headers")
 	pods, _ := wl("", "get", "pods", "-n", "metallb-system", "--no-headers")
 	measured(t, "MetalLB pods: %s | %s", strings.Join(strings.Fields(out), " "), strings.Join(strings.Fields(pods), " "))
-	noAPI("MetalLB")
-	deadNode("MetalLB")
+	noAPI("MetalLB", false)
+	noAPI("MetalLB", true)
 	deadNode("MetalLB")
 	n := announcer()
 	watch("MetalLB, its node dies while the API is away", func() {
