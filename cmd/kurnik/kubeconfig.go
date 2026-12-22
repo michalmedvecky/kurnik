@@ -1,0 +1,289 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math/big"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+
+	"k8s.io/client-go/tools/clientcmd"
+	api "k8s.io/client-go/tools/clientcmd/api"
+
+	"github.com/michalmedvecky/kurnik/internal/controller"
+)
+
+const kubeconfigUsage = `Usage: kurnik kubeconfig NAME --tenant TENANT [options]
+
+Writes a kubeconfig for a tenant cluster to standard output, or to --output.
+
+By default people sign in with it at the cluster's identity provider, through
+the kubectl plugin oidc-login (kubelogin). The file holds no secret; what it
+gives ends with the provider's token.
+
+With --admin it is the platform administrator's way in when the provider is
+down or there is none: a client certificate that ends after --lifetime. It
+needs the right to read Secrets in the tenant's namespace.
+`
+
+const (
+	adminLifetime    = time.Hour
+	adminLifetimeMax = 24 * time.Hour
+	adminLifetimeMin = time.Minute
+	// clockSkew is how far a node's clock may be behind this machine's.
+	clockSkew = 5 * time.Minute
+)
+
+// clusterKubeconfig is one run of kurnik kubeconfig.
+type clusterKubeconfig struct {
+	name, namespace string
+	admin           bool
+	lifetime        time.Duration
+
+	// kubectl returns what kubectl prints on standard output.
+	kubectl func(args ...string) (string, error)
+	now     func() time.Time
+	log     io.Writer
+}
+
+func runKubeconfig(args []string) error {
+	k := clusterKubeconfig{now: time.Now, log: os.Stderr}
+	var tenant, context, kubeconfig, output string
+	flags := flag.NewFlagSet("kubeconfig", flag.ContinueOnError)
+	flags.StringVar(&tenant, "tenant", "", "the cluster's tenant (required)")
+	flags.StringVar(&output, "output", "-", "file to write, readable by you only; - is standard output")
+	flags.BoolVar(&k.admin, "admin", false, "a short-lived administrator's certificate instead of sign-in")
+	flags.DurationVar(&k.lifetime, "lifetime", adminLifetime, "how long an --admin certificate is valid, at most 24h")
+	flags.StringVar(&context, "context", "",
+		"context of the management cluster in your kubeconfig (default: the current one)")
+	flags.StringVar(&kubeconfig, "kubeconfig", "", "kubeconfig to use (default: as kubectl)")
+	flags.Usage = func() {
+		_, _ = fmt.Fprint(flags.Output(), kubeconfigUsage+"\n")
+		flags.PrintDefaults()
+	}
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		k.name, args = args[0], args[1:]
+	}
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if k.name == "" && flags.NArg() == 1 {
+		k.name = flags.Arg(0)
+	} else if flags.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if k.name == "" || tenant == "" {
+		return errors.New("the cluster's name and --tenant are needed; kurnik kubeconfig -h says more")
+	}
+	given := false
+	flags.Visit(func(f *flag.Flag) { given = given || f.Name == "lifetime" })
+	if given && !k.admin {
+		return errors.New("--lifetime goes with --admin; how long a sign-in lasts is the identity provider's setting")
+	}
+	if k.lifetime < adminLifetimeMin || k.lifetime > adminLifetimeMax {
+		return fmt.Errorf("--lifetime %s: it must be between %s and %s", k.lifetime, adminLifetimeMin, adminLifetimeMax)
+	}
+	k.namespace = controller.TenantNamespace(tenant)
+	if err := needTools("kubectl"); err != nil {
+		return err
+	}
+	var global []string
+	if context != "" {
+		global = append(global, flagContext, context)
+	}
+	if kubeconfig != "" {
+		global = append(global, "--kubeconfig", kubeconfig)
+	}
+	k.kubectl = func(args ...string) (string, error) {
+		out, err := exec.Command("kubectl", append(slices.Clip(global), args...)...).Output()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			err = errors.New(strings.TrimSpace(string(exit.Stderr)))
+		}
+		return string(out), err
+	}
+	b, err := k.build()
+	if err != nil {
+		return err
+	}
+	if output == "-" {
+		_, err = os.Stdout.Write(b)
+		return err
+	}
+	return writePrivate(output, b)
+}
+
+// writePrivate replaces a file with one only its owner can read, also when
+// the old one was open to others.
+func writePrivate(path string, b []byte) error {
+	tmp := path + ".new"
+	_ = os.Remove(tmp)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err := errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// dataObject is a ConfigMap's or a Secret's data.
+type dataObject struct {
+	Data map[string]string `json:"data"`
+}
+
+func (k clusterKubeconfig) get(kind, name string) (map[string]string, error) {
+	out, err := k.kubectl("-n", k.namespace, "get", kind, name, "-o", "json")
+	if err != nil {
+		return nil, err
+	}
+	var o dataObject
+	if err := json.Unmarshal([]byte(out), &o); err != nil {
+		return nil, fmt.Errorf("kubectl's answer cannot be read: %w", err)
+	}
+	return o.Data, nil
+}
+
+func (k clusterKubeconfig) build() ([]byte, error) {
+	access, err := k.get("configmap", k.name+controller.AccessSuffix)
+	if err != nil {
+		return nil, fmt.Errorf("reading how cluster %q in %s is reached; it is written once the cluster has an address: %w",
+			k.name, k.namespace, err)
+	}
+	user, who := api.NewAuthInfo(), k.name+"-oidc"
+	if k.admin {
+		who = k.name + "-admin"
+		user.ClientCertificateData, user.ClientKeyData, err = k.adminCertificate(access[controller.KeyAccessCA])
+	} else {
+		user.Exec, err = k.signIn(access)
+	}
+	if err != nil {
+		return nil, err
+	}
+	c := api.NewConfig()
+	c.Clusters[k.name] = &api.Cluster{Server: access[controller.KeyAccessServer],
+		CertificateAuthorityData: []byte(access[controller.KeyAccessCA])}
+	c.AuthInfos[who] = user
+	c.Contexts[k.name] = &api.Context{Cluster: k.name, AuthInfo: who}
+	c.CurrentContext = k.name
+	return clientcmd.Write(*c)
+}
+
+// signIn runs kubelogin, which opens the browser, keeps the provider's tokens
+// and refreshes them.
+func (k clusterKubeconfig) signIn(access map[string]string) (*api.ExecConfig, error) {
+	issuer, client := access[controller.KeyAccessOIDCIssuerURL], access[controller.KeyAccessOIDCClientID]
+	if issuer == "" || client == "" {
+		return nil, fmt.Errorf("cluster %q trusts no identity provider, so nobody can sign in to it. "+
+			"Set its variable oidc, or use --admin as a platform administrator", k.name)
+	}
+	args := []string{"oidc-login", "get-token", "--oidc-issuer-url=" + issuer, "--oidc-client-id=" + client}
+	scopes, set := access[controller.KeyAccessOIDCScopes]
+	if !set {
+		scopes = controller.DefaultOIDCScopes
+	}
+	for _, s := range strings.Fields(scopes) {
+		args = append(args, "--oidc-extra-scope="+s)
+	}
+	if ca := access[controller.KeyAccessOIDCCA]; ca != "" {
+		args = append(args, "--certificate-authority-data="+base64.StdEncoding.EncodeToString([]byte(ca)))
+	}
+	return &api.ExecConfig{APIVersion: "client.authentication.k8s.io/v1", Command: "kubectl", Args: args,
+		InteractiveMode: api.IfAvailableExecInteractiveMode,
+		InstallHint: "Signing in needs the kubectl plugin oidc-login: kubectl krew install oidc-login, " +
+			"or https://github.com/int128/kubelogin"}, nil
+}
+
+// adminCertificate signs a client certificate with the cluster's own CA. Its
+// name says who asked for it, for the cluster's audit log.
+func (k clusterKubeconfig) adminCertificate(caPEM string) (cert, key []byte, err error) {
+	secret, err := k.get("secret", k.name+"-ca")
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading the CA of cluster %q, which only a platform administrator can: %w", k.name, err)
+	}
+	crt, err := base64.StdEncoding.DecodeString(secret["tls.crt"])
+	if err != nil {
+		return nil, nil, err
+	}
+	caKey, err := base64.StdEncoding.DecodeString(secret["tls.key"])
+	if err != nil {
+		return nil, nil, err
+	}
+	pair, err := tls.X509KeyPair(crt, caKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the CA of cluster %q: %w", k.name, err)
+	}
+	signer, ok := pair.PrivateKey.(crypto.Signer)
+	if !ok || string(crt) != caPEM {
+		return nil, nil, fmt.Errorf("the CA of cluster %q is not the one its API server is reached with", k.name)
+	}
+	who, err := k.kubectl("auth", "whoami", "-o", "jsonpath={.status.userInfo.username}")
+	if err != nil || who == "" {
+		return nil, nil, fmt.Errorf("asking the management cluster who you are: %w", err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	if err != nil {
+		return nil, nil, err
+	}
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	now := k.now()
+	until := now.Add(k.lifetime)
+	template := &x509.Certificate{SerialNumber: serial,
+		// system:masters as in Cluster API's own kubeconfig: it works also
+		// when the cluster's role bindings are broken.
+		Subject:   pkix.Name{CommonName: "kurnik:admin:" + who, Organization: []string{"system:masters"}},
+		NotBefore: now.Add(-clockSkew), NotAfter: until,
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, template, pair.Leaf, private.Public(), signer)
+	if err != nil {
+		return nil, nil, err
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		return nil, nil, err
+	}
+	_, _ = fmt.Fprintf(k.log, "Administrator of cluster %s as %s until %s. It cannot be withdrawn before that.\n",
+		k.name, template.Subject.CommonName, until.Local().Format(time.RFC3339))
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), nil
+}

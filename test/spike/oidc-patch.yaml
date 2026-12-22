@@ -1,0 +1,38 @@
+  - name: oidc
+    description: >-
+      The API server trusts the OpenID Connect provider of the variable oidc,
+      and only tokens that do not live longer than its limit. The file lies in
+      the one directory of the node that kubeadm's API server already mounts.
+    enabledIf: '{{ if .oidc }}true{{ end }}'
+    definitions:
+    - selector:
+        apiVersion: controlplane.cluster.x-k8s.io/v1beta2
+        kind: KubeadmControlPlaneTemplate
+        matchResources: { controlPlane: true }
+      jsonPatches:
+      - op: add
+        path: /spec/template/spec/kubeadmConfigSpec/files/-
+        valueFrom:
+          template: |
+            path: /etc/kubernetes/pki/authentication.yaml
+            owner: root:root
+            permissions: "0600"
+            content: |
+              apiVersion: apiserver.config.k8s.io/v1
+              kind: AuthenticationConfiguration
+              jwt:
+              - issuer:
+                  url: {{ .oidc.issuerURL | quote }}
+                  audiences: [{{ .oidc.clientID | quote }}]
+                  {{- if .oidc.ca }}
+                  certificateAuthority: {{ .oidc.ca | quote }}
+                  {{- end }}
+                claimValidationRules:
+                - expression: "claims.exp - claims.iat <= {{ if .oidc.maxTokenLifetimeMinutes }}{{ .oidc.maxTokenLifetimeMinutes }}{{ else }}1440{{ end }} * 60"
+                  message: the token lives longer than this cluster accepts (variable oidc, maxTokenLifetimeMinutes)
+                claimMappings:
+                  username: { claim: {{ .oidc.usernameClaim | quote }}, prefix: {{ .oidc.usernamePrefix | quote }} }
+                  groups: { claim: {{ .oidc.groupsClaim | quote }}, prefix: {{ .oidc.groupsPrefix | quote }} }
+      - op: add
+        path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
+        value: { name: authentication-config, value: /etc/kubernetes/pki/authentication.yaml }

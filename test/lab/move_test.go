@@ -248,6 +248,7 @@ spec:
 	if appSilent > maxSilence {
 		t.Errorf("the application did not answer for %s; want at most %s", appSilent.Round(time.Second), maxSilence)
 	}
+	l.spikeOIDC(moveName)
 }
 
 // testRelease makes a class release and its add-on set from the newest one.
@@ -270,6 +271,7 @@ func (l *lab) testRelease(name, movesFrom, badChart string) (class, addons strin
 		"    kurnik.run/moves-from: "+movesFrom+",")
 	// A command of the control plane's nodes and of the workers' before they join.
 	class = change(class, ` > /etc/default/kubelet"`, ` > /etc/default/kubelet; echo `+name+`"`)
+	class = l.spikeOIDCClass(class)
 	addons = read("addons/" + newestClass + "/addons.yaml")
 	if badChart != "" {
 		addons = change(addons, "  chartName: "+badChart+"\n", "  chartName: "+badChart+"-does-not-exist\n")

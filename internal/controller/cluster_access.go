@@ -48,6 +48,13 @@ const (
 	KeyAccessCA            = "ca.crt"
 	KeyAccessOIDCIssuerURL = "oidcIssuerURL"
 	KeyAccessOIDCClientID  = "oidcClientID"
+	// KeyAccessOIDCCA is the PEM certificate of a provider without a public one.
+	KeyAccessOIDCCA = "oidcCA"
+	// KeyAccessOIDCScopes are the scopes a sign-in asks for next to openid,
+	// separated by spaces.
+	KeyAccessOIDCScopes = "oidcScopes"
+	// DefaultOIDCScopes put the e-mail and the groups into the token.
+	DefaultOIDCScopes = "email groups"
 
 	// ownersName names the ConfigMap and ClusterResourceSet that make a
 	// tenant's owners cluster-admin in each of its workload clusters.
@@ -183,11 +190,15 @@ func (r *ClusterAccessReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	var o struct {
 		IssuerURL string `json:"issuerURL"`
 		ClientID  string `json:"clientID"`
+		CA        string `json:"ca"`
 	}
 	variable(vars, "oidc", &o)
 	if o.IssuerURL != "" {
 		data[KeyAccessOIDCIssuerURL] = o.IssuerURL
 		data[KeyAccessOIDCClientID] = o.ClientID
+		if o.CA != "" {
+			data[KeyAccessOIDCCA] = o.CA
+		}
 	}
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + AccessSuffix}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {

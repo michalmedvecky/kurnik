@@ -39,6 +39,8 @@ func main() {
 		err = runConsole(os.Args[2:])
 	case cmdCluster:
 		err = runCluster(os.Args[2:])
+	case "kubeconfig":
+		err = runKubeconfig(os.Args[2:])
 	case "monitoring":
 		err = runMonitoring(os.Args[2:])
 	case cmdBackup:
@@ -74,6 +76,9 @@ Commands:
             your kubeconfig.
   cluster restore
             Take a tenant cluster back to a snapshot of its etcd.
+  kubeconfig
+            Write a kubeconfig for a tenant cluster: sign-in at the identity
+            provider, or a short-lived administrator's certificate.
   monitoring
             Install or update managed monitoring (Mimir, its object
             store and the monitoring gateway) in an installation.
