@@ -58,6 +58,10 @@ type setupProxmox struct {
 	url, tokenID, secret string
 	caBundle             string
 	insecure             bool
+	// caRead says the wizard read caBundle from Proxmox itself; caNote why
+	// it could not, when the installation is left without verification.
+	caRead               bool
+	caNote               string
 	version, fingerprint string
 	expires              int64
 	marked               bool
@@ -130,7 +134,64 @@ func connectProxmox(ctx context.Context, req setupConnectRequest) (*setupProxmox
 	if px.client.Get(ctx, "/access/users/"+url.PathEscape(user)+"/token/"+url.PathEscape(name), nil, &tok) == nil {
 		px.expires = tok.Expire
 	}
+	if px.insecure {
+		px.readClusterCA(ctx)
+	}
 	return px, nil
+}
+
+// readClusterCA reads the cluster's CA (pve-root-ca.pem) through the API,
+// over the connection pinned to the confirmed certificate, and keeps it as
+// caBundle when the presented certificate verifies against it for this
+// address: the installation then verifies Proxmox instead of skipping
+// verification. Otherwise it records why, and the installation stays on
+// insecureSkipVerify.
+func (px *setupProxmox) readClusterCA(ctx context.Context) {
+	var nodes []struct {
+		Node   string `json:"node"`
+		Status string `json:"status"`
+	}
+	if err := px.client.Get(ctx, "/nodes", nil, &nodes); err != nil {
+		px.caNote = "could not list the nodes to read the cluster's CA: " + err.Error()
+		return
+	}
+	var ca string
+	for _, n := range nodes {
+		if n.Status != "online" {
+			continue
+		}
+		var certs []struct {
+			Filename string `json:"filename"`
+			PEM      string `json:"pem"`
+		}
+		if px.client.Get(ctx, "/nodes/"+url.PathEscape(n.Node)+"/certificates/info", nil, &certs) != nil {
+			continue
+		}
+		for _, c := range certs {
+			if c.Filename == "pve-root-ca.pem" && strings.TrimSpace(c.PEM) != "" {
+				ca = strings.TrimSpace(c.PEM)
+			}
+		}
+		if ca != "" {
+			break
+		}
+	}
+	if ca == "" {
+		px.caNote = "Proxmox did not give its CA (pve-root-ca.pem)"
+		return
+	}
+	fp, verified, err := presentedCertificate(ctx, px.url, ca)
+	switch {
+	case err != nil:
+		px.caNote = "checking the certificate against the cluster's CA: " + err.Error()
+	case fp != px.fingerprint:
+		px.caNote = "the certificate changed while connecting"
+	case !verified:
+		px.caNote = "the certificate of " + px.url + " is not signed by the cluster's CA for this address " +
+			"(a certificate of your own, or the address is not in it)"
+	default:
+		px.caBundle, px.insecure, px.caRead = ca, false, true
+	}
 }
 
 // endpointURL turns "pve1.example.com" or "https://pve1:8006/" into
@@ -198,7 +259,11 @@ func pinnedTLS(fp string) *tls.Config {
 
 func (px *setupProxmox) summary() map[string]any {
 	m := map[string]any{keyURL: px.url, keyVersion: px.version, "tokenID": px.tokenID,
-		"fingerprint": px.fingerprint, "insecure": px.insecure}
+		"fingerprint": px.fingerprint, "insecure": px.insecure, "caFromProxmox": px.caRead}
+	if px.insecure {
+		m["note"] = "kurnik will not verify the certificate of Proxmox (" + px.caNote + "); paste the CA " +
+			"that signed it to have it verified"
+	}
 	switch {
 	case px.expires == 0:
 		m["warning"] = "this token never expires; give it an expiry (pveum user token add ... --expire), " +
