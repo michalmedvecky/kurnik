@@ -372,6 +372,9 @@ spec:
 		return ""
 	})
 
+	// 3d'. The CIS benchmark finds what docs/cis-benchmark.md says.
+	l.cisChecks("app", "standard", wl)
+
 	// 3e. Add-ons let the cluster autoscaler empty their node: each budget
 	// finds its pods, and those with a volume are marked as movable.
 	l.eventually("the add-ons' disruption budgets find their pods", 5*time.Minute, func() string {
