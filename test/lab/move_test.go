@@ -370,6 +370,12 @@ func (l *lab) notSettled() string {
 // longestAPISilence is longestSilence for a workload cluster's API, whose
 // certificate the runner does not know.
 func longestAPISilence(url string, stop <-chan struct{}) time.Duration {
-	return longestSilenceOf(http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true,
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}, url, stop) //nolint:gosec // only whether it answers
+	return longestSilenceOf(apiConnections(), url, stop)
+}
+
+// apiConnections is newConnections for an API server, whose certificate it
+// does not check.
+func apiConnections() http.Client {
+	return http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true,
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // only whether it answers
 }

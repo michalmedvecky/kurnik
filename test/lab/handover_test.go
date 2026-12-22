@@ -19,6 +19,7 @@ limitations under the License.
 package lab
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -122,17 +123,52 @@ func (l *lab) addressHandoverCheck(cluster, smoke string, wl func(string, ...str
 // longestSilence asks url twice a second until stop is closed and returns
 // the longest time between two answers.
 func longestSilence(url string, stop <-chan struct{}) time.Duration {
-	return longestSilenceOf(http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}, url, stop)
+	return longestSilenceOf(newConnections(), url, stop)
+}
+
+// newConnections is a client that connects anew for each request.
+func newConnections() http.Client {
+	return http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 }
 
 func longestSilenceOf(c http.Client, url string, stop <-chan struct{}) time.Duration {
-	last, longest := time.Now(), time.Duration(0)
+	longest := time.Duration(0)
+	for _, s := range silencesOf(c, url, stop) {
+		longest = max(longest, s.lasted())
+	}
+	return longest
+}
+
+// silence is a time in which an address did not answer.
+type silence struct{ from, to time.Time }
+
+func (s silence) lasted() time.Duration { return s.to.Sub(s.from) }
+
+// silences names those of 3 seconds and more, with the times, to compare them
+// with what else happened.
+func silences(all []silence) string {
+	var long []string
+	for _, s := range all {
+		if s.lasted() >= 3*time.Second {
+			long = append(long, fmt.Sprintf("%s for %s", s.from.UTC().Format(time.TimeOnly), s.lasted().Round(time.Second)))
+		}
+	}
+	if len(long) == 0 {
+		return "never for 3s"
+	}
+	return strings.Join(long, ", ")
+}
+
+// silencesOf asks url twice a second until stop is closed and returns the
+// times between two answers.
+func silencesOf(c http.Client, url string, stop <-chan struct{}) (all []silence) {
+	last := time.Now()
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
 		case <-stop:
-			return max(longest, time.Since(last))
+			return append(all, silence{last, time.Now()})
 		case <-tick.C:
 			resp, err := c.Get(url)
 			if err != nil {
@@ -140,8 +176,9 @@ func longestSilenceOf(c http.Client, url string, stop <-chan struct{}) time.Dura
 			}
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				longest = max(longest, time.Since(last))
-				last = time.Now()
+				now := time.Now()
+				all = append(all, silence{last, now})
+				last = now
 			}
 		}
 	}
