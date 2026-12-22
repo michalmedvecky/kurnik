@@ -97,8 +97,15 @@ What it means:
 - **The API does not answer for some minutes**, and nothing is rescheduled
   meanwhile. Applications on the workers keep running. All control-plane nodes
   are replaced, and so are workers made since the snapshot.
-- kurnik first takes a snapshot of the present state (reason
-  `before-restore`), if etcd still answers. With it you can go back again.
+- **kurnik first takes a snapshot of the present state** (reason
+  `before-restore`), with which you can go back again. If etcd no longer
+  answers, the restore goes on without it. If etcd answers but the snapshot
+  cannot be stored, the restore is called off. Only when backups are off or the
+  tenant's quota is full is none taken, and the question before the restore
+  says so.
+- **What kurnik gives the cluster is applied again** after the restore: the
+  owners' rights as they are now, not as they were, the credential for metrics
+  and the add-ons' present versions.
 
 ### Without the command
 
@@ -119,7 +126,10 @@ kubectl annotate cluster web -n tenant-team-a --overwrite \
 ```
 
 The first annotation may stay afterwards; it starts nothing again by itself.
-To restore the same snapshot once more, remove it first.
+To restore the same snapshot once more, remove it first. The second is good
+for one edit, and kurnik takes it off at once. **Do not keep the two in a file
+that a GitOps tool applies**: whenever the first is removed, the tool would
+start the restore again.
 
 ### Follow and cancel
 
@@ -128,7 +138,7 @@ The condition `EtcdRestore` of the `Cluster` says how far it is:
 | Status and reason | Meaning |
 | --- | --- |
 | Unknown, `SavingPresentState` | A snapshot of the present state is taken. |
-| Unknown, `PreparingSnapshot` | The snapshot is made ready for the new node. |
+| Unknown, `PreparingSnapshot` | The snapshot is made ready for the new node. Errors are tried again for 15 minutes. |
 | Unknown, `RemovingControlPlane` | The old control-plane nodes are deleted. |
 | Unknown, `StartingControlPlane` | The first new node starts from the snapshot. |
 | Unknown, `CompletingControlPlane` | The other nodes join. |
@@ -142,14 +152,27 @@ kubectl annotate cluster web -n tenant-team-a kurnik.run/etcd-restore-snapshot-
 ```
 
 Later there is nothing to go back to, and the restore goes on until it is
-done. If it waits, the message says what for. The usual reasons are those of
-any new node, see [troubleshooting](troubleshooting.md).
+done. If it waits, the message says what for:
+
+- **An old node is not removed.** Its VM must be gone before the new control
+  plane starts, or two would run with one address. If its Proxmox host is
+  down, the administrator brings it back, or makes sure that it stays off and
+  deletes the VM.
+- **A new node does not start.** The usual reasons are those of any node, see
+  [troubleshooting](troubleshooting.md). A node has 15 minutes, in which it
+  also downloads and unpacks the snapshot, before it is replaced.
+- **A new node is lost before the restore is done, or the snapshot was the
+  wrong one.** Start a restore again, of the same snapshot or another. It
+  takes the place of the one under way. For the same one, remove the annotation
+  `kurnik.run/etcd-restore-snapshot` first; the command does that for you.
 
 ## For the administrator
 
 **Where backups go.** To the object store that managed monitoring uses. With
 your own S3 store (`kurnik init --monitoring-s3-endpoint` and the options with
-it) they are in the same bucket, under `etcd/`. Otherwise they are in the
+it) they are in the same bucket, under `etcd/`; during a restore, a copy for the
+new node is under `etcd-restore/`. The key of the store must allow both.
+Otherwise they are in the
 bundled store. That one runs on the management host and is lost with it, so
 **use your own store in production**. An installation with
 `--monitoring=false` has backups only when you name your own store. If you

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,10 +54,11 @@ type restoreWorld struct {
 	rec      *record.FakeRecorder
 	snapshot string
 	// apiUp is whether the cluster's API answers, nodes what it has.
-	apiUp   bool
-	nodes   []etcdsnapshot.Node
-	volumes []string
-	disks   []string
+	apiUp      bool
+	keepsNodes bool
+	nodes      []etcdsnapshot.Node
+	volumes    []string
+	disks      []string
 }
 
 func newRestoreWorld(t *testing.T) *restoreWorld {
@@ -106,10 +108,14 @@ func newRestoreWorld(t *testing.T) *restoreWorld {
 		return nil
 	}
 	w.r = &EtcdRestoreReconciler{Client: w.cl, Live: w.cl, Recorder: w.rec, Backups: w.backupFixture.r,
+		Answers: func(context.Context, *rest.Config) error { return answers(func() {}) },
 		Nodes: func(context.Context, *rest.Config) (n []etcdsnapshot.Node, err error) {
 			return n, answers(func() { n = slices.Clone(w.nodes) })
 		},
 		DeleteNode: func(_ context.Context, _ *rest.Config, n etcdsnapshot.Node) error {
+			if w.keepsNodes {
+				return errors.New("a policy of the cluster refuses it")
+			}
 			w.nodes = slices.DeleteFunc(w.nodes, func(o etcdsnapshot.Node) bool { return o.Name == n.Name })
 			return nil
 		},
@@ -195,6 +201,17 @@ func (w *restoreWorld) until(phase EtcdRestorePhase) {
 		w.step()
 	}
 	w.t.Fatalf("phase %q after 10 rounds, want %q; %+v", w.phase(), phase, w.condition())
+}
+
+// state changes the restore under way.
+func (w *restoreWorld) state(change func(*EtcdRestore)) {
+	w.t.Helper()
+	c := w.get()
+	m, err := ReadEtcdRestore(c)
+	w.do(err)
+	change(m)
+	w.do(m.Write(c))
+	w.do(w.cl.Update(w.t.Context(), c))
 }
 
 func (w *restoreWorld) phase() EtcdRestorePhase {
@@ -368,6 +385,8 @@ func (w *restoreWorld) nodesCleaned() {
 	foreign, own := etcdsnapshot.Node{Name: "foreign"}, etcdsnapshot.Node{Name: "by-hand"}
 	foreign.Annotations.Cluster, foreign.Annotations.Namespace, foreign.Annotations.Machine = "web", "tenant-other", "x"
 	w.nodes = append(w.nodes, foreign, own)
+	applied := appliedRecord(w.get())
+	w.do(w.cl.Create(t.Context(), applied))
 	w.until(RestoreCompleting)
 	left := make([]string, 0, len(w.nodes))
 	for _, n := range w.nodes {
@@ -378,6 +397,10 @@ func (w *restoreWorld) nodesCleaned() {
 	}
 	if w.script() != noRestore || w.download() != nil || len(w.prepared()) != 0 {
 		t.Errorf("the download is still open: %v %v", w.download(), w.prepared())
+	}
+	// The owners' rights went back in time too.
+	if err := w.cl.Get(t.Context(), client.ObjectKeyFromObject(applied), applied); !apierrors.IsNotFound(err) {
+		t.Errorf("Cluster API will not apply the rights again: %v", err)
 	}
 
 }
@@ -429,11 +452,11 @@ func (w *restoreWorld) initialise() {
 	}
 }
 
-// A cluster whose etcd is dead, whose tenant has no room, or that has no
-// backups is restored without the snapshot of its present state.
+// A cluster whose etcd is dead is restored without the snapshot of its
+// present state.
 func TestRestoreWithoutPresentState(t *testing.T) {
 	w := newRestoreWorld(t)
-	w.takeErr = errors.New("etcd is dead")
+	w.takeErr, w.apiUp = errors.New("etcd is dead"), false
 	w.ask(w.snapshot)
 	w.step()
 	if w.phase() != RestoreSaving {
@@ -441,6 +464,114 @@ func TestRestoreWithoutPresentState(t *testing.T) {
 	}
 	w.round()
 	w.until(RestoreRemoving)
+}
+
+// One whose etcd lives is not, unless its owner has agreed to that.
+func TestRestoreNeedsItsCopy(t *testing.T) {
+	w := newRestoreWorld(t)
+	w.takeErr = errStore
+	w.ask(w.snapshot)
+	w.round()
+	w.until("")
+	if c := w.condition(); c.Reason != ReasonNotRestored || !strings.Contains(c.Message, "no snapshot of its present state could be stored") {
+		t.Errorf("condition %+v", c)
+	}
+	if n := len(w.controlPlane()); n != 3 {
+		t.Errorf("%d control-plane machines", n)
+	}
+
+	w.ask(w.snapshot)
+	w.state(func(m *EtcdRestore) { m.WithoutCopy = true })
+	w.step()
+	if w.phase() != RestorePreparing {
+		t.Errorf("phase %s although the owner wants no copy", w.phase())
+	}
+}
+
+// When the new control plane is lost, the restore begins again. Then nothing
+// calls it off, because there is no cluster to go back to.
+func TestRestoreAgain(t *testing.T) {
+	w := newRestoreWorld(t)
+	w.keepsNodes = true // which must hold up nothing
+	w.ask(w.snapshot)
+	w.round()
+	w.until(RestoreRemoving)
+	w.step()
+	w.gone("web-cp-1", "web-cp-2", "web-cp-3")
+	w.until(RestoreStarting)
+	w.machine("web-cp-4", true)
+	p := w.plane()
+	_ = unstructured.SetNestedField(p.Object, int64(1), "status", "availableReplicas")
+	w.do(w.cl.Status().Update(t.Context(), p))
+	w.until(RestoreCompleting)
+	w.state(func(m *EtcdRestore) { m.Since = metav1.NewTime(time.Now().Add(-time.Hour)) })
+	w.step()
+	if msg := w.condition().Message; !strings.Contains(msg, "restore the snapshot again") {
+		t.Errorf("no way on: %s", msg)
+	}
+
+	w.state(func(m *EtcdRestore) { m.Phase, m.Again = RestorePreparing, true })
+	objects := maps.Clone(w.store.objects)
+	clear(w.store.objects)
+	w.step()
+	if msg := w.condition().Message; w.phase() != RestorePreparing || !strings.Contains(msg, "has no snapshot") || !strings.Contains(msg, "another snapshot") {
+		t.Errorf("phase %s: %s", w.phase(), msg)
+	}
+	maps.Copy(w.store.objects, objects)
+	w.until(RestoreRemoving)
+	if w.script() == noRestore || w.download() == nil {
+		t.Error("the snapshot is not laid out again")
+	}
+	w.step()
+	w.gone("web-cp-4")
+	w.until(RestoreStarting)
+	w.machine("web-cp-5", true)
+	w.until(RestoreCompleting)
+	p = w.plane()
+	_ = unstructured.SetNestedField(p.Object, int64(3), "status", "availableReplicas")
+	w.do(w.cl.Status().Update(t.Context(), p))
+	w.initialise()
+	w.until("")
+	if c := w.condition(); c.Reason != ReasonRestored || !strings.Contains(c.Message, "could not be deleted") ||
+		!strings.Contains(c.Message, "before the restore is in the snapshot") {
+		t.Errorf("condition %+v", c)
+	}
+}
+
+// The gateway's address of the snapshot does not expire while a node is
+// waited for.
+func TestRestoreSignsAgain(t *testing.T) {
+	w := newRestoreWorld(t)
+	w.ask(w.snapshot)
+	w.round()
+	w.until(RestoreRemoving)
+	d := w.download()
+	for _, tc := range []struct {
+		age  time.Duration
+		want string
+	}{{time.Hour, "old"}, {5 * 24 * time.Hour, "https://"}} {
+		d.Annotations = map[string]string{annotationSigned: time.Now().Add(-tc.age).UTC().Format(time.RFC3339)}
+		d.Data[monitoring.KeyURL] = []byte("old")
+		w.do(w.cl.Update(t.Context(), d))
+		w.do(w.r.signAgain(t.Context(), w.get()))
+		if d = w.download(); !strings.HasPrefix(string(d.Data[monitoring.KeyURL]), tc.want) {
+			t.Errorf("after %s: %s", tc.age, d.Data[monitoring.KeyURL])
+		}
+	}
+}
+
+// Every restore goes on above all revisions there were.
+func TestRevisionAt(t *testing.T) {
+	first := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	if a, b := revisionAt(first), revisionAt(first.Add(10*time.Minute)); a < 1e15 || b-a < 1e8 || b > 1<<53 {
+		t.Errorf("%d, then %d", a, b)
+	}
+}
+
+func TestListedHasNoControlCharacters(t *testing.T) {
+	if got := listed([]string{"a\x1b[2Jb\nc"}); got != "a?[2Jb?c" {
+		t.Errorf("%q", got)
+	}
 }
 
 // Whatever is wrong with the snapshot shows before the cluster is touched.
@@ -560,7 +691,9 @@ grep -q 'Authorization: Bearer ' && cp "$KURNIK_ROOT/download" "$out"`, 0o700)
 case "$*" in
 *"images ls"*) echo registry/etcd:3;;
 *"containers rm"*) exit 1;;
+*" etcdutl snapshot status "*"/snapshot.db --write-out json") echo '{"hash":7,"revision":41,"totalKey":9,"totalSize":4096}';;
 *" run "*"registry/etcd:3 "*"=https://192.0.2.20:2380 "*)
+  [[ "$*" =~ --bump-revision\ ([0-9]+)\ --mark-compacted ]] && ((BASH_REMATCH[1] > 1000000000000000)) || exit 1
   while [ $# -gt 0 ]; do [ "$1" = restore ] && db=$2; [ "$1" = --data-dir ] && dir=$2; shift; done
   mkdir -p "$dir/member" && cp "$db" "$dir/member/db";;
 *) echo "ctr $*" >&2; exit 1;;

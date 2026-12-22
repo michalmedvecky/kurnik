@@ -108,19 +108,22 @@ func (l *lab) etcdRestoreCheck(cluster string, wl func(stdin string, args ...str
 	done, app, api := make(chan struct{}), make(chan time.Duration), make(chan time.Duration)
 	go func() { app <- longestSilence("http://"+address, done) }()
 	go func() { api <- longestAPISilence("https://"+endpoint+":6443/readyz", done) }()
-	start := time.Now()
-	cmd := exec.CommandContext(t.Context(), "timeout", "30m", "kurnik", "cluster", "restore", cluster, "--tenant", l.tenant,
-		"--snapshot", snapshot, "--yes", "--context", l.context)
-	b, err := cmd.CombinedOutput()
-	t.Logf("kurnik cluster restore took %s:\n%s", time.Since(start).Round(time.Second), b)
-	if err != nil {
-		t.Fatalf("kurnik cluster restore: %v", err)
+	restore := func(snapshot string) {
+		t.Helper()
+		start := time.Now()
+		b, err := exec.CommandContext(t.Context(), "timeout", "30m", "kurnik", "cluster", "restore", cluster, "--tenant", l.tenant,
+			"--snapshot", snapshot, "--yes", "--context", l.context).CombinedOutput()
+		t.Logf("kurnik cluster restore took %s:\n%s", time.Since(start).Round(time.Second), b)
+		if err != nil {
+			t.Fatalf("kurnik cluster restore: %v", err)
+		}
 	}
+	restore(snapshot)
 
 	if out := must("get", "configmaps", "-o", "name"); !strings.Contains(out, "configmap/deleted-later") || strings.Contains(out, "made-later") {
 		t.Errorf("the cluster did not go back to the snapshot; it has %s", out)
 	}
-	l.eventually("every node is Ready and has a machine", 20*time.Minute, func() string {
+	settled := func() string {
 		machines, all, err := l.machines(cluster)
 		if err != nil || !all || len(machines) != len(before) {
 			return "machines " + strings.Join(machines, " ") + " " + errText(err)
@@ -130,7 +133,8 @@ func (l *lab) etcdRestoreCheck(cluster string, wl func(stdin string, args ...str
 			return nodes + " " + errText(err)
 		}
 		return ""
-	})
+	}
+	l.eventually("every node is Ready and has a machine", 20*time.Minute, settled)
 	after, _, _ := l.machines(cluster)
 	if controlPlane() == oldControlPlane {
 		t.Errorf("the control plane %s was not replaced", oldControlPlane)
@@ -150,13 +154,15 @@ func (l *lab) etcdRestoreCheck(cluster string, wl func(stdin string, args ...str
 	close(done)
 	t.Logf("longest silence during the restore: application %s, API %s", (<-app).Round(time.Second), (<-api).Round(time.Second))
 
-	if !slices.ContainsFunc(snapshots(), func(s kurnikv1.EtcdSnapshot) bool { return s.Spec.Reason == etcdarchive.ReasonRestore }) {
-		t.Error("there is no snapshot of the state before the restore")
+	saved := slices.IndexFunc(snapshots(), func(s kurnikv1.EtcdSnapshot) bool { return s.Spec.Reason == etcdarchive.ReasonRestore })
+	if saved < 0 {
+		t.Fatal("there is no snapshot of the state before the restore")
 	}
+	present := snapshots()[saved].Name
 	if left := l.jsonpath("-n", "kurnik-monitoring-credentials", "get", "secrets", "-l", "kurnik.run/etcd-restore-download", "-o", "name"); left != "" {
 		t.Errorf("the gateway still has the download %s", left)
 	}
-	l.eventually("a pod starts in the restored cluster", 5*time.Minute, func() string {
+	newPod := func() string {
 		if out, err := wl("", "rollout", "restart", "deploy/smoke"); err != nil {
 			return out
 		}
@@ -165,5 +171,16 @@ func (l *lab) etcdRestoreCheck(cluster string, wl func(stdin string, args ...str
 			return out
 		}
 		return ""
-	})
+	}
+	l.eventually("a pod starts in the restored cluster", 5*time.Minute, newPod)
+
+	// And back again. The kubelet and the controllers have now seen a higher
+	// revision than either snapshot has; a pod starts only if they still see
+	// every change.
+	restore(present)
+	if out := must("get", "configmaps", "-o", "name"); strings.Contains(out, "configmap/deleted-later") || !strings.Contains(out, "made-later") {
+		t.Errorf("the cluster did not go back to its state before the restore; it has %s", out)
+	}
+	l.eventually("every node is Ready after the second restore", 20*time.Minute, settled)
+	l.eventually("a pod starts after the second restore", 5*time.Minute, newPod)
 }

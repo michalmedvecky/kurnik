@@ -46,11 +46,17 @@ ctr -n k8s.io images ls -q | grep -qxF "$image" || ctr -n k8s.io images pull "$i
 ip=$(ip -4 -o route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 name=$(hostname)
 ctr -n k8s.io containers rm kurnik-etcd-restore 2>/dev/null || true
-# The revision jumps ahead, so that no watcher takes old data for new.
-ctr -n k8s.io run --rm --mount "type=bind,src=$work,dst=$work,options=rbind:rw" "$image" kurnik-etcd-restore \
-  etcdutl snapshot restore "$work/snapshot.db" --data-dir "$work/etcd" --name "$name" \
+etcdutl() {
+  ctr -n k8s.io run --rm --mount "type=bind,src=$work,dst=$work,options=rbind:rw" "$image" kurnik-etcd-restore etcdutl "$@"
+}
+# The revision jumps ahead of all that the cluster has had, so that no watcher
+# takes old data for new or misses a change.
+revision=$(etcdutl snapshot status "$work/snapshot.db" --write-out json | sed -n 's/.*"revision":\([0-9]*\).*/\1/p')
+bump=$((@REVISION@ - revision))
+[ "$bump" -gt 0 ]
+etcdutl snapshot restore "$work/snapshot.db" --data-dir "$work/etcd" --name "$name" \
   --initial-cluster "$name=https://$ip:2380" --initial-advertise-peer-urls "https://$ip:2380" \
-  --bump-revision 1000000000 --mark-compacted
+  --bump-revision "$bump" --mark-compacted
 test -d "$work/etcd/member"
 rm -rf "$root/var/lib/etcd"
 mv "$work/etcd" "$root/var/lib/etcd"

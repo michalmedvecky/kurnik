@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 	"github.com/michalmedvecky/kurnik/internal/controller"
@@ -47,20 +48,30 @@ func refuseRestore(u *unstructured.Unstructured, format string, args ...any) str
 
 // admitRestore decides an update that asks for a restore of etcd, or that
 // comes during one (decision 0039). It admits a restore by writing its state
-// into an annotation, for the operator to carry out; started says that it
+// into an annotation, for the operator to carry out; changed says that it
 // changed newU. Without the confirmation it says what will be lost, so that
 // neither kubectl nor the console can skip the question.
-func (p ClusterPause) admitRestore(ctx context.Context, oldU, newU *unstructured.Unstructured) (started bool, denied string, err error) {
+func (p ClusterPause) admitRestore(ctx context.Context, oldU, newU *unstructured.Unstructured) (changed bool, denied string, err error) {
 	had, want := oldU.GetAnnotations()[controller.AnnotationRestoreSnapshot], newU.GetAnnotations()[controller.AnnotationRestoreSnapshot]
+	// A confirmation is good for the edit it comes with. Left behind, it
+	// would answer the question of a later restore before it is asked.
+	ann := newU.GetAnnotations()
+	confirmed, given := ann[controller.AnnotationRestoreConfirm]
+	if given {
+		delete(ann, controller.AnnotationRestoreConfirm)
+		newU.SetAnnotations(ann)
+	}
 	running, err := controller.ReadEtcdRestore(oldU)
 	if err != nil {
 		return false, "", err
 	}
 	if running != nil {
-		return false, duringRestore(oldU, newU, running, had, want), nil
+		if denied := duringRestore(oldU, newU, running, want); denied != "" {
+			return false, denied, nil
+		}
 	}
 	if want == "" || want == had {
-		return false, "", nil
+		return given, "", nil
 	}
 	if denied, err := p.checkRestorable(ctx, oldU, newU); err != nil || denied != "" {
 		return false, denied, err
@@ -69,32 +80,54 @@ func (p ClusterPause) admitRestore(ctx context.Context, oldU, newU *unstructured
 	if err != nil || denied != "" {
 		return false, denied, err
 	}
-	ann := newU.GetAnnotations()
-	if ann[controller.AnnotationRestoreConfirm] != want {
-		loss, err := p.lossOf(ctx, oldU, s)
+	now := metav1.Now()
+	next := controller.EtcdRestore{Snapshot: want, Time: s.Spec.Time, Phase: controller.RestoreSaving, Started: now, Since: now}
+	noCopy := controller.WithoutCopy(oldU)
+	next.WithoutCopy = noCopy != ""
+	if running != nil {
+		// The control plane is gone or new already. What was saved before the
+		// first restore stays the way back.
+		next.Phase, next.Started, next.Again, next.WithoutCopy = controller.RestorePreparing, running.Started, true, running.WithoutCopy
+		noCopy = "a restore is under way already"
+	}
+	if confirmed != want {
+		loss, err := p.lossOf(ctx, oldU, s, noCopy)
 		return false, loss, err
 	}
-	// A confirmation is good for one restore.
-	delete(ann, controller.AnnotationRestoreConfirm)
-	newU.SetAnnotations(ann)
-	now := metav1.Now()
-	return true, "", controller.EtcdRestore{Snapshot: want, Time: s.Spec.Time, Phase: controller.RestoreSaving, Started: now, Since: now}.Write(newU)
+	return true, "", next.Write(newU)
 }
 
 // duringRestore says what of an update has to wait for the restore under way.
-func duringRestore(oldU, newU *unstructured.Unstructured, running *controller.EtcdRestore, had, want string) string {
+// Once that can no longer be cancelled another one may take its place, or
+// there would be no way on when its new control plane is lost.
+func duringRestore(oldU, newU *unstructured.Unstructured, running *controller.EtcdRestore, want string) string {
 	switch {
 	case className(oldU) != className(newU) || kubernetesVersion(oldU) != kubernetesVersion(newU):
 		return refuseRestore(newU, "is being restored from the snapshot %s, and its class and Kubernetes version cannot change meanwhile. "+
 			"Wait until its condition %s is no longer Unknown.", running.Snapshot, controller.ConditionEtcdRestore)
-	case want == had || (want == "" && running.Cancellable()):
-		return ""
-	case running.Cancellable():
+	case running.Cancellable() && want != "" && want != running.Snapshot:
 		return refuseRestore(newU, "is about to be restored from the snapshot %s. Remove annotation %s to cancel that; when the "+
 			"condition %s says so, start the other restore.", running.Snapshot, controller.AnnotationRestoreSnapshot, controller.ConditionEtcdRestore)
+	case running.Cancellable() && want != "" && oldU.GetAnnotations()[controller.AnnotationRestoreSnapshot] == "":
+		return refuseRestore(newU, "is still taking back its cancelled restore from the snapshot %s. Try again in a few seconds.", running.Snapshot)
 	}
-	return refuseRestore(newU, "is being restored from the snapshot %s, which can no longer be cancelled. Leave annotation %s as it is "+
-		"until the condition %s is no longer Unknown.", running.Snapshot, controller.AnnotationRestoreSnapshot, controller.ConditionEtcdRestore)
+	return ""
+}
+
+// warnTooLate tells whoever takes the annotation away during a restore that
+// this no longer ends it.
+func warnTooLate(req admission.Request, r admission.Response) admission.Response {
+	oldU, newU := &unstructured.Unstructured{}, &unstructured.Unstructured{}
+	if !r.Allowed || oldU.UnmarshalJSON(req.OldObject.Raw) != nil || newU.UnmarshalJSON(req.Object.Raw) != nil {
+		return r
+	}
+	running, err := controller.ReadEtcdRestore(oldU)
+	if err != nil || running == nil || running.Cancellable() || newU.GetAnnotations()[controller.AnnotationRestoreSnapshot] != "" ||
+		oldU.GetAnnotations()[controller.AnnotationRestoreSnapshot] == "" {
+		return r
+	}
+	return r.WithWarnings(fmt.Sprintf("the restore from the snapshot %s can no longer be cancelled and goes on; "+
+		"you can start another one in its place", running.Snapshot))
 }
 
 // checkRestorable refuses a restore of a cluster that has no way to it now.
@@ -186,8 +219,9 @@ func named(names []string) string {
 	return strings.Join(names, ", ")
 }
 
-// lossOf says what a restore from s takes away, and how to go on.
-func (p ClusterPause) lossOf(ctx context.Context, u *unstructured.Unstructured, s *kurnikv1.EtcdSnapshot) (string, error) {
+// lossOf says what a restore from s takes away, and how to go on. noCopy is
+// why the present state is not saved first, or "".
+func (p ClusterPause) lossOf(ctx context.Context, u *unstructured.Unstructured, s *kurnikv1.EtcdSnapshot, noCopy string) (string, error) {
 	machines := &unstructured.UnstructuredList{}
 	machines.SetAPIVersion("cluster.x-k8s.io/v1beta2")
 	machines.SetKind("MachineList")
@@ -207,11 +241,15 @@ func (p ClusterPause) lossOf(ctx context.Context, u *unstructured.Unstructured, 
 		slices.Sort(younger)
 		workers = " The cluster will not know the workers made since then and replaces them: " + named(younger) + "."
 	}
+	saved := "kurnik first takes a snapshot of the present state, if etcd still answers."
+	if noCopy != "" {
+		saved = "The present state is NOT saved first, because " + noCopy + "."
+	}
 	return refuseRestore(u, "would go back to its state of %s, %s ago (snapshot %s). All that was made or changed in it since then is "+
 		"lost. What was deleted since then comes back, also rights and Secrets that were taken away.%s Volumes keep their present data. "+
-		"All control-plane nodes are replaced; for some minutes the API does not answer and nothing is rescheduled. kurnik first takes a "+
-		"snapshot of the present state, if etcd still answers. To confirm, set annotation %s to %s together with %s.",
-		s.Spec.Time.UTC().Format("2006-01-02 15:04 MST"), age(time.Since(s.Spec.Time.Time)), s.Name, workers,
+		"All control-plane nodes are replaced; for some minutes the API does not answer and nothing is rescheduled. %s "+
+		"To confirm, set annotation %s to %s together with %s.",
+		s.Spec.Time.UTC().Format("2006-01-02 15:04 MST"), age(time.Since(s.Spec.Time.Time)), s.Name, workers, saved,
 		controller.AnnotationRestoreConfirm, s.Name, controller.AnnotationRestoreSnapshot), nil
 }
 

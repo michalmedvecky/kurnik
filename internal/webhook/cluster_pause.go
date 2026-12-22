@@ -61,7 +61,7 @@ func (p ClusterPause) Handle(ctx context.Context, req admission.Request) admissi
 	switch req.Operation {
 	case admissionv1.Create:
 	case admissionv1.Update:
-		return p.checkUpdate(ctx, req)
+		return warnTooLate(req, p.checkUpdate(ctx, req))
 	default:
 		return admission.Allowed("")
 	}

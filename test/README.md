@@ -26,7 +26,7 @@ the operator must make a new one (issue #143); this adds about 17 minutes.
 test: they open a snapshot of the test's cluster from the object store, change
 the cluster, restore it with `kurnik cluster restore` and check that the old
 state is back, that the worker and the volume's data stayed and that the
-download is closed.
+download is closed. Then they restore the state from before that restore.
 
 `lab/move_test.go` (`KURNIK_LAB_MOVE=1`, a leg of its own in CI) moves a
 running cluster from the oldest class release to a copy of the newest one:

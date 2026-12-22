@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -107,15 +108,69 @@ func TestDownloads(t *testing.T) {
 		_ = resp.Body.Close()
 	}
 
-	// No more than so many at a time.
-	for range maxDownloads {
-		g.Downloads.slots <- struct{}{}
+}
+
+// A node that reads nothing holds up neither itself nor other tenants.
+func TestDownloadsThatStall(t *testing.T) {
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/small" {
+			_, _ = io.WriteString(w, "encrypted")
+			return
+		}
+		for r.Context().Err() == nil {
+			if _, err := w.Write(make([]byte, 1<<20)); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(store.Close)
+	var secrets []*corev1.Secret
+	add := func(tenant, token, path string) {
+		secrets = append(secrets, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: token, Labels: map[string]string{labelTenant: tenant}},
+			Data: map[string][]byte{KeySHA256: []byte(Sum(token)), KeyURL: []byte(store.URL + path)}})
 	}
-	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, DownloadPath, nil)
-	r.Header.Set("Authorization", "Bearer one")
-	g.ServeHTTP(w, r)
-	if w.Code != http.StatusServiceUnavailable {
-		t.Errorf("one download too many: %d", w.Code)
+	for _, token := range []string{"a1", "a2", "a3"} {
+		add("a", token, "/endless")
+	}
+	add("b", "b1", "/small")
+	d := NewDownloads()
+	d.Set(secrets)
+	srv := httptest.NewServer(d)
+	t.Cleanup(srv.Close) // after the answers are closed, which come later
+	get := func(token string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return resp
+	}
+	running := func() int {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return len(d.running)
+	}
+	for _, step := range []struct {
+		token  string
+		status int
+	}{
+		{"a1", http.StatusOK}, {"a1", http.StatusOK}, {"a1", http.StatusOK}, {"a2", http.StatusOK},
+		{"a3", http.StatusServiceUnavailable}, {"b1", http.StatusOK},
+	} {
+		if resp := get(step.token); resp.StatusCode != step.status {
+			t.Errorf("%s: %d, want %d", step.token, resp.StatusCode, step.status)
+		}
+	}
+	d.Set(secrets[2:])
+	for start := time.Now(); running() > 0; time.Sleep(10 * time.Millisecond) {
+		if time.Since(start) > 10*time.Second {
+			t.Fatalf("%d downloads go on without their token", running())
+		}
+	}
+	if resp := get("a3"); resp.StatusCode != http.StatusOK {
+		t.Errorf("a3 with room again: %d", resp.StatusCode)
 	}
 }

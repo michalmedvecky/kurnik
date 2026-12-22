@@ -78,6 +78,21 @@ type Node struct {
 	} `json:"annotations"`
 }
 
+// Ready asks the API server whether it is ready, which it is only with etcd.
+func Ready(ctx context.Context, config *rest.Config) error {
+	a, err := newAPIServer(config)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, answerIn)
+	defer cancel()
+	resp, err := a.ask(ctx, http.MethodGet, nil, http.StatusOK, nil, "readyz")
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
 // Nodes lists the cluster's Nodes.
 func Nodes(ctx context.Context, config *rest.Config) ([]Node, error) {
 	a, err := newAPIServer(config)

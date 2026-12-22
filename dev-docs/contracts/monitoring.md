@@ -119,7 +119,8 @@ tenant's metrics, which their cluster does anyway.
   passes on that object and nothing else, and learns no key of the store. The
   object is encrypted with a key only the node has. The operator deletes the
   Secret and the object when the API answers again. A token of section 3 is
-  refused here, and this one everywhere else.
+  refused here, and this one everywhere else. A token has one download at a
+  time, a tenant two, and each ends after 15 minutes or with its Secret.
 - Mimir and the object store are reachable only from the gateway and the
   platform (network policy).
 

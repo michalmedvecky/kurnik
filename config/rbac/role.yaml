@@ -39,6 +39,12 @@ rules:
 - apiGroups:
   - addons.cluster.x-k8s.io
   resources:
+  - clusterresourcesetbindings
+  verbs:
+  - delete
+- apiGroups:
+  - addons.cluster.x-k8s.io
+  resources:
   - clusterresourcesets
   - helmchartproxies
   verbs:

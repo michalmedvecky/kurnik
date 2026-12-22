@@ -56,8 +56,12 @@ func TestClusterRestore(t *testing.T) {
 			end:     metav1.Condition{Status: metav1.ConditionFalse, Message: "is as it was"},
 			wantErr: "is as it was"},
 		{name: "not possible", yes: true, refusal: "runs class old. Move it first.", wantErr: "Move it first"},
-		{name: "under way", yes: true, before: map[string]string{controller.AnnotationEtcdRestore: "{}"},
+		{name: "under way", yes: true,
+			before:  map[string]string{controller.AnnotationEtcdRestore: `{"phase":"PreparingSnapshot"}`},
 			wantErr: "being restored already"},
+		{name: "in the place of another", yes: true, wantStarted: true,
+			before: map[string]string{snapshot: "s1", controller.AnnotationEtcdRestore: `{"phase":"CompletingControlPlane"}`},
+			end:    metav1.Condition{Status: metav1.ConditionTrue, Message: "The cluster went back."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ann, started, reads := tc.before, false, 0

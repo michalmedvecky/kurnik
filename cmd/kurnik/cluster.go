@@ -151,7 +151,10 @@ func (r clusterRestore) run() error {
 	if err != nil {
 		return err
 	}
-	if _, running := annotations[controller.AnnotationEtcdRestore]; running {
+	// Once it cannot be cancelled, another restore may take its place.
+	var now controller.EtcdRestore
+	if state, running := annotations[controller.AnnotationEtcdRestore]; running &&
+		(json.Unmarshal([]byte(state), &now) != nil || now.Cancellable()) {
 		return fmt.Errorf("cluster %s is being restored already; its condition %s says how far it is",
 			r.name, controller.ConditionEtcdRestore)
 	}

@@ -58,6 +58,7 @@ func TestRestoreAdmission(t *testing.T) {
 		machine("web-young", time.Now(), map[string]string{}), machine("web-aged", taken.Add(-time.Hour), map[string]string{}),
 		machine("web-cp", time.Now(), map[string]string{"cluster.x-k8s.io/control-plane": ""}))
 
+	begun := time.Now().Add(-time.Hour)
 	annotate := func(k, v string) edit {
 		return func(c map[string]any) {
 			u := &unstructured.Unstructured{Object: c}
@@ -71,7 +72,7 @@ func TestRestoreAdmission(t *testing.T) {
 	at := func(phase controller.EtcdRestorePhase) edit {
 		return func(c map[string]any) {
 			want("good")(c)
-			if err := (controller.EtcdRestore{Snapshot: "good", Phase: phase, Since: metav1.Unix(1_800_000_000, 0)}).Write(
+			if err := (controller.EtcdRestore{Snapshot: "good", Phase: phase, Started: metav1.NewTime(begun), Since: metav1.Unix(1_800_000_000, 0)}).Write(
 				&unstructured.Unstructured{Object: c}); err != nil {
 				t.Fatal(err)
 			}
@@ -82,20 +83,39 @@ func TestRestoreAdmission(t *testing.T) {
 		(&unstructured.Unstructured{Object: c}).SetUID(types.UID("web-uid"))
 		return c
 	}
+	backups := func(reason string) edit {
+		return func(c map[string]any) {
+			c["status"] = map[string]any{"initialization": map[string]any{"controlPlaneInitialized": true}, "conditions": []any{
+				map[string]any{"type": controller.ConditionEtcdBackup, "status": "True", "reason": reason, "message": "m",
+					"lastTransitionTime": "2026-12-22T10:00:00Z"}}}
+		}
+	}
+	stored := backups(controller.ReasonBackupStored)
 	for _, tc := range []struct {
 		name     string
 		old, new map[string]any
 		refused  []string
 		starts   bool
+		again    bool
+		noCopy   bool
 	}{
-		{name: "confirmed", old: web(withHook), new: web(withHook, want("good"), confirm("good")), starts: true},
-		{name: "of the minor version before", old: web(withHook), new: web(withHook, want("minor-before"), confirm("minor-before")), starts: true},
+		{name: "confirmed", old: web(withHook, stored), new: web(withHook, stored, want("good"), confirm("good")), starts: true},
+		{name: "confirmed without a copy", old: web(withHook, backups(controller.ReasonBackupQuota)),
+			new: web(withHook, want("good"), confirm("good")), starts: true, noCopy: true},
+		{name: "not confirmed, and there will be a copy", old: web(withHook, stored), new: web(withHook, stored, want("good")),
+			refused: []string{"kurnik first takes a snapshot"}},
+		{name: "not confirmed, and the quota is full", old: web(withHook, backups(controller.ReasonBackupQuota)),
+			new: web(withHook, want("good")), refused: []string{"NOT saved first, because the tenant's quota"}},
+		{name: "a confirmation alone", old: web(withHook), new: web(withHook, confirm("good"))},
+		{name: "of the minor version before", noCopy: true, old: web(withHook), new: web(withHook, want("minor-before"), confirm("minor-before")), starts: true},
 		{name: "not confirmed", old: web(withHook), new: web(withHook, want("good")), refused: []string{
 			taken.UTC().Format("2006-01-02 15:04"), "14 h 20 min ago", "replaces them: web-young.", "All that was made or changed",
 			"rights and Secrets", controller.AnnotationRestoreConfirm + " to good"}},
 		{name: "another one confirmed", old: web(withHook, confirm("old")), new: web(withHook, want("good"), confirm("old")),
 			refused: []string{"To confirm"}},
 		{name: "the same file again", old: web(withHook, want("good")), new: web(withHook, want("good"), confirm("good"))},
+		{name: "the confirmation again during a restore", old: web(withHook, at(controller.RestoreStarting)),
+			new: web(withHook, at(controller.RestoreStarting), confirm("good"))},
 		{name: "the annotation removed", old: web(withHook, want("good")), new: web(withHook)},
 		{name: "no such snapshot", old: web(withHook), new: web(withHook, want("nope"), confirm("nope")),
 			refused: []string{`no snapshot "nope"`, "Its last snapshots: old, minor-before, good."}},
@@ -118,7 +138,16 @@ func TestRestoreAdmission(t *testing.T) {
 				u.SetAnnotations(ann)
 			})},
 		{name: "cancelled too late", old: web(withHook, at(controller.RestoreRemoving)),
-			new: web(withHook, at(controller.RestoreRemoving), want("")), refused: []string{"can no longer be cancelled"}},
+			new: web(withHook, at(controller.RestoreRemoving), want(""))},
+		{name: "again, not confirmed", old: web(withHook, at(controller.RestoreCompleting), want("")),
+			new: web(withHook, at(controller.RestoreCompleting)), refused: []string{"NOT saved first, because a restore is under way"}},
+		{name: "again", old: web(withHook, at(controller.RestoreCompleting), want("")),
+			new: web(withHook, at(controller.RestoreCompleting), confirm("good")), starts: true, again: true},
+		{name: "another one in its place", old: web(withHook, at(controller.RestoreStarting)),
+			new:    web(withHook, at(controller.RestoreStarting), want("minor-before"), confirm("minor-before")),
+			starts: true, again: true},
+		{name: "again while it is taken back", old: web(withHook, at(controller.RestorePreparing), want("")),
+			new: web(withHook, at(controller.RestorePreparing), confirm("good")), refused: []string{"Try again in a few seconds"}},
 		{name: "another one meanwhile", old: web(withHook, at(controller.RestoreSaving)),
 			new: web(withHook, at(controller.RestoreSaving), want("minor-before"), confirm("minor-before")), refused: []string{"to cancel that"}},
 		{name: "a new version meanwhile", old: web(withHook, onOlder, at(controller.RestoreStarting)),
@@ -154,10 +183,22 @@ func TestRestoreAdmission(t *testing.T) {
 					t.Errorf("unexpected change %s %s", patch.Operation, patch.Path)
 				}
 			}
-			if (state != nil) != tc.starts || confirmGone != tc.starts {
+			_, given := (&unstructured.Unstructured{Object: tc.new}).GetAnnotations()[controller.AnnotationRestoreConfirm]
+			if (state != nil) != tc.starts || confirmGone != given {
 				t.Fatalf("restore %+v, confirmation taken off: %v; want it started: %v", state, confirmGone, tc.starts)
 			}
-			if state != nil && (state.Phase != controller.RestoreSaving || state.Started.IsZero() || state.Time.Unix() != taken.Unix()) {
+			if (len(r.Warnings) > 0) != (tc.name == "cancelled too late") {
+				t.Errorf("warnings %v", r.Warnings)
+			}
+			if state == nil {
+				return
+			}
+			phase, started := controller.RestoreSaving, time.Now()
+			if tc.again {
+				phase, started = controller.RestorePreparing, begun
+			}
+			if state.Phase != phase || state.Started.Sub(started).Abs() > time.Minute || state.Time.Unix() != taken.Unix() ||
+				state.Again != tc.again || state.WithoutCopy != tc.noCopy {
 				t.Errorf("state %+v", state)
 			}
 		})

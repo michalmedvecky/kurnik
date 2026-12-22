@@ -32,14 +32,17 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -103,6 +106,18 @@ const (
 	csiDriver = "csi.proxmox.sinextra.dev"
 	// maxListed is how many volumes a message names.
 	maxListed = 10
+
+	// cleanFor and maxCleaned bound a round's deletion of nodes in a cluster
+	// that may answer as slowly as it likes: other restores wait for it.
+	cleanFor   = 10 * time.Second
+	maxCleaned = 50
+	// stuckFor is how long a step may take before the message says what to
+	// do about it.
+	stuckFor = 20 * time.Minute
+
+	// annotationSigned is when the gateway's address of the snapshot was
+	// signed.
+	annotationSigned = "kurnik.run/signed"
 )
 
 // EtcdRestorePhase is a step of a restore.
@@ -132,11 +147,17 @@ type EtcdRestore struct {
 	// Started is when the restore began, Since when the phase did.
 	Started metav1.Time `json:"started"`
 	Since   metav1.Time `json:"since"`
+	// WithoutCopy says that there will be no snapshot of the present state,
+	// which its owner has confirmed.
+	WithoutCopy bool `json:"withoutCopy,omitempty"`
+	// Again says that this restore took the place of one that had removed
+	// the control plane already: there is no way back from it.
+	Again bool `json:"again,omitempty"`
 }
 
 // Cancellable tells whether the restore has not changed the cluster yet.
 func (m EtcdRestore) Cancellable() bool {
-	return m.Phase == RestoreSaving || m.Phase == RestorePreparing
+	return !m.Again && (m.Phase == RestoreSaving || m.Phase == RestorePreparing)
 }
 
 // Write puts the restore into the cluster's annotation.
@@ -184,6 +205,7 @@ type EtcdRestoreReconciler struct {
 	Backups *EtcdBackupReconciler
 
 	// The tests replace these.
+	Answers    func(context.Context, *rest.Config) error
 	Nodes      func(context.Context, *rest.Config) ([]etcdsnapshot.Node, error)
 	DeleteNode func(context.Context, *rest.Config, etcdsnapshot.Node) error
 	Volumes    func(ctx context.Context, config *rest.Config, driver string) ([]string, error)
@@ -193,6 +215,7 @@ type EtcdRestoreReconciler struct {
 
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machines,verbs=get;list;watch;patch;delete
 // +kubebuilder:rbac:groups=controlplane.cluster.x-k8s.io,resources=kubeadmcontrolplanes/status,verbs=patch
+// +kubebuilder:rbac:groups=addons.cluster.x-k8s.io,resources=clusterresourcesetbindings,verbs=delete
 
 // Reconcile does the next step of a restore. Every round does all of the
 // phase's work again, which changes nothing where it is done already.
@@ -236,22 +259,56 @@ func (r *EtcdRestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	return ctrl.Result{RequeueAfter: restorePoll}, r.show(ctx, c, m, waiting)
 }
 
+// WithoutCopy says why a restore of the cluster would begin without a snapshot
+// of its present state, or "". The webhook puts it before the owner.
+func WithoutCopy(c *unstructured.Unstructured) string {
+	cond := meta.FindStatusCondition(clusterConditions(c), ConditionEtcdBackup)
+	switch {
+	case cond == nil || !initialised(c):
+		return "backups of this cluster have not begun"
+	case cond.Reason == ReasonBackupQuota:
+		return "the tenant's quota for backups is used up"
+	case slices.Contains(backupsOff, cond.Reason):
+		return "this cluster has no backups now (its condition " + ConditionEtcdBackup + " says why)"
+	}
+	return ""
+}
+
 // save waits for the snapshot of the present state, which the
-// EtcdBackupReconciler takes. A cluster whose etcd does not answer, or that has
-// no room or no backups, is restored without it.
+// EtcdBackupReconciler takes. A cluster whose etcd does not answer is restored
+// without it, and so is one whose owner knows that there will be none. In
+// all other cases the restore is called off.
 func (r *EtcdRestoreReconciler) save(ctx context.Context, c *unstructured.Unstructured, m *EtcdRestore) (string, error) {
 	saved, err := r.saved(ctx, c, m)
 	if err != nil {
 		return "", err
 	}
-	if saved == "" {
-		cond := meta.FindStatusCondition(clusterConditions(c), ConditionEtcdBackup)
-		off := cond == nil || slices.Contains(backupsOff, cond.Reason) || !initialised(c)
-		if !off && !r.Backups.failedSince(c, etcdarchive.ReasonRestore, m.Started.Time) && time.Since(m.Since.Time) < saveFor {
+	if saved == "" && !m.WithoutCopy {
+		failed := r.Backups.failedSince(c, etcdarchive.ReasonRestore, m.Started.Time)
+		if !failed && time.Since(m.Since.Time) < saveFor {
 			return "a snapshot of the present state is taken first, if etcd still answers", nil
+		}
+		if r.answers(ctx, c) == nil {
+			return "", r.callOff(ctx, c, m, "etcd answers, but no snapshot of its present state could be stored; the condition "+
+				ConditionEtcdBackup+" says why. To restore without one, turn backups off first with annotation "+AnnotationBackupKeep+
+				`: "0"`)
 		}
 	}
 	return "", r.enter(ctx, c, m, RestorePreparing)
+}
+
+// answers asks the cluster's API server whether it is ready, for which etcd
+// must be.
+func (r *EtcdRestoreReconciler) answers(ctx context.Context, c *unstructured.Unstructured) error {
+	config, err := r.Backups.workloadConfig(ctx, c)
+	if err != nil {
+		return err
+	}
+	ask := r.Answers
+	if ask == nil {
+		ask = etcdsnapshot.Ready
+	}
+	return ask(ctx, config)
 }
 
 // saved is the name of the snapshot taken before this restore, or "".
@@ -277,16 +334,44 @@ func (r *EtcdRestoreReconciler) prepare(ctx context.Context, c *unstructured.Uns
 	}
 	err := r.layOut(ctx, c, m)
 	if err == nil {
-		return ctrl.Result{}, r.enter(ctx, c, m, RestoreRemoving)
+		return ctrl.Result{}, r.prepared(ctx, c, m)
 	}
-	if off, ok := errors.AsType[calledOff](err); ok {
+	off, final := errors.AsType[calledOff](err)
+	if final && !m.Again {
 		return ctrl.Result{}, r.callOff(ctx, c, m, string(off))
 	}
 	logf.FromContext(ctx).Error(errors.New(brief(err)), "the snapshot is not ready for its restore", "cluster", c.GetName())
+	if m.Again {
+		why := "the operator's log tells the platform's administrator why"
+		if final {
+			why = string(off)
+		}
+		return ctrl.Result{RequeueAfter: prepareRetry}, r.show(ctx, c, m, "the snapshot could not be prepared yet: "+why+
+			". It is tried again; you can also start the restore of another snapshot")
+	}
 	if time.Since(m.Since.Time) > prepareFor {
 		return ctrl.Result{}, r.callOff(ctx, c, m, "the snapshot could not be prepared; the operator's log tells the platform's administrator why")
 	}
 	return ctrl.Result{RequeueAfter: prepareRetry}, nil
+}
+
+// prepared ends the phase. Laying out a large snapshot takes minutes, in which
+// the cluster has changed or the restore was cancelled, so it is read again.
+func (r *EtcdRestoreReconciler) prepared(ctx context.Context, c *unstructured.Unstructured, m *EtcdRestore) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := r.Live.Get(ctx, client.ObjectKeyFromObject(c), c); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		now, err := ReadEtcdRestore(c)
+		if err != nil {
+			return err
+		}
+		if now == nil || now.Phase != m.Phase || now.Snapshot != m.Snapshot || !now.Since.Equal(&m.Since) || !c.GetDeletionTimestamp().IsZero() ||
+			(m.Cancellable() && c.GetAnnotations()[AnnotationRestoreSnapshot] != m.Snapshot) {
+			return nil // that change has its own round
+		}
+		return r.enter(ctx, c, m, RestoreRemoving)
+	})
 }
 
 // layOut checks the archive, stores the snapshot encrypted for the new node
@@ -323,6 +408,7 @@ func (r *EtcdRestoreReconciler) layOut(ctx context.Context, c *unstructured.Unst
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, download, func() error {
 		download.Labels = map[string]string{monitoring.LabelDownload: valueTrue, LabelTenant: c.GetLabels()[LabelTenant],
 			LabelClusterNamespace: c.GetNamespace(), LabelClusterName: c.GetName()}
+		download.Annotations = map[string]string{annotationSigned: time.Now().UTC().Format(time.RFC3339)}
 		download.Data = map[string][]byte{monitoring.KeySHA256: []byte(sum), monitoring.KeyURL: []byte(address)}
 		return nil
 	}); err != nil {
@@ -330,6 +416,38 @@ func (r *EtcdRestoreReconciler) layOut(ctx context.Context, c *unstructured.Unst
 	}
 	return r.writeScript(ctx, c, strings.NewReplacer(append(script, "@SNAPSHOT@", m.Snapshot, "@CA@", strings.TrimSpace(ca),
 		"@URL@", gateway+monitoring.DownloadPath, "@TOKEN@", token)...).Replace(restoreScript))
+}
+
+// signAgain gives the gateway a new address before the old one expires, for
+// a node that waits for days, for example for room on Proxmox.
+func (r *EtcdRestoreReconciler) signAgain(ctx context.Context, c *unstructured.Unstructured) error {
+	download := downloadSecret(c)
+	if err := r.Get(ctx, client.ObjectKeyFromObject(download), download); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if at, err := time.Parse(time.RFC3339, download.Annotations[annotationSigned]); err == nil && time.Since(at) < downloadFor/2 {
+		return nil
+	}
+	var settings corev1.Secret
+	if err := r.Get(ctx, client.ObjectKey{Namespace: SystemNamespace, Name: EtcdStoreSecret}, &settings); err != nil {
+		return err
+	}
+	store, err := r.Backups.openStore(&settings)
+	if err != nil {
+		return err
+	}
+	inst, err := readInstallation(ctx, r.Client)
+	if err != nil {
+		return err
+	}
+	address, err := store.Presign(objectOf(inst.ID, c), downloadFor)
+	if err != nil {
+		return err
+	}
+	base := client.MergeFrom(download.DeepCopy())
+	metav1.SetMetaDataAnnotation(&download.ObjectMeta, annotationSigned, time.Now().UTC().Format(time.RFC3339))
+	download.Data[monitoring.KeyURL] = []byte(address)
+	return r.Patch(ctx, download, base)
 }
 
 // archive is a snapshot in the store.
@@ -424,8 +542,15 @@ func (r *EtcdRestoreReconciler) encrypt(ctx context.Context, c *unstructured.Uns
 		return nil, err
 	}
 	return []string{"@KEY@", hex.EncodeToString(secret[:32]), "@IV@", hex.EncodeToString(secret[32:]),
-		"@SHA256@", manifest.SnapshotSHA256}, nil
+		"@SHA256@", manifest.SnapshotSHA256, "@REVISION@", strconv.FormatInt(revisionAt(time.Now()), 10)}, nil
 }
+
+// revisionAt is the revision of etcd from which a cluster restored now goes
+// on. It must be higher than any the cluster has had, or those who watch it
+// would miss changes. A number that comes from the time is also higher than
+// that of an earlier restore, whichever snapshot either began from: etcd never
+// makes a million changes a second.
+func revisionAt(now time.Time) int64 { return now.Unix() * 1_000_000 }
 
 //go:embed etcd_restore.sh
 var restoreScript string
@@ -563,7 +688,12 @@ func (r *EtcdRestoreReconciler) remove(ctx context.Context, c *unstructured.Unst
 		}
 	}
 	slices.Sort(names)
-	return "the old control plane is being removed; waiting for " + strings.Join(names, ", "), nil
+	msg := "the old control plane is being removed; waiting for " + strings.Join(names, ", ")
+	if time.Since(m.Since.Time) > stuckFor {
+		msg += ". Proxmox has not deleted their VMs yet. If their host is down, the platform's administrator brings it back, " +
+			"or makes sure that it stays off and deletes the VMs"
+	}
+	return msg, nil
 }
 
 func (r *EtcdRestoreReconciler) parts() *ClusterReconciler {
@@ -623,9 +753,13 @@ func (r *EtcdRestoreReconciler) start(ctx context.Context, c *unstructured.Unstr
 	if !begun {
 		return "the new control plane's first node is being made", nil
 	}
-	if err := r.deleteLostNodes(ctx, c); err != nil {
+	if err := r.answers(ctx, c); err != nil {
 		logf.FromContext(ctx).V(1).Info("the restored cluster does not answer yet", "cluster", c.GetName(), "error", brief(err))
-		return "the new control plane's first node restores etcd; waiting for the cluster's API", nil
+		return "the new control plane's first node restores etcd; waiting for the cluster's API", r.signAgain(ctx, c)
+	}
+	r.cleanNodes(ctx, c)
+	if err := r.applyAgain(ctx, c); err != nil {
+		return "", err
 	}
 	if err := r.closeDownload(ctx, c); err != nil {
 		return "", err
@@ -660,12 +794,42 @@ func (r *EtcdRestoreReconciler) uninitialise(ctx context.Context, c *unstructure
 	return r.Status().Update(ctx, c)
 }
 
-// deleteLostNodes deletes the cluster's Nodes whose machines are gone. Its
-// error says that the API does not answer.
-func (r *EtcdRestoreReconciler) deleteLostNodes(ctx context.Context, c *unstructured.Unstructured) error {
+// applyAgain has Cluster API apply what kurnik gives every cluster once more:
+// the owners' and the autoscaler's rights and the credential for metrics have
+// gone back in time with the rest. Cluster API makes the record of what it has
+// applied anew.
+func (r *EtcdRestoreReconciler) applyAgain(ctx context.Context, c *unstructured.Unstructured) error {
+	return client.IgnoreNotFound(r.Delete(ctx, appliedRecord(c)))
+}
+
+// appliedRecord is Cluster API's record of the manifests applied in a cluster.
+func appliedRecord(c *unstructured.Unstructured) *unstructured.Unstructured {
+	applied := &unstructured.Unstructured{}
+	applied.SetGroupVersionKind(schema.GroupVersionKind{Group: gvkClusterResourceSet.Group, Version: gvkClusterResourceSet.Version,
+		Kind: "ClusterResourceSetBinding"})
+	applied.SetNamespace(c.GetNamespace())
+	applied.SetName(c.GetName())
+	return applied
+}
+
+// cleanNodes deletes lost nodes and tells whether all are gone. The restore
+// does not depend on it: the cluster may refuse it, for example by a policy.
+func (r *EtcdRestoreReconciler) cleanNodes(ctx context.Context, c *unstructured.Unstructured) bool {
+	ctx, cancel := context.WithTimeout(ctx, cleanFor)
+	defer cancel()
+	left, err := r.deleteLostNodes(ctx, c)
+	if err != nil {
+		logf.FromContext(ctx).Info("nodes that came back with the snapshot are not all deleted", "cluster", c.GetName(), "error", brief(err))
+	}
+	return err == nil && !left
+}
+
+// deleteLostNodes deletes the cluster's Nodes whose machines are gone, and
+// tells whether some are left for the next round.
+func (r *EtcdRestoreReconciler) deleteLostNodes(ctx context.Context, c *unstructured.Unstructured) (left bool, err error) {
 	config, err := r.Backups.workloadConfig(ctx, c)
 	if err != nil {
-		return err
+		return false, err
 	}
 	list, del := r.Nodes, r.DeleteNode
 	if list == nil {
@@ -673,13 +837,14 @@ func (r *EtcdRestoreReconciler) deleteLostNodes(ctx context.Context, c *unstruct
 	}
 	nodes, err := list(ctx, config)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// The machines after the nodes, so that no node's machine is missed.
 	machines, err := r.machines(ctx, c)
 	if err != nil {
-		return err
+		return false, err
 	}
+	deleted := 0
 	alive := map[string]bool{}
 	for _, m := range machines {
 		alive[m.GetName()] = true
@@ -688,12 +853,20 @@ func (r *EtcdRestoreReconciler) deleteLostNodes(ctx context.Context, c *unstruct
 		if a := n.Annotations; a.Cluster != c.GetName() || a.Namespace != c.GetNamespace() || a.Machine == "" || alive[a.Machine] {
 			continue
 		}
-		if err := del(ctx, config, n); err != nil {
-			return err
+		if deleted == maxCleaned {
+			return true, nil
 		}
+		if derr := del(ctx, config, n); derr != nil {
+			err = derr // the others may still go
+			if ctx.Err() != nil {
+				return true, err
+			}
+			continue
+		}
+		deleted++
 		logf.FromContext(ctx).Info("deleted a node that came back with the snapshot", "cluster", c.GetName(), "node", n.Name)
 	}
-	return nil
+	return false, err
 }
 
 // complete waits for the rest of the control plane and ends the restore.
@@ -702,10 +875,16 @@ func (r *EtcdRestoreReconciler) complete(ctx context.Context, c *unstructured.Un
 	if err != nil {
 		return "", err
 	}
+	clean := r.cleanNodes(ctx, c)
 	for _, p := range planes {
 		if !initialised(p) || !replaced(p) {
-			return fmt.Sprintf("etcd is restored and the API answers; %d of %d control-plane nodes are ready",
-				min(statusCount(p, "availableReplicas"), specReplicas(p)), specReplicas(p)), nil
+			msg := fmt.Sprintf("etcd is restored; %d of %d control-plane nodes are ready",
+				min(statusCount(p, "availableReplicas"), specReplicas(p)), specReplicas(p))
+			if time.Since(m.Since.Time) > stuckFor {
+				msg += ". If a new node was lost, or cannot be made, restore the snapshot again: remove annotation " +
+					AnnotationRestoreSnapshot + ", then start the restore as before"
+			}
+			return msg, nil
 		}
 	}
 	msg := fmt.Sprintf("The cluster went back to its state of %s (snapshot %s). Workers made since then are being replaced.", clock(m.Time), m.Snapshot)
@@ -717,6 +896,9 @@ func (r *EtcdRestoreReconciler) complete(ctx context.Context, c *unstructured.Un
 		msg += " Its state before the restore is in the snapshot " + saved + "."
 	} else {
 		msg += " There is no snapshot of its state before the restore."
+	}
+	if !clean {
+		msg += " Some nodes whose machines are gone could not be deleted; kubectl get nodes shows them as NotReady."
 	}
 	volumes, err := r.compareVolumes(ctx, c)
 	if err != nil {
@@ -788,7 +970,13 @@ func listed(volumes []string) string {
 		if len(v) > 150 {
 			v = strings.ToValidUTF8(v[:150], "") + "..."
 		}
-		names = append(names, v)
+		// It ends in a terminal, so no control characters.
+		names = append(names, strings.Map(func(r rune) rune {
+			if !unicode.IsPrint(r) {
+				return '?'
+			}
+			return r
+		}, v))
 	}
 	return strings.Join(names, ", ") + more
 }

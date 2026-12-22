@@ -17,6 +17,7 @@ limitations under the License.
 package monitoring
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -39,14 +40,20 @@ const (
 	// holds one download: the token's hash and the object's address.
 	LabelDownload = "kurnik.run/etcd-restore-download"
 	KeyURL        = "url"
+	// labelTenant is the operator's label, which names the tenant.
+	labelTenant = "kurnik.run/tenant"
 
 	// DownloadPath is the same for every download; the token tells them apart.
 	DownloadPath = "/etcd-restore/v1/snapshot"
 
-	// maxDownloads is how many run at a time, and downloadTime how long one
-	// may take.
-	maxDownloads = 4
-	downloadTime = time.Hour
+	// maxDownloads is how many run at a time, and maxTenantDownloads how many
+	// of them for one tenant, whose node may read as slowly as it likes. A
+	// token has one: a new one ends the one before.
+	maxDownloads       = 32
+	maxTenantDownloads = 2
+	// downloadTime is how long one may take. A node that takes longer to
+	// start is replaced anyway (the class's health check).
+	downloadTime = 15 * time.Minute
 	// storeAnswers is how long the store has to begin its answer.
 	storeAnswers = 30 * time.Second
 )
@@ -55,15 +62,25 @@ var downloadURL = regexp.MustCompile(`^https?://`)
 
 // Downloads serves the snapshots of the restores under way.
 type Downloads struct {
-	mu     sync.RWMutex
-	bySum  map[string]string
-	slots  chan struct{}
 	client *http.Client
+
+	mu      sync.Mutex
+	bySum   map[string]download
+	running map[string]*transfer // by the token's hash
+}
+
+// download is what one token opens.
+type download struct{ address, tenant string }
+
+// transfer is a download under way.
+type transfer struct {
+	tenant string
+	stop   context.CancelFunc
 }
 
 // NewDownloads returns a Downloads with nothing in it.
 func NewDownloads() *Downloads {
-	return &Downloads{slots: make(chan struct{}, maxDownloads), client: &http.Client{
+	return &Downloads{running: map[string]*transfer{}, client: &http.Client{
 		Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: storeAnswers, DisableCompression: true},
 		// The address is good only where it was signed for.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -71,51 +88,88 @@ func NewDownloads() *Downloads {
 }
 
 // Set replaces every download with those of the Secrets, and returns the
-// names of the Secrets that hold none.
+// names of the Secrets that hold none. It ends those under way whose token is
+// gone.
 func (d *Downloads) Set(secrets []*corev1.Secret) (skipped []string) {
-	m := map[string]string{}
+	m := map[string]download{}
 	for _, s := range secrets {
 		sum, address := string(s.Data[KeySHA256]), string(s.Data[KeyURL])
 		if _, err := url.Parse(address); err != nil || !downloadURL.MatchString(address) || !hexSum.MatchString(sum) {
 			skipped = append(skipped, s.Name)
 			continue
 		}
-		m[sum] = address
+		m[sum] = download{address, s.Labels[labelTenant]}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.bySum = m
+	for sum, t := range d.running {
+		if _, wanted := m[sum]; !wanted {
+			t.stop()
+		}
+	}
 	return skipped
 }
 
-func (d *Downloads) lookup(token string) (string, bool) {
+// begin takes a place for the token's download. It returns the object's
+// address, a context that ends when the download has to, and what gives the
+// place back; or the status to refuse it with.
+func (d *Downloads) begin(ctx context.Context, token string) (string, context.Context, func(), int) {
 	sum := Sum(token)
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	address, ok := d.bySum[sum]
-	return address, ok
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	w, found := d.bySum[sum]
+	if !found {
+		return "", nil, nil, http.StatusUnauthorized
+	}
+	if before := d.running[sum]; before != nil {
+		before.stop()
+		delete(d.running, sum)
+	}
+	same := 0
+	for _, t := range d.running {
+		if t.tenant == w.tenant {
+			same++
+		}
+	}
+	if same >= maxTenantDownloads || len(d.running) >= maxDownloads {
+		return "", nil, nil, http.StatusServiceUnavailable
+	}
+	ctx, stop := context.WithTimeout(ctx, downloadTime)
+	t := &transfer{w.tenant, stop}
+	d.running[sum] = t
+	return w.address, ctx, func() {
+		stop()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.running[sum] == t {
+			delete(d.running, sum)
+		}
+	}, 0
 }
 
 func (d *Downloads) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-	address, found := d.lookup(strings.TrimSpace(token))
-	switch {
-	case r.Method != http.MethodGet:
+	if r.Method != http.MethodGet {
 		http.Error(w, "only GET", http.StatusMethodNotAllowed)
 		return
-	case !found || !strings.EqualFold(scheme, "Bearer"):
+	}
+	if !strings.EqualFold(scheme, "Bearer") {
+		token = ""
+	}
+	address, ctx, end, refused := d.begin(r.Context(), strings.TrimSpace(token))
+	switch refused {
+	case 0:
+		defer end()
+	case http.StatusUnauthorized:
 		http.Error(w, "no restore is under way with this token", http.StatusUnauthorized)
 		return
-	}
-	select {
-	case d.slots <- struct{}{}:
-		defer func() { <-d.slots }()
 	default:
 		w.Header().Set("Retry-After", "15")
 		http.Error(w, "too many downloads at a time", http.StatusServiceUnavailable)
 		return
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, address, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		http.Error(w, "the snapshot has no address", http.StatusBadGateway)
 		return
@@ -134,9 +188,12 @@ func (d *Downloads) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A large snapshot takes longer than what the gateway else allows.
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(downloadTime)); err != nil {
+	answer := http.NewResponseController(w)
+	if err := answer.SetWriteDeadline(time.Now().Add(downloadTime)); err != nil {
 		slog.Warn("a download keeps the usual time limit", "error", err)
 	}
+	// One that has to end does so also while the node reads nothing.
+	defer context.AfterFunc(ctx, func() { _ = answer.SetWriteDeadline(time.Now()) })()
 	if l := resp.Header.Get("Content-Length"); l != "" {
 		w.Header().Set("Content-Length", l)
 	}
