@@ -103,7 +103,7 @@ spec:
 		}
 	})
 	l.must("", "wait", "tenant/"+l.tenant, "--for=condition=Ready", "--timeout=5m")
-	l.must(strings.Replace(fmt.Sprintf(clusterYAML, upgradeName, l.ns, 1), newestClass, oldestClass, 1), "apply", "-f", "-")
+	l.must(strings.Replace(fmt.Sprintf(clusterYAML, upgradeName, l.ns, 1, 1), newestClass, oldestClass, 1), "apply", "-f", "-")
 	wl := l.workload(upgradeName)
 	l.eventually("two nodes Ready", 25*time.Minute, func() string {
 		out, _ := wl("get", "nodes", "--no-headers")

@@ -1180,7 +1180,7 @@ func (l *lab) credentialChecks(cluster string) {
 		"-n", l.ns, "patch", "cluster", cluster, "--type", "json", "-p", override)
 
 	// A new cluster that brings its own kurnik variable gets it dropped.
-	manifest := strings.Replace(fmt.Sprintf(clusterYAML, "e2e-own-credentials", l.ns, 1),
+	manifest := strings.Replace(fmt.Sprintf(clusterYAML, "e2e-own-credentials", l.ns, 1, 1),
 		"    controlPlane: {replicas: 1}\n",
 		"    controlPlane: {replicas: 1}\n    variables:\n    - name: kurnik\n"+
 			"      value: "+string(foreign)+"\n", 1)

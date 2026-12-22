@@ -12,11 +12,15 @@ container shares the runner's kernel, so the script loads the modules
 Proxmox needs (bridge netfilter, ipset, tun, thin provisioning) there, and
 stands in a dummy package for Proxmox's own kernel. GitHub's standard Linux
 runners have `/dev/kvm`; a public repository's runner has 4 vCPUs and 16 GB.
-Every node gets 3 GiB (`KURNIK_LAB_NODE_MEMORY_GIB`).
+Every node gets 3 GiB (`KURNIK_LAB_NODE_MEMORY_GIB`). The legs with three
+control-plane nodes give each 2 GiB, share equal memory between the VMs (KSM)
+and leave the foreign tenant's VM out: up to six VMs run at a time there.
 
 The suite runs in several legs, side by side: with Ubuntu nodes and with
 Flatcar nodes (`KURNIK_LAB_NODE_OS`), with the class move test alone
-(`TestClassMove`), with a hosted control plane, and one that upgrades
+(`TestClassMove`; `move-ha` with three control-plane nodes), with restores of
+such a cluster's etcd from a site's own S3 store (`restore-ha`,
+`TestEtcdRestore`), with a hosted control plane, and one that upgrades
 Kubernetes for each operating system. The last three also import the node
 templates of the next version (VMIDs 7003 and 7004) and set
 `KURNIK_LAB_UPGRADE_TO`.
@@ -40,6 +44,7 @@ make its check required as it is.
 | `node-image-flatcar.sh` | Builds the Flatcar node image with image-builder from Flatcar's Proxmox VE image. |
 | `pve-up.sh` | Debian 13 container at 192.0.2.10 on bridge `kurnikbr0`, Proxmox VE installed in it; thin LVM `ci-thin` on a loop device, SDN zone `kurnik`, firewall on, token `kurnik@pve!ci`. Writes `environment.yaml` and `token` to `$WORK`. |
 | `idp.sh` | Dex in a container beside the management cluster, `https://192.0.2.1:5556/dex`, with an owner and a stranger. |
+| `s3.sh` | SeaweedFS in a container beside the management cluster, `http://192.0.2.1:8333`, as a site's own S3 store: `kurnik init --monitoring-s3-endpoint`. |
 | `foreign.sh` | Tenant `ci-foreign` and a VM (of the node image, Ubuntu or Flatcar) answering HTTP on 203.0.113.20, behind the firewall kurnik writes for node VMs (`foreignfw/` calls the operator's own code): the other tenant the isolation check needs. |
 | `appliance-e2e.sh IMAGE NODE-IMAGE VERSION` | The appliance end to end (issues #134, #148), run by `.github/workflows/appliance.yml` after the image is built: vnet `kapp` (203.0.113.0/24) for it, the image downloaded into the Import storage through the Proxmox API as *Download from URL* does (a wrong checksum refused for that reason and nothing kept, the task followed on the node its UPID names), the VM made with the `qm create` of `docs/appliance.md` (without a pool, with a cloud-init user and SSH key for the test), the setup wizard's API driven as its page does (setup code read through the guest agent, fingerprint compared with Proxmox's, a token that expires in an hour, discovery, `kurnik init`, the printed delete command run), the node template imported from the runner with the appliance's environment file at the VMID the wizard suggests, a tenant and a cluster of two 3 GiB nodes made by the appliance (nodes Ready, the cluster's agent sending to the appliance's gateway on port 30443 with no sample refused), then the upgrade of `docs/appliance.md` (the image uploaded through the API, OS disk replaced, the wizard in upgrade mode, platform token unchanged, the cluster still Available and sending metrics, a second tenant). |
 | `collect.sh` | Diagnostics on failure, uploaded as the artifact `e2e-diagnostics-<node OS>`. |

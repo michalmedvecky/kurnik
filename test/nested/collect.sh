@@ -35,6 +35,7 @@ pve 'id=$(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1; exit}")
   umount /mnt/guest; losetup -d "$loop"' > "$OUT/guest.txt" 2>&1
 docker logs pve > "$OUT/pve-container.log" 2>&1
 docker logs kurnik-idp > "$OUT/idp.log" 2>&1
+docker logs kurnik-s3 > "$OUT/s3.log" 2>&1
 k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines,kubeadmcontrolplanes,machinedeployments \
   -A -o wide > "$OUT/objects.txt" 2>&1
 k get proxmoxenvironments,tenants,clusters,machines,proxmoxmachines -A -o yaml > "$OUT/objects.yaml" 2>&1

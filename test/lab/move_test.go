@@ -129,7 +129,7 @@ spec:
 		})
 	}
 	l.eventually("add-ons and machines settled", 15*time.Minute, func() string {
-		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != 2 {
+		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != controlPlanes(t)+1 {
 			return fmt.Sprintf("machines %v (%v)", m, err)
 		}
 		if out := l.chartsNotReady(from, 5); out != "" {
@@ -215,7 +215,7 @@ spec:
 
 	// 4. All of it is new, and nothing was uninstalled on the way.
 	now, all, err := l.machines(moveName)
-	if err != nil || !all || len(now) != 2 {
+	if err != nil || !all || len(now) != controlPlanes(t)+1 {
 		t.Errorf("machines after the move: %v, all Running: %v (%v)", now, all, err)
 	}
 	for _, m := range now {

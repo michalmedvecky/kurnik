@@ -75,6 +75,11 @@ jobs:
           - { suite: flatcar, node_os: flatcar }
           # A running cluster moves to a newer class release (decision 0038).
           - { suite: move, node_os: ubuntu }
+          # The same with three control-plane nodes, which are smaller to fit.
+          - { suite: move-ha, node_os: ubuntu, control_planes: 3, memory: 2 }
+          # Restores of such a cluster's etcd (decision 0039), also after most
+          # of it is lost, from an S3 store outside the installation.
+          - { suite: restore-ha, node_os: ubuntu, control_planes: 3, memory: 2, site_s3: true }
           # A hosted control plane (class hosted), on its own runner.
           - { suite: hosted, node_os: ubuntu, next: ubuntu }
           # A running cluster goes to the next Kubernetes version.
@@ -124,6 +129,19 @@ jobs:
 
       - name: Start an identity provider
         run: test/nested/idp.sh 2>&1 | tee "$WORK/logs/45-idp.log"
+
+      - name: Start the site's own S3 store
+        if: matrix.site_s3
+        run: |
+          test/nested/s3.sh 2>&1 | tee "$WORK/logs/46-s3.log"
+          echo "S3_OPTIONS=--monitoring-s3-endpoint 192.0.2.1:8333 --monitoring-s3-bucket site-kurnik" \
+            "--monitoring-s3-credentials-file $WORK/s3-credentials --monitoring-s3-insecure" >> "$GITHUB_ENV"
+
+      - name: Share equal memory between the nodes
+        if: matrix.control_planes == 3
+        run: |
+          echo 1000 | sudo tee /sys/kernel/mm/ksm/pages_to_scan
+          echo 1 | sudo tee /sys/kernel/mm/ksm/run
 
       - name: Restore the node image
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -193,14 +211,14 @@ jobs:
         run: |
           kurnik init --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
             --operator-image kurnik-operator:dev --capmox-image "$CAPMOX_IMAGE" --load-images \
-            --monitoring-address 192.0.2.1 --monitoring-series 20000 --hosted \
+            --monitoring-address 192.0.2.1 --monitoring-series 20000 $S3_OPTIONS --hosted \
             --oidc-issuer-url https://192.0.2.1:5556/dex --oidc-client-id kubernetes \
             --oidc-ca-file "$WORK/idp-ca.crt" 2>&1 |
             tee "$WORK/logs/60-init.log"
           # Again, without --hosted and --oidc-*: it keeps both.
           kurnik init --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
             --operator-image kurnik-operator:dev --load-images \
-            --monitoring-address 192.0.2.1 --monitoring-series 20000 2>&1 | tee "$WORK/logs/61-init-again.log"
+            --monitoring-address 192.0.2.1 --monitoring-series 20000 $S3_OPTIONS 2>&1 | tee "$WORK/logs/61-init-again.log"
           grep -q "Hosted control planes" "$WORK/logs/61-init-again.log"
           kubectl -n kamaji-system get deploy
           kubectl get proxmoxenvironment,clusterclass -A
@@ -212,6 +230,8 @@ jobs:
           [[ "$user" =~ ^kurnik-[a-z0-9]+-platform@pve! ]]
 
       - name: A service in another tenant
+        # Its VM takes memory, and only the lifecycle test asks for it.
+        if: matrix.control_planes != 3
         env:
           KURNIK_LAB_NODE_OS: ${{ matrix.node_os }}
         run: |
@@ -227,9 +247,11 @@ jobs:
           KURNIK_LAB_ENVIRONMENT: ci
           KURNIK_LAB_SUBNET: 198.51.100.0/24
           KURNIK_LAB_STORAGE: ci-thin
-          KURNIK_LAB_NODE_MEMORY_GIB: "3"
+          KURNIK_LAB_NODE_MEMORY_GIB: ${{ matrix.memory || 3 }}
+          KURNIK_LAB_CONTROL_PLANES: ${{ matrix.control_planes || 1 }}
           KURNIK_LAB_NODE_OS: ${{ matrix.node_os }}
-          KURNIK_LAB_MOVE: ${{ matrix.suite == 'move' && '1' || '' }}
+          KURNIK_LAB_MOVE: ${{ startsWith(matrix.suite, 'move') && '1' || '' }}
+          KURNIK_LAB_ETCD_RESTORE: ${{ matrix.suite == 'restore-ha' && '1' || '' }}
           KURNIK_LAB_HOSTED: ${{ matrix.suite == 'hosted' && '1' || '' }}
           KURNIK_LAB_MIXED_OS: ${{ matrix.suite == 'upgrade-flatcar' && '1' || '' }}
           # Users of test/nested/idp.sh: sign in to the workload cluster.
@@ -242,7 +264,7 @@ jobs:
           # Rotate the CSI token away before the restore (issue #143). It waits
           # out the operator's 15-minute grace time, so not on every pull request.
           KURNIK_LAB_RESTORE_ROTATION: ${{ github.event_name != 'pull_request' && '1' || '' }}
-          TESTS: ${{ matrix.suite == 'move' && '^TestClassMove$' || matrix.suite == 'hosted' && '^TestHostedCluster$' || startsWith(matrix.suite, 'upgrade-') && '^TestKubernetesUpgrade$' || '.' }}
+          TESTS: ${{ startsWith(matrix.suite, 'move') && '^TestClassMove$' || matrix.suite == 'restore-ha' && '^TestEtcdRestore$' || matrix.suite == 'hosted' && '^TestHostedCluster$' || startsWith(matrix.suite, 'upgrade-') && '^TestKubernetesUpgrade$' || '.' }}
           # Leave a failed run's objects for the diagnostics; the runner is thrown away.
           KURNIK_LAB_KEEP: "1"
         run: go test -tags=lab ./test/lab/ -run "$TESTS" -timeout 100m -v -count=1 2>&1 | tee "$WORK/logs/80-lab.log"
