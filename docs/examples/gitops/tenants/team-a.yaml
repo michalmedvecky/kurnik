@@ -2,6 +2,12 @@ apiVersion: kurnik.run/v1alpha1
 kind: Tenant
 metadata:
   name: team-a
+  annotations:
+    # Neither a removed file nor a removed Application deletes a tenant.
+    kustomize.toolkit.fluxcd.io/prune: disabled
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+    # Argo CD: tenants before their clusters.
+    argocd.argoproj.io/sync-wave: "-1"
 spec:
   environmentName: lab
   quota: { vcpus: 24, memoryGiB: 48, diskGiB: 400, clusters: 2 }

@@ -22,16 +22,23 @@ Replace the addresses and names, as in [Install](install.md), steps 8 and 9.
   removes them nor sees a difference. Flux does it always; Argo CD needs the
   options in `argocd.yaml`.
 - **Removing a file must not delete a cluster.** A deleted `Cluster` takes its
-  nodes and volumes with it. The examples turn pruning off. Delete a cluster
-  with `kubectl`, then remove its file.
+  nodes and volumes with it. The examples turn off that the tool deletes
+  anything, also when its own `Application` is deleted. To delete a cluster,
+  remove its file, wait until the tool has applied that commit, then use
+  `kubectl delete cluster`. In the other order the tool makes a new, empty
+  cluster of the same name. A tenant goes the same way, after its clusters.
 - **A cluster over the quota waits.** The file is applied, the cluster gets the
   annotation `kurnik.run/refused` and starts when there is room. A change that
   would make a running cluster too large is refused, and the tool shows why.
-- **An autoscaled pool has no `replicas`** in its file, or the tool and the
-  autoscaler change the number in turns; see [Autoscaling](autoscaling.md).
+- **An autoscaled pool has no `replicas`** in its file: kurnik refuses it
+  together with the autoscaler's bounds, see [Autoscaling](autoscaling.md).
 - **Upgrades are commits.** Change `version` for a
   [newer Kubernetes](upgrade-kubernetes.md), `classRef.name` for a
-  [newer class](class-moves.md).
+  [newer class](class-moves.md): one commit each, the second when the first is
+  done. There is no way back by reverting a commit: kurnik refuses an older
+  Kubernetes, and an older class once a move has begun.
+- **One refusal can stop more than one file.** Flux applies all files of a
+  `Kustomization` or none, so the example has one per tenant.
 - **Restores are not.** Do not keep the annotations of a
   [restore](cluster-backup.md) in a file.
 - **What stays outside:** the `ProxmoxEnvironment`, the classes and the add-on
@@ -41,6 +48,6 @@ The tool in these examples runs in the management cluster with an
 administrator's rights, so whoever can merge into the repository can change
 every tenant.
 
-**Tested:** in CI, applying a tenant's and a running cluster's files again on
-the server's side changes nothing, which is how both tools look for
-differences. The tools themselves are not run in CI.
+**Tested:** CI makes a tenant and a cluster with server-side apply, and applying
+their files again shows no difference and changes nothing, which is how both
+tools look for differences. The tools themselves are not run in CI.

@@ -194,7 +194,7 @@ spec:
     snat: true
   storage: [%[4]s]
 `, l.tenant, l.environment, l.subnet, l.storage, l.owners)
-	l.must(tenantFile, "apply", "-f", "-")
+	l.must(tenantFile, gitOpsApply...)
 	tenantDeleted := false
 	t.Cleanup(func() {
 		if !tenantDeleted && os.Getenv("KURNIK_LAB_KEEP") == "" {
@@ -315,7 +315,7 @@ spec:
 	l.must("", append([]string{"-n", l.ns, "delete", "cluster", "--wait=true", "--timeout=3m"}, names...)...)
 
 	// 3. A cluster that fits.
-	l.must(l.clusterFile("app", 1), "apply", "-f", "-")
+	l.must(l.clusterFile("app", 1), gitOpsApply...)
 	dir := t.TempDir()
 	kubeconfig := filepath.Join(dir, "app.kubeconfig")
 	l.eventually("workload kubeconfig", 20*time.Minute, func() string {
@@ -901,8 +901,10 @@ func (l *lab) clusterFile(name string, workers int) string {
 	return f
 }
 
-// gitOpsCheck applies an object's file again as a GitOps tool does
-// (docs/gitops.md): it must see no difference and change nothing, whatever
+// gitOpsApply applies a file as a GitOps tool does (docs/gitops.md).
+var gitOpsApply = []string{"apply", "--server-side", "--force-conflicts", "--field-manager=gitops", "-f", "-"}
+
+// gitOpsCheck applies an object's file again: it must see no difference and change nothing, whatever
 // kurnik and Cluster API have written into the object since.
 func (l *lab) gitOpsCheck(file string, object ...string) {
 	l.t.Helper()
@@ -915,7 +917,7 @@ func (l *lab) gitOpsCheck(file string, object ...string) {
 		if err != nil {
 			l.t.Errorf("a GitOps tool would change %v: %v\n%s", object, err, out)
 		}
-		l.must(file, "apply", "--server-side", "--force-conflicts", "--field-manager=gitops", "-f", "-")
+		l.must(file, gitOpsApply...)
 	}
 	if after := generation(); before == "" || after != before {
 		l.t.Errorf("applying the file of %v again made generation %s of %s", object, after, before)

@@ -4,9 +4,10 @@ metadata:
   name: web
   namespace: tenant-team-a
   annotations:
-    # Removing this file must not delete the cluster and its volumes.
+    # Neither a removed file nor a removed Application deletes the cluster
+    # and its volumes.
     kustomize.toolkit.fluxcd.io/prune: disabled
-    argocd.argoproj.io/sync-options: Prune=false
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 spec:
   topology:
     classRef: { name: standard-v0.6.0, namespace: kurnik-system }

@@ -1,5 +1,7 @@
-# Flux in the management cluster. Clusters wait for the tenants: a tenant's
-# namespace exists only when kurnik has made the tenant.
+# Flux in the management cluster. One Kustomization per tenant for the clusters:
+# Flux applies all files of a Kustomization or, when kurnik refuses one, none.
+# A new tenant's namespace exists only when kurnik has made the tenant, so the
+# clusters of a new tenant may fail once and are tried again after a minute.
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata: { name: platform, namespace: flux-system }
@@ -13,17 +15,18 @@ kind: Kustomization
 metadata: { name: tenants, namespace: flux-system }
 spec:
   interval: 10m
+  retryInterval: 1m
   sourceRef: { kind: GitRepository, name: platform }
   path: ./tenants
   prune: false
-  wait: true
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
-metadata: { name: clusters, namespace: flux-system }
+metadata: { name: clusters-team-a, namespace: flux-system }
 spec:
   dependsOn: [{ name: tenants }]
   interval: 10m
+  retryInterval: 1m
   sourceRef: { kind: GitRepository, name: platform }
-  path: ./clusters
+  path: ./clusters/team-a
   prune: false
