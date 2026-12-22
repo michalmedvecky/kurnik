@@ -25,6 +25,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	_ "embed"
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
@@ -83,6 +84,10 @@ const (
 	// hostedAuthSuffix names the ConfigMap with the API server's
 	// authentication configuration, which the class mounts.
 	hostedAuthSuffix = "-authentication"
+	// hostedAPIServerSuffix names the ConfigMap with the API server's
+	// admission and audit settings, which the class mounts from
+	// hosted-v0.3.0 on.
+	hostedAPIServerSuffix = "-apiserver"
 	// finalizerDatastore keeps a hosted Cluster, and so its etcd, until its
 	// control plane is gone: Kamaji cleans up in the etcd as the last thing.
 	finalizerDatastore = "kurnik.run/datastore"
@@ -190,6 +195,9 @@ func (r *HostedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.ensureAuthentication(ctx, c, tenantName); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := r.ensureAPIServerConfig(ctx, c, tenantName); err != nil {
+		return ctrl.Result{}, err
+	}
 	renew, err := r.ensureEtcd(ctx, c, tenantName)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -240,6 +248,7 @@ func (r *HostedReconciler) release(ctx context.Context, c *unstructured.Unstruct
 		&corev1.Service{ObjectMeta: hostedMeta(c, HostedEtcdSuffix)},
 		&corev1.Secret{ObjectMeta: hostedMeta(c, HostedEtcdSuffix)},
 		&corev1.ConfigMap{ObjectMeta: hostedMeta(c, hostedAuthSuffix)},
+		&corev1.ConfigMap{ObjectMeta: hostedMeta(c, hostedAPIServerSuffix)},
 		&networkingv1.NetworkPolicy{ObjectMeta: hostedMeta(c, HostedEtcdSuffix)},
 		&networkingv1.NetworkPolicy{ObjectMeta: hostedMeta(c, hostedPolicySuffix)},
 		&networkingv1.NetworkPolicy{ObjectMeta: hostedMeta(c, hostedDenySuffix)},
@@ -416,6 +425,27 @@ func (r *HostedReconciler) ensureAuthentication(ctx context.Context, c *unstruct
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
 		own(cm, c, tenantName)
 		cm.Data = map[string]string{"authentication.yaml": string(b)}
+		return nil
+	})
+	return err
+}
+
+// The same settings as in the files of class standard, which has them inline
+// (TestHardeningIsTheSameInBothClasses).
+var (
+	//go:embed hosted_admission.yaml
+	hostedAdmission string
+	//go:embed hosted_audit_policy.yaml
+	hostedAuditPolicy string
+)
+
+// ensureAPIServerConfig writes the API server's admission and audit settings.
+// A change reaches a running API server only when its pod is made again.
+func (r *HostedReconciler) ensureAPIServerConfig(ctx context.Context, c *unstructured.Unstructured, tenantName string) error {
+	cm := &corev1.ConfigMap{ObjectMeta: hostedMeta(c, hostedAPIServerSuffix)}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
+		own(cm, c, tenantName)
+		cm.Data = map[string]string{"admission.yaml": hostedAdmission, "audit-policy.yaml": hostedAuditPolicy}
 		return nil
 	})
 	return err

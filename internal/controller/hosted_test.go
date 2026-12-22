@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
+	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -208,6 +210,38 @@ func TestAuthenticationConfiguration(t *testing.T) {
 	}
 }
 
+// TestHardeningIsTheSameInBothClasses compares the operator's admission and
+// audit settings, for hosted control planes, with the files of the newest
+// class standard, and reads them strictly, as the API server does.
+func TestHardeningIsTheSameInBothClasses(t *testing.T) {
+	class, err := os.ReadFile("../../classes/standard/standard-v0.7.0.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"admission.yaml": hostedAdmission, "audit-policy.yaml": hostedAuditPolicy} {
+		var want strings.Builder
+		for line := range strings.Lines(content) {
+			want.WriteString("            " + line)
+		}
+		if !strings.Contains(string(class), "/etc/kubernetes/kurnik/"+name+"\n") || !strings.Contains(string(class), want.String()) {
+			t.Errorf("%s differs between the class and the operator", name)
+		}
+	}
+	var admission apiserverv1.AdmissionConfiguration
+	if err := yaml.UnmarshalStrict([]byte(hostedAdmission), &admission); err != nil {
+		t.Error(err)
+	}
+	var policy auditv1.Policy
+	if err := yaml.UnmarshalStrict([]byte(hostedAuditPolicy), &policy); err != nil || len(policy.Rules) == 0 {
+		t.Errorf("%v %+v", err, policy)
+	}
+	for _, r := range policy.Rules {
+		if r.Level != auditv1.LevelNone && r.Level != auditv1.LevelMetadata {
+			t.Errorf("rule %+v logs the content of objects", r)
+		}
+	}
+}
+
 func TestFreeHostedPort(t *testing.T) {
 	first := hostedCluster()
 	_ = setVariable(first, variableKurnik, map[string]any{"hosted": map[string]any{"apiPort": int64(30000), "konnectivityPort": int64(30001)}})
@@ -279,7 +313,7 @@ func TestHostedNoDependents(t *testing.T) {
 			return nil
 		})
 	}
-	if n != 6 {
+	if n != 7 {
 		t.Errorf("%d objects", n)
 	}
 }
@@ -333,7 +367,8 @@ func TestHostedRelease(t *testing.T) {
 	}
 	reconcileHosted(t, cl, time.Now())
 	for name, o := range map[string]client.Object{"web" + HostedEtcdSuffix: &appsv1.StatefulSet{},
-		"web" + hostedPolicySuffix: &networkingv1.NetworkPolicy{}, "web" + hostedAuthSuffix: &corev1.ConfigMap{}} {
+		"web" + hostedPolicySuffix: &networkingv1.NetworkPolicy{}, "web" + hostedAuthSuffix: &corev1.ConfigMap{},
+		"web" + hostedAPIServerSuffix: &corev1.ConfigMap{}} {
 		if err := cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, o); !apierrors.IsNotFound(err) {
 			t.Errorf("%T %s stays: %v", o, name, err)
 		}

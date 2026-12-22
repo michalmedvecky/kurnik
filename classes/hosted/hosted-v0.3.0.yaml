@@ -1,0 +1,493 @@
+# ClusterClass `hosted`, release v0.3.0. Owner: team 1. Change from v0.2.0: the
+# hardening of docs/cis-benchmark.md (HARDENING). v0.2.0 changed from v0.1.0:
+# it offers Kubernetes 1.37. The control plane runs
+# as pods in the management cluster (Kamaji, decisions 0003 and 0037, proposal
+# 0003); the nodes are those of standard-v0.4.0. The operator makes the etcd,
+# the network policies, the address and the ports.
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: ClusterClass
+metadata:
+  name: hosted-v0.3.0
+  namespace: kurnik-system
+  labels:
+    kurnik.run/class-family: hosted
+    kurnik.run/release: v0.3.0
+  annotations:
+    # The Kubernetes versions this class offers, recommended first. The
+    # operator's webhook refuses any other when a cluster is created or its
+    # version or class changes (console contract C5).
+    kurnik.run/kubernetes-versions: v1.36.7,v1.36.8,v1.37.4
+spec:
+  controlPlane:
+    templateRef:
+      apiVersion: controlplane.cluster.x-k8s.io/v1alpha2
+      kind: KamajiControlPlaneTemplate
+      name: hosted-v0.3.0-control-plane
+    naming:
+      template: '{{ .cluster.name }}-cp-{{ .random }}'
+  infrastructure:
+    templateRef:
+      apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+      kind: ProxmoxClusterTemplate
+      name: hosted-v0.3.0
+  workers:
+    machineDeployments:
+    - class: worker
+      metadata:
+        annotations:
+          # Cluster API waits before the drain until the operator has moved the
+          # node's LoadBalancer addresses away and removes this.
+          pre-drain.delete.hook.machine.cluster.x-k8s.io/kurnik-addresses: ""
+      naming:
+        template: '{{ .cluster.name }}-{{ .machineDeployment.topologyName }}-{{ .random }}'
+      bootstrap:
+        templateRef:
+          apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+          kind: KubeadmConfigTemplate
+          name: hosted-v0.3.0-worker
+      infrastructure:
+        templateRef:
+          apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+          kind: ProxmoxMachineTemplate
+          name: hosted-v0.3.0-worker
+      healthCheck:
+        checks:
+          nodeStartupTimeoutSeconds: 900
+          unhealthyNodeConditions:
+          - { type: Ready, status: Unknown, timeoutSeconds: 300 }
+          - { type: Ready, status: "False", timeoutSeconds: 300 }
+        remediation:
+          # Not 40%: 40% of a two-node pool is 0.8, so one dead
+          # node would never be replaced (spike S1). Storm protection for
+          # large pools is an open point of the class contract.
+          triggerIf:
+            unhealthyLessThanOrEqualTo: "100%"
+  variables:
+  - name: workerSize
+    required: false
+    schema:
+      openAPIV3Schema:
+        type: object
+        default: { vcpus: 4, memoryGiB: 8, diskGiB: 60 }
+        properties:
+          vcpus: { type: integer, minimum: 1, maximum: 64, default: 4 }
+          memoryGiB: { type: integer, minimum: 1, maximum: 512, default: 8 }
+          diskGiB: { type: integer, minimum: 20, maximum: 2000, default: 60 }
+  - name: nodeOS
+    # The operating system of the nodes, for the whole cluster or, as an
+    # override, for one worker pool (decision 0036). Its node template must be
+    # there: kurnik image import --os makes it.
+    required: false
+    schema:
+      openAPIV3Schema:
+        type: string
+        enum: [ubuntu, flatcar]
+        default: ubuntu
+  - name: oidc
+    # Sign-in to the cluster's API through an OpenID Connect provider (spec 8,
+    # console contract C7). The operator sets it on a new cluster from the
+    # installation's identity provider unless the cluster sets its own.
+    required: false
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [issuerURL, clientID]
+        properties:
+          issuerURL: { type: string, pattern: '^https://', description: "issuer URL of the provider" }
+          clientID: { type: string, minLength: 1 }
+          usernameClaim: { type: string, default: email }
+          groupsClaim: { type: string, default: groups }
+          # A prefix is required and is never system:, so no token names a
+          # built-in user or group such as system:masters (decision 0025).
+          usernamePrefix:
+            type: string
+            default: "oidc:"
+            pattern: '^[a-z0-9.-]+:$'
+            x-kubernetes-validations: [{ rule: "!self.startsWith('system')", message: "a prefix starting with system is reserved" }]
+          groupsPrefix:
+            type: string
+            default: "oidc:"
+            pattern: '^[a-z0-9.-]+:$'
+            x-kubernetes-validations: [{ rule: "!self.startsWith('system')", message: "a prefix starting with system is reserved" }]
+          ca: { type: string, description: "PEM certificate the issuer's TLS certificate chains to, if not a public one" }
+  - name: nativeRouting
+    # Pod traffic routed natively instead of in a VXLAN tunnel. Faster, but
+    # pod addresses then leave the node, so Proxmox cannot filter a node's
+    # source address and the tenant's isolation rests on the node alone. The
+    # admission webhook allows it only in a tenant whose admin has set the
+    # annotation kurnik.run/allow-native-routing (decision 0026).
+    required: false
+    schema:
+      openAPIV3Schema:
+        type: boolean
+        default: false
+  - name: managedMonitoring
+    # The cluster's metrics go to the tenant's managed monitoring (decision
+    # 0031, contract dev-docs/contracts/monitoring.md section 5). false stops
+    # sending them, and kurnik then withdraws the cluster's token.
+    required: false
+    schema:
+      openAPIV3Schema:
+        type: boolean
+        default: true
+  - name: metricsRemoteWrite
+    # A Prometheus remote-write endpoint of the cluster owner's own that also
+    # receives the cluster's metrics, without credentials. Independent of
+    # managedMonitoring.
+    required: false
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [url]
+        properties:
+          url:
+            type: string
+            maxLength: 2048
+            pattern: '^https?://[^\s"''\\{}]+$'
+  - name: kurnik
+    # Written by the platform (contract section 4). Not required: the
+    # admission webhook pauses every new Cluster and strips this variable, and
+    # the operator writes it before it unpauses the Cluster.
+    required: false
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [proxmoxPool, vmidRange, network, credentialsSecret, controlPlaneEndpoint, hosted, storage, dnsServers]
+        properties:
+          environmentName: { type: string, default: main }
+          proxmoxPool: { type: string, minLength: 1 }
+          vmidRange:
+            type: object
+            required: [start, end]
+            properties:
+              start: { type: integer, minimum: 100 }
+              end: { type: integer, minimum: 100 }
+          network:
+            type: object
+            required: [bridge, gateway, prefix, nodeAddressPool]
+            properties:
+              bridge: { type: string, minLength: 1, description: "bridge or SDN vnet of the tenant" }
+              gateway: { type: string }
+              prefix: { type: integer, minimum: 8, maximum: 30 }
+              nodeAddressPool: { type: string, description: "InClusterIPPool in the cluster's namespace" }
+              nodePrefixes:
+                type: array
+                items: { type: string }
+                description: "addresses nodes may have (the node pool without the API endpoint and LoadBalancer addresses), as CIDR prefixes"
+          credentialsSecret: { type: string, default: proxmox-capmox }
+          controllerVMID: { type: integer, minimum: 100, description: "VMID that owns the cluster's CSI volumes; no VM has it." }
+          controlPlaneEndpoint: { type: string, description: "address of the management host" }
+          hosted:
+            type: object
+            required: [apiPort, konnectivityPort, dataStore]
+            properties:
+              apiPort: { type: integer, minimum: 1, maximum: 32767 }
+              konnectivityPort: { type: integer, minimum: 1, maximum: 32767 }
+              dataStore: { type: string, minLength: 1, description: "Kamaji DataStore of the cluster's own etcd" }
+          loadBalancerAddresses: { type: array, items: { type: string } }
+          dnsServers: { type: array, minItems: 1, items: { type: string } }
+          allowedNodes: { type: array, items: { type: string } }
+          storage: { type: array, minItems: 1, items: { type: string } }
+          tags: { type: array, items: { type: string } }
+  patches:
+  - name: cluster
+    description: Endpoint, credentials, DNS and placement from the platform values.
+    definitions:
+    - selector:
+        apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+        kind: ProxmoxClusterTemplate
+        matchResources: { infrastructureCluster: true }
+      jsonPatches:
+      - op: replace
+        path: /spec/template/spec/dnsServers
+        valueFrom: { variable: kurnik.dnsServers }
+      - op: add
+        path: /spec/template/spec/credentialsRef
+        valueFrom:
+          # A name without a namespace: CAPMOX resolves it in the cluster's own namespace.
+          template: |
+            name: {{ .kurnik.credentialsSecret }}
+  - name: cluster-allowed-nodes
+    enabledIf: '{{ if .kurnik.allowedNodes }}true{{ end }}'
+    definitions:
+    - selector:
+        apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+        kind: ProxmoxClusterTemplate
+        matchResources: { infrastructureCluster: true }
+      jsonPatches:
+      - op: add
+        path: /spec/template/spec/allowedNodes
+        valueFrom: { variable: kurnik.allowedNodes }
+  - name: control-plane
+    description: The cluster's own etcd, and its address and ports on the management host.
+    definitions:
+    - selector:
+        apiVersion: controlplane.cluster.x-k8s.io/v1alpha2
+        kind: KamajiControlPlaneTemplate
+        matchResources: { controlPlane: true }
+      jsonPatches:
+      - op: add
+        path: /spec/template/spec/dataStoreName
+        valueFrom: { variable: kurnik.hosted.dataStore }
+      - { op: add, path: /spec/template/spec/network/serviceAddress, valueFrom: { variable: kurnik.controlPlaneEndpoint } }
+      - { op: add, path: /spec/template/spec/addons/konnectivity/server/port, valueFrom: { variable: kurnik.hosted.konnectivityPort } }
+      # Admission and audit settings; the operator writes them.
+      - op: add
+        path: /spec/template/spec/deployment
+        valueFrom:
+          template: |
+            extraVolumes:
+            - name: kurnik-config
+              configMap: { name: {{ .builtin.cluster.name }}-apiserver }
+  - name: oidc
+    description: >-
+      The API server trusts the OpenID Connect provider of the variable oidc,
+      which it asks through Konnectivity, from the tenant's network. The
+      operator writes the configuration into <cluster>-authentication.
+    enabledIf: '{{ if .oidc }}true{{ end }}'
+    definitions:
+    - selector:
+        apiVersion: controlplane.cluster.x-k8s.io/v1alpha2
+        kind: KamajiControlPlaneTemplate
+        matchResources: { controlPlane: true }
+      jsonPatches:
+      - op: add
+        path: /spec/template/spec/deployment/extraVolumes/-
+        valueFrom:
+          template: |
+            name: authentication
+            configMap: { name: {{ .builtin.cluster.name }}-authentication }
+      - op: add
+        path: /spec/template/spec/apiServer/extraVolumeMounts/-
+        value: { name: authentication, mountPath: /etc/kubernetes/authentication, readOnly: true }
+      - op: add
+        path: /spec/template/spec/apiServer/extraArgs/-
+        value: --authentication-config=/etc/kubernetes/authentication/authentication.yaml
+  - name: node-ip
+    description: >-
+      kubelet announces the node's address (the source of its default route), so
+      the Proxmox cloud controller can set it as InternalIP; without it nodes have
+      no address and the control plane cannot reach etcd through the API server.
+    definitions:
+    - selector:
+        apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+        kind: KubeadmConfigTemplate
+        matchResources:
+          machineDeploymentClass: { names: [worker] }
+      jsonPatches:
+      - op: add
+        path: /spec/template/spec/preKubeadmCommands
+        value: ["mkdir -p /etc/default && echo \"KUBELET_EXTRA_ARGS=--node-ip=$(ip -4 -o route get 192.0.2.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')\" > /etc/default/kubelet"]
+  - name: machine-templates
+    description: Image by version, pool, VMID range, storage, network and size.
+    definitions:
+    - selector:
+        apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+        kind: ProxmoxMachineTemplate
+        matchResources:
+          machineDeploymentClass: { names: [worker] }
+      jsonPatches:
+      - op: replace
+        path: /spec/template/spec/templateSelector
+        valueFrom:
+          template: |
+            matchTags: [kurnik-node-image, "kube-{{ .builtin.machineDeployment.version }}"{{ if eq .nodeOS "flatcar" }}, os-flatcar{{ end }}]
+      - { op: add, path: /spec/template/spec/pool, valueFrom: { variable: kurnik.proxmoxPool } }
+      - { op: add, path: /spec/template/spec/vmIDRange, valueFrom: { variable: kurnik.vmidRange } }
+      - op: add
+        path: /spec/template/spec/storage
+        valueFrom: { template: '{{ index .kurnik.storage 0 }}' }
+      - { op: add, path: /spec/template/spec/numCores, valueFrom: { variable: workerSize.vcpus } }
+      - op: add
+        path: /spec/template/spec/memoryMiB
+        valueFrom: { template: '{{ mul .workerSize.memoryGiB 1024 }}' }
+      - op: add
+        path: /spec/template/spec/disks
+        valueFrom:
+          template: |
+            bootVolume: { disk: scsi0, sizeGb: {{ .workerSize.diskGiB }} }
+      - op: replace
+        path: /spec/template/spec/network
+        valueFrom:
+          template: |
+            networkDevices:
+            - name: net0
+              bridge: {{ .kurnik.network.bridge }}
+              model: virtio
+              firewall: true
+              defaultIPv4: false
+              defaultIPv6: false
+              ipPoolRef:
+              - { apiGroup: ipam.cluster.x-k8s.io, kind: InClusterIPPool, name: {{ .kurnik.network.nodeAddressPool }} }
+              routes:
+              - { to: 0.0.0.0/0, via: {{ .kurnik.network.gateway }}, metric: 100 }
+      - op: add
+        path: /spec/template/spec/tags
+        valueFrom:
+          template: |
+            - kurnik
+            - {{ .builtin.cluster.namespace }}
+            - {{ .builtin.cluster.name }}
+            {{- range .kurnik.tags }}
+            - {{ . }}
+            {{- end }}
+  - name: flatcar
+    description: >-
+      Flatcar nodes take their configuration as Ignition instead of cloud-init.
+      Must stay the last patch: it goes on top of the commands of the others.
+    enabledIf: '{{ eq .nodeOS "flatcar" }}'
+    definitions:
+    - selector:
+        apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+        kind: KubeadmConfigTemplate
+        matchResources:
+          machineDeploymentClass: { names: [worker] }
+      jsonPatches:
+      - { op: add, path: /spec/template/spec/format, value: ignition }
+      - op: add
+        path: /spec/template/spec/ignition
+        value:
+          containerLinuxConfig:
+            additionalConfig: |
+              systemd:
+                units:
+                # Nodes are replaced, never updated or rebooted in place.
+                - { name: update-engine.service, mask: true }
+                - { name: locksmithd.service, mask: true }
+                # Nodes have no SSH key, so these would only fail.
+                - { name: sshkeys.service, mask: true }
+                - { name: "coreos-metadata-sshkeys@core.service", mask: true }
+                - { name: update-ssh-keys-after-ignition.service, mask: true }
+                - name: kubeadm.service
+                  enabled: true
+                  dropins:
+                  - name: 10-kurnik.conf
+                    contents: |
+                      [Unit]
+                      After=containerd.service network-online.target
+                      Wants=network-online.target
+                      [Service]
+                      # The image keeps kubeadm in /opt/bin.
+                      Environment=PATH=/opt/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+                      # The provider writes the VM's ID there.
+                      EnvironmentFile=/etc/proxmox-env
+      # kubeadm does not expand variables; only this one is put in.
+      - op: add
+        path: /spec/template/spec/preKubeadmCommands/0
+        value: "sed -i \"s/@INSTANCE_ID@/${COREOS_CUSTOM_INSTANCE_ID:?}/\" /etc/kubeadm.yml"
+      - op: replace
+        path: /spec/template/spec/joinConfiguration/nodeRegistration/kubeletExtraArgs
+        # A class cannot replace one element of a list, so the whole list is
+        # here; all but the first are the template's.
+        value:
+        - { name: provider-id, value: "proxmox://'@INSTANCE_ID@'" }
+        - { name: cloud-provider, value: external }
+        - { name: rotate-server-certificates, value: "true" }
+        - { name: seccomp-default, value: "true" }
+        - { name: pod-max-pids, value: "4096" }
+    - selector:
+        apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+        kind: ProxmoxMachineTemplate
+        matchResources:
+          machineDeploymentClass: { names: [worker] }
+      jsonPatches:
+      # There is no cloud-init to wait for; the guest agent check stays.
+      - { op: add, path: /spec/template/spec/checks, value: { skipCloudInitStatus: true } }
+---
+apiVersion: controlplane.cluster.x-k8s.io/v1alpha2
+kind: KamajiControlPlaneTemplate
+metadata:
+  name: hosted-v0.3.0-control-plane
+  namespace: kurnik-system
+spec:
+  template:
+    spec:
+      # Placeholders: the class patches replace dataStoreName and
+      # serviceAddress and add Konnectivity's port.
+      dataStoreName: none
+      addons:
+        coreDNS: {}
+        konnectivity:
+          server:
+            port: 30001
+            resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { cpu: 500m, memory: 128Mi } }
+      network: { serviceType: NodePort, serviceAddress: 192.0.2.1 }
+      kubelet: { cgroupfs: systemd, preferredAddressTypes: [InternalIP] }
+      # Limits for one of two replicas, so that a tenant's load stays its own.
+      apiServer:
+        # The audit log goes to the container's output, on the management
+        # cluster: the tenant cannot change it, and the kubelet rotates it.
+        extraArgs:
+        - --profiling=false
+        - --admission-control-config-file=/etc/kubernetes/kurnik/admission.yaml
+        - --audit-policy-file=/etc/kubernetes/kurnik/audit-policy.yaml
+        - --audit-log-path=-
+        extraVolumeMounts:
+        - { name: kurnik-config, mountPath: /etc/kubernetes/kurnik, readOnly: true }
+        resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: "1", memory: 1Gi } }
+      controllerManager:
+        extraArgs: [--profiling=false, --terminated-pod-gc-threshold=100]
+        resources: { requests: { cpu: 25m, memory: 64Mi }, limits: { cpu: 500m, memory: 256Mi } }
+      scheduler:
+        extraArgs: [--profiling=false]
+        resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { cpu: 250m, memory: 128Mi } }
+---
+apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+kind: KubeadmConfigTemplate
+metadata:
+  name: hosted-v0.3.0-worker
+  namespace: kurnik-system
+spec:
+  template:
+    spec:
+      joinConfiguration:
+        # For a slow node (issue 108).
+        timeouts:
+          kubernetesAPICallSeconds: 300
+          kubeletHealthCheckSeconds: 600
+          discoverySeconds: 600
+          tlsBootstrapSeconds: 600
+        nodeRegistration:
+          kubeletExtraArgs:
+          - { name: provider-id, value: "proxmox://'{{ ds.meta_data.instance_id }}'" }
+          - { name: cloud-provider, value: external }
+          - { name: rotate-server-certificates, value: "true" }
+          # The container runtime's seccomp profile unless a pod names another,
+          # and no pod can use up the node's process IDs.
+          - { name: seccomp-default, value: "true" }
+          - { name: pod-max-pids, value: "4096" }
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+kind: ProxmoxClusterTemplate
+metadata:
+  name: hosted-v0.3.0
+  namespace: kurnik-system
+spec:
+  template:
+    spec:
+      # Kamaji's provider writes the endpoint.
+      externalManagedControlPlane: true
+      # CAPMOX requires a cluster-level pool (CEL rule on ProxmoxCluster). Every
+      # NIC opts out of it (defaultIPv4: false) and takes its address from the
+      # tenant's shared InClusterIPPool instead, so this range is never used.
+      ipv4Config:
+        addresses: [192.0.2.254/32]
+        prefix: 24
+        gateway: 192.0.2.1
+      dnsServers: [192.0.2.53]
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+kind: ProxmoxMachineTemplate
+metadata:
+  name: hosted-v0.3.0-worker
+  namespace: kurnik-system
+spec:
+  template:
+    spec:
+      format: raw
+      full: true
+      # Placeholders: the class patches replace them. A template must be valid on its own.
+      templateSelector: { matchTags: [kurnik-node-image] }
+      network:
+        networkDevices:
+        - { name: net0, bridge: none, model: virtio }

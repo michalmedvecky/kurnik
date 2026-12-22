@@ -1,0 +1,22 @@
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived]
+rules:
+- level: None
+  nonResourceURLs: ["/healthz*", "/livez*", "/readyz*", "/version"]
+- level: None
+  resources:
+  - { group: "", resources: [events] }
+  - { group: events.k8s.io, resources: [events] }
+  - { group: coordination.k8s.io, resources: [leases] }
+- level: Metadata
+  resources:
+  - { group: "", resources: [secrets, configmaps, serviceaccounts/token] }
+  - { group: authentication.k8s.io, resources: [tokenreviews] }
+- level: None
+  users: ["system:apiserver", "system:kube-controller-manager", "system:kube-scheduler"]
+  verbs: [get, list, watch]
+- level: None
+  userGroups: ["system:nodes"]
+  verbs: [get, list, watch]
+- level: Metadata
