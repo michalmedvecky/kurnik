@@ -71,7 +71,7 @@ option A stands on it.
 
 ## 4. Order of work
 
-1. Spike on nested Proxmox, one day of work: option A end to end with a tenant's cluster (ports through
+1. Spike on nested Proxmox: option A end to end with a tenant's cluster (ports through
    kind, tenant firewall, narrow token) and the policies of section 3. It decides whether A holds.
 2. `kurnik init --hosted`, the webhook exemption, upgrade of an installation without it.
 3. The datastore per cluster, with its backup and restore.
