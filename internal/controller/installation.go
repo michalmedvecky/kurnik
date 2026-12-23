@@ -81,6 +81,9 @@ type OIDC struct {
 	ClientID      string
 	UsernameClaim string
 	GroupsClaim   string
+	// Scopes are what a sign-in asks for next to openid, separated by spaces;
+	// empty means DefaultOIDCScopes.
+	Scopes string
 	// CA is the PEM certificate the issuer's TLS certificate chains to, when
 	// it is not a public one.
 	CA string
@@ -90,6 +93,9 @@ type OIDC struct {
 // from the identity provider, so no token can name a built-in group such as
 // system:masters (decision 0025).
 const OIDCPrefix = "oidc:"
+
+// DefaultOIDCScopes put the e-mail and the groups into a token.
+const DefaultOIDCScopes = "email groups"
 
 // KeyHostedAddress is the installation ConfigMap's key for HostedAddress.
 const KeyHostedAddress = "hostedAddress"
@@ -101,6 +107,7 @@ const (
 	KeyOIDCUsernameClaim = "oidcUsernameClaim"
 	KeyOIDCGroupsClaim   = "oidcGroupsClaim"
 	KeyOIDCCA            = "oidcCA"
+	KeyOIDCScopes        = "oidcScopes"
 )
 
 // Variable is the value of the class variable oidc.
@@ -124,7 +131,7 @@ func readOIDC(data map[string]string) (*OIDC, error) {
 			SystemNamespace, InstallationConfigMap, KeyOIDCIssuerURL, KeyOIDCClientID)
 	}
 	o := &OIDC{IssuerURL: issuer, ClientID: clientID, UsernameClaim: data[KeyOIDCUsernameClaim],
-		GroupsClaim: data[KeyOIDCGroupsClaim], CA: data[KeyOIDCCA]}
+		GroupsClaim: data[KeyOIDCGroupsClaim], CA: data[KeyOIDCCA], Scopes: data[KeyOIDCScopes]}
 	if o.UsernameClaim == "" {
 		o.UsernameClaim = "email"
 	}

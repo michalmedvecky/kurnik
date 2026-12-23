@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/michalmedvecky/kurnik"
+	"github.com/michalmedvecky/kurnik/internal/controller"
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
 
@@ -102,14 +103,14 @@ type initOptions struct {
 // oidcOptions is the identity provider workload clusters trust (console
 // contract C7), stored in the installation ConfigMap.
 type oidcOptions struct {
-	issuerURL, clientID, usernameClaim, groupsClaim, caFile string
+	issuerURL, clientID, usernameClaim, groupsClaim, caFile, scopes string
 }
 
 // data returns the installation ConfigMap keys, or an error for an
 // incomplete setting.
 func (o oidcOptions) data() (map[string]string, error) {
 	if o.issuerURL == "" && o.clientID == "" {
-		if o.usernameClaim != "" || o.groupsClaim != "" || o.caFile != "" {
+		if o.usernameClaim != "" || o.groupsClaim != "" || o.caFile != "" || o.scopes != "" {
 			return nil, errors.New("the --oidc-* options need --oidc-issuer-url and --oidc-client-id")
 		}
 		return map[string]string{}, nil
@@ -118,6 +119,9 @@ func (o oidcOptions) data() (map[string]string, error) {
 		return nil, errors.New("--oidc-issuer-url must be an https:// URL, and --oidc-client-id is needed with it")
 	}
 	d := map[string]string{"oidcIssuerURL": o.issuerURL, "oidcClientID": o.clientID}
+	if o.scopes != "" {
+		d[controller.KeyOIDCScopes] = strings.Join(strings.Fields(strings.ReplaceAll(o.scopes, ",", " ")), " ")
+	}
 	if o.usernameClaim != "" {
 		d["oidcUsernameClaim"] = o.usernameClaim
 	}
@@ -177,6 +181,8 @@ func parseInit(args []string) (initOptions, bool, error) {
 	flags.StringVar(&o.oidc.clientID, "oidc-client-id", "", "client ID of the clusters at the issuer")
 	flags.StringVar(&o.oidc.usernameClaim, "oidc-username-claim", "", "token claim with the user name (default email)")
 	flags.StringVar(&o.oidc.groupsClaim, "oidc-groups-claim", "", "token claim with the groups (default groups)")
+	flags.StringVar(&o.oidc.scopes, "oidc-scopes", "",
+		"scopes a sign-in asks for next to openid, separated by commas (default \"email,groups\")")
 	flags.StringVar(&o.oidc.caFile, "oidc-ca-file", "",
 		"PEM file with the CA of the issuer's TLS certificate, if it is not a public one")
 	flags.BoolVar(&o.allClassReleases, "all-class-releases", false,
