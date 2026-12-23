@@ -55,6 +55,24 @@ const restartSilence = 30 * time.Second
 func (l *lab) workerRestartCheck(roll string, wl func(args ...string) (string, error)) {
 	t := l.t
 	t.Helper()
+	// One pod on each worker: with both on the node that restarts, nothing is
+	// left that could answer, whoever announces the address.
+	const spread = `{"spec": {"strategy": {"rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1}},
+		"template": {"spec": {"affinity": {"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [
+			{"topologyKey": "kubernetes.io/hostname", "labelSelector": {"matchLabels": {"app": "roll"}}}]}}}}}}`
+	if out, err := wl("patch", "deployment", "roll", "-p", spread); err != nil {
+		t.Fatalf("spreading the pods of roll: %v\n%s", err, out)
+	}
+	if out, err := wl("rollout", "status", "deploy/roll", "--timeout=5m"); err != nil {
+		t.Fatalf("spreading the pods of roll: %v\n%s", err, out)
+	}
+	l.eventually("roll has a pod on each worker", 2*time.Minute, func() string {
+		out, err := wl("get", "pods", "-l", "app=roll", "-o", "jsonpath={.items[*].spec.nodeName}")
+		if on := strings.Fields(out); err != nil || len(on) != 2 || on[0] == on[1] {
+			return out + " " + errText(err)
+		}
+		return ""
+	})
 	announcer := func() string {
 		out, _ := wl("get", "servicel2statuses", "-A", "-o",
 			`jsonpath={range .items[?(@.status.serviceName=="roll")]}{.status.node}{end}`)
