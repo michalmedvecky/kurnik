@@ -5,17 +5,27 @@ You describe a cluster in one file, `kubectl apply` it, and get a conformant
 cluster with autoscaling, storage and networking, inside the limits of your
 tenant. It is built on Cluster API and adds only what is missing for Proxmox:
 tenants with quotas and their own networks, tested cluster classes, an
-installer and an offline bundle.
+installer and, later, an offline bundle.
 
 "Kurník" is Czech for henhouse: the place where clusters hatch.
 
-Status: a working proof of concept, before its first release. You build it from
-source; everything may still change. To try it on your own Proxmox VE, follow
-[Install kurnik, step by step](docs/install.md); the rest of the user
-documentation is in [docs/](docs/README.md). What comes next is in the
-[roadmap](dev-docs/roadmap.md), the design in the
-[specification](dev-docs/spec/spec.md). To build and check the code see
-[CONTRIBUTING.md](CONTRIBUTING.md).
+Status: it works and is tested on every change, but nothing is released yet:
+you build it from source, and everything may still change.
+Today kurnik creates clusters from one file, on Ubuntu or Flatcar nodes, with
+control planes in VMs or hosted in the management cluster; upgrades, scales,
+backs up and restores them; keeps tenants apart, each with a quota, a network
+and Proxmox tokens of its own; and brings a web console and monitoring. The
+management cluster itself runs on one Linux machine or in a
+[ready-made VM](docs/appliance.md). All tests so far ran on a single Proxmox
+node. A management cluster on several Proxmox nodes and the offline bundle do
+not exist yet.
+
+- [Install it, step by step](docs/install.md). All user pages are in
+  [docs/](docs/README.md), with the [versions](docs/compatibility.md) that are
+  tested together.
+- The [specification](dev-docs/spec/spec.md) has the design, the
+  [roadmap](dev-docs/roadmap.md) what comes next.
+- To build and check the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Built by people and AI agents together; see [AGENTS.md](AGENTS.md).
 

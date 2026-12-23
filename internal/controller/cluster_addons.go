@@ -55,12 +55,21 @@ import (
 // cluster (decision 0010: Proxmox tokens never enter a tenant's cluster).
 // The node half of the CSI plugin runs in the tenant cluster from the
 // cluster's add-on set and holds no Proxmox credentials.
+//
+// Images are pinned by the digest of the index for all platforms; the tag is
+// for the reader. Those of registry.k8s.io are in the promotion manifests of
+// github.com/kubernetes/k8s.io.
 var (
-	ImageCCM         = "ghcr.io/sergelogvinov/proxmox-cloud-controller-manager:v0.16.1"
-	ImageCSI         = "ghcr.io/sergelogvinov/proxmox-csi-controller:v0.23.0"
-	ImageAttacher    = "registry.k8s.io/sig-storage/csi-attacher:v4.13.0"
-	ImageProvisioner = "registry.k8s.io/sig-storage/csi-provisioner:v6.4.0"
-	ImageResizer     = "registry.k8s.io/sig-storage/csi-resizer:v2.3.0"
+	ImageCCM = "ghcr.io/sergelogvinov/proxmox-cloud-controller-manager:v0.16.1" +
+		"@sha256:474dbfd3be5c2e0866e520bc6ddb60b7accef554ca7401488eee35252cdf8734"
+	ImageCSI = "ghcr.io/sergelogvinov/proxmox-csi-controller:v0.23.0" +
+		"@sha256:11dcf6c087015b3df5db17fe47bd7a6e499a15471cdbbfdfd53ab52dab83399b"
+	ImageAttacher = "registry.k8s.io/sig-storage/csi-attacher:v4.13.0" +
+		"@sha256:d1a26170efed45491074ca4545c81844eee2b9043fb885ac01fb4aed6f8b72d2"
+	ImageProvisioner = "registry.k8s.io/sig-storage/csi-provisioner:v6.4.0" +
+		"@sha256:6ebe60fd8ed67a7f8a90d34402e9e706b274e53612d6fa5fbb8285728db622e2"
+	ImageResizer = "registry.k8s.io/sig-storage/csi-resizer:v2.3.0" +
+		"@sha256:48fb3deb93cd848e3c8998b6368f4322c93bb5ce4a90d1307b6dda0dbefb9a0e"
 )
 
 // ClusterControllersReconciler runs the Proxmox cloud controller and the CSI
