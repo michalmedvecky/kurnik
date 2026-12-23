@@ -514,7 +514,14 @@ export function ClusterDetail() {
       {scheduling && (
         <BackupScheduleDialog
           cluster={cluster.jsonData}
-          snapshots={snapshotsOf(cluster.jsonData, snapshots?.map(s => s.jsonData) ?? [])}
+          snapshots={
+            snapshots
+              ? snapshotsOf(
+                  cluster.jsonData,
+                  snapshots.map(s => s.jsonData)
+                )
+              : null
+          }
           onClose={() => setScheduling(false)}
         />
       )}

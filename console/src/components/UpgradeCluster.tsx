@@ -52,11 +52,15 @@ export function UpgradeClusterDialog({
 }) {
   const { t } = useTranslation();
   const { name, namespace = '', annotations } = cluster.metadata;
-  const [chosen, setChosen] = useState('');
-  const version = versions.includes(chosen) ? chosen : versions[0];
+  const [chosen, setChosen] = useState(versions[0]);
+  // A version that is not on offer any more is chosen anew by the user: there
+  // is no way back from another one.
+  const version = versions.includes(chosen) ? chosen : '';
   const topo = cluster.spec.topology;
   const question = version
     ? JSON.stringify([
+        namespace,
+        name,
         version,
         topo?.version,
         topo?.classRef.name,
@@ -72,13 +76,13 @@ export function UpgradeClusterDialog({
   const nodes = controlPlaneNodes(cluster);
 
   useEffect(() => {
-    if (!version) {
+    if (!versions.length) {
       onClose(); // someone else has upgraded the cluster
     }
     // onClose is another function in each render of the page.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [version]);
-  if (!version) {
+  }, [versions.length]);
+  if (!versions.length) {
     return null;
   }
   return (
@@ -120,12 +124,25 @@ export function UpgradeClusterDialog({
               'This cluster has one control-plane node, so its API does not answer while that node is replaced.'
             )}
         </Alert>
+        {nodes !== null && (
+          <Typography paragraph variant="body2" color="text.secondary">
+            {t(
+              'Where backups are on, one is taken when the upgrade begins, but the upgrade does not wait for it. Look for a recent one first.'
+            )}
+          </Typography>
+        )}
         <Typography paragraph variant="body2" color="text.secondary">
           {t(
             'The platform needs a node image of the new version, which its administrator imports. Without one the upgrade waits. Ask if you are not sure.'
           )}
         </Typography>
-        <ChangeAnswer change={change} accepted={t('The platform accepts this upgrade.')} />
+        {version && (
+          <ChangeAnswer
+            change={change}
+            accepted={t('The platform accepts this upgrade.')}
+            refused={t('The cluster cannot be upgraded now')}
+          />
+        )}
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose} disabled={change.busy}>
@@ -150,9 +167,9 @@ export function UpgradeSection({ upgrade }: { upgrade: Upgrade }) {
     <SectionBox title={t('Upgrade to Kubernetes {{version}}', { version: upgrade.to })}>
       <LinearProgress sx={{ mb: 2 }} />
       <Typography paragraph>
-        {t('Nodes of the new version: {{done}} of {{all}}. The older ones go once these run.', {
+        {t('Nodes that run the new version: {{done}}. Older nodes left: {{old}}.', {
           done: upgrade.done,
-          all: upgrade.all,
+          old: upgrade.old,
         })}
       </Typography>
       {upgrade.message && (
