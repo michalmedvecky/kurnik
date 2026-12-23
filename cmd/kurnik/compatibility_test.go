@@ -74,14 +74,15 @@ func TestCompatibilityPage(t *testing.T) {
 		find("Kubernetes", newest, `kurnik.run/kubernetes-versions: "?([^"\n]+)`)
 		find("Cilium", addons, `chartName: cilium\n +version: (\S+)`)
 		find("Proxmox CSI plugin", addons, `chartName: proxmox-csi-plugin\n.*\n +version: (\S+)`)
-		find("Prometheus agent", addons, `image: prom/prometheus:(\S+)`)
+		find("Prometheus agent", addons, `image: prom/prometheus:([^@\s]+)`)
 	}
 	for row, image := range map[string]string{
 		"Proxmox cloud controller": controller.ImageCCM,
 		"Proxmox CSI plugin":       controller.ImageCSI,
 		"Cluster autoscaler":       controller.ImageAutoscaler,
 	} {
-		names(row, image[strings.LastIndex(image, ":")+1:])
+		tagged, _, _ := strings.Cut(image, "@") // the page names versions, not digests
+		names(row, tagged[strings.LastIndex(tagged, ":")+1:])
 	}
 	rows := map[string]string{"cluster-api": "Cluster API", "kubeadm": "Cluster API", "proxmox": "Proxmox provider",
 		"in-cluster": "IPAM provider", "helm": "Helm add-on provider"}
@@ -92,6 +93,6 @@ func TestCompatibilityPage(t *testing.T) {
 	}
 	names("Kamaji", kamajiProvider)
 	find("Kamaji", "config/hosted/kamaji.yaml", `image: clastix/kamaji:([^@\s]+)`)
-	find("Grafana Mimir", "config/monitoring/mimir-deployment.yaml", `image: grafana/mimir:(\S+)`)
-	find("SeaweedFS", "config/monitoring/object-store/seaweedfs.yaml", `image: chrislusf/seaweedfs:(\S+)`)
+	find("Grafana Mimir", "config/monitoring/mimir-deployment.yaml", `image: grafana/mimir:([^@\s]+)`)
+	find("SeaweedFS", "config/monitoring/object-store/seaweedfs.yaml", `image: chrislusf/seaweedfs:([^@\s]+)`)
 }
