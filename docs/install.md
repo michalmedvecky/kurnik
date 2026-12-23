@@ -619,7 +619,9 @@ smaller; the cluster starts within about a minute once it fits.
 
 As the platform's administrator, make yourself a kubeconfig that ends by
 itself, here after 8 hours (at most `24h`). When a later step says
-`Unauthorized`, it has ended: run the command again. Tenant owners sign in with your identity provider when `kurnik init`
+`Unauthorized`, it has ended: run the command again.
+
+Tenant owners sign in with your identity provider instead, when `kurnik init`
 got `--oidc-*` options ([quick start](poc-quickstart.md#a-tenant-and-a-cluster)).
 
 ```shell

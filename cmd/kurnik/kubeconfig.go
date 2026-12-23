@@ -35,10 +35,12 @@ import (
 	"math/big"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/clientcmd"
 	api "k8s.io/client-go/tools/clientcmd/api"
 
@@ -113,7 +115,7 @@ func runKubeconfig(args []string) error {
 	if k.name == "" && flags.NArg() == 1 {
 		k.name = flags.Arg(0)
 	} else if flags.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+		return fmt.Errorf("unexpected argument %q; the cluster's name comes first, then the options", flags.Arg(0))
 	}
 	if k.name == "" || tenant == "" {
 		return errors.New("the cluster's name and --tenant are needed; kurnik kubeconfig -h says more")
@@ -146,8 +148,7 @@ func runKubeconfig(args []string) error {
 	}
 	k.kubectl = func(args ...string) (string, error) {
 		out, err := exec.Command("kubectl", append(slices.Clip(global), args...)...).Output()
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 			err = errors.New(strings.TrimSpace(string(exit.Stderr)))
 		}
 		return string(out), err
@@ -160,55 +161,123 @@ func runKubeconfig(args []string) error {
 		_, err = os.Stdout.Write(b)
 		return err
 	}
-	return writePrivate(output, b)
+	return writeClusterFile(output, k.name, b)
+}
+
+// writeClusterFile writes the file of one cluster. It replaces an older file of
+// the same cluster, but not a kubeconfig with other contexts, or another file.
+func writeClusterFile(path, name string, b []byte) error {
+	old, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if len(old) > 0 {
+		c, err := clientcmd.Load(old)
+		if err != nil || len(c.Contexts) != 1 || c.Contexts[name] == nil {
+			return fmt.Errorf("%s holds something else than a kubeconfig of cluster %q only; give another --output", path, name)
+		}
+	}
+	return writePrivate(path, b)
 }
 
 // writePrivate replaces a file with one only its owner can read, also when
 // the old one was open to others.
 func writePrivate(path string, b []byte) error {
-	tmp := path + ".new"
-	_ = os.Remove(tmp)
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*") // mode 0600
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
 	_, err = f.Write(b)
 	if err := errors.Join(err, f.Close()); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
-// dataObject is a ConfigMap's or a Secret's data.
+// dataObject is a ConfigMap or a Secret.
 type dataObject struct {
-	Data map[string]string `json:"data"`
+	Metadata metav1.ObjectMeta `json:"metadata"`
+	Data     map[string]string `json:"data"`
 }
 
-func (k clusterKubeconfig) get(kind, name string) (map[string]string, error) {
+// clusterObject is what matters here of a Cluster.
+type clusterObject struct {
+	Metadata metav1.ObjectMeta `json:"metadata"`
+	Spec     struct {
+		Topology struct {
+			Variables []struct {
+				Name  string          `json:"name"`
+				Value json.RawMessage `json:"value"`
+			} `json:"variables"`
+		} `json:"topology"`
+	} `json:"spec"`
+}
+
+// provider is the class variable oidc.
+type provider struct {
+	IssuerURL string `json:"issuerURL"`
+	ClientID  string `json:"clientID"`
+	CA        string `json:"ca"`
+}
+
+// provider returns the identity provider set in the Cluster, empty for none.
+func (c clusterObject) provider() (p provider, err error) {
+	for _, v := range c.Spec.Topology.Variables {
+		if v.Name == "oidc" {
+			err = json.Unmarshal(v.Value, &p)
+		}
+	}
+	return p, err
+}
+
+func (k clusterKubeconfig) get(kind, name string, into any) error {
 	out, err := k.kubectl("-n", k.namespace, "get", kind, name, "-o", "json")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var o dataObject
-	if err := json.Unmarshal([]byte(out), &o); err != nil {
-		return nil, fmt.Errorf("kubectl's answer cannot be read: %w", err)
+	if err := json.Unmarshal([]byte(out), into); err != nil {
+		return fmt.Errorf("kubectl's answer cannot be read: %w", err)
 	}
-	return o.Data, nil
+	return nil
+}
+
+// read returns the Cluster and its access ConfigMap, which must be of the
+// same Cluster: one may have been made again under its name.
+func (k clusterKubeconfig) read() (c clusterObject, access map[string]string, err error) {
+	if err := k.get("clusters.cluster.x-k8s.io", k.name, &c); err != nil {
+		return c, nil, fmt.Errorf("reading cluster %q in %s: %w", k.name, k.namespace, err)
+	}
+	var cm dataObject
+	if err := k.get("configmap", k.name+controller.AccessSuffix, &cm); err != nil {
+		return c, nil, fmt.Errorf("reading how cluster %q in %s is reached; "+
+			"it is written once the cluster has an address: %w", k.name, k.namespace, err)
+	}
+	if !slices.ContainsFunc(cm.Metadata.OwnerReferences, func(o metav1.OwnerReference) bool {
+		return o.UID == c.Metadata.UID
+	}) {
+		return c, nil, fmt.Errorf("cluster %q in %s has no address yet: ConfigMap %s is of an earlier cluster of that name",
+			k.name, k.namespace, cm.Metadata.Name)
+	}
+	return c, cm.Data, nil
 }
 
 func (k clusterKubeconfig) build() ([]byte, error) {
-	access, err := k.get("configmap", k.name+controller.AccessSuffix)
+	cluster, access, err := k.read()
 	if err != nil {
-		return nil, fmt.Errorf("reading how cluster %q in %s is reached; it is written once the cluster has an address: %w",
-			k.name, k.namespace, err)
+		return nil, err
 	}
 	user, who := api.NewAuthInfo(), k.name+"-oidc"
 	if k.admin {
 		who = k.name + "-admin"
 		user.ClientCertificateData, user.ClientKeyData, err = k.adminCertificate(access[controller.KeyAccessCA])
 	} else {
-		user.Exec, err = k.signIn(access)
+		user.Exec, err = k.signIn(cluster, access)
 	}
 	if err != nil {
 		return nil, err
@@ -224,47 +293,52 @@ func (k clusterKubeconfig) build() ([]byte, error) {
 
 // signIn runs kubelogin, which opens the browser, keeps the provider's tokens
 // and refreshes them.
-func (k clusterKubeconfig) signIn(access map[string]string) (*api.ExecConfig, error) {
-	issuer, client := access[controller.KeyAccessOIDCIssuerURL], access[controller.KeyAccessOIDCClientID]
-	if issuer == "" || client == "" {
+func (k clusterKubeconfig) signIn(cluster clusterObject, access map[string]string) (*api.ExecConfig, error) {
+	p, err := cluster.provider()
+	if err != nil {
+		return nil, fmt.Errorf("variable oidc of cluster %q cannot be read: %w", k.name, err)
+	}
+	if p.IssuerURL == "" || p.ClientID == "" {
 		return nil, fmt.Errorf("cluster %q trusts no identity provider, so nobody can sign in to it. "+
 			"Set its variable oidc, or use --admin as a platform administrator", k.name)
 	}
-	args := []string{"oidc-login", "get-token", "--oidc-issuer-url=" + issuer, "--oidc-client-id=" + client}
-	mark, err := k.kubectl("-n", k.namespace, "get", "clusters.cluster.x-k8s.io", k.name,
-		"-o", `jsonpath={.metadata.annotations.kurnik\.run/oidc}`)
-	if err != nil {
-		return nil, fmt.Errorf("reading who chose the identity provider of cluster %q: %w", k.name, err)
+	if p != (provider{access[controller.KeyAccessOIDCIssuerURL], access[controller.KeyAccessOIDCClientID],
+		access[controller.KeyAccessOIDCCA]}) {
+		return nil, fmt.Errorf("the identity provider of cluster %q has just changed; try again in a minute", k.name)
 	}
-	if mark != controller.OIDCFromPlatform && !k.ownProvider {
-		return nil, fmt.Errorf("cluster %q signs people in at %s with client ID %q, which an owner of the tenant chose, "+
-			"not the platform. If you trust it with your account, add --own-provider", k.name, issuer, client)
+	if cluster.Metadata.Annotations[controller.AnnotationOIDC] != controller.OIDCFromPlatform && !k.ownProvider {
+		return nil, fmt.Errorf("cluster %q signs people in at %q with client ID %q, which an owner of the tenant chose, "+
+			"not the platform. If you trust it with your account, add --own-provider", k.name, p.IssuerURL, p.ClientID)
 	}
-	scopes := cmp.Or(strings.ReplaceAll(k.scopes, ",", " "), access[controller.KeyAccessOIDCScopes], controller.DefaultOIDCScopes)
-	for _, s := range strings.Fields(scopes) {
+	args := []string{"oidc-login", "get-token", "--oidc-issuer-url=" + p.IssuerURL, "--oidc-client-id=" + p.ClientID}
+	scopes := cmp.Or(strings.ReplaceAll(k.scopes, ",", " "), access[controller.KeyAccessOIDCScopes],
+		controller.DefaultOIDCScopes)
+	for s := range strings.FieldsSeq(scopes) {
 		args = append(args, "--oidc-extra-scope="+s)
 	}
-	if ca := access[controller.KeyAccessOIDCCA]; ca != "" {
-		args = append(args, "--certificate-authority-data="+base64.StdEncoding.EncodeToString([]byte(ca)))
+	if p.CA != "" {
+		args = append(args, "--certificate-authority-data="+base64.StdEncoding.EncodeToString([]byte(p.CA)))
 	}
+	// kubectl shows an install hint only when it cannot find the command, and
+	// here the command is kubectl.
+	_, _ = fmt.Fprintln(k.log, "Signing in needs the kubectl plugin oidc-login: kubectl krew install oidc-login, "+
+		"or https://github.com/int128/kubelogin")
 	return &api.ExecConfig{APIVersion: "client.authentication.k8s.io/v1", Command: "kubectl", Args: args,
-		InteractiveMode: api.IfAvailableExecInteractiveMode,
-		InstallHint: "Signing in needs the kubectl plugin oidc-login: kubectl krew install oidc-login, " +
-			"or https://github.com/int128/kubelogin"}, nil
+		InteractiveMode: api.IfAvailableExecInteractiveMode}, nil
 }
 
 // adminCertificate signs a client certificate with the cluster's own CA. Its
-// name says who asked for it, for the cluster's audit log.
+// name says who asked for it.
 func (k clusterKubeconfig) adminCertificate(caPEM string) (cert, key []byte, err error) {
-	secret, err := k.get("secret", k.name+"-ca")
-	if err != nil {
+	var secret dataObject
+	if err := k.get("secret", k.name+"-ca", &secret); err != nil {
 		return nil, nil, fmt.Errorf("reading the CA of cluster %q, which only a platform administrator can: %w", k.name, err)
 	}
-	crt, err := base64.StdEncoding.DecodeString(secret["tls.crt"])
+	crt, err := base64.StdEncoding.DecodeString(secret.Data["tls.crt"])
 	if err != nil {
 		return nil, nil, err
 	}
-	caKey, err := base64.StdEncoding.DecodeString(secret["tls.key"])
+	caKey, err := base64.StdEncoding.DecodeString(secret.Data["tls.key"])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -277,7 +351,10 @@ func (k clusterKubeconfig) adminCertificate(caPEM string) (cert, key []byte, err
 		return nil, nil, fmt.Errorf("the CA of cluster %q is not the one its API server is reached with", k.name)
 	}
 	who, err := k.kubectl("auth", "whoami", "-o", "jsonpath={.status.userInfo.username}")
-	if err != nil || who == "" {
+	if err == nil && who == "" {
+		err = errors.New("it gave no name")
+	}
+	if err != nil {
 		return nil, nil, fmt.Errorf("asking the management cluster who you are: %w", err)
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))

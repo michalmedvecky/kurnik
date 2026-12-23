@@ -166,6 +166,9 @@ func (r *ClusterAccessReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if err := r.Get(ctx, req.NamespacedName, c); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if err := r.removeStale(ctx, c); err != nil {
+		return ctrl.Result{}, err
+	}
 	if !c.GetDeletionTimestamp().IsZero() || c.GetAnnotations()[AnnotationGranted] != valueTrue {
 		return ctrl.Result{}, nil
 	}
@@ -192,6 +195,7 @@ func (r *ClusterAccessReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		CA        string `json:"ca"`
 	}
 	variable(vars, "oidc", &o)
+	keepScopes := false
 	if o.IssuerURL != "" {
 		data[KeyAccessOIDCIssuerURL] = o.IssuerURL
 		data[KeyAccessOIDCClientID] = o.ClientID
@@ -199,11 +203,13 @@ func (r *ClusterAccessReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			data[KeyAccessOIDCCA] = o.CA
 		}
 		if c.GetAnnotations()[AnnotationOIDC] == OIDCFromPlatform {
-			scopes, err := r.platformScopes(ctx, o.IssuerURL)
+			inst, err := readInstallation(ctx, r.Client)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
-			data[KeyAccessOIDCScopes] = scopes
+			data[KeyAccessOIDCScopes] = platformScopes(inst, o.IssuerURL)
+			// Settings that cannot be read say nothing about the scopes.
+			keepScopes = inst.OIDCErr != nil
 		}
 	}
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + AccessSuffix}}
@@ -213,6 +219,9 @@ func (r *ClusterAccessReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 		cm.Labels[LabelClusterName] = c.GetName()
 		cm.Labels["app.kubernetes.io/managed-by"] = "kurnik"
+		if old := cm.Data[KeyAccessOIDCScopes]; keepScopes && old != "" {
+			data[KeyAccessOIDCScopes] = old
+		}
 		cm.Data = data
 		return controllerutil.SetOwnerReference(c, cm, r.Scheme())
 	}); err != nil {
@@ -224,19 +233,32 @@ func (r *ClusterAccessReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 // platformScopes are the scopes of the installation's provider, if a cluster
 // still uses that one: a cluster keeps its provider when the installation
 // gets another.
-func (r *ClusterAccessReconciler) platformScopes(ctx context.Context, issuer string) (string, error) {
-	inst, err := readInstallation(ctx, r.Client)
-	if err != nil {
-		return "", err
-	}
+func platformScopes(inst Installation, issuer string) string {
 	if inst.OIDC == nil || inst.OIDC.IssuerURL != issuer || inst.OIDC.Scopes == "" {
-		return DefaultOIDCScopes, nil
+		return DefaultOIDCScopes
 	}
-	return inst.OIDC.Scopes, nil
+	return inst.OIDC.Scopes
+}
+
+// removeStale deletes a ConfigMap left by an earlier Cluster of the same
+// name: until this Cluster has an address, there is nothing to say about it.
+func (r *ClusterAccessReconciler) removeStale(ctx context.Context, c *unstructured.Unstructured) error {
+	var cm corev1.ConfigMap
+	key := client.ObjectKey{Namespace: c.GetNamespace(), Name: c.GetName() + AccessSuffix}
+	if err := r.Get(ctx, key, &cm); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	for _, o := range cm.OwnerReferences {
+		if o.UID == c.GetUID() {
+			return nil
+		}
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, &cm, client.Preconditions{UID: &cm.UID}))
 }
 
 // clustersOfInstallation asks for every Cluster when the installation's
-// settings change.
+// settings change. If the list fails, a Cluster gets the new scopes with its
+// next event or the next resync.
 func (r *ClusterAccessReconciler) clustersOfInstallation(ctx context.Context, o client.Object) []ctrl.Request {
 	if o.GetNamespace() != SystemNamespace || o.GetName() != InstallationConfigMap {
 		return nil

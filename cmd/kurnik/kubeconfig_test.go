@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -35,7 +36,10 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/clientcmd"
+	api "k8s.io/client-go/tools/clientcmd/api"
 )
 
 // fakeCluster answers kubectl for one tenant cluster.
@@ -43,24 +47,36 @@ type fakeCluster struct {
 	access map[string]string
 	secret map[string]string // nil: may not be read
 	mark   string
+	oidc   map[string]string // the Cluster's variable; nil: as in access
+	uid    types.UID         // the Cluster's, if not the one access is of
 }
 
 func (f fakeCluster) kubectl(args ...string) (string, error) {
 	line := strings.Join(args, " ")
-	data := func(d map[string]string) (string, error) {
-		b, err := json.Marshal(dataObject{Data: d})
+	answer := func(o any) (string, error) {
+		b, err := json.Marshal(o)
 		return string(b), err
 	}
 	switch {
 	case strings.Contains(line, "get configmap web-access"):
-		return data(f.access)
+		return answer(dataObject{Data: f.access,
+			Metadata: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{UID: "1"}}}})
 	case strings.Contains(line, "get secret web-ca"):
 		if f.secret == nil {
 			return "", errors.New("secrets is forbidden")
 		}
-		return data(f.secret)
+		return answer(dataObject{Data: f.secret})
 	case strings.Contains(line, "get clusters.cluster.x-k8s.io web"):
-		return f.mark, nil
+		oidc := f.oidc
+		if oidc == nil {
+			oidc = map[string]string{"issuerURL": f.access["oidcIssuerURL"], "clientID": f.access["oidcClientID"],
+				"ca": f.access["oidcCA"]}
+		}
+		return answer(map[string]any{
+			"metadata": map[string]any{"uid": cmp.Or(f.uid, "1"), "annotations": map[string]string{"kurnik.run/oidc": f.mark}},
+			"spec": map[string]any{"topology": map[string]any{
+				"variables": []any{map[string]any{"name": "nodeOS", "value": "ubuntu"},
+					map[string]any{"name": "oidc", "value": oidc}}}}})
 	case strings.HasPrefix(line, "auth whoami"):
 		return "jana", nil
 	}
@@ -125,6 +141,25 @@ func TestKubeconfigProviderChoice(t *testing.T) {
 	}
 }
 
+// The file never says another provider than the Cluster, whose mark tells who
+// chose it.
+func TestKubeconfigOfAnotherCluster(t *testing.T) {
+	f := signInCluster()
+	f.oidc = map[string]string{"issuerURL": "https://other.example", "clientID": "kubernetes"}
+	if _, err := f.command().build(); err == nil || !strings.Contains(err.Error(), "just changed") {
+		t.Errorf("another provider in the ConfigMap: %v", err)
+	}
+	f = signInCluster()
+	f.uid = "2"
+	for _, admin := range []bool{false, true} {
+		k := f.command()
+		k.admin = admin
+		if _, err := k.build(); err == nil || !strings.Contains(err.Error(), "earlier cluster") {
+			t.Errorf("the ConfigMap of an earlier cluster, admin %v: %v", admin, err)
+		}
+	}
+}
+
 func clusterCA(t *testing.T) (crt, key string) {
 	t.Helper()
 	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -182,7 +217,8 @@ func TestKubeconfigAdmin(t *testing.T) {
 	if verify(time.Now().Add(61*time.Minute)) == nil {
 		t.Error("the certificate outlives its hour")
 	}
-	if cert.Subject.CommonName != "kurnik:admin:jana" || !slices.Equal(cert.Subject.Organization, []string{"system:masters"}) {
+	if cert.Subject.CommonName != "kurnik:admin:jana" ||
+		!slices.Equal(cert.Subject.Organization, []string{"system:masters"}) {
 		t.Errorf("subject = %v", cert.Subject)
 	}
 
@@ -203,6 +239,7 @@ func TestKubeconfigOptions(t *testing.T) {
 		"web --tenant a --admin --own-provider": "not for --admin",
 		"web --tenant a --scopes x":             "--own-provider",
 		"web --tenant a more":                   "more",
+		"--tenant a web --output x":             "comes first",
 	} {
 		if err := runKubeconfig(strings.Fields(args)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", args, err, want)
@@ -215,7 +252,30 @@ func TestWritePrivate(t *testing.T) {
 	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := writePrivate(path, []byte("new")); err != nil {
+	if err := writeClusterFile(path, "web", []byte("new")); err == nil {
+		t.Error("a file of another kind is replaced")
+	}
+	config := func(contexts ...string) []byte {
+		c := api.NewConfig()
+		for _, name := range contexts {
+			c.Contexts[name] = &api.Context{Cluster: name}
+		}
+		b, err := clientcmd.Write(*c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	if err := os.WriteFile(path, config("web", "kind-kurnik"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeClusterFile(path, "web", []byte("new")); err == nil {
+		t.Error("a kubeconfig with another context is replaced")
+	}
+	if err := os.WriteFile(path, config("web"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeClusterFile(path, "web", []byte("new")); err != nil {
 		t.Fatal(err)
 	}
 	i, err := os.Stat(path)
