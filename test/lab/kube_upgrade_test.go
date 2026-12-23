@@ -30,6 +30,7 @@ import (
 	"time"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/controller"
 )
 
 // upgradeAPIGap is how long the API of a cluster with one control-plane node
@@ -157,12 +158,20 @@ spec:
 	if out, err := wl("", "create", "configmap", "before-upgrade"); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
+	upgradeShown := func() {}
+	if console() != "" {
+		l.scheduleCheck("app")
+	}
 	watched := watch("control-plane node")
 	start := time.Now()
 	gapWithin(t, "upgrade from "+from+" to "+to, upgradeAPIGap, wl, func() {
 		// As an owner does it: the version alone.
-		l.must("", "-n", l.ns, "patch", "cluster", "app", "--type=merge", "-p",
-			`{"spec":{"topology":{"version":"`+to+`"}}}`, "--as=e2e-owner", "--as-group="+l.owners)
+		if console() != "" {
+			upgradeShown = l.inConsole("app", "upgrade", to)
+		} else {
+			l.must("", "-n", l.ns, "patch", "cluster", "app", "--type=merge", "-p",
+				`{"spec":{"topology":{"version":"`+to+`"}}}`, "--as=e2e-owner", "--as-group="+l.owners)
+		}
 		l.eventually("the control-plane node is replaced", 25*time.Minute, func() string {
 			out, err := wl("", "get", "nodes", "-l", controlPlane, "-o", "name")
 			if err != nil || strings.Count(out, "node/") != 1 || out == oldControlPlane {
@@ -176,6 +185,7 @@ spec:
 	})
 	measured(t, "upgrade of a control-plane node and a worker took %s", time.Since(start).Round(time.Second))
 	watched()
+	upgradeShown()
 	if strings.HasPrefix(to, "v1.37.") && !strings.Contains(etcd(), "etcd:3.7.") {
 		t.Errorf("etcd after the upgrade is %q, want 3.7", etcd())
 	}
@@ -243,6 +253,33 @@ func (l *lab) upgradedWorkChecks(smoke string, wl func(string, ...string) (strin
 	})
 }
 
+// scheduleCheck changes the cluster's backup schedule in the console, and back
+// to the platform's own.
+func (l *lab) scheduleCheck(cluster string) {
+	l.t.Helper()
+	for _, c := range []struct{ hours, keep, says string }{
+		{"12", "14", "One is taken every 12 h and 14 are kept"},
+		{"6", "28", "One is taken every 6 h and 28 are kept"},
+	} {
+		l.inConsole(cluster, "schedule", c.hours, c.keep)()
+		l.eventually("the operator takes the schedule "+c.hours+" h, "+c.keep, 15*time.Minute, func() string {
+			if got := l.condition(cluster, controller.ConditionEtcdBackup); !strings.Contains(got, c.says) {
+				return got
+			}
+			return ""
+		})
+	}
+	if left := l.jsonpath("-n", l.ns, "get", "cluster", cluster, "-o", "jsonpath={.metadata.annotations}"); strings.Contains(left, "etcd-backup-") {
+		l.t.Errorf("annotations are left though the schedule is the platform's: %s", left)
+	}
+}
+
+// condition returns "<status> <reason>: <message>" of a cluster's condition.
+func (l *lab) condition(cluster, kind string) string {
+	return l.jsonpath("-n", l.ns, "get", "cluster", cluster, "-o",
+		`jsonpath={range .status.conditions[?(@.type=="`+kind+`")]}{.status} {.reason}: {.message}{end}`)
+}
+
 // upgradeRestoreCheck restores the upgraded cluster from the snapshot that was
 // taken before the upgrade, so of the older version: the new version's nodes
 // read it, and the nodes it names, which are gone, do not come back. The
@@ -267,11 +304,18 @@ func (l *lab) upgradeRestoreCheck(version, smoke string, wl func(string, ...stri
 		t.Fatalf("%v %s", err, out)
 	}
 	start := time.Now()
-	out, err := exec.CommandContext(t.Context(), "timeout", "30m", "kurnik", "cluster", "restore", "app", "--tenant", l.tenant,
-		"--snapshot", snapshot, "--yes", "--context", l.context).CombinedOutput()
-	t.Logf("kurnik cluster restore:\n%s", out)
-	if err != nil {
-		t.Fatalf("kurnik cluster restore: %v", err)
+	if console() != "" {
+		l.inConsole("app", "restore", snapshot)()
+		if got := l.condition("app", controller.ConditionEtcdRestore); !strings.HasPrefix(got, "True ") {
+			t.Fatalf("condition %s after the restore: %s", controller.ConditionEtcdRestore, got)
+		}
+	} else {
+		out, err := exec.CommandContext(t.Context(), "timeout", "30m", "kurnik", "cluster", "restore", "app", "--tenant", l.tenant,
+			"--snapshot", snapshot, "--yes", "--context", l.context).CombinedOutput()
+		t.Logf("kurnik cluster restore:\n%s", out)
+		if err != nil {
+			t.Fatalf("kurnik cluster restore: %v", err)
+		}
 	}
 	l.nodesAt(version, 2, nil, 25*time.Minute, wl)
 	measured(t, "back to the snapshot from before the upgrade, on %s, took %s", version, time.Since(start).Round(time.Second))
