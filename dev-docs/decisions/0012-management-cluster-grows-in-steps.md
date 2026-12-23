@@ -1,6 +1,7 @@
 # 0012 The management cluster grows with the phases, as a system tenant
 
-Status: accepted. Decided by the product owner on 2026-12-09.
+Status: accepted. Decided by the product owner on 2026-12-09. The phases no longer apply:
+the management cluster on Proxmox comes after 0.1 (decision [0041](0041-scope-of-0.1.md)).
 
 ## Context
 

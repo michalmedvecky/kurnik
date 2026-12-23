@@ -1,7 +1,8 @@
 # ClusterClass `standard`, release v0.7.0. Owner: team 1. Change from
 # v0.6.0: the hardening of docs/cis-benchmark.md: audit log, Pod Security
 # `baseline` by default, checked kubelet certificates, seccomp and a limit of
-# process IDs for every pod, no weak ciphers; images by digest. v0.6.0 changed
+# process IDs for every pod, no weak ciphers; images by digest; a limit on the
+# life of sign-in tokens (decision 0040). v0.6.0 changed
 # from v0.5.0: it offers Kubernetes 1.37, and gives clusters of 1.36 an etcd that can
 # go on to that of 1.37 (the patch etcd-version). v0.5.0 changed from v0.4.0:
 # running clusters of the earlier releases can move to it (decision 0038), and
@@ -157,6 +158,10 @@ spec:
             pattern: '^[a-z0-9.-]+:$'
             x-kubernetes-validations: [{ rule: "!self.startsWith('system')", message: "a prefix starting with system is reserved" }]
           ca: { type: string, description: "PEM certificate the issuer's TLS certificate chains to, if not a public one" }
+          # No default here: one would change the variable of clusters that move
+          # to this release, and the platform tells its own setting from an
+          # owner's by the value. Without it, 1440 counts.
+          maxTokenLifetimeMinutes: { type: integer, minimum: 5, maximum: 1440, description: "longest life of a token the cluster accepts, from its issue to its end" }
   - name: nativeRouting
     # Pod traffic routed natively instead of in a VXLAN tunnel. Faster, but
     # pod addresses then leave the node, so Proxmox cannot filter a node's
@@ -310,7 +315,9 @@ spec:
                 - name: kubeconfig
                   hostPath: { path: /etc/kubernetes/admin.conf, type: FileOrCreate }
   - name: oidc
-    description: The API server trusts the OpenID Connect provider of the variable oidc.
+    description: >-
+      The API server trusts the OpenID Connect provider of the variable oidc,
+      and only tokens that do not live longer than its limit (decision 0040).
     enabledIf: '{{ if .oidc }}true{{ end }}'
     definitions:
     - selector:
@@ -318,43 +325,33 @@ spec:
         kind: KubeadmControlPlaneTemplate
         matchResources: { controlPlane: true }
       jsonPatches:
-      - op: add
-        path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
-        valueFrom: { template: '{name: oidc-issuer-url, value: {{ .oidc.issuerURL | quote }}}' }
-      - op: add
-        path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
-        valueFrom: { template: '{name: oidc-client-id, value: {{ .oidc.clientID | quote }}}' }
-      - op: add
-        path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
-        valueFrom: { template: '{name: oidc-username-claim, value: {{ .oidc.usernameClaim | quote }}}' }
-      - op: add
-        path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
-        valueFrom: { template: '{name: oidc-groups-claim, value: {{ .oidc.groupsClaim | quote }}}' }
-      - op: add
-        path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
-        valueFrom: { template: '{name: oidc-username-prefix, value: {{ .oidc.usernamePrefix | quote }}}' }
-      - op: add
-        path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
-        valueFrom: { template: '{name: oidc-groups-prefix, value: {{ .oidc.groupsPrefix | quote }}}' }
-  - name: oidc-ca
-    description: The API server trusts the provider's own certificate authority.
-    enabledIf: '{{ if and .oidc .oidc.ca }}true{{ end }}'
-    definitions:
-    - selector:
-        apiVersion: controlplane.cluster.x-k8s.io/v1beta2
-        kind: KubeadmControlPlaneTemplate
-        matchResources: { controlPlane: true }
-      jsonPatches:
+      # The same as internal/controller/hosted.go writes for a hosted one.
       - op: add
         path: /spec/template/spec/kubeadmConfigSpec/files/-
         valueFrom:
           template: |
-            path: /etc/kubernetes/pki/oidc-ca.crt
-            permissions: "0644"
-            content: {{ .oidc.ca | quote }}
+            path: /etc/kubernetes/kurnik/authentication.yaml
+            owner: root:root
+            permissions: "0600"
+            content: |
+              apiVersion: apiserver.config.k8s.io/v1
+              kind: AuthenticationConfiguration
+              jwt:
+              - issuer:
+                  url: {{ .oidc.issuerURL | quote }}
+                  audiences: [{{ .oidc.clientID | quote }}]
+                  {{- if .oidc.ca }}
+                  certificateAuthority: {{ .oidc.ca | quote }}
+                  {{- end }}
+                claimValidationRules:
+                - expression: "claims.exp - claims.iat <= {{ if .oidc.maxTokenLifetimeMinutes }}{{ .oidc.maxTokenLifetimeMinutes }}{{ else }}1440{{ end }} * 60"
+                  message: the token lives longer than this cluster accepts (variable oidc, maxTokenLifetimeMinutes)
+                claimMappings:
+                  username: { claim: {{ .oidc.usernameClaim | quote }}, prefix: {{ .oidc.usernamePrefix | quote }} }
+                  groups: { claim: {{ .oidc.groupsClaim | quote }}, prefix: {{ .oidc.groupsPrefix | quote }} }
       - op: add
         path: /spec/template/spec/kubeadmConfigSpec/clusterConfiguration/apiServer/extraArgs/-
-        value: { name: oidc-ca-file, value: /etc/kubernetes/pki/oidc-ca.crt }
+        value: { name: authentication-config, value: /etc/kubernetes/kurnik/authentication.yaml }
   - name: etcd-version
     description: >-
       Kubernetes 1.37 brings etcd 3.7, which joins a cluster of etcd 3.6.11 or

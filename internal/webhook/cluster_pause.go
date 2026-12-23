@@ -100,6 +100,11 @@ func (p ClusterPause) Handle(ctx context.Context, req admission.Request) admissi
 	} else if denied != "" {
 		return admission.Denied(denied)
 	}
+	if _, denied, err := p.checkOIDC(ctx, req, nil, u); err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	} else if denied != "" {
+		return admission.Denied(denied)
+	}
 	if denied, err := p.checkWaiting(ctx, req.Namespace, u.GetName()); err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
 	} else if denied != "" {
@@ -141,22 +146,13 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 	if broken := updateRules(oldU, newU, restore); len(broken) > 0 {
 		return admission.Denied(denial(broken))
 	}
-	// The platform's oidc goes back too: without it the control plane would
-	// roll without sign-in, and the owners could not reach their cluster.
-	var oldOIDC any
-	ownOIDC := false
-	if oldU.GetAnnotations()[controller.AnnotationOIDC] == "platform" {
-		switch n := topologyVariable(newU, "oidc"); {
-		case n == nil:
-			oldOIDC = topologyVariable(oldU, "oidc")
-		case !reflect.DeepEqual(n, topologyVariable(oldU, "oidc")):
-			// The owner chose their own provider: it is theirs from now on.
-			ownOIDC = true
-			ann := newU.GetAnnotations()
-			delete(ann, controller.AnnotationOIDC)
-			newU.SetAnnotations(ann)
-		}
+	limited, denied, err := p.checkOIDC(ctx, req, oldU, newU)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	} else if denied != "" {
+		return admission.Denied(denied)
 	}
+	oldOIDC, ownOIDC := keepPlatformOIDC(oldU, newU, platformAdmin(req.UserInfo))
 	if f := droppedFinalizer(oldU, newU); f != "" && !platformAdmin(req.UserInfo) {
 		return admission.Denied(fmt.Sprintf("%s Cluster %q loses finalizer %s, with which the platform cleans up what "+
 			"the cluster has outside it. Leave it; the platform removes it when that is done. If the deletion does not "+
@@ -182,7 +178,7 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 	if denied != "" {
 		return admission.Denied(denied)
 	}
-	if !restore && oldOIDC == nil && !ownOIDC && !refs && !begun && raise == "" {
+	if !restore && oldOIDC == nil && !ownOIDC && !limited && !refs && !begun && raise == "" {
 		return admission.Allowed("")
 	}
 	if raise != "" {
@@ -209,6 +205,28 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
 	return admission.PatchResponseFromRaw(req.Object.Raw, out)
+}
+
+// keepPlatformOIDC looks at the platform's variable oidc in an update. It
+// returns the old value when the update drops it: it goes back, because
+// without it the control plane would roll without sign-in, and the owners
+// could not reach their cluster. own says that an owner chose a provider of
+// their own, and that newU has lost the platform's mark.
+func keepPlatformOIDC(oldU, newU *unstructured.Unstructured, admin bool) (dropped any, own bool) {
+	if oldU.GetAnnotations()[controller.AnnotationOIDC] != controller.OIDCFromPlatform {
+		return nil, false
+	}
+	have, now := topologyVariable(oldU, controller.VariableOIDC), topologyVariable(newU, controller.VariableOIDC)
+	switch {
+	case now == nil:
+		return have, false
+	case admin || reflect.DeepEqual(now, have):
+		return nil, false // An administrator's change is still the platform's choice.
+	}
+	ann := newU.GetAnnotations()
+	delete(ann, controller.AnnotationOIDC)
+	newU.SetAnnotations(ann)
+	return nil, true
 }
 
 // admitStateChange decides what a restore of etcd or a move to another class

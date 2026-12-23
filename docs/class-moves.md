@@ -24,7 +24,7 @@ one worker, and more for each further node.
   on Proxmox, as an upgrade does.
 
 kurnik first takes a [backup](cluster-backup.md) by itself. If backups are off,
-or none succeeds within five minutes, the move goes on without one: look for a
+or none succeeds within seven minutes, the move goes on without one: look for a
 recent one with `kubectl get etcdsnapshots -n tenant-team-a` before you start. A
 cluster can be restored from its backups once it runs class `standard-v0.5.0`
 or newer.
@@ -61,6 +61,12 @@ because the move makes every pod again:
   `privileged`.
 - A pod can have 4096 processes and threads.
 - New Services cannot set `spec.externalIPs`. Existing ones keep theirs.
+- An override of the variable `oidc` for the control plane or a node pool must go
+  before the move.
+- Sign-in tokens that live longer than 24 hours, or than the administrator's
+  `--oidc-max-token-lifetime`, are refused. A cluster that uses the platform's
+  identity provider also gets its present settings; if the tenant has a client ID
+  of its own by now, owners need a [new kubeconfig](poc-quickstart.md#one-client-id-per-tenant).
 
 ### Moving to `standard-v0.8.0`
 

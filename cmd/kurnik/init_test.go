@@ -113,7 +113,15 @@ func TestOIDCOptions(t *testing.T) {
 		d["oidcUsernameClaim"] != "" {
 		t.Fatalf("data = %v, %v", d, err)
 	}
+	d, err = oidcOptions{issuerURL: "https://idp.example", clientID: "k", maxTokenLifetime: time.Hour}.data()
+	if err != nil || d["oidcMaxTokenLifetimeMinutes"] != "60" {
+		t.Errorf("a limit of an hour: %v %v", d, err)
+	}
 	for _, bad := range []oidcOptions{
+		{maxTokenLifetime: time.Hour},
+		{issuerURL: "https://idp.example", clientID: "k", maxTokenLifetime: 25 * time.Hour},
+		{issuerURL: "https://idp.example", clientID: "k", maxTokenLifetime: 4 * time.Minute},
+		{issuerURL: "https://idp.example", clientID: "k", maxTokenLifetime: 90 * time.Second},
 		{issuerURL: "http://idp.example", clientID: "k"},
 		{issuerURL: "https://idp.example"},
 		{groupsClaim: "roles"},
@@ -229,6 +237,19 @@ func TestApplyClassesOrderAndFailures(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d of the cluster class", classes)) {
 		t.Fatalf("error %v does not report the %d failed files", err, classes)
+	}
+}
+
+func TestInstallationKeepsTokenLimit(t *testing.T) {
+	prev := map[string]string{"id": "abcde", "oidcIssuerURL": "https://idp.example.com", "oidcClientID": "k8s",
+		"oidcMaxTokenLifetimeMinutes": "60"}
+	for lifetime, want := range map[time.Duration]string{0: `"60"`, 2 * time.Hour: `"120"`} {
+		o := initOptions{oidc: oidcOptions{issuerURL: "https://idp.example.com", clientID: "new", maxTokenLifetime: lifetime}}
+		b, err := o.installationObjects("abcde", prev)
+		if err != nil || !strings.Contains(string(b), "oidcMaxTokenLifetimeMinutes: "+want) ||
+			!strings.Contains(string(b), "oidcClientID: new") {
+			t.Errorf("--oidc-max-token-lifetime %s: %v\n%s", lifetime, err, b)
+		}
 	}
 }
 

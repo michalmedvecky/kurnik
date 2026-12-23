@@ -51,6 +51,9 @@ limitations under the License.
 // KURNIK_LAB_OIDC_OWNER and KURNIK_LAB_OIDC_OTHER (user:password; both, or
 // neither) sign in to the workload cluster. KURNIK_LAB_OWNER_GROUP is then
 // the group of the first user only.
+// KURNIK_LAB_OIDC_TENANT_CLIENT (id:secret) is another client there, which the
+// tenant of TestTenantClusterLifecycle gets as its own.
+// It also needs kurnik and kubelogin (as kubectl-oidc_login) on PATH.
 //
 // Run: go test -tags=lab ./test/lab/ -timeout 100m -v
 package lab
@@ -67,6 +70,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,6 +89,7 @@ type lab struct {
 	tenant      string
 	ns          string
 	owners      string // the group that owns the tenant
+	oidcClient  string // id:secret of the tenant's client at the identity provider
 }
 
 func newLab(t *testing.T) *lab {
@@ -92,6 +97,7 @@ func newLab(t *testing.T) *lab {
 		context:     os.Getenv("KURNIK_LAB_CONTEXT"),
 		environment: os.Getenv("KURNIK_LAB_ENVIRONMENT"),
 		storage:     os.Getenv("KURNIK_LAB_STORAGE"),
+		oidcClient:  os.Getenv("KURNIK_LAB_OIDC_CLIENT"),
 	}
 	cidr := os.Getenv("KURNIK_LAB_SUBNET")
 	if l.context == "" || l.environment == "" || cidr == "" || l.storage == "" {
@@ -199,6 +205,11 @@ spec:
     snat: true
   storage: [%[4]s]
 `, l.tenant, l.environment, l.subnet, l.storage, l.owners)
+	if own := os.Getenv("KURNIK_LAB_OIDC_TENANT_CLIENT"); own != "" {
+		l.oidcClient = own
+		id, _, _ := strings.Cut(own, ":")
+		tenantFile += "  oidcClientID: " + id + "\n"
+	}
 	l.must(tenantFile, gitOpsApply...)
 	tenantDeleted := false
 	t.Cleanup(func() {
@@ -823,10 +834,18 @@ func (l *lab) oidcChecks(cluster string, wl func(string, ...string) (string, err
 	}
 	args := l.jsonpath("-n", l.ns, "get", "kubeadmcontrolplane", "-l", "cluster.x-k8s.io/cluster-name="+cluster,
 		"-o", "jsonpath={.items[0].spec.kubeadmConfigSpec.clusterConfiguration.apiServer.extraArgs}")
-	for _, want := range []string{`"oidc-issuer-url","value":"` + issuer + `"`,
-		`"oidc-username-prefix","value":"oidc:"`, `"oidc-groups-prefix","value":"oidc:"`} {
-		if !strings.Contains(args, want) {
-			t.Errorf("API server arguments lack %s: %s", want, args)
+	if want := `"authentication-config","value":"/etc/kubernetes/kurnik/authentication.yaml"`; !strings.Contains(args, want) {
+		t.Errorf("API server arguments lack %s: %s", want, args)
+	}
+	if got := l.oidcVariable(cluster); !strings.Contains(got, `"maxTokenLifetimeMinutes":1440`) {
+		t.Errorf("the cluster has no limit on a token's life: %s", got)
+	}
+	// What the platform decided at its provider is not the owner's to change.
+	for field, value := range map[string]string{"clientID": `"another"`, "maxTokenLifetimeMinutes": "1000"} {
+		out, err := l.kubectl("", "-n", l.ns, "patch", "cluster", cluster, "--dry-run=server", "--type=json", "-p",
+			l.oidcPatch(cluster, field, value), "--as", "e2e-owner", "--as-group", l.owners)
+		if err == nil || !strings.Contains(out, "[IdentityProvider]") {
+			t.Errorf("an owner may change oidc.%s: %v %s", field, err, out)
 		}
 	}
 	if got := l.jsonpath("-n", l.ns, "get", "configmap", cluster+"-access",
@@ -847,7 +866,20 @@ func (l *lab) oidcChecks(cluster string, wl func(string, ...string) (string, err
 		}
 		return ""
 	})
-	l.signInChecks(issuer, wl)
+	l.signInChecks(cluster, issuer, wl)
+}
+
+// oidcVariable is the Cluster's variable oidc as JSON.
+func (l *lab) oidcVariable(cluster string) string {
+	return l.jsonpath("-n", l.ns, "get", "cluster", cluster, "-o", `jsonpath={.spec.topology.variables[?(@.name=="oidc")].value}`)
+}
+
+// oidcPatch is a JSON patch that sets a field of the variable oidc.
+func (l *lab) oidcPatch(cluster, field, value string) string {
+	names := strings.Fields(l.jsonpath("-n", l.ns, "get", "cluster", cluster, "-o", "jsonpath={.spec.topology.variables[*].name}"))
+	i := slices.Index(names, "oidc")
+	return fmt.Sprintf(`[{"op":"test","path":"/spec/topology/variables/%[1]d/name","value":"oidc"},`+
+		`{"op":"add","path":"/spec/topology/variables/%[1]d/value/%[2]s","value":%[3]s}]`, i, field, value)
 }
 
 const clusterYAML = `apiVersion: cluster.x-k8s.io/v1beta2
@@ -918,6 +950,8 @@ func atVersion(f string) string {
 // gitOpsApply applies a file as a GitOps tool does (docs/gitops.md).
 var gitOpsApply = []string{"apply", "--server-side", "--force-conflicts", "--field-manager=gitops", "-f", "-"}
 
+var changedMeanwhile = regexp.MustCompile(`(?m)^\+  resourceVersion: `)
+
 // gitOpsCheck applies an object's file again: it must see no difference and change nothing, whatever
 // kurnik and Cluster API have written into the object since.
 func (l *lab) gitOpsCheck(file string, object ...string) {
@@ -927,7 +961,15 @@ func (l *lab) gitOpsCheck(file string, object ...string) {
 	}
 	before := generation()
 	for range 2 {
-		out, err := l.kubectl(file, "diff", "--server-side", "--force-conflicts", "--field-manager=gitops", "-f", "-")
+		diff := func() (string, error) {
+			return l.kubectl(file, "diff", "--server-side", "--force-conflicts", "--field-manager=gitops", "-f", "-")
+		}
+		out, err := diff()
+		// kubectl reads the object, then asks for a dry run. That leaves the resourceVersion as it is, so
+		// another one means that a controller wrote in between, and says nothing about the file.
+		for i := 0; i < 5 && err != nil && changedMeanwhile.MatchString(out); i++ {
+			out, err = diff()
+		}
 		if err != nil {
 			l.t.Errorf("a GitOps tool would change %v: %v\n%s", object, err, out)
 		}

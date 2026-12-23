@@ -244,6 +244,17 @@ spec:
 	if out := l.chartsNotReady(moveFixed, 9); out != "" {
 		t.Errorf("add-ons after the move: %s", out)
 	}
+	// The platform's sign-in settings came along, and the limit with them.
+	if issuer := l.jsonpath("-n", "kurnik-system", "get", "configmap", "kurnik-installation",
+		"-o", "jsonpath={.data.oidcIssuerURL}"); issuer != "" {
+		if v := l.oidcVariable(moveName); !strings.Contains(v, issuer) || !strings.Contains(v, `"maxTokenLifetimeMinutes":1440`) {
+			t.Errorf("variable oidc after the move: %s", v)
+		}
+		if mark := l.oidcMark(moveName); mark != "platform" {
+			t.Errorf("the move took the mark of the platform's provider away: %q", mark)
+		}
+		l.signInChecks(moveName, issuer, func(_ string, args ...string) (string, error) { return wl(args...) })
+	}
 	if after := cilium(); ciliumBefore == "" || after != ciliumBefore {
 		t.Errorf("Cilium's DaemonSet was made anew: %q, was %q", after, ciliumBefore)
 	}

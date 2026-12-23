@@ -84,7 +84,10 @@ for: an audit log, Pod Security `baseline` in every namespace that does not
 choose otherwise, the kubelets' certificates checked by the API server, the
 runtime's seccomp profile and a limit of 4096 process IDs for every pod, no new
 Service with `externalIPs`, and no TLS 1.2 ciphers without forward secrecy and
-authenticated encryption. Its images, and those of its add-on set, are pinned by
+authenticated encryption. Its API server reads the identity provider from a file,
+`/etc/kubernetes/kurnik/authentication.yaml`, instead of the `--oidc-*` flags, which
+cannot limit the life of a token (`maxTokenLifetimeMinutes` in the variable `oidc`,
+[decision 0040](../dev-docs/decisions/0040-sign-in-that-ends.md)). Its images, and those of its add-on set, are pinned by
 digest. `hosted/hosted-v0.3.0.yaml` is hosted-v0.2.0 with the same; its API
 server reads the settings from the ConfigMap `<cluster>-apiserver`, which the
 operator writes (`internal/controller/hosted_admission.yaml` and

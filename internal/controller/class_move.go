@@ -183,6 +183,14 @@ func (r *ClusterReconciler) prepareMove(ctx context.Context, c *unstructured.Uns
 	if err != nil || missing != "" {
 		return missing, err
 	}
+	inst, err := readInstallation(ctx, r.Client)
+	if err != nil {
+		return "", err
+	}
+	if inst.OIDCErr != nil && oidcValue(c)["issuerURL"] == inst.OIDCIssuer {
+		return "the installation's identity provider is not usable: " + inst.OIDCErr.Error() +
+			"; a platform administrator corrects it with kurnik init --oidc-...", nil
+	}
 	if waiting, err := r.backupBeforeMove(ctx, c, m); err != nil || waiting != "" {
 		return waiting, err
 	}
@@ -236,13 +244,17 @@ func (r *ClusterReconciler) prepareMove(ctx context.Context, c *unstructured.Uns
 	if _, err := r.syncNodePrefixes(ctx, c, tenantName); err != nil {
 		return "", err
 	}
+	if err := r.refreshOIDC(ctx, c, inst, tenantName); err != nil {
+		return "", err
+	}
 	setGrantLabels(c, tenantName)
 	_ = unstructured.SetNestedField(c.Object, false, "spec", "paused")
 	return "", r.enterPhase(ctx, c, m, MoveUpdatingAddons, "The nodes are held; the add-ons are being updated")
 }
 
-// moveBackupWait is how long a move waits for the snapshot before it.
-const moveBackupWait = 5 * time.Minute
+// moveBackupWait is how long a move waits for the snapshot before it,
+// which is begun twice when the cluster is slow.
+const moveBackupWait = quickTime + 5*time.Minute
 
 // backupBeforeMove waits until the cluster's etcd is backed up. A cluster
 // without backups, or one whose backup keeps failing, moves all the same: a
