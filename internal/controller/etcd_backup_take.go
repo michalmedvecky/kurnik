@@ -59,8 +59,8 @@ const (
 	quickTime = 2 * time.Minute
 	slowPoll  = 30 * time.Second
 	// slowTurnKept is how long a tenant that does not ask again keeps its turn:
-	// it may be busy with the snapshot of another of its clusters.
-	slowTurnKept = 5 * time.Minute
+	// it may wait for a worker, or be busy with another of its clusters.
+	slowTurnKept = 30 * time.Minute
 
 	// backupKeyPrefix and the tenant's UID name the Secret, in the system
 	// namespace, with the key that opens the tenant's snapshots.
@@ -73,6 +73,12 @@ const (
 func (r *EtcdBackupReconciler) snapshot(ctx context.Context, b *tenantBackups, c backedUpCluster, reason string) (etcdarchive.Snapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, snapshotTime)
 	defer cancel()
+	begun := false
+	defer func() {
+		if !begun {
+			r.passTurn(b.tenant.UID)
+		}
+	}()
 	s := etcdarchive.Snapshot{Owner: b.owner, Time: r.now().UTC().Truncate(time.Second), Reason: reason,
 		KubernetesVersion: c.running, Class: runningClass(c.Unstructured)}
 	s.Cluster, s.ClusterUID = c.GetName(), string(c.GetUID())
@@ -117,6 +123,7 @@ func (r *EtcdBackupReconciler) snapshot(ctx context.Context, b *tenantBackups, c
 	if err != nil {
 		return s, err
 	}
+	begun = true
 	began := time.Now()
 	taken := sync.OnceFunc(func() { done(time.Since(began) >= quickTime) })
 	defer taken() // also after a panic

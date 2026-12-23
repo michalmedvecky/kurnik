@@ -537,6 +537,34 @@ func TestSlowBackup(t *testing.T) {
 	})
 }
 
+// The line for the place for slow clusters moves on, however rarely tenants
+// ask and whatever they use their turn for.
+func TestSlowLine(t *testing.T) {
+	now := time.Unix(0, 0)
+	r := &EtcdBackupReconciler{Now: func() time.Time { return now }}
+	turn := func(tenant types.UID, want bool) {
+		t.Helper()
+		now = now.Add(slowTurnKept / 2)
+		if got := r.askTurn(tenant); got != want {
+			t.Errorf("turn of %s: %v, want %v; line %+v", tenant, got, want, r.slowLine)
+		}
+	}
+	turn("a", true)
+	turn("b", false)
+	r.passTurn("b") // it is not its turn, so it stays in the line
+	r.passTurn("a") // a snapshot that did not begin
+	turn("a", false)
+	turn("b", true)
+	now = now.Add(2 * slowTurnKept)
+	turn("b", true) // comes late, and is still before the others
+	turn("a", false)
+	r.leaveLine("b")
+	turn("a", true)
+	turn("b", false)
+	now = now.Add(2 * slowTurnKept)
+	turn("c", true) // the others are gone
+}
+
 func TestBackupNotForEveryCluster(t *testing.T) {
 	f := newBackupFixture(t, "api", "hosted", "new", "web")
 	f.change("hosted", func(c *unstructured.Unstructured) {

@@ -465,6 +465,7 @@ func (r *EtcdBackupReconciler) nextDue(b *tenantBackups) (*backedUpCluster, stri
 	var first *backedUpCluster
 	var firstReason string
 	var since time.Time
+	slowDue := false
 	for i := range b.clusters {
 		c := &b.clusters[i]
 		if reason, _ := notBackedUp(b.tenant, c.Unstructured); reason != "" || !c.GetDeletionTimestamp().IsZero() || !initialised(c.Unstructured) {
@@ -484,11 +485,21 @@ func (r *EtcdBackupReconciler) nextDue(b *tenantBackups) (*backedUpCluster, stri
 		}
 		if at.After(now) {
 			wait = min(wait, at.Sub(now))
-		} else if r.waitsForSlow(b.tenant.UID, *c) {
-			wait = min(wait, slowPoll)
-		} else if first == nil || at.Before(since) {
+			continue
+		}
+		if r.isSlow(*c) {
+			slowDue = true
+			if !r.askTurn(b.tenant.UID) {
+				wait = min(wait, slowPoll)
+				continue
+			}
+		}
+		if first == nil || at.Before(since) {
 			first, firstReason, since = c, reason, at
 		}
+	}
+	if !slowDue {
+		r.leaveLine(b.tenant.UID)
 	}
 	return first, firstReason, wait
 }
@@ -532,19 +543,14 @@ func initialised(c *unstructured.Unstructured) bool {
 	return done
 }
 
-// waitsForSlow tells whether the cluster is slow and the place for such is
-// not the tenant's to take now. It then keeps the tenant's turn.
-func (r *EtcdBackupReconciler) waitsForSlow(tenant types.UID, c backedUpCluster) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.slow[c.GetUID()] && !r.slowTurn(tenant)
-}
-
 // slowTurn puts the tenant in the line for the place for slow clusters, unless
 // it is there, and tells whether the place is free and the tenant the first.
+// The caller holds r.mu, as for useTurn.
 func (r *EtcdBackupReconciler) slowTurn(tenant types.UID) bool {
 	now := r.now()
-	r.slowLine = slices.DeleteFunc(r.slowLine, func(w slowWaiter) bool { return now.Sub(w.asked) > slowTurnKept })
+	r.slowLine = slices.DeleteFunc(r.slowLine, func(w slowWaiter) bool {
+		return w.tenant != tenant && now.Sub(w.asked) > slowTurnKept
+	})
 	i := slices.IndexFunc(r.slowLine, func(w slowWaiter) bool { return w.tenant == tenant })
 	if i < 0 {
 		i = len(r.slowLine)
@@ -552,6 +558,40 @@ func (r *EtcdBackupReconciler) slowTurn(tenant types.UID) bool {
 	}
 	r.slowLine[i].asked = now
 	return i == 0 && !r.slowBusy
+}
+
+func (r *EtcdBackupReconciler) askTurn(tenant types.UID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.slowTurn(tenant)
+}
+
+// useTurn ends the tenant's turn, if it has it now. One used for a quick
+// cluster, or for a snapshot that did not begin, is used too: otherwise the
+// line would stand.
+func (r *EtcdBackupReconciler) useTurn(tenant types.UID) {
+	if !r.slowBusy && len(r.slowLine) > 0 && r.slowLine[0].tenant == tenant {
+		r.slowLine = r.slowLine[1:]
+	}
+}
+
+func (r *EtcdBackupReconciler) passTurn(tenant types.UID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.useTurn(tenant)
+}
+
+// leaveLine is for a tenant none of whose slow clusters is due.
+func (r *EtcdBackupReconciler) leaveLine(tenant types.UID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.slowLine = slices.DeleteFunc(r.slowLine, func(w slowWaiter) bool { return w.tenant == tenant })
+}
+
+func (r *EtcdBackupReconciler) isSlow(c backedUpCluster) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.slow[c.GetUID()]
 }
 
 // beginTake says how long the cluster has to send its etcd, or errSlow when it
@@ -565,10 +605,7 @@ func (r *EtcdBackupReconciler) beginTake(tenant types.UID, c backedUpCluster) (l
 	if had && !r.slowTurn(tenant) {
 		return 0, nil, errSlow
 	}
-	// A turn used for a quick cluster is used too, or the line would stand.
-	if !r.slowBusy && len(r.slowLine) > 0 && r.slowLine[0].tenant == tenant {
-		r.slowLine = r.slowLine[1:]
-	}
+	r.useTurn(tenant)
 	if had {
 		limit, r.slowBusy = snapshotTime, true
 	}
