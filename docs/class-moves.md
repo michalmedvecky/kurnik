@@ -24,7 +24,7 @@ one worker, and more for each further node.
   on Proxmox, as an upgrade does.
 
 kurnik first takes a [backup](cluster-backup.md) by itself. If backups are off,
-or none succeeds within five minutes, the move goes on without one: look for a
+or none succeeds within seven minutes, the move goes on without one: look for a
 recent one with `kubectl get etcdsnapshots -n tenant-team-a` before you start. A
 cluster can be restored from its backups once it runs class `standard-v0.5.0`
 or newer.

@@ -498,11 +498,25 @@ func TestSlowBackup(t *testing.T) {
 		if next := round(0); next != slowPoll {
 			t.Errorf("asks for the place again in %s", next)
 		}
-		done(true)
-		// That tenant may not take it again before the one that waits.
-		if _, _, err := f.r.beginTake("t2", other); !errors.Is(err, errSlow) {
-			t.Errorf("the place went to the same tenant again: %v", err)
+		// Two others ask after it, again and again. They do not get its turn.
+		third := backedUpCluster{Unstructured: &unstructured.Unstructured{}}
+		third.SetUID("third-uid")
+		if _, done, err := f.r.beginTake("t3", third); err != nil {
+			t.Fatal(err)
+		} else {
+			done(true)
 		}
+		ask := func() {
+			t.Helper()
+			for tenant, c := range map[types.UID]backedUpCluster{"t2": other, "t3": third} {
+				if _, _, err := f.r.beginTake(tenant, c); !errors.Is(err, errSlow) {
+					t.Errorf("%s got the place before the one that waits: %v", tenant, err)
+				}
+			}
+		}
+		ask()
+		done(true)
+		ask()
 		sends = 5 * time.Minute
 		round(sends)
 		f.wantState("web", ReasonBackupStored, "The last snapshot")
@@ -511,8 +525,8 @@ func TestSlowBackup(t *testing.T) {
 		sends = time.Second
 		f.now = f.now.Add(defaultBackupHours * time.Hour)
 		round(sends)
-		if f.r.slowBusy || len(f.r.slow) != 1 {
-			t.Errorf("busy %v, slow %v; want only the other cluster", f.r.slowBusy, f.r.slow)
+		if f.r.slowBusy || len(f.r.slow) != 2 {
+			t.Errorf("busy %v, slow %v; want only the other clusters", f.r.slowBusy, f.r.slow)
 		}
 		// One that sends nothing in all that time has failed.
 		sends = time.Hour

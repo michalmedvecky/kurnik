@@ -26,6 +26,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"filippo.io/age"
@@ -57,6 +58,9 @@ const (
 	// and slowPoll how often a slow one asks for the place there is for such.
 	quickTime = 2 * time.Minute
 	slowPoll  = 30 * time.Second
+	// slowTurnKept is how long a tenant that does not ask again keeps its turn:
+	// it may be busy with the snapshot of another of its clusters.
+	slowTurnKept = 5 * time.Minute
 
 	// backupKeyPrefix and the tenant's UID name the Secret, in the system
 	// namespace, with the key that opens the tenant's snapshots.
@@ -114,6 +118,8 @@ func (r *EtcdBackupReconciler) snapshot(ctx context.Context, b *tenantBackups, c
 		return s, err
 	}
 	began := time.Now()
+	taken := sync.OnceFunc(func() { done(time.Since(began) >= quickTime) })
+	defer taken() // also after a panic
 	// Without its upload, whose time is the store's and not the tenant's.
 	taking, stop := context.WithTimeout(ctx, limit)
 	defer stop()
@@ -124,7 +130,7 @@ func (r *EtcdBackupReconciler) snapshot(ctx context.Context, b *tenantBackups, c
 		m.EtcdVersion, m.Revision = info.Version, info.Revision
 		return err
 	})
-	done(time.Since(began) >= quickTime)
+	taken()
 	if err != nil && limit < snapshotTime && taking.Err() != nil && ctx.Err() == nil {
 		return s, errSlow
 	}
