@@ -75,6 +75,10 @@ control-plane node, collect it with a log agent and store it elsewhere.
 
 ## What was not looked at
 
+- Whether every signed-in user can read Secrets: 5.1.2 passes, but kube-bench asks
+  for the three verbs as if they were one, so it always passes. Ask yourself:
+  `kubectl auth can-i list secrets -A --as=x --as-group=system:authenticated`. The
+  answer is no unless you allowed it.
 - The checks of section 1.1, files of the control plane, for `hosted`: there are
   no such files on any node.
 - The management cluster, Proxmox and the operating system of the nodes. The

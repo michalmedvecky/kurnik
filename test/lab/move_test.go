@@ -161,7 +161,7 @@ spec:
 	go func() { api <- longestAPISilence("https://"+endpoint+":6443/readyz", stop) }()
 
 	// 1. A release that does not take the cluster refuses it.
-	if out, err := l.moveTo(oldestClass); err == nil || !refusesMove(out, "[ClassChange]") {
+	if out, err := l.moveTo("standard-v0.3.1"); err == nil || !refusesMove(out, "[ClassChange]") {
 		t.Errorf("a move to a release that does not take it was not refused: %v %s", err, out)
 	}
 
