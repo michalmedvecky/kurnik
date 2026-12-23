@@ -33,6 +33,7 @@ vi.mock('../api', () => ({
 
 const ok = { warnings: [], error: null };
 const gone = { warnings: [], error: 'timeout', status: 504, unreachable: true };
+const failed = { warnings: [], error: 'etcdserver: request timed out', status: 500 };
 const keeps = (disk: string) => ({
   warnings: [],
   error: `[RetainedVolumes] Deleting deletes them too: ${disk}. Copy the data you need. Then agree to the loss and delete the cluster: kubectl annotate`,
@@ -150,7 +151,7 @@ describe('DeleteClusterDialog', () => {
     );
     vi.mocked(agreeToLoseVolumes).mockImplementation(async (_n, _c, agree) => (agree ? ok : gone));
     const { button } = await agreeAndDelete();
-    await screen.findByText(/was not deleted/);
+    await screen.findByText(/may have started/);
     expect(done()).toEqual(['agree', 'delete', 'take back', 'take back']);
     screen.getByText(/are not protected/);
     screen.getByText(/Could not protect the volumes again: timeout/);
@@ -159,7 +160,9 @@ describe('DeleteClusterDialog', () => {
 
   it('takes back an agreement that may have been written', async () => {
     vi.mocked(deleteCluster).mockResolvedValue(keeps('vm-1-a'));
-    vi.mocked(agreeToLoseVolumes).mockImplementation(async (_n, _c, agree) => (agree ? gone : ok));
+    vi.mocked(agreeToLoseVolumes).mockImplementation(async (_n, _c, agree) =>
+      agree ? failed : ok
+    );
     await agreeAndDelete();
     await screen.findByText(/was not deleted/);
     expect(done()).toEqual(['agree', 'take back']);
@@ -209,7 +212,7 @@ describe('DeleteClusterDialog', () => {
     expect(button().disabled).toBe(true);
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(button());
-    await screen.findByText(/was not deleted/);
+    await screen.findByText(/may have started/);
     expect(done()).toEqual(['delete']);
   });
 

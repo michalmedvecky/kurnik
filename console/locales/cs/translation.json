@@ -168,6 +168,7 @@
   "Delete all volumes too. I do not need their data.": "Smazat i všechny svazky. Jejich data nepotřebuji.",
   "Type {{name}} to confirm": "Pro potvrzení napište {{name}}",
   "Could not protect the volumes again: {{error}}": "Svazky se nepodařilo znovu chránit: {{error}}",
+  "No answer came, so the deletion may have started. See the page of the cluster. {{error}}": "Odpověď nepřišla, takže mazání mohlo začít. Podívejte se na stránku clusteru. {{error}}",
   "The cluster was not deleted: {{error}}": "Cluster nebyl smazán: {{error}}",
   "Deletion": "Mazání",
   "Deletion requested at {{time}}.": "Smazání požadováno {{time}}.",

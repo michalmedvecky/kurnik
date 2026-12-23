@@ -168,6 +168,7 @@
   "Delete all volumes too. I do not need their data.": "Delete all volumes too. I do not need their data.",
   "Type {{name}} to confirm": "Type {{name}} to confirm",
   "Could not protect the volumes again: {{error}}": "Could not protect the volumes again: {{error}}",
+  "No answer came, so the deletion may have started. See the page of the cluster. {{error}}": "No answer came, so the deletion may have started. See the page of the cluster. {{error}}",
   "The cluster was not deleted: {{error}}": "The cluster was not deleted: {{error}}",
   "Deletion": "Deletion",
   "Deletion requested at {{time}}.": "Deletion requested at {{time}}.",

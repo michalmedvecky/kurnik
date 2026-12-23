@@ -176,11 +176,12 @@ export function DeleteClusterDialog({
     if (now.loss) {
       const agreement = await agreeToLoseVolumes(namespace, name, true);
       if (agreement.error) {
-        if (agreement.unreachable) {
+        if (agreement.unreachable || (agreement.status ?? 500) >= 500) {
           // It may have been written all the same.
           await takeBack();
         }
-        setResult(agreement);
+        // The deletion was not asked for.
+        setResult({ ...agreement, unreachable: false });
         return;
       }
     }
@@ -288,7 +289,12 @@ export function DeleteClusterDialog({
         )}
         {result?.error && (
           <Alert severity="error" sx={{ mt: 2 }}>
-            {t('The cluster was not deleted: {{error}}', { error: result.error })}
+            {result.unreachable
+              ? t(
+                  'No answer came, so the deletion may have started. See the page of the cluster. {{error}}',
+                  { error: result.error }
+                )
+              : t('The cluster was not deleted: {{error}}', { error: result.error })}
           </Alert>
         )}
       </DialogContent>
