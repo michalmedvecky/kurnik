@@ -50,7 +50,8 @@ func TestObjects(t *testing.T) {
 				"cluster.x-k8s.io/cluster-name":"web","cluster.x-k8s.io/cluster-namespace":"tenant-a","cluster.x-k8s.io/machine":"web-m"}}},
 				{"metadata":{"name":"own"}}]}`)
 		case r.URL.Path == "/api/v1/persistentvolumes":
-			_, _ = io.WriteString(w, `{"items":[{"spec":{"csi":{"driver":"d","volumeHandle":"r/n/s/vm-1-pvc"}}},
+			_, _ = io.WriteString(w, `{"items":[{"spec":{"persistentVolumeReclaimPolicy":"Delete","csi":{"driver":"d","volumeHandle":"r/n/s/vm-1-pvc"}}},
+				{"spec":{"persistentVolumeReclaimPolicy":"Retain","csi":{"driver":"d","volumeHandle":"r/n/s/vm-1-kept"}}},
 				{"spec":{"csi":{"driver":"else","volumeHandle":"x"}}},{"spec":{"nfs":{"path":"/"}}}]}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -63,8 +64,11 @@ func TestObjects(t *testing.T) {
 		nodes[0].Annotations.Namespace != "tenant-a" || nodes[0].Annotations.Machine != "web-m" {
 		t.Errorf("nodes %+v, %v", nodes, err)
 	}
-	if v, err := Volumes(ctx, config, "d"); err != nil || !slices.Equal(v, []string{"r/n/s/vm-1-pvc"}) {
+	if v, err := Volumes(ctx, config, "d"); err != nil || !slices.Equal(v, []string{"r/n/s/vm-1-pvc", "r/n/s/vm-1-kept"}) {
 		t.Errorf("volumes %v, %v", v, err)
+	}
+	if v, err := RetainedVolumes(ctx, config, "d"); err != nil || !slices.Equal(v, []string{"r/n/s/vm-1-kept"}) {
+		t.Errorf("retained volumes %v, %v", v, err)
 	}
 	for name, ok := range map[string]bool{"web-1": true, "gone": true, "kept": false, "../../namespaces/kube-system": false} {
 		if err := DeleteNode(ctx, config, Node{Name: name, UID: "u1"}); (err == nil) != ok {

@@ -76,7 +76,9 @@ func TestUninstallOrder(t *testing.T) {
 	if err := (uninstallOptions{kindName: "kurnik", yes: true}).run(); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"delete clusters.cluster.x-k8s.io", "delete tenants.kurnik.run", "kind delete cluster --name kurnik"}
+	want := []string{"annotate clusters.cluster.x-k8s.io --all -A --overwrite " +
+		"kurnik.run/allow-delete-with-retained-volumes=true",
+		"delete clusters.cluster.x-k8s.io", "delete tenants.kurnik.run", "kind delete cluster --name kurnik"}
 	if len(*ran) != len(want) {
 		t.Fatalf("ran %v", *ran)
 	}
@@ -94,7 +96,7 @@ func TestUninstallStopsBeforeKind(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "describe clusters") {
 		t.Fatalf("err = %v", err)
 	}
-	if len(*ran) != 1 {
+	if len(*ran) != 2 {
 		t.Fatalf("went on after a failure: %v", *ran)
 	}
 }
@@ -197,7 +199,8 @@ func TestUninstallAllOrder(t *testing.T) {
 	if len(*urls) != 1 || (*urls)[0] != "https://192.0.2.10:8006 kurnik-abcde-" {
 		t.Errorf("clients made for %v, want one for the one endpoint", *urls)
 	}
-	want := []string{"list kurnik-abcde-", "delete clusters.cluster.x-k8s.io", "delete tenants.kurnik.run",
+	want := []string{"list kurnik-abcde-", "annotate clusters.cluster.x-k8s.io",
+		"delete clusters.cluster.x-k8s.io", "delete tenants.kurnik.run",
 		"scale deploy/kurnik-controller-manager --replicas=0", "wait --for=delete pod",
 		"list kurnik-abcde-", "check", "delete-installation user kurnik-abcde-platform@pve",
 		"kind delete cluster --name kurnik"}

@@ -151,6 +151,10 @@ func runningClass(c *unstructured.Unstructured) string {
 // certificates are taken from the kubeconfig: a kubeconfig can also name
 // files and programs of the host that reads it.
 func (r *EtcdBackupReconciler) workloadConfig(ctx context.Context, c *unstructured.Unstructured) (*rest.Config, error) {
+	return workloadConfig(ctx, r.Client, c)
+}
+
+func workloadConfig(ctx context.Context, r client.Reader, c *unstructured.Unstructured) (*rest.Config, error) {
 	host, _, _ := unstructured.NestedString(c.Object, "spec", "controlPlaneEndpoint", "host")
 	port, _, _ := unstructured.NestedInt64(c.Object, "spec", "controlPlaneEndpoint", "port")
 	var s corev1.Secret

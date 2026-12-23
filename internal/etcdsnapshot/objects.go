@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net/http"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -144,6 +145,16 @@ func DeleteNode(ctx context.Context, config *rest.Config, n Node) error {
 // Volumes lists the volumes that the cluster's PersistentVolumes name for a
 // CSI driver.
 func Volumes(ctx context.Context, config *rest.Config, driver string) ([]string, error) {
+	return volumes(ctx, config, driver, false)
+}
+
+// RetainedVolumes lists those of them whose reclaim policy is Retain: their
+// user wants them to outlive the claim.
+func RetainedVolumes(ctx context.Context, config *rest.Config, driver string) ([]string, error) {
+	return volumes(ctx, config, driver, true)
+}
+
+func volumes(ctx context.Context, config *rest.Config, driver string, retained bool) ([]string, error) {
 	a, err := newAPIServer(config)
 	if err != nil {
 		return nil, err
@@ -151,7 +162,8 @@ func Volumes(ctx context.Context, config *rest.Config, driver string) ([]string,
 	var list struct {
 		Items items[struct {
 			Spec struct {
-				CSI struct {
+				ReclaimPolicy corev1.PersistentVolumeReclaimPolicy `json:"persistentVolumeReclaimPolicy"`
+				CSI           struct {
 					Driver       string `json:"driver"`
 					VolumeHandle string `json:"volumeHandle"`
 				} `json:"csi"`
@@ -163,7 +175,7 @@ func Volumes(ctx context.Context, config *rest.Config, driver string) ([]string,
 	}
 	var out []string
 	for _, i := range list.Items {
-		if i.Spec.CSI.Driver == driver {
+		if i.Spec.CSI.Driver == driver && (!retained || i.Spec.ReclaimPolicy == corev1.PersistentVolumeReclaimRetain) {
 			out = append(out, i.Spec.CSI.VolumeHandle)
 		}
 	}

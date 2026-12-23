@@ -15,8 +15,9 @@ webhooks:
       request.userInfo.username.startsWith('system:serviceaccount:kube-system:') ||
       request.userInfo.username == 'system:kube-controller-manager' ||
       request.userInfo.username == 'system:apiserver')
-  # Only parts of a Cluster reach the webhook: deleting a Cluster, a class
-  # or anything that belongs to no Cluster never waits on the operator.
+  # Only parts of a Cluster reach the webhook: deleting a class or anything
+  # that belongs to no Cluster never waits on the operator. A Cluster itself
+  # is for cluster-delete.
   - name: not-a-cluster-or-class
     expression: |-
       !(request.resource.group == 'cluster.x-k8s.io' &&

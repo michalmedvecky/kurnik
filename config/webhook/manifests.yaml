@@ -37,6 +37,26 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
+      path: /validate-cluster-delete
+  failurePolicy: Fail
+  name: cluster-delete.kurnik.run
+  rules:
+  - apiGroups:
+    - cluster.x-k8s.io
+    apiVersions:
+    - v1beta2
+    operations:
+    - DELETE
+    resources:
+    - clusters
+  sideEffects: None
+  timeoutSeconds: 15
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
       path: /validate-cluster-parts
   failurePolicy: Fail
   name: cluster-parts.kurnik.run

@@ -497,14 +497,36 @@ removed the volume is deleted. To keep the volume instead, set the
 PersistentVolume's `persistentVolumeReclaimPolicy` to `Retain` in the
 workload cluster, then delete the request.
 
-Deleting the cluster deletes its VMs and volumes. Once its VMs are gone,
-the cluster stays until kurnik has deleted its volumes: the event
-`VolumesDeleted` lists them, and `VolumeCleanupFailed` says why it cannot yet
+### Delete a cluster
+
+```shell
+kubectl -n tenant-<tenant> delete cluster <cluster>
+```
+
+This deletes the cluster's VMs and all its volumes. When a
+PersistentVolume of the cluster has the reclaim policy `Retain`, kurnik
+refuses with `[RetainedVolumes]` and names the volumes. It refuses with
+`[VolumesUnknown]` when the cluster's API does not answer, because then nobody
+knows. Copy the data you want to keep: kurnik cannot keep a volume without
+its cluster yet. Then agree to the loss, and delete the cluster again:
+
+```shell
+kubectl -n tenant-<tenant> annotate cluster <cluster> \
+  kurnik.run/allow-delete-with-retained-volumes=true
+```
+
+Once the VMs are gone, the cluster stays until kurnik has deleted its
+volumes: the event `VolumesDeleted` lists them, and `VolumeCleanupFailed`
+says why it cannot yet
 (`kubectl -n tenant-<tenant> events --for cluster/<cluster>`). kurnik retries
-by itself. Delete the `Cluster`
-itself, not one of its parts: deleting a `ProxmoxCluster`, control plane,
-`Machine` or other object of a running cluster is refused with
-`[PartOfCluster]`, because it would leave the cluster half deleted. To
+by itself. `VolumesNotDeleted` says that kurnik left the volumes alone,
+because a VM that is not its own has the number they are named after: an
+administrator looks at that VM and the volumes on Proxmox.
+
+Delete the `Cluster` itself, not one of its parts: deleting a
+`ProxmoxCluster`, control plane, `Machine` or other object of a running
+cluster is refused with `[PartOfCluster]`, because it would leave the cluster
+half deleted. To
 replace a broken node on purpose, an admin annotates its `Machine` and then
 deletes it; Cluster API creates a new one:
 

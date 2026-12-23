@@ -55,8 +55,7 @@ const (
 // annotated kurnik.run/allow-part-delete: "true" or marked by clusterctl move.
 // The platform's controllers and Kubernetes' own (garbage collector,
 // namespace deletion) are exempt by matchConditions, which also send only
-// parts of a Cluster here: deleting a Cluster itself never waits on the
-// operator.
+// parts of a Cluster here: a Cluster itself is for ClusterDelete.
 type ClusterParts struct {
 	// Reader reads Clusters past the cache.
 	Reader client.Reader
