@@ -40,12 +40,21 @@ const (
 	moveName   = "mover"
 )
 
+// moveWorkers is how many workers the cluster has: two, between which addresses
+// go to and fro, unless the control plane takes the room.
+func moveWorkers(t *testing.T) int {
+	if controlPlanes(t) > 1 {
+		return 1
+	}
+	return 2
+}
+
 // moveStart is the release the cluster starts on, and its file: the oldest the
 // newest one takes, or the first one that does for Flatcar nodes or for several
 // control-plane nodes.
 // Those before standard-v0.4.0 have no variable nodeOS.
 func (l *lab) moveStart() (release, file string) {
-	file = l.clusterFile(moveName, 1)
+	file = l.clusterFile(moveName, moveWorkers(l.t))
 	release = "standard-v0.2.0"
 	if nodeOS() == "flatcar" {
 		release = "standard-v0.4.0"
@@ -138,7 +147,7 @@ spec:
 	}
 	marker := markVolume(t, wl)
 	l.eventually("add-ons and machines settled", 15*time.Minute, func() string {
-		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != controlPlanes(t)+1 {
+		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != controlPlanes(t)+moveWorkers(t) {
 			return fmt.Sprintf("machines %v (%v)", m, err)
 		}
 		if out := l.chartsNotReady(from, 5); out != "" {
@@ -222,7 +231,7 @@ spec:
 
 	// 4. All of it is new, and nothing was uninstalled on the way.
 	now, all, err := l.machines(moveName)
-	if err != nil || !all || len(now) != controlPlanes(t)+1 {
+	if err != nil || !all || len(now) != controlPlanes(t)+moveWorkers(t) {
 		t.Errorf("machines after the move: %v, all Running: %v (%v)", now, all, err)
 	}
 	for _, m := range now {
@@ -230,7 +239,7 @@ spec:
 			t.Errorf("machine %s was not replaced", m)
 		}
 	}
-	if out := l.chartsNotReady(moveFixed, 8); out != "" {
+	if out := l.chartsNotReady(moveFixed, 9); out != "" {
 		t.Errorf("add-ons after the move: %s", out)
 	}
 	if after := cilium(); ciliumBefore == "" || after != ciliumBefore {
@@ -255,7 +264,12 @@ spec:
 	}
 	l.classPruneCheck(from)
 
-	// 5. Not about the move: this is the cluster that can lose any one node.
+	// 5. Not about the move: a worker that restarts, on the cluster that has two.
+	if moveWorkers(t) == 2 {
+		l.workerRestartCheck(address["roll"], wl)
+	}
+
+	// 6. Not about the move: this is the cluster that can lose any one node.
 	if controlPlanes(t) == 3 {
 		l.nodeFailureCheck(moveName, address["roll"], address["smoke"], marker, wl)
 	}
@@ -289,7 +303,7 @@ func (l *lab) classPruneCheck(old string) {
 	if out, err := l.kubectl(file, "apply", "--dry-run=server", "-f", "-"); err == nil || !strings.Contains(out, "[ClassNotFound]") {
 		t.Errorf("a cluster of the removed release: %v %s", err, out)
 	}
-	if out := l.chartsNotReady(moveFixed, 8); out != "" {
+	if out := l.chartsNotReady(moveFixed, 9); out != "" {
 		t.Errorf("add-ons after the removal: %s", out)
 	}
 	if state := l.moveState(); state != moveFixed+" " {

@@ -213,13 +213,17 @@ an address only while it can renew its claim with the API, and after that the
 address answers only as long as your router remembers the node. The applications
 still run and answer inside the cluster. The addresses come back by themselves
 some seconds after the API does.
-[Move the cluster to a newer class](class-moves.md) to end that. Until then, three
+[Move the cluster to a newer class](class-moves.md) to end that, or make a new
+cluster if it is a hosted one, which cannot move. Until then, three
 control-plane nodes keep the API up when one of them is lost;
 [a restore](cluster-backup.md#restore-a-cluster) takes it away for two to three
 minutes, and for longer when the control plane was dead before.
 
 If every address stays silent, look whether MetalLB runs on the workers:
-`kubectl -n metallb-system get pods -o wide` in the cluster.
+`kubectl -n metallb-system get pods -o wide` in the cluster. It runs on a worker
+with a taint only if the cluster's file names the taint, under the pool's
+`taints`. An address whose Service has no ready pod is not announced at all:
+the connection times out instead of being refused.
 
 From class `standard-v0.3.1` on, control-plane nodes announce no addresses, so
 a cluster needs a worker for its `LoadBalancer` services.

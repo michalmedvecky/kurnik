@@ -119,11 +119,20 @@ spec:
     frrk8s:
       enabled: false
     speaker:
-      image: { tag: "v0.16.2" }
+      image: { tag: "v0.16.2@sha256:01666518b091a6651d68891c802db84b2219495d7e0e41c2e61c46f9976be231" }
       frr:
         enabled: false
       # Control-plane nodes announce nothing.
       tolerateMaster: false
+      # Workers with taints of their own announce too, if the cluster's file
+      # names the taints. Not any taint: a new worker has one until its network
+      # works (the class, node.cilium.io/agent-not-ready).
+      tolerations:
+      {{- range $pool := (dig "spec" "topology" "workers" "machineDeployments" list .Cluster) }}
+      {{- range (dig "taints" list $pool) }}
+      - { key: "{{ .key }}", operator: Exists }
+      {{- end }}
+      {{- end }}
       priorityClassName: system-node-critical
       resources:
         requests: { cpu: 10m, memory: 64Mi }
@@ -183,14 +192,24 @@ spec:
     {{- end }}
     templates:
     # In a cluster that comes from an older release, Cilium announces until this
-    # chart is upgraded, which removes its policy. That waits for MetalLB; the
-    # add-on provider tries again.
+    # chart is upgraded, which removes its policy. That waits until MetalLB is
+    # ready on every worker; the add-on provider tries again.
     - |
       {{`{{- if lookup "cilium.io/v2alpha1" "CiliumL2AnnouncementPolicy" "" "kurnik" }}
-      {{- $s := lookup "apps/v1" "DaemonSet" "metallb-system" "metallb-speaker" }}
-      {{- $status := get $s "status" | default dict }}
-      {{- if or (not $s) (ne (int64 (get $status "observedGeneration")) (int64 (dig "metadata" "generation" 0 $s))) (lt (int (get $status "numberReady")) (int (get $status "desiredNumberScheduled"))) }}
-      {{- fail "waiting until MetalLB runs on every worker, to take over the LoadBalancer addresses" }}
+      {{- $ready := list }}
+      {{- range $pod := (lookup "v1" "Pod" "metallb-system" "").items }}
+      {{- range (dig "status" "containerStatuses" list $pod) }}
+      {{- if .ready }}{{ $ready = append $ready $pod.spec.nodeName }}{{ end }}
+      {{- end }}
+      {{- end }}
+      {{- $missing := list }}
+      {{- range (lookup "v1" "Node" "" "").items }}
+      {{- if not (or (hasKey (.metadata.labels | default dict) "node-role.kubernetes.io/control-plane") (has .metadata.name $ready)) }}
+      {{- $missing = append $missing .metadata.name }}
+      {{- end }}
+      {{- end }}
+      {{- if $missing }}
+      {{- fail (printf "MetalLB, which takes over the LoadBalancer addresses, is not ready on %s. It does not run on a node with a taint that the cluster's file does not name" (join ", " $missing)) }}
       {{- end }}
       {{- end }}`}}
 ---

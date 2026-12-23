@@ -65,15 +65,23 @@ because the move makes every pod again:
 ### Moving to `standard-v0.8.0`
 
 What the section above says holds here too. `LoadBalancer` addresses stay the
-same; MetalLB announces them from then on, instead of Cilium. Two kinds of
-Services need a look before you move:
+same; MetalLB announces them from then on, instead of Cilium. Look at
+this before you move:
 
 - A Service with `spec.loadBalancerClass: io.cilium/l2-announcer` is not
   announced any more. The field cannot be changed: make the Service again
   without it, and ask for the same address with the annotation
   `lbipam.cilium.io/ips`.
+- MetalLB runs on workers with taints only if the cluster's file names the taints
+  (`taints` of the pool under `spec.topology.workers.machineDeployments`). If a
+  worker has others, the move stops at the add-on `kurnik-loadbalancer` and names
+  the node; it goes on when you remove the taint. Nothing is silent meanwhile.
 - If you announce addresses with a MetalLB or a `CiliumL2AnnouncementPolicy` of
   your own, remove it first.
+
+From then on an address can also change its node when a worker is added, also by
+the autoscaler, not only when one goes. Open connections through that address
+break then and new ones work at once.
 
 ## Start it
 

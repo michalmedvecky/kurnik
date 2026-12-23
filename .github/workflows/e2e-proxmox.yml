@@ -78,8 +78,9 @@ jobs:
           - { suite: ubuntu, node_os: ubuntu }
           - { suite: flatcar, node_os: flatcar, image: flatcar-next }
           # A running cluster moves to a newer class release (decision 0038).
-          # Its owner works in the web console, with a browser.
-          - { suite: move, node_os: ubuntu, console: true }
+          # Its owner works in the web console, with a browser. It has two
+          # workers, which are smaller to fit.
+          - { suite: move, node_os: ubuntu, console: true, memory: 2 }
           # The same with three control-plane nodes, which are smaller to fit.
           - { suite: move-ha, node_os: ubuntu, control_planes: 3, memory: 2 }
           # Restores of such a cluster's etcd (decision 0039), also after most

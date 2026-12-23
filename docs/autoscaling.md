@@ -57,7 +57,9 @@ kubectl -n kube-system get configmap cluster-autoscaler-status -o yaml   # in th
 
 - A node is added when a pod is `Pending` because no node has room for its
   **requests**. Pods without requests never add a node. A new node is `Ready`
-  a few minutes later.
+  a few minutes later. From class `standard-v0.8.0` on, some `LoadBalancer`
+  addresses can move to the new node; connections open through them break and
+  have to be made again.
 - A node is removed when its pods ask for less than half of it and fit
   elsewhere, for 10 minutes, and no sooner than 10 minutes after the last
   node was added.

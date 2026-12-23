@@ -44,6 +44,62 @@ spec:
     securityContext: {privileged: true}
 `
 
+// restartSilence is how long an address may not answer when the node that
+// announces it restarts without a warning. Some requests go on to the pods of
+// that node until Kubernetes sees that it is gone.
+const restartSilence = 30 * time.Second
+
+// workerRestartCheck restarts the worker that announces the address of service
+// roll, at once as a crash does. Another worker must take the address over, and
+// the first must not take it back before its network works.
+func (l *lab) workerRestartCheck(roll string, wl func(args ...string) (string, error)) {
+	t := l.t
+	t.Helper()
+	announcer := func() string {
+		out, _ := wl("get", "servicel2statuses", "-A", "-o",
+			`jsonpath={range .items[?(@.status.serviceName=="roll")]}{.status.node}{end}`)
+		return out
+	}
+	node := announcer()
+	boot := func() string {
+		out, _ := wl("get", "node", node, "-o", "jsonpath={.status.nodeInfo.bootID}")
+		return out
+	}
+	old := boot()
+	if old == "" {
+		t.Errorf("which node announces service roll: %q", node)
+		return
+	}
+	file := t.TempDir() + "/restart.yaml"
+	if msg := writeFile(file, strings.Replace(fmt.Sprintf(powerOffYAML, "restart", node), "echo o >", "echo b >", 1)); msg != "" {
+		t.Fatal(msg)
+	}
+	stop, app := make(chan struct{}), make(chan []silence)
+	go func() { app <- silencesOf(newConnections(), "http://"+roll, stop) }()
+	if out, err := wl("apply", "-f", file); err != nil {
+		t.Fatalf("restarting %s: %v\n%s", node, err, out)
+	}
+	l.eventually("node "+node+" has restarted", 10*time.Minute, func() string {
+		ready, _ := wl("get", "node", node, "-o", `jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+		if now := boot(); now == "" || now == old || ready != "True" {
+			return fmt.Sprintf("Ready is %s, boot %s, was %s", ready, now, old)
+		}
+		return ""
+	})
+	// The address may come back to it now.
+	time.Sleep(2 * time.Minute)
+	close(stop)
+	silent := <-app
+	measured(t, "a worker that announced an address restarted; the address was silent: %s; it is announced by the same node again: %t",
+		silences(silent), announcer() == node)
+	for _, s := range silent {
+		if s.lasted() > restartSilence {
+			t.Errorf("the application did not answer for %s when a worker restarted; want at most %s", s.lasted().Round(time.Second), restartSilence)
+		}
+	}
+	_, _ = wl("delete", "--wait=false", "--ignore-not-found", "-f", file)
+}
+
 // nodeFailureCheck switches a control-plane node off, then the only worker.
 // The class's health checks must replace both without help. Two control-plane
 // nodes keep the API; the workload of the lost worker comes back on the new
