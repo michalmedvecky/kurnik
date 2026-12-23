@@ -72,7 +72,7 @@ func TestTenantClusters(t *testing.T) {
 			AnnotationRefused:  "OverQuota: growth refused",
 		}),
 	}
-	got, reserved := tenantClusters(items)
+	got, reserved := tenantClusters(items, nil)
 	if want := (kurnikv1.Quota{VCPUs: 20, MemoryGiB: 40, DiskGiB: 320, Clusters: 2}); reserved != want {
 		t.Fatalf("reserved = %+v, want %+v", reserved, want)
 	}

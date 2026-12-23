@@ -26,13 +26,15 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/michalmedvecky/kurnik/internal/controller"
 )
 
 // Labels and annotation every ClusterClass of a release carries (console
 // contract C5).
 const (
-	LabelClassFamily       = "kurnik.run/class-family"
-	LabelRelease           = "kurnik.run/release"
+	LabelClassFamily       = controller.LabelClassFamily
+	LabelRelease           = controller.LabelRelease
 	AnnotationKubeVersions = "kurnik.run/kubernetes-versions"
 
 	reasonUnsupportedVersion = "[UnsupportedVersion]"

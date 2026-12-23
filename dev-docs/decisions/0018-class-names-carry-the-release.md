@@ -9,8 +9,8 @@ Note of 2026-12-23, when this record moved here from the closed pull request
   [0033](0033-class-releases-never-change.md) has the rules for a class release, decision
   [0038](0038-class-moves.md) those for moving a cluster. The window of accepted classes would have to be
   rewritten for these numbers; no code checks it.
-- Clusters on an older class are not shown yet, neither in `Tenant` status nor as a metric
-  ([#236](https://github.com/michalmedvecky/kurnik/issues/236)).
+- Clusters on an older class are shown since 2026-12-23: `class` and `newerClass` in the status of the `Tenant`, and the
+  operator's metric `kurnik_clusters` ([#236](https://github.com/michalmedvecky/kurnik/issues/236)).
 - An administrator can start the move of a cluster too (decision 0038).
 
 ## Context

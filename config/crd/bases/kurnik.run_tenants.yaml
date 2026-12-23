@@ -230,6 +230,9 @@ spec:
                   description: TenantClusterStatus is one cluster of the tenant (console
                     contract, C2).
                   properties:
+                    class:
+                      description: Class the cluster names.
+                      type: string
                     controllerVMID:
                       type: integer
                     granted:
@@ -240,6 +243,11 @@ spec:
                       description: Message of the pending refusal, for people.
                       type: string
                     name:
+                      type: string
+                    newerClass:
+                      description: |-
+                        NewerClass is the newest installed release of the cluster's class;
+                        empty when the cluster has it.
                       type: string
                     reason:
                       description: |-

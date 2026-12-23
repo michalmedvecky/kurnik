@@ -84,6 +84,23 @@ The message of the condition says what the move waits for.
   free memory on Proxmox, no free address, or a `PodDisruptionBudget` that
   allows no pod to go. See [troubleshooting](troubleshooting.md).
 
+## For the administrator: see who is behind
+
+A fix in an add-on or a node setting comes as a new class release, and reaches
+a cluster only when its owner moves it. This lists the clusters that have a
+newer release to go to, as `cluster class → newer class`:
+
+```shell
+kubectl get tenants -o go-template='{{range .items}}{{$t := .metadata.name}}{{range .status.clusters}}{{if .newerClass}}{{$t}}/{{.name}} {{.class}} → {{.newerClass}}{{"\n"}}{{end}}{{end}}{{end}}'
+```
+
+A tenant's owner sees the same for their tenant. `newerClass` is the newest
+release installed; whether your cluster can move there is said when you try.
+Clusters of a class `hosted-*` are listed too, although they cannot move yet.
+
+The operator's metrics count the clusters of each class:
+`kurnik_clusters{class="standard-v0.5.0",outdated="true"} 2`.
+
 ## For the administrator: remove old releases
 
 Every kurnik version adds its class releases and keeps the old ones, because
