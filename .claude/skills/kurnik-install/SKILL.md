@@ -73,11 +73,11 @@ for this installation. Say exactly what will change and why, then wait.
 - **Widening access:** `--platform-token given`, the native-routing
   annotation, `hostAccess` entries beyond what the docs require for DNS,
   making the console listen beyond 127.0.0.1.
-- **The console on a shared host.** `kurnik console` gives everyone with
-  an account on the host the administrator's rights on the management
-  cluster, and survives reboots. If others use the host, ask before step
-  12; in any case run `kurnik console --stop` after its check unless told
-  to keep it.
+- **The console's address.** Whoever has the address that `kurnik console`
+  prints has the administrator's rights on the management cluster. Give it
+  to the person only, never put it on a command line, in a file or in an
+  issue, and run `kurnik console --stop` after the check of step 12 unless
+  told to keep it.
 
 Raising a tenant's quota so that the example cluster fits, and re-running
 `kurnik init` with the same options, are part of the procedure and need no

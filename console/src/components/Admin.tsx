@@ -40,7 +40,7 @@ import {
 import { useEffect, useState } from 'react';
 import { AdmissionAnswer, patchTenantQuota } from '../api';
 import { findCondition } from '../lib/clusterState';
-import { QuotaKey, quotaKeys, usageLevel } from '../lib/quota';
+import { defaultBackupsGiB, QuotaKey, quotaKeys, usageLevel } from '../lib/quota';
 import { parseReason } from '../lib/reasons';
 import { CapiCluster, ProxmoxEnvironment, Tenant } from '../resources/kubeObjects';
 import {
@@ -91,6 +91,9 @@ function ReadyLabel({ obj }: { obj: { status?: { conditions?: Condition[] } } })
   );
 }
 
+/** The parts of a quota the dialog changes. */
+type EditedQuota = Record<QuotaKey, number> & { etcdBackups: { storageGiB: number } };
+
 export function QuotaDialog({
   tenant,
   open,
@@ -101,23 +104,22 @@ export function QuotaDialog({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  // Only the Proxmox keys: the metrics part of the quota is not edited
-  // here, and a merge patch without it leaves another administrator's
-  // change to it alone.
-  const proxmoxQuota = (q: Quota): Quota =>
-    Object.fromEntries(quotaKeys.map(k => [k, q[k]])) as unknown as Quota;
-  const [quota, setQuota] = useState<Quota>(proxmoxQuota(tenant.spec.quota));
+  // Not the metrics part of the quota: it is not edited here, and a merge
+  // patch without it leaves another administrator's change to it alone.
+  const editedQuota = (q: Quota): EditedQuota => ({
+    ...(Object.fromEntries(quotaKeys.map(k => [k, q[k]])) as Record<QuotaKey, number>),
+    etcdBackups: { storageGiB: q.etcdBackups?.storageGiB ?? defaultBackupsGiB },
+  });
+  // Read once: the tenant's status changes all the time, and an update must not
+  // take back what is being typed. TenantsTable makes a new dialog each time.
+  const [quota, setQuota] = useState<EditedQuota>(editedQuota(tenant.spec.quota));
   const [answer, setAnswer] = useState<AdmissionAnswer | null>(null);
   const [saving, setSaving] = useState(false);
   const [retry, setRetry] = useState(0);
-  const valid = quotaKeys.every(k => Number.isInteger(quota[k]) && quota[k] >= 0);
+  const backupsGiB = quota.etcdBackups.storageGiB;
+  const whole = (n: number) => Number.isInteger(n) && n >= 0;
+  const valid = quotaKeys.every(k => whole(quota[k])) && whole(backupsGiB);
   const key = JSON.stringify(quota);
-
-  useEffect(() => {
-    if (open) {
-      setQuota(proxmoxQuota(tenant.spec.quota));
-    }
-  }, [open, tenant.spec.quota]);
 
   useEffect(() => {
     setAnswer(null);
@@ -163,7 +165,7 @@ export function QuotaDialog({
               type="number"
               label={quotaLabel(t, k)}
               value={Number.isNaN(quota[k]) ? '' : quota[k]}
-              error={!Number.isInteger(quota[k]) || quota[k] < 0}
+              error={!whole(quota[k])}
               helperText={reserved ? t('{{n}} reserved', { n: reserved[k] ?? 0 }) : undefined}
               onChange={e =>
                 setQuota({ ...quota, [k]: e.target.value === '' ? NaN : Number(e.target.value) })
@@ -171,6 +173,20 @@ export function QuotaDialog({
               sx={{ width: 160 }}
             />
           ))}
+          <TextField
+            type="number"
+            label={t('Backups (GiB)')}
+            value={Number.isNaN(backupsGiB) ? '' : backupsGiB}
+            error={!whole(backupsGiB)}
+            helperText={t('0 turns them off')}
+            onChange={e =>
+              setQuota({
+                ...quota,
+                etcdBackups: { storageGiB: e.target.value === '' ? NaN : Number(e.target.value) },
+              })
+            }
+            sx={{ width: 160 }}
+          />
         </Box>
         {below.length > 0 && (
           <Alert severity="info" sx={{ mt: 2 }}>

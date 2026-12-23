@@ -29,15 +29,20 @@ import {
   StatusLabel,
 } from '@kinvolk/headlamp-plugin/lib/CommonComponents';
 import { Alert, Box, Button, Typography } from '@mui/material';
-import { useState } from 'react';
+import { ReactNode, useState } from 'react';
 import { useParams } from 'react-router-dom';
+import { classesTaking, OfferedClass, systemNamespace } from '../lib/classes';
+import { classMove } from '../lib/classMove';
 import {
   clusterState,
+  controlPlaneNodes,
   deletionProgress,
   findCondition,
+  nodeOS,
   PoolRow,
   poolRows,
 } from '../lib/clusterState';
+import { etcdRestore } from '../lib/etcdRestore';
 import {
   AccessData,
   accessProblem,
@@ -47,6 +52,8 @@ import {
 import { clusterReserved } from '../lib/quota';
 import {
   CapiCluster,
+  ClusterClass,
+  EtcdSnapshot,
   labelClusterName,
   Machine,
   MachineDeployment,
@@ -54,12 +61,16 @@ import {
 import {
   ClusterObject,
   Condition,
+  EtcdSnapshotObject,
   MachineDeploymentObject,
   MachineObject,
 } from '../resources/types';
-import { PhaseLabel, ReasonAlert } from './common';
+import { BackupsSection } from './Backups';
+import { nodeOSText, PhaseLabel, ReasonAlert } from './common';
 import { DeleteClusterDialog, DeletionSection } from './DeleteCluster';
 import { routeHome } from './Landing';
+import { MoveClusterDialog, MoveSection } from './MoveCluster';
+import { RestoreClusterDialog, RestoreSection } from './RestoreCluster';
 
 type T = (key: string, opts?: Record<string, unknown>) => string;
 
@@ -201,6 +212,9 @@ export function ClusterDetailView({
   machines,
   access,
   accessError,
+  backups,
+  newerClasses = [],
+  onMove,
   onDelete,
 }: {
   cluster: ClusterObject;
@@ -208,6 +222,12 @@ export function ClusterDetailView({
   machines: MachineObject[] | null;
   access: AccessData | null;
   accessError?: boolean;
+  /** The section with the cluster's backups. */
+  backups?: ReactNode;
+  /** Classes that take this cluster, newest first. */
+  newerClasses?: OfferedClass[];
+  /** Opens the dialog that moves the cluster to a newer class. */
+  onMove?: () => void;
   /** Opens the deletion dialog; no button when absent. */
   onDelete?: () => void;
 }) {
@@ -215,7 +235,14 @@ export function ClusterDetailView({
   const state = clusterState(cluster);
   const deletion = deletionProgress(cluster, machines);
   const topo = cluster.spec.topology;
+  const move = classMove(cluster);
+  const restore = etcdRestore(cluster);
+  // Once its add-ons have begun to change, a moving cluster can be sent on to
+  // a newer release, the way out when the one it goes to is at fault.
+  const movable = !move || !['Preparing', 'Cancelling'].includes(move.phase);
+  const canMove = onMove && movable && !restore && newerClasses.length > 0 && state.granted;
   const reserved = clusterReserved(cluster);
+  const controlPlanes = controlPlaneNodes(cluster);
   return (
     <>
       <SectionBox
@@ -224,6 +251,13 @@ export function ClusterDetailView({
           actions:
             onDelete && !deletion
               ? [
+                  ...(canMove
+                    ? [
+                        <Button key="move" variant="outlined" onClick={onMove} sx={{ mr: 1 }}>
+                          {t('Move to a newer class')}
+                        </Button>,
+                      ]
+                    : []),
                   <Button key="delete" color="error" variant="outlined" onClick={onDelete}>
                     {t('Delete cluster')}
                   </Button>,
@@ -238,7 +272,12 @@ export function ClusterDetailView({
           </Alert>
         )}
         {state.problem && state.phase !== 'waiting' && state.problem.message && (
-          <Alert severity={state.phase === 'provisioning' ? 'info' : 'warning'} sx={{ my: 1 }}>
+          <Alert
+            severity={
+              ['provisioning', 'moving', 'restoring'].includes(state.phase) ? 'info' : 'warning'
+            }
+            sx={{ my: 1 }}
+          >
             {state.problem.message}
           </Alert>
         )}
@@ -246,8 +285,23 @@ export function ClusterDetailView({
           rows={[
             { name: t('State'), value: <PhaseLabel phase={state.phase} /> },
             { name: t('Kubernetes version'), value: topo?.version ?? '' },
-            { name: t('Class'), value: topo?.classRef.name ?? '' },
-            { name: t('Control plane nodes'), value: String(topo?.controlPlane?.replicas ?? 1) },
+            {
+              name: t('Class'),
+              value: canMove
+                ? t('{{name}} (newer: {{newest}})', {
+                    name: topo?.classRef.name,
+                    newest: newerClasses[0].name,
+                  })
+                : topo?.classRef.name ?? '',
+            },
+            {
+              name: controlPlanes === null ? t('Control plane') : t('Control plane nodes'),
+              value:
+                controlPlanes === null
+                  ? t('hosted: the platform runs it, without nodes of yours')
+                  : String(controlPlanes),
+            },
+            { name: t('Node operating system'), value: nodeOSText(nodeOS(cluster)) },
             {
               name: t('Reserved quota'),
               value: reserved
@@ -268,6 +322,8 @@ export function ClusterDetailView({
         />
       </SectionBox>
       {deletion && <DeletionSection progress={deletion} />}
+      {restore && !deletion && <RestoreSection cluster={cluster} restore={restore} />}
+      {move && !deletion && <MoveSection cluster={cluster} move={move} />}
       <SectionBox title={t('Node pools')}>
         <SimpleTable
           columns={[
@@ -284,6 +340,7 @@ export function ClusterDetailView({
               getter: (p: PoolRow) =>
                 p.current === undefined ? '—' : `${p.ready ?? 0} / ${p.current}`,
             },
+            { label: t('Operating system'), getter: (p: PoolRow) => nodeOSText(p.nodeOS) },
           ]}
           data={poolRows(cluster, deployments)}
           emptyMessage={t('This cluster has no node pools.')}
@@ -326,6 +383,7 @@ export function ClusterDetailView({
           emptyMessage={t('No nodes yet.')}
         />
       </SectionBox>
+      {backups}
       <AccessSection
         cluster={cluster.metadata.name}
         access={access}
@@ -354,7 +412,11 @@ export function ClusterDetail() {
   const [deployments] = MachineDeployment.useList(selector);
   const [machines] = Machine.useList(selector);
   const [access, accessErr] = K8s.ResourceClasses.ConfigMap.useGet(`${name}-access`, namespace);
+  const [snapshots, snapshotsError] = EtcdSnapshot.useList({ namespace });
+  const [classes] = ClusterClass.useList({ namespace: systemNamespace });
   const [deleting, setDeleting] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const [restoring, setRestoring] = useState<EtcdSnapshotObject | null>(null);
   // A refused read gives an empty list and the error.
   if (found && !cluster && !error) {
     return (
@@ -376,16 +438,48 @@ export function ClusterDetail() {
   if (!cluster) {
     return <Loader title={t('Reading cluster {{name}}', { name })} />;
   }
+  // Until a restore can no longer be cancelled, the webhook lets no other begin.
+  const canRestore =
+    !cluster.metadata.deletionTimestamp && !etcdRestore(cluster.jsonData)?.cancellable;
+  const newerClasses = classesTaking(
+    cluster.jsonData.spec.topology?.classRef.name ?? '',
+    classes?.map(c => c.jsonData) ?? []
+  );
   return (
     <>
       <ClusterDetailView
+        newerClasses={newerClasses}
+        onMove={() => setMoving(true)}
         cluster={cluster.jsonData}
         deployments={deployments?.map(d => d.jsonData) ?? []}
         machines={machines?.map(m => m.jsonData) ?? null}
         access={(access?.jsonData?.data as AccessData | undefined) ?? null}
         accessError={!!accessErr && accessErr.status !== 404}
+        backups={
+          <BackupsSection
+            cluster={cluster.jsonData}
+            snapshots={snapshots?.map(s => s.jsonData) ?? null}
+            error={snapshotsError ? t('Could not read the backups.') : null}
+            onRestore={canRestore ? setRestoring : undefined}
+          />
+        }
         onDelete={() => setDeleting(true)}
       />
+      {moving && (
+        <MoveClusterDialog
+          cluster={cluster.jsonData}
+          targets={newerClasses}
+          onClose={() => setMoving(false)}
+        />
+      )}
+      {restoring && (
+        <RestoreClusterDialog
+          key={restoring.metadata.name}
+          cluster={cluster.jsonData}
+          snapshot={restoring}
+          onClose={() => setRestoring(null)}
+        />
+      )}
       <DeleteClusterDialog
         namespace={namespace}
         name={name}

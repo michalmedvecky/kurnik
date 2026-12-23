@@ -4,11 +4,12 @@ name: End-to-end on nested Proxmox
 # privileged container on the runner; see test/nested/README.md.
 
 on:
+  # The console has its own workflow, and nothing of it runs in the suite.
   push:
     branches: [main]
-    paths-ignore: ['docs/**', 'dev-docs/**', '**.md']
+    paths-ignore: ['docs/**', 'dev-docs/**', 'console/**', '**.md']
   pull_request:
-    paths-ignore: ['docs/**', 'dev-docs/**', '**.md']
+    paths-ignore: ['docs/**', 'dev-docs/**', 'console/**', '**.md']
   workflow_dispatch:
 
 permissions: {}
@@ -79,8 +80,9 @@ jobs:
           # The same with three control-plane nodes, which are smaller to fit.
           - { suite: move-ha, node_os: ubuntu, control_planes: 3, memory: 2 }
           # Restores of such a cluster's etcd (decision 0039), also after most
-          # of it is lost, from an S3 store outside the installation.
-          - { suite: restore-ha, node_os: ubuntu, control_planes: 3, memory: 2, site_s3: true }
+          # of it is lost, from an S3 store outside the installation. On Flatcar:
+          # three control-plane nodes on Ubuntu are in move-ha.
+          - { suite: restore-ha, node_os: flatcar, control_planes: 3, memory: 2, site_s3: true }
           # A hosted control plane (class hosted), on its own runner.
           - { suite: hosted, node_os: ubuntu, next: ubuntu }
           # A running cluster goes to the next Kubernetes version.
@@ -135,8 +137,8 @@ jobs:
         if: matrix.site_s3
         run: |
           test/nested/s3.sh 2>&1 | tee "$WORK/logs/46-s3.log"
-          echo "S3_OPTIONS=--monitoring-s3-endpoint 192.0.2.1:8333 --monitoring-s3-bucket site-kurnik" \
-            "--monitoring-s3-credentials-file $WORK/s3-credentials --monitoring-s3-insecure" >> "$GITHUB_ENV"
+          echo "S3_OPTIONS=--monitoring-s3-endpoint 192.0.2.1:8333 --monitoring-s3-bucket site-kurnik --monitoring-s3-region garage" \
+            "--monitoring-s3-credentials-file $WORK/s3-credentials --monitoring-s3-ca-file $WORK/s3-ca.crt" >> "$GITHUB_ENV"
 
       - name: Restore the node image
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

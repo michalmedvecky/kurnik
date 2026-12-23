@@ -27,6 +27,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/michalmedvecky/kurnik/internal/objectstore"
 )
 
 // Files of the backup that the wizard sets up (issue #145), under the
@@ -40,6 +42,7 @@ const (
 	setupBackupConfig     = "config.json"
 	setupBackupRecipients = "recipients.txt"
 	setupBackupS3Key      = "s3-credentials"
+	setupBackupS3CA       = "s3-ca.crt"
 	setupBackupSkipped    = "skipped"
 	setupBackupKeep       = 48 // two days of hourly archives
 	setupBackupTimeout    = 10 * time.Minute
@@ -56,8 +59,10 @@ type setupBackupRequest struct {
 	S3Region    string `json:"s3Region"`
 	S3AccessKey string `json:"s3AccessKey"`
 	S3SecretKey string `json:"s3SecretKey"`
-	S3Insecure  bool   `json:"s3Insecure"`
-	Skip        bool   `json:"skip"`
+	// S3CA is the CA of the store's certificate in PEM; empty for a public one.
+	S3CA       string `json:"s3CA"`
+	S3Insecure bool   `json:"s3Insecure"`
+	Skip       bool   `json:"skip"`
 }
 
 // backupState is "configured", "skipped" or "".
@@ -108,7 +113,7 @@ func (s *setupServer) backup(w http.ResponseWriter, r *http.Request) {
 	// Everything is written as *.new first and tried; only a backup that
 	// worked replaces what the timer uses.
 	const pendingSuffix = ".new"
-	pendingFiles := []string{setupBackupConfig, setupBackupRecipients, setupBackupS3Key}
+	pendingFiles := []string{setupBackupConfig, setupBackupRecipients, setupBackupS3Key, setupBackupS3CA}
 	removePending := func() {
 		for _, f := range pendingFiles {
 			_ = os.Remove(filepath.Join(dir, f+pendingSuffix))
@@ -140,7 +145,7 @@ func (s *setupServer) backup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{keyError: "the first backup failed: " + err.Error(), "log": out.String()})
 		return
 	}
-	for _, f := range []string{setupBackupRecipients, setupBackupS3Key} {
+	for _, f := range []string{setupBackupRecipients, setupBackupS3Key, setupBackupS3CA} {
 		from := filepath.Join(dir, f+pendingSuffix)
 		if _, err := os.Stat(from); err == nil {
 			if err := os.Rename(from, filepath.Join(dir, f)); err != nil {
@@ -161,7 +166,7 @@ func (s *setupServer) backup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{cmdBackup: setupBackupConfigured, "log": out.String()})
 }
 
-// write checks the request and writes the recipients and the S3 key into
+// write checks the request and writes the recipients, the S3 key and its CA into
 // dir, with suffix after their names; it returns the configuration for
 // kurnik backup --config that uses those files.
 func (req setupBackupRequest) write(dir, suffix string) ([]byte, error) {
@@ -189,6 +194,11 @@ func (req setupBackupRequest) write(dir, suffix string) ([]byte, error) {
 			[]byte(req.S3AccessKey+":"+req.S3SecretKey+"\n"), 0o600); err != nil {
 			return nil, err
 		}
+		if ca := strings.TrimSpace(req.S3CA); ca != "" {
+			if err := os.WriteFile(filepath.Join(dir, setupBackupS3CA+suffix), []byte(ca+"\n"), 0o600); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return cfg, nil
 }
@@ -212,6 +222,12 @@ func (req setupBackupRequest) config(dir, suffix string) ([]byte, error) {
 		}
 		cfg.S3 = &backupS3Config{Endpoint: strings.TrimSpace(req.S3Endpoint), Region: strings.TrimSpace(req.S3Region),
 			CredentialsFile: filepath.Join(dir, setupBackupS3Key+suffix), Insecure: req.S3Insecure}
+		if ca := strings.TrimSpace(req.S3CA); ca != "" {
+			if _, err := objectstore.Roots([]byte(ca)); err != nil {
+				return nil, err
+			}
+			cfg.S3.CAFile = filepath.Join(dir, setupBackupS3CA+suffix)
+		}
 		if bucket, _, _ := strings.Cut(strings.TrimPrefix(cfg.To, "s3://"), "/"); bucket == "" {
 			return nil, fmt.Errorf("%q names no bucket; write s3://bucket[/prefix]", cfg.To)
 		}

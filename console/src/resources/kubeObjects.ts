@@ -21,6 +21,7 @@ import { KubeObject, KubeObjectInterface } from '@kinvolk/headlamp-plugin/lib/k8
 import {
   ClusterClassObject,
   ClusterObject,
+  EtcdSnapshotObject,
   MachineDeploymentObject,
   MachineObject,
   ProxmoxEnvironmentObject,
@@ -103,6 +104,17 @@ export class ClusterClass extends KubeObject<Kube<ClusterClassObject>> {
   static kind = 'ClusterClass';
   static apiName = 'clusterclasses';
   static apiVersion = 'cluster.x-k8s.io/v1beta2';
+  static isNamespaced = true;
+
+  get spec() {
+    return this.jsonData.spec;
+  }
+}
+
+export class EtcdSnapshot extends KubeObject<Kube<EtcdSnapshotObject>> {
+  static kind = 'EtcdSnapshot';
+  static apiName = 'etcdsnapshots';
+  static apiVersion = 'kurnik.run/v1alpha1';
   static isNamespaced = true;
 
   get spec() {

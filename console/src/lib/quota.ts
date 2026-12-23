@@ -23,6 +23,9 @@ import { ClusterObject, Quota, TenantObject } from '../resources/types';
 export const quotaKeys = ['vcpus', 'memoryGiB', 'diskGiB', 'clusters'] as const;
 export type QuotaKey = (typeof quotaKeys)[number];
 
+/** The quota for backups in GiB when a tenant's has none (tenant_types.go). */
+export const defaultBackupsGiB = 10;
+
 export interface UsageRow {
   key: QuotaKey;
   quota: number;

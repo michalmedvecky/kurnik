@@ -17,7 +17,9 @@ limitations under the License.
 package monitoring
 
 import (
+	"encoding/pem"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -108,6 +110,33 @@ func TestDownloads(t *testing.T) {
 		_ = resp.Body.Close()
 	}
 
+}
+
+// A store with a certificate of its own CA: only the download that names the
+// CA works.
+func TestDownloadsFromStoreWithOwnCA(t *testing.T) {
+	store := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "encrypted")
+	}))
+	defer store.Close()
+	store.Config.ErrorLog = log.New(io.Discard, "", 0)
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: store.Certificate().Raw})
+	secret := func(name string, ca []byte) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Data: map[string][]byte{KeySHA256: []byte(Sum(name)), KeyURL: []byte(store.URL + "/snapshot"), KeyCA: ca}}
+	}
+	d := NewDownloads()
+	if skipped := d.Set([]*corev1.Secret{secret("ca", ca), secret("none", nil), secret("junk", []byte("junk"))}); len(skipped) != 1 || skipped[0] != "junk" {
+		t.Errorf("skipped %v", skipped)
+	}
+	for name, status := range map[string]int{"ca": http.StatusOK, "none": http.StatusBadGateway, "junk": http.StatusUnauthorized} {
+		r := httptest.NewRequest(http.MethodGet, DownloadPath, nil)
+		r.Header.Set("Authorization", "Bearer "+name)
+		w := httptest.NewRecorder()
+		if d.ServeHTTP(w, r); w.Code != status {
+			t.Errorf("%s: %d %s, want %d", name, w.Code, w.Body, status)
+		}
+	}
 }
 
 // A node that reads nothing holds up neither itself nor other tenants.
