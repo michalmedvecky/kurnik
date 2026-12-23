@@ -16,7 +16,11 @@ stay announce `LoadBalancer` addresses. Set `standard-v0.4.0` adds disruption
 budgets and marks the pods whose volume holds nothing to keep, so the cluster
 autoscaler can remove a node they run on. Set `standard-v0.5.0` is the same as
 `standard-v0.4.0`, and set `standard-v0.6.0` too. Set `standard-v0.7.0` pins
-its images by digest.
+its images by digest. Set `standard-v0.8.0` adds MetalLB, whose speakers announce
+the addresses in place of Cilium. Two charts belong together: `kurnik-metallb`
+with the speakers, from our own manifest because MetalLB's chart cannot leave out
+its webhook (decision 0043), and `kurnik-loadbalancer` with the pool, which in a cluster that comes from an older set waits until the speakers run
+before it takes Cilium's announcement policy away.
 A released set never changes
 ([decision 0033](../dev-docs/decisions/0033-class-releases-never-change.md),
 `classes/released.sha256`).

@@ -889,7 +889,7 @@ kind: Cluster
 metadata: {name: %s, namespace: %s}
 spec:
   topology:
-    classRef: {name: standard-v0.7.0, namespace: kurnik-system}
+    classRef: {name: standard-v0.8.0, namespace: kurnik-system}
     version: v1.36.7
     controlPlane: {replicas: %d}
     workers:

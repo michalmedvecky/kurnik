@@ -136,7 +136,7 @@ spec:
 	}
 
 	// The address is watched in two parts, because they fail for different
-	// reasons: without an API its node cannot renew the lease on it, and the
+	// reasons: its node must go on announcing it without an API, and the
 	// worker that announces it goes later.
 	watch := func(what string) func() {
 		stop, silent := make(chan struct{}), make(chan time.Duration, 1)

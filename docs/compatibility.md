@@ -32,11 +32,12 @@ Not tested:
 
 ## Clusters
 
-| | Newest classes `standard-v0.7.0`, `hosted-v0.3.0` |
+| | Newest classes `standard-v0.8.0`, `hosted-v0.4.0` |
 | --- | --- |
 | Kubernetes | v1.36.7 (recommended) and v1.37.4. v1.36.8 is offered too; it was last tested with `standard-v0.4.0`. |
 | Node OS | Ubuntu 24.04, Flatcar. Hosted clusters are tested with Ubuntu only. |
 | Cilium | 1.20.5. Cilium names Kubernetes 1.36 as its newest tested version; with 1.37, kurnik's own tests are the evidence. |
+| MetalLB | 0.16.2, only to announce `LoadBalancer` addresses |
 | Proxmox CSI plugin | chart 0.5.17 on the nodes, controller v0.23.0 |
 | Proxmox cloud controller | v0.16.1 |
 | Cluster autoscaler | v1.37.0 |

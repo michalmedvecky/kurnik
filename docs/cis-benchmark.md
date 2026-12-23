@@ -6,7 +6,7 @@ Use it to answer an auditor, and to see what is left for you to decide.
 
 | | |
 | --- | --- |
-| Classes | `standard-v0.7.0` with Ubuntu and with Flatcar nodes, `hosted-v0.3.0` |
+| Classes | `standard-v0.8.0` with Ubuntu and with Flatcar nodes, `hosted-v0.4.0` |
 | Benchmark | `cis-2.0`, the newest that kube-bench has. It is written for Kubernetes 1.34 and 1.35; these clusters run 1.36 and 1.37 |
 | Tool | [kube-bench](https://github.com/aquasecurity/kube-bench) v0.17.0 |
 
@@ -48,7 +48,7 @@ Every check that is not in this table passes. The verdicts:
 | 5.1.3, 5.1.5, 5.1.6 | standard, hosted | yours | What is found in a new cluster belongs to Kubernetes and to the add-ons, which need the API. |
 | 5.1.7, 5.1.8, 5.1.9, 5.1.10, 5.1.11, 5.1.12, 5.1.13 | standard, hosted | yours | Roles you give to people and applications. |
 | 5.2.1 | standard, hosted | accepted | A question for a person; the answer is yes, Pod Security Admission enforces `baseline` in every namespace that does not choose otherwise. |
-| 5.2.2, 5.2.3, 5.2.5, 5.2.7, 5.2.8, 5.2.9, 5.2.10, 5.2.11, 5.2.12 | standard, hosted | yours | `baseline` refuses most of it; a namespace labelled `restricted` refuses the rest. In a new cluster only the control plane, Cilium, the storage driver and the node metrics use the host. |
+| 5.2.2, 5.2.3, 5.2.5, 5.2.7, 5.2.8, 5.2.9, 5.2.10, 5.2.11, 5.2.12 | standard, hosted | yours | `baseline` refuses most of it; a namespace labelled `restricted` refuses the rest. In a new cluster only the control plane, Cilium, MetalLB, the storage driver and the node metrics use the host. |
 | 5.3.1 | standard, hosted | accepted | A question for a person; the answer is yes, Cilium enforces NetworkPolicies. |
 | 5.3.2 | standard, hosted | yours | kurnik sets none in your namespaces. |
 | 5.4.1, 5.4.2, 5.5.1, 5.6.1, 5.6.2, 5.6.3, 5.6.4 | standard, hosted | yours | How you run your applications. |
