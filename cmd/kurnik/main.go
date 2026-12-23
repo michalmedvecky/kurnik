@@ -39,6 +39,8 @@ func main() {
 		err = runConsole(os.Args[2:])
 	case cmdCluster:
 		err = runCluster(os.Args[2:])
+	case "class":
+		err = runClass(os.Args[2:])
 	case "monitoring":
 		err = runMonitoring(os.Args[2:])
 	case cmdBackup:
@@ -60,7 +62,13 @@ func main() {
 	}
 }
 
-var version = "dev"
+// Set by the release build (scripts/release.sh).
+var (
+	version = "dev"
+	// capmoxImage is the default of --capmox-image: the Proxmox provider
+	// with kurnik's patches. A development build has none.
+	capmoxImage = ""
+)
 
 const usage = `kurnik runs Kubernetes clusters on Proxmox VE.
 
@@ -74,6 +82,8 @@ Commands:
             your kubeconfig.
   cluster restore
             Take a tenant cluster back to a snapshot of its etcd.
+  class prune
+            Remove old cluster class releases that no cluster uses.
   monitoring
             Install or update managed monitoring (Mimir, its object
             store and the monitoring gateway) in an installation.

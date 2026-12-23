@@ -180,33 +180,25 @@ func TestSetupNeedsCode(t *testing.T) {
 		t.Fatalf("POST without the setup header: %d", resp.StatusCode)
 	}
 	first := h.s.code
-	for i := 1; i < setupMaxFails; i++ {
-		if code, _ := h.do("POST", "/api/login", map[string]string{"code": "wrong"}); code != 401 {
+	wrong := map[string]string{"code": "wrong"}
+	for i := 1; i <= setupFreeFails; i++ {
+		if code, _ := h.do("POST", "/api/login", wrong); code != 401 {
 			t.Fatalf("wrong code %d: %d", i, code)
 		}
 		if code, _ := h.do("POST", "/api/login", map[string]string{"code": first}); code != 429 {
 			t.Fatalf("a try right after a wrong one was looked at: %d", code)
 		}
 		h.now = h.now.Add(time.Second)
-		if h.s.code != first {
-			t.Fatalf("code replaced after %d failures", i)
-		}
 	}
-	h.do("POST", "/api/login", map[string]string{"code": "wrong"})
-	if h.s.code == first {
-		t.Fatal("code kept after too many failures")
+	if code, _ := h.do("POST", "/api/login", wrong); code != 401 {
+		t.Fatal("wrong code after the free tries")
 	}
 	h.now = h.now.Add(time.Second)
-	if code, _ := h.do("POST", "/api/login", map[string]string{"code": "wrong"}); code != 401 {
-		t.Fatal("wrong code after replacement")
+	if code, _ := h.do("POST", "/api/login", wrong); code != 429 {
+		t.Fatal("the delay did not grow")
 	}
-	h.now = h.now.Add(time.Second)
-	if code, _ := h.do("POST", "/api/login", map[string]string{"code": "wrong"}); code != 429 {
-		t.Fatal("the delay did not grow after the code was replaced")
-	}
-	h.now = h.now.Add(time.Second)
-	if code, _ := h.do("POST", "/api/login", map[string]string{"code": first}); code != 401 {
-		t.Fatal("old code still accepted")
+	if h.s.code != first {
+		t.Fatal("wrong codes replaced the code: anyone could keep the administrator out")
 	}
 	// Spaces and upper case are accepted, and the code is single use.
 	h.now = h.now.Add(time.Minute)
@@ -224,6 +216,42 @@ func TestSetupNeedsCode(t *testing.T) {
 	}
 	if code, _ := h.do("GET", "/api/state", nil); code != 200 {
 		t.Fatalf("state with session: %d", code)
+	}
+}
+
+// Wrong codes from one address must not delay a sign-in from another.
+func TestSetupWrongCodesDelayOnlyTheirSource(t *testing.T) {
+	h := newSetupHarness(t)
+	login := func(from, code string) int {
+		r := httptest.NewRequest("POST", "/api/login", strings.NewReader(`{"code":"`+code+`"}`))
+		r.RemoteAddr = from
+		w := httptest.NewRecorder()
+		h.s.login(w, r)
+		return w.Code
+	}
+	for range 20 {
+		if got := login("192.0.2.66:1000", "wrong"); got != 401 {
+			t.Fatalf("wrong code: %d", got)
+		}
+		h.now = h.now.Add(64 * time.Second)
+	}
+	login("192.0.2.66:1000", "wrong")
+	if got := login("192.0.2.66:2000", h.s.code); got != 429 {
+		t.Fatalf("another port of the same address: %d", got)
+	}
+	login("[2001:db8::1]:1000", "wrong")
+	if got := login("[2001:db8::ffff]:1000", h.s.code); got != 429 {
+		t.Fatalf("another address of the same /64: %d", got)
+	}
+	if got := login("192.0.2.10:1000", h.s.code); got != 200 {
+		t.Fatalf("right code from another address: %d", got)
+	}
+	// Memory stays bounded, whoever sends the wrong codes.
+	for i := range setupMaxSources + 10 {
+		login(fmt.Sprintf("10.%d.%d.%d:1", i>>16, i>>8&255, i&255), "wrong")
+	}
+	if n := len(h.s.sources); n > setupMaxSources {
+		t.Fatalf("%d sources remembered", n)
 	}
 }
 

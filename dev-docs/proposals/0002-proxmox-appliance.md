@@ -126,11 +126,11 @@ adds its own compressed size, a few GB for an image-builder image. If that
 makes the download too large, templates can be a separate download that
 `kurnik image import` takes.
 
-**OVA** is not offered until it boots unchanged after the Proxmox import.
-Two candidates, both untested: add `sym53c8xx` and `virtio_scsi` to the
-initramfs so the image boots on Proxmox's default controller, or put the
-disks on a SATA controller in the OVF. Even then the OVA has no network
-configuration without DHCP and imports about twenty times slower.
+**OVA** (issue #137): offered next to the qcow2 since it boots unchanged
+after the Proxmox import. Its disks are on a SATA controller in the OVF,
+which Proxmox takes over and the Ubuntu initramfs can drive; CI imports and
+boots it. It still has no network configuration without DHCP and imports
+about twenty times slower, so qcow2 stays the documented path.
 
 ## 5. Compared with today
 
@@ -161,7 +161,7 @@ section 11 even if the appliance is meant as a seed (decision 3 in section
   through its pool) can read it, so the appliance must be in an
   administrators-only pool before its first start, and the docs say so in
   step 2. The code is single use, expires after an hour (a new one appears
-  on the console), and the wizard locks out after a few wrong attempts; it
+  on the console), and the wizard delays the address that sends wrong codes; it
   is gone when the wizard switches itself off.
 - **TLS.** The appliance makes a self-signed certificate on first boot and
   shows its fingerprint on the console, so the administrator can check it

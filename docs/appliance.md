@@ -38,7 +38,7 @@ every node:
   boot. The appliance keeps them on its data disk, so they survive an
   upgrade. `sudo kurnik-appliance-network` opens the dialog again, and
   `sudo kurnik-appliance-network --reset && sudo reboot` hands the network
-  back to cloud-init;
+  back to the cloud-init drive or, without one, to DHCP;
 - outbound HTTPS and DNS from the appliance to the internet (GitHub and
   public container registries, Ubuntu's mirrors), for the install, every
   upgrade and security updates;
@@ -74,8 +74,27 @@ every node:
    the SSH key to work with kurnik after the install.
 4. Start the VM.
 
-The same from a node's shell. VMID 7050, storage `shared`, import storage
-`local`, pool `kurnik-admin`, bridge `vmbr0` and the addresses are
+With the OVA (`kurnik-appliance-<version>.ova`) you skip these settings, but
+the import takes a few minutes instead of seconds. Proxmox extracts it on a
+file-based storage with the content type *Disk image*: add that to the Import
+storage, or choose another one as *Import Working Storage* in the dialog.
+Download it the same way, select it in the Import storage, press *Import*,
+and choose the storage, the bridge and, on the General tab, a VMID outside
+the range kurnik will use. The OVA brings 4 cores, 6 GiB of memory and both
+disks. Before the first start:
+
+- put the VM into the administrators-only pool: Datacenter, Permissions,
+  Pools, the pool, Members, Add, Virtual Machine;
+- under Hardware, edit the network card and tick *Firewall*;
+- add the CloudInit drive of step 3 with your SSH key. You need it to sign in
+  over SSH, which [importing the node template](#node-template) uses, and to
+  give an address where there is no DHCP. Without the drive and without DHCP,
+  the console asks for both; with DHCP and no drive, nobody can sign in until
+  you add one;
+- under Options, turn *QEMU Guest Agent* on.
+
+The same as steps 1 to 4 from a node's shell. VMID 7050, storage `shared`,
+import storage `local`, pool `kurnik-admin`, bridge `vmbr0` and the addresses are
 examples, use yours:
 
 ```shell
@@ -101,8 +120,9 @@ that the browser shows the same fingerprint, then continue. Enter the setup
 code.
 
 The console shows until when the code is valid (an hour). The code works
-once. After it expires, or after five wrong tries, the next attempt makes a
-new one on the console. Wrong codes slow sign-in down.
+once. After it expires, the next attempt makes a new one on the console.
+Wrong codes delay the next try from the same address, by a second at first
+and up to about a minute; from behind the same NAT, that is everyone there.
 
 ## 3. Connect to Proxmox
 
@@ -179,7 +199,8 @@ In the wizard, paste the public key (several, one per line, if more than one
 administrator should be able to restore) and say where backups go:
 
 - `s3://bucket/prefix`, with the S3 endpoint and an access key that may
-  list, write and delete there; or
+  list, write and delete there, and the CA of the store's certificate if it is
+  one of your own; or
 - a directory on a network share mounted on the appliance (NFS, SMB). The
   image has no NFS or SMB client: install one (`sudo apt-get install
   nfs-common`) and mount the share yourself. That mount is set up on the OS
@@ -252,7 +273,10 @@ in upgrade mode.
    qm start 7050
    ```
 
-   Do not touch `scsi1`, the data disk. If backups go to a network share,
+   A VM made from the OVA has its disks on SATA: write `sata0` in place of
+   `scsi0` in all these commands. The new image is still the qcow2.
+
+   Do not touch the data disk, `scsi1` (`sata1` in a VM from the OVA). If backups go to a network share,
    mount it again after the VM is up, as
    [backup.md](backup.md#on-the-appliance) describes: the mount lived on
    the old OS disk, and backups fail until it is back. The same goes for

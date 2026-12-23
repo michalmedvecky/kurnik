@@ -31,4 +31,16 @@ if kubectl auth can-i "${as[@]}" delete clusters.cluster.x-k8s.io -n tenant-team
   echo "an owner can delete another tenant's clusters" >&2
   exit 1
 fi
+# The cluster page's Backups: an owner reads their tenant's and changes none.
+kubectl get "${as[@]}" etcdsnapshots.kurnik.run -n tenant-team-a -o name | grep -q etcdsnapshot.kurnik.run/web-
+for verb in create update delete; do
+  if kubectl auth can-i "${as[@]}" "$verb" etcdsnapshots.kurnik.run -n tenant-team-a >/dev/null 2>&1; then
+    echo "an owner can $verb backups" >&2
+    exit 1
+  fi
+done
+if kubectl auth can-i "${as[@]}" list etcdsnapshots.kurnik.run -n tenant-team-c >/dev/null 2>&1; then
+  echo "an owner can list another tenant's backups" >&2
+  exit 1
+fi
 echo "owner view: ok"

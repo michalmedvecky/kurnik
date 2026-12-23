@@ -40,7 +40,15 @@ first to a copy with a broken chart, where no node may change, then on to a
 good one. An application and the API are asked all the while. CI runs it with
 one control-plane node and with three; three start from `standard-v0.3.0`, the
 first class whose kubeadm waits long enough for a slow machine, so a move of
-three from an older class is not tested.
+three from an older class is not tested. The cluster with three then loses a
+control-plane node and its worker, one after the other: the VMs are switched
+off, and the class's health checks must replace them
+(`lab/node_failure_test.go`).
+
+`lab/cis_test.go`, a step of the lifecycle test, runs kube-bench on a
+control-plane node and a worker and compares what does not pass with the table in
+`docs/cis-benchmark.md`. A class release that changes the results changes the
+table.
 
 `lab/upgrade_test.go` checks that `kurnik init` of a new version leaves a
 running cluster alone (decision 0033): run it with `KURNIK_LAB_UPGRADE=before`
@@ -54,6 +62,12 @@ lifecycle test uses it too) and measures how long the API and a LoadBalancer add
 restores the snapshot from before the upgrade or, with
 `KURNIK_LAB_MIXED_OS=1`, adds a pool of the other operating system. The
 hosted cluster's test upgrades its workers with the same variable.
+
+`lab/conformance_test.go` (`KURNIK_LAB_CONFORMANCE=1`) runs the conformance
+tests of Kubernetes with
+[hydrophone](https://github.com/kubernetes-sigs/hydrophone) against a new
+cluster with two workers. `.github/workflows/conformance.yml` runs it weekly
+for the classes `standard` and `hosted`.
 
 `lab/sizing_test.go` (`KURNIK_LAB_SIZING=1`) measures what managed monitoring
 costs on an installation, for `docs/monitoring-sizing.md`: series and

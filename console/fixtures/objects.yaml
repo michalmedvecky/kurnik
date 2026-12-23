@@ -172,6 +172,7 @@ status:
   - { type: ControlPlaneInitialized, status: "True", reason: Initialized, message: "", lastTransitionTime: "2026-12-16T08:40:00Z" }
   - { type: ControlPlaneAvailable, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-16T08:50:00Z" }
   - { type: WorkersAvailable, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-16T09:00:00Z" }
+  - { type: EtcdBackup, status: "True", reason: Stored, message: "The last snapshot is of 2026-12-22 07:15 UTC. One is taken every 6 h and 28 are kept.", lastTransitionTime: "2026-12-16T09:00:00Z" }
 ---
 # Granted, with an autoscaled pool that is growing: one worker is still
 # being created.
@@ -205,6 +206,7 @@ status:
   - { type: ControlPlaneInitialized, status: "True", reason: Initialized, message: "", lastTransitionTime: "2026-12-16T10:40:00Z" }
   - { type: ControlPlaneAvailable, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-16T10:50:00Z" }
   - { type: WorkersAvailable, status: "False", reason: NotAvailable, message: "1 of 2 workers available", lastTransitionTime: "2026-12-17T09:30:00Z" }
+  - { type: EtcdBackup, status: "False", reason: QuotaUsedUp, message: "The new snapshot does not fit in the tenant's quota for backups, and kurnik deletes none to make room. Lower the annotation kurnik.run/etcd-backup-keep, or ask the platform's administrator for a larger spec.quota.etcdBackups.storageGiB. There is no snapshot of this cluster.", lastTransitionTime: "2026-12-22T06:00:00Z" }
 ---
 # Admitted and paused, waiting for quota.
 apiVersion: cluster.x-k8s.io/v1beta2
@@ -385,3 +387,209 @@ data:
     -----END CERTIFICATE-----
   oidcIssuerURL: https://login.example.com/realms/kurnik
   oidcClientID: kurnik
+---
+# A tenant on the newest class releases: a hosted cluster with Flatcar nodes
+# and an autoscaled pool. Only an administrator sees it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-team-c
+  labels:
+    kurnik.run/tenant: team-c
+---
+apiVersion: kurnik.run/v1alpha1
+kind: Tenant
+metadata:
+  name: team-c
+spec:
+  environmentName: main
+  quota: { vcpus: 100, memoryGiB: 200, diskGiB: 2000, clusters: 5 }
+  network:
+    subnets:
+    - cidr: 192.0.2.0/24
+      gateway: 192.0.2.1
+      addresses: [192.0.2.100-192.0.2.199]
+  storage: [shared]
+  owners: [user:carol@example.com]
+status:
+  namespace: tenant-team-c
+  usage:
+    reserved: { vcpus: 45, memoryGiB: 90, diskGiB: 710, clusters: 3 }
+    measured: { vcpus: 4, memoryGiB: 8, diskGiB: 60 }
+    measuredTime: "2026-12-22T09:55:00Z"
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: Ready
+    message: ""
+    lastTransitionTime: "2026-12-22T08:05:00Z"
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: api
+  namespace: tenant-team-c
+  annotations:
+    kurnik.run/granted: "true"
+    kurnik.run/reserved: '{"vcpus":21,"memoryGiB":42,"diskGiB":310,"clusters":1}'
+spec:
+  controlPlaneEndpoint: { host: 192.0.2.1, port: 30000 }
+  topology:
+    classRef: { name: hosted-v0.2.0, namespace: kurnik-system }
+    version: v1.37.4
+    variables:
+    - { name: nodeOS, value: flatcar }
+    workers:
+      machineDeployments:
+      - class: worker
+        name: base
+        replicas: 1
+      - class: worker
+        name: burst
+        metadata:
+          annotations:
+            cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size: "0"
+            cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size: "2"
+        variables:
+          overrides:
+          - { name: nodeOS, value: ubuntu }
+status:
+  phase: Provisioned
+  conditions:
+  - { type: Available, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-22T09:00:00Z" }
+  - { type: ControlPlaneInitialized, status: "True", reason: Initialized, message: "", lastTransitionTime: "2026-12-22T08:40:00Z" }
+  - { type: EtcdBackup, status: "False", reason: Unsupported, message: "A cluster with a hosted control plane has no backup of its own yet. Its data is in the management cluster and in that cluster's backup.", lastTransitionTime: "2026-12-22T08:40:00Z" }
+---
+# On its way to a newer class release (decision 0038), still cancellable.
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: moving
+  namespace: tenant-team-c
+  annotations:
+    kurnik.run/granted: "true"
+    kurnik.run/reserved: '{"vcpus":12,"memoryGiB":24,"diskGiB":200,"clusters":1}'
+    kurnik.run/class-move: '{"from":["standard-v0.4.0"],"to":"standard-v0.6.0","phase":"Preparing","since":"2026-12-22T10:00:00Z"}'
+spec:
+  paused: true
+  controlPlaneEndpoint: { host: 192.0.2.100, port: 6443 }
+  topology:
+    classRef: { name: standard-v0.6.0, namespace: kurnik-system }
+    version: v1.36.7
+    controlPlane: { replicas: 1 }
+    workers:
+      machineDeployments:
+      - class: worker
+        name: default
+        replicas: 1
+status:
+  phase: Provisioned
+  conditions:
+  - { type: Available, status: "True", reason: Available, message: "", lastTransitionTime: "2026-12-22T09:00:00Z" }
+  - { type: ControlPlaneInitialized, status: "True", reason: Initialized, message: "", lastTransitionTime: "2026-12-22T08:40:00Z" }
+  - { type: ClassMove, status: "True", reason: Preparing, message: "Moving to class standard-v0.6.0: a snapshot of the cluster's etcd is taken first", lastTransitionTime: "2026-12-22T10:00:00Z" }
+---
+# Going back to a backup of its etcd (decision 0039); too late to cancel.
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: restoring
+  namespace: tenant-team-c
+  annotations:
+    kurnik.run/granted: "true"
+    kurnik.run/reserved: '{"vcpus":12,"memoryGiB":24,"diskGiB":200,"clusters":1}'
+    kurnik.run/etcd-restore-snapshot: restoring-20261222-000009
+    kurnik.run/etcd-restore-state: '{"snapshot":"restoring-20261222-000009","time":"2026-12-22T00:00:09Z","phase":"StartingControlPlane","started":"2026-12-22T09:50:00Z","since":"2026-12-22T09:55:00Z"}'
+spec:
+  controlPlaneEndpoint: { host: 192.0.2.101, port: 6443 }
+  topology:
+    classRef: { name: standard-v0.5.0, namespace: kurnik-system }
+    version: v1.36.7
+    controlPlane: { replicas: 1 }
+    workers:
+      machineDeployments:
+      - class: worker
+        name: default
+        replicas: 1
+status:
+  phase: Provisioned
+  conditions:
+  - { type: Available, status: "False", reason: NotAvailable, message: "* ControlPlaneAvailable: the control plane does not answer", lastTransitionTime: "2026-12-22T09:52:00Z" }
+  - { type: ControlPlaneInitialized, status: "False", reason: NotInitialized, message: "The control plane starts anew from a snapshot of etcd", lastTransitionTime: "2026-12-22T09:55:00Z" }
+  - { type: EtcdBackup, status: "True", reason: Stored, message: "The last snapshot is of 2026-12-22 09:50 UTC. One is taken every 6 h and 28 are kept.", lastTransitionTime: "2026-12-22T09:00:00Z" }
+  - { type: EtcdRestore, status: Unknown, reason: StartingControlPlane, message: "Restoring etcd from the snapshot restoring-20261222-000009: the new control plane's first node is being made", lastTransitionTime: "2026-12-22T09:55:00Z" }
+---
+# Backups (decision 0039). fixtures/load.mjs puts in the clusters' UIDs. The
+# last one is of a deleted cluster; it nearly fills team-a's quota.
+apiVersion: kurnik.run/v1alpha1
+kind: EtcdSnapshot
+metadata: { name: web-20261221-180005, namespace: tenant-team-a }
+spec:
+  clusterName: web
+  clusterUID: UID of the cluster
+  time: "2026-12-21T18:00:05Z"
+  reason: scheduled
+  kubernetesVersion: v1.36.7
+  class: standard-v0.1.0
+  sizeBytes: 2811904
+---
+apiVersion: kurnik.run/v1alpha1
+kind: EtcdSnapshot
+metadata: { name: web-20261222-000011, namespace: tenant-team-a }
+spec:
+  clusterName: web
+  clusterUID: UID of the cluster
+  time: "2026-12-22T00:00:11Z"
+  reason: scheduled
+  kubernetesVersion: v1.36.7
+  class: standard-v0.1.0
+  sizeBytes: 2830336
+---
+apiVersion: kurnik.run/v1alpha1
+kind: EtcdSnapshot
+metadata: { name: web-20261222-071530, namespace: tenant-team-a }
+spec:
+  clusterName: web
+  clusterUID: UID of the cluster
+  time: "2026-12-22T07:15:30Z"
+  reason: before-v1.36.8
+  kubernetesVersion: v1.36.7
+  class: standard-v0.1.0
+  sizeBytes: 2830912
+---
+apiVersion: kurnik.run/v1alpha1
+kind: EtcdSnapshot
+metadata: { name: old-20261219-060002, namespace: tenant-team-a }
+spec:
+  clusterName: old
+  clusterUID: 00000000-0000-4000-8000-000000000001
+  time: "2026-12-19T06:00:02Z"
+  reason: scheduled
+  kubernetesVersion: v1.36.7
+  class: standard-v0.1.0
+  sizeBytes: 10520000000
+  expires: "2026-12-27T10:00:00Z"
+---
+apiVersion: kurnik.run/v1alpha1
+kind: EtcdSnapshot
+metadata: { name: restoring-20261222-000009, namespace: tenant-team-c }
+spec:
+  clusterName: restoring
+  clusterUID: UID of the cluster
+  time: "2026-12-22T00:00:09Z"
+  reason: scheduled
+  kubernetesVersion: v1.36.7
+  class: standard-v0.5.0
+  sizeBytes: 2912256
+---
+apiVersion: kurnik.run/v1alpha1
+kind: EtcdSnapshot
+metadata: { name: restoring-20261222-095003, namespace: tenant-team-c }
+spec:
+  clusterName: restoring
+  clusterUID: UID of the cluster
+  time: "2026-12-22T09:50:03Z"
+  reason: before-restore
+  kubernetesVersion: v1.36.7
+  class: standard-v0.5.0
+  sizeBytes: 2914304

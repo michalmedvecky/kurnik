@@ -18,6 +18,8 @@ package main
 
 import (
 	"encoding/json"
+	"encoding/pem"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,11 +52,28 @@ func TestGatewayAddress(t *testing.T) {
 
 func itoa(i int) string { b, _ := json.Marshal(i); return string(b) }
 
+// testCA is a file with a certificate.
+func testCA(t *testing.T) string {
+	srv := httptest.NewUnstartedServer(nil)
+	srv.StartTLS()
+	defer srv.Close()
+	file := filepath.Join(t.TempDir(), "ca.pem")
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(file, ca, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
 func TestMonitoringValidate(t *testing.T) {
 	creds := filepath.Join(t.TempDir(), "s3")
 	_ = os.WriteFile(creds, []byte("key:secret\n"), 0o600)
 	bad := filepath.Join(t.TempDir(), "bad")
 	_ = os.WriteFile(bad, []byte("key-only\n"), 0o600)
+	own := func(s siteS3) monitoringOptions {
+		s.endpoint, s.bucket, s.credentialsFile = "s3.example.org", "b", creds
+		return monitoringOptions{enabled: true, s3: s}
+	}
 	for _, c := range []struct {
 		o  monitoringOptions
 		ok bool
@@ -70,6 +89,11 @@ func TestMonitoringValidate(t *testing.T) {
 			s3: siteS3{endpoint: "https://s3.example.org", bucket: "b", credentialsFile: creds}}, false},
 		{monitoringOptions{enabled: true, s3: siteS3{endpoint: "s3.example.org", credentialsFile: creds}}, false},
 		{monitoringOptions{enabled: true, s3: siteS3{endpoint: "s3.example.org", bucket: "b", credentialsFile: bad}}, false},
+		{own(siteS3{caFile: testCA(t)}), true},
+		{own(siteS3{caFile: testCA(t), insecure: true}), false},
+		{own(siteS3{caFile: creds}), false},
+		{own(siteS3{caFile: "missing"}), false},
+		{monitoringOptions{enabled: true, s3: siteS3{caFile: testCA(t)}}, false},
 	} {
 		if err := c.o.validate(); (err == nil) != c.ok {
 			t.Errorf("%+v: %v, want ok=%v", c.o, err, c.ok)

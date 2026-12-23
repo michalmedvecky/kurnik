@@ -38,6 +38,11 @@ limitations under the License.
 // (KURNIK_LAB_MOVE=1) and TestEtcdRestore (KURNIK_LAB_ETCD_RESTORE=1) three
 // control-plane nodes; run those tests alone (-run) then.
 //
+// Optional: KURNIK_LAB_CONSOLE is the address that kurnik console prints, without
+// the last slash. TestClassMove and TestKubernetesUpgrade then work in it with a
+// browser, signed in with the kubeconfig context KURNIK_LAB_CONSOLE_CONTEXT, a
+// user in KURNIK_LAB_OWNER_GROUP. Needs Node.js, Chrome and npm ci in console/.
+//
 // Optional: KURNIK_LAB_NODE_OS=flatcar makes the nodes Flatcar instead of
 // Ubuntu (class variable nodeOS); its node template must be imported.
 //
@@ -178,7 +183,7 @@ func TestTenantClusterLifecycle(t *testing.T) {
 	t.Logf("tenant %s", l.tenant)
 
 	// 1. A tenant, with 10 GiB of disk beyond what its cluster reserves, for volumes.
-	l.must(fmt.Sprintf(`apiVersion: kurnik.run/v1alpha1
+	tenantFile := fmt.Sprintf(`apiVersion: kurnik.run/v1alpha1
 kind: Tenant
 metadata: {name: %[1]s}
 spec:
@@ -193,7 +198,8 @@ spec:
       loadBalancerAddresses: [%[3]s.200-%[3]s.219]
     snat: true
   storage: [%[4]s]
-`, l.tenant, l.environment, l.subnet, l.storage, l.owners), "apply", "-f", "-")
+`, l.tenant, l.environment, l.subnet, l.storage, l.owners)
+	l.must(tenantFile, gitOpsApply...)
 	tenantDeleted := false
 	t.Cleanup(func() {
 		if !tenantDeleted && os.Getenv("KURNIK_LAB_KEEP") == "" {
@@ -314,7 +320,7 @@ spec:
 	l.must("", append([]string{"-n", l.ns, "delete", "cluster", "--wait=true", "--timeout=3m"}, names...)...)
 
 	// 3. A cluster that fits.
-	l.must(l.clusterFile("app", 1), "apply", "-f", "-")
+	l.must(l.clusterFile("app", 1), gitOpsApply...)
 	dir := t.TempDir()
 	kubeconfig := filepath.Join(dir, "app.kubeconfig")
 	l.eventually("workload kubeconfig", 20*time.Minute, func() string {
@@ -337,6 +343,9 @@ spec:
 		}
 		return ""
 	})
+
+	l.gitOpsCheck(tenantFile, "tenant/"+l.tenant)
+	l.gitOpsCheck(l.clusterFile("app", 1), "-n", l.ns, "cluster/app")
 
 	images, _ := wl("", "get", "nodes", "-o", "jsonpath={range .items[*]}{.status.nodeInfo.osImage}{\"\\n\"}{end}")
 	want := map[string]string{"ubuntu": "Ubuntu ", "flatcar": "Flatcar "}[nodeOS()]
@@ -371,6 +380,9 @@ spec:
 		}
 		return ""
 	})
+
+	// 3d'. The CIS benchmark finds what docs/cis-benchmark.md says.
+	l.cisChecks("standard", wl)
 
 	// 3e. Add-ons let the cluster autoscaler empty their node: each budget
 	// finds its pods, and those with a volume are marked as movable.
@@ -891,10 +903,38 @@ func (l *lab) clusterFile(name string, workers int) string {
     - {name: workerSize, value: {vcpus: 4, memoryGiB: %[1]s, diskGiB: 60}}
 `, m)
 	}
+	return atVersion(f)
+}
+
+// atVersion sets KURNIK_LAB_KUBERNETES_VERSION, if given, in a cluster's file.
+func atVersion(f string) string {
 	if v := os.Getenv("KURNIK_LAB_KUBERNETES_VERSION"); v != "" {
-		f = strings.Replace(f, "version: v1.36.7", "version: "+v, 1)
+		return strings.Replace(f, "version: v1.36.7", "version: "+v, 1)
 	}
 	return f
+}
+
+// gitOpsApply applies a file as a GitOps tool does (docs/gitops.md).
+var gitOpsApply = []string{"apply", "--server-side", "--force-conflicts", "--field-manager=gitops", "-f", "-"}
+
+// gitOpsCheck applies an object's file again: it must see no difference and change nothing, whatever
+// kurnik and Cluster API have written into the object since.
+func (l *lab) gitOpsCheck(file string, object ...string) {
+	l.t.Helper()
+	generation := func() string {
+		return l.jsonpath(append([]string{"get", "-o", "jsonpath={.metadata.generation}"}, object...)...)
+	}
+	before := generation()
+	for range 2 {
+		out, err := l.kubectl(file, "diff", "--server-side", "--force-conflicts", "--field-manager=gitops", "-f", "-")
+		if err != nil {
+			l.t.Errorf("a GitOps tool would change %v: %v\n%s", object, err, out)
+		}
+		l.must(file, gitOpsApply...)
+	}
+	if after := generation(); before == "" || after != before {
+		l.t.Errorf("applying the file of %v again made generation %s of %s", object, after, before)
+	}
 }
 
 const smokeYAML = `apiVersion: v1

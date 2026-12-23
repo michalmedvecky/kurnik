@@ -34,7 +34,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
       - name: mimir
-        image: grafana/mimir:3.2.7
+        image: grafana/mimir:3.2.7@sha256:f040b3af6573f8f84403888ff121b45f0d981369622a5f93740d157367346fa6
         args: ["-config.file=/etc/mimir/mimir.yaml", "-config.expand-env=true"]
         envFrom:
         - secretRef: { name: mimir-s3 }
@@ -55,6 +55,7 @@ spec:
         volumeMounts:
         - { name: config, mountPath: /etc/mimir, readOnly: true }
         - { name: limits, mountPath: /etc/mimir-limits, readOnly: true }
+        - { name: s3-ca, mountPath: /etc/mimir-s3, readOnly: true }
         - { name: data, mountPath: /data }
         # Alertmanager validates a tenant's configuration in a temporary
         # directory; the root filesystem is read-only.
@@ -65,6 +66,13 @@ spec:
       # Written by the operator from every Tenant's spec.quota.metrics.
       - name: limits
         configMap: { name: kurnik-mimir-limits }
+      # The CA of a site's own store, if it has one; else empty.
+      - name: s3-ca
+        secret:
+          secretName: mimir-s3
+          optional: true
+          items:
+          - { key: MIMIR_S3_CA, path: ca.crt }
       - name: data
         persistentVolumeClaim: { claimName: mimir-data }
       - name: tmp
