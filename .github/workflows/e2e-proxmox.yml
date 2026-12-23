@@ -6,12 +6,13 @@ name: End-to-end on nested Proxmox
 # Of the documentation, only what the suite reads starts it.
 on:
   # The console has its own workflow. Two legs work in it, but a change of the
-  # console alone does not take the whole suite.
+  # console alone does not take the whole suite. The full install has its own
+  # workflow too, and the suite uses nothing of it.
   push:
     branches: [main]
-    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
+    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!test/full-install/**', '!.github/workflows/full-install.yml', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
   pull_request:
-    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
+    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!test/full-install/**', '!.github/workflows/full-install.yml', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
   workflow_dispatch:
 
 permissions: {}

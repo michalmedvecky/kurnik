@@ -85,5 +85,8 @@ unit checks against a fake Proxmox that need no lab:
 `go test -tags=lab -run 'TestPrivilege|TestClassify|TestForeign|TestChangeForm' ./test/lab/`, run by
 `scripts/check`.
 
+`full-install/` follows `docs/install.md` from its first step to its last in
+one installation of the default size, weekly in CI; see its README.
+
 `nested/` runs `lab/` in CI against a Proxmox VE that runs in a virtual
 machine on the runner; see its README.

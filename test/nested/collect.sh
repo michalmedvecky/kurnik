@@ -15,8 +15,9 @@ pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o Co
 # Why a node VM never answered: stop the first running node VM, or of more
 # than two (several control-plane nodes) the one started last, and read its
 # disk. Safe here because the suite has ended and the run keeps nothing.
-# First, before the test's cleanup removes the VM.
-pve 'ids=$(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1}"); id=$(echo "$ids" | head -1)
+# First, before the test's cleanup removes the VM. COLLECT_GUEST=0 leaves the
+# VMs alone, for a run that goes on.
+[ "${COLLECT_GUEST:-1}" = 0 ] || pve 'ids=$(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1}"); id=$(echo "$ids" | head -1)
   [ "$(echo "$ids" | wc -l)" -le 2 ] || id=$(for i in $ids; do echo "$(qm status $i --verbose | sed -n "s/^uptime: //p") $i"; done | sort -n | awk "NR == 1 {print \$2}")
   [ -n "$id" ] || exit 0
   echo "== VM $id: $(qm status $id --verbose | grep -E "^(uptime|qmpstatus)" | tr "\n" " ")"; qm stop "$id" --timeout 30 >/dev/null 2>&1
