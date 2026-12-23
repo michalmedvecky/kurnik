@@ -13,7 +13,7 @@ together on a Proxmox VE in CI, except where a row says otherwise.
 
 ## Clusters
 
-| | Newest classes `standard-v0.6.0`, `hosted-v0.2.0` |
+| | Newest classes `standard-v0.7.0`, `hosted-v0.3.0` |
 | --- | --- |
 | Kubernetes | v1.36.7 (recommended) and v1.37.4. v1.36.8 is offered too; it was last tested with `standard-v0.4.0`. |
 | Node OS | Ubuntu 24.04, Flatcar. Hosted clusters are tested with Ubuntu only. |
@@ -24,7 +24,7 @@ together on a Proxmox VE in CI, except where a row says otherwise.
 | Prometheus agent | v3.17.0 |
 
 Clusters of both newest classes pass the conformance tests of Kubernetes
-v1.37.4: all 462 tests on 2026-12-22, repeated weekly in CI.
+v1.37.4: all 462 tests on 2026-12-23, repeated weekly in CI.
 
 Older classes stay installed for the clusters that use them, with their own
 versions; [move a cluster](class-moves.md) to get newer ones.
