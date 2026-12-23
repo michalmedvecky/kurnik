@@ -1,7 +1,7 @@
 # What proves the install page, and what does not
 
-The commands of [Install kurnik, step by step](../docs/install.md) were run by script twice on 2026-12-22,
-with kurnik at 9078e22, on a throwaway Proxmox VE 9.3 in CI (the container of
+The commands of [Install kurnik, step by step](../docs/install.md) were run by script on 2026-12-23,
+with kurnik at 136c07a (and twice the day before, at 9078e22), on a throwaway Proxmox VE 9.3 in CI (the container of
 [`test/nested`](../test/nested/README.md)). Not done as written: `test/nested` prepared Proxmox and only the
 checks of step 1 were run, without the one of IP forwarding; a separate CI job built the node image with the
 page's script; tools that the CI machine already had were kept. Team 5 owns this page. Update it when the
@@ -29,7 +29,8 @@ Most of this needs real hardware:
   machines as on a large node, but idle nodes touch only part of their memory. The rest came from swap, from merging
   equal pages, and from dropping the nodes' page caches when memory was short. Clusters under load at these
   sizes were not run.
-- **Times.** On that machine a cluster was `Available` after 4 to 5 minutes. A slow disk or link changes that.
+- **Times.** On that machine a cluster was `Available` after 4 to 8 minutes. A slow disk or link changes that; on a
+  host whose CPUs are fully taken a node can also be replaced or never become ready ([#226](https://github.com/michalmedvecky/kurnik/issues/226)).
 - **Several Proxmox nodes:** an SDN zone that spans nodes, placement, and the loss of a node.
 - **Shared storage** (LVM on a SAN, Ceph, NFS). The run used thin LVM on one node.
 - **Proxmox on its own kernel and network.** The container uses the CI machine's kernel and a virtual bridge,
