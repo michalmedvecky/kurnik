@@ -199,7 +199,15 @@ spec:
 	} else {
 		l.upgradeRestoreCheck(to, smoke, wl)
 	}
-	l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
+	if console() != "" {
+		// Its owner agrees to lose a volume that is to be kept.
+		pv, _ := wl("", "get", "pvc", "smoke", "-o", "jsonpath={.spec.volumeName}")
+		handle, _ := wl("", "get", "pv", pv, "-o", "jsonpath={.spec.csi.volumeHandle}")
+		l.inConsole("app", "delete", l.retain(pv, handle, wl))()
+		l.must("", "-n", l.ns, "wait", "cluster/app", "--for=delete", "--timeout=15m")
+	} else {
+		l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
+	}
 	if left, err := poolMembers(ctx, px, pool); err != nil || len(left) > 0 {
 		t.Errorf("pool %s after the cluster is gone: %+v %v", pool, left, err)
 	}

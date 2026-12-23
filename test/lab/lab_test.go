@@ -1225,19 +1225,27 @@ spec:
 		disk, _ = wl("", "get", "pv", pv, "-o", "jsonpath={.spec.csi.volumeHandle}")
 		return ""
 	})
-	disk = disk[strings.LastIndex(disk, "/")+1:]
-	if !strings.HasPrefix(disk, "vm-") {
-		l.t.Fatalf("PersistentVolume %s names no disk: %q", pv, disk)
-	}
-	if out, err := wl("", "patch", "pv", pv, "-p", `{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}`); err != nil {
-		l.t.Fatalf("retaining %s: %v\n%s", pv, err, out)
-	}
+	disk = l.retain(pv, disk, wl)
 	owner := []string{"--as=e2e-owner", "--as-group=" + l.owners, "-n", l.ns}
 	out, err := l.kubectl("", append(owner, "delete", "cluster", cluster, "--wait=false")...)
 	if err == nil || !strings.Contains(out, "[RetainedVolumes]") || !strings.Contains(out, disk) {
 		l.t.Fatalf("deleting a cluster with the retained volume %s: %v\n%s", disk, err, out)
 	}
 	l.must("", append(owner, "annotate", "cluster", cluster, controller.AnnotationDeleteRetained+"=true")...)
+}
+
+// retain gives a PersistentVolume the reclaim policy Retain and returns the
+// name of its disk; handle is what its CSI driver calls it.
+func (l *lab) retain(pv, handle string, wl func(string, ...string) (string, error)) string {
+	l.t.Helper()
+	disk := handle[strings.LastIndex(handle, "/")+1:]
+	if !strings.HasPrefix(disk, "vm-") {
+		l.t.Fatalf("PersistentVolume %s names no disk: %q", pv, handle)
+	}
+	if out, err := wl("", "patch", "pv", pv, "-p", `{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}`); err != nil {
+		l.t.Fatalf("retaining %s: %v\n%s", pv, err, out)
+	}
+	return disk
 }
 
 // taskLogCheck reads the task log with the tenant's CSI and cloud controller
