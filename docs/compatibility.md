@@ -11,6 +11,25 @@ together on a Proxmox VE in CI, except where a row says otherwise.
 | Proxmox VE | 9.2 or later, with `libpve-access-control` 9.2.3 or later. CI runs one node with the newest packages of Proxmox VE 9; several nodes are not tested there. |
 | Management host | Linux on amd64 with Docker, [kind](https://kind.sigs.k8s.io) v0.33.0, `clusterctl` v1.15.0 |
 
+## What this version does not do, or nobody has tested
+
+The tests in CI run on one Proxmox node with local storage.
+
+Not there yet:
+
+- kurnik does not register node VMs with Proxmox HA. When a Proxmox node
+  fails, nothing restarts its VMs elsewhere;
+- kurnik does not keep the control-plane nodes of a cluster on different
+  Proxmox nodes.
+
+Not tested:
+
+- clusters over several Proxmox nodes. They need a tenant network that spans
+  the nodes, see [Install](install.md);
+- volumes on shared LVM (iSCSI or Fibre Channel) that move to another Proxmox
+  node. Creating, attaching and expanding them worked in a trial on one node;
+- other shared storage, such as Ceph or NFS.
+
 ## Clusters
 
 | | Newest classes `standard-v0.6.0`, `hosted-v0.2.0` |

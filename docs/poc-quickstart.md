@@ -497,16 +497,16 @@ removed the volume is deleted. To keep the volume instead, set the
 PersistentVolume's `persistentVolumeReclaimPolicy` to `Retain` in the
 workload cluster, then delete the request.
 
-Deleting the cluster deletes its VMs and volumes. Once its VMs are gone,
-the cluster stays until kurnik has deleted its volumes: the event
-`VolumesDeleted` lists them, and `VolumeCleanupFailed` says why it cannot yet
-(`kubectl -n tenant-<tenant> events --for cluster/<cluster>`). kurnik retries
-by itself. Delete the `Cluster`
-itself, not one of its parts: deleting a `ProxmoxCluster`, control plane,
-`Machine` or other object of a running cluster is refused with
-`[PartOfCluster]`, because it would leave the cluster half deleted. To
-replace a broken node on purpose, an admin annotates its `Machine` and then
-deletes it; Cluster API creates a new one:
+Deleting the cluster deletes its VMs and all its volumes, also those whose
+reclaim policy is `Retain`: copy data you want to keep first. Once its VMs
+are gone, the cluster stays until kurnik has deleted its volumes: the event
+`VolumesDeleted` lists them, and `VolumeCleanupFailed` says why it cannot
+yet (`kubectl -n tenant-<tenant> events --for cluster/<cluster>`). kurnik
+retries by itself. Delete the `Cluster` itself, not one of its parts:
+deleting a `ProxmoxCluster`, control plane, `Machine` or other object of a
+running cluster is refused with `[PartOfCluster]`, because it would leave
+the cluster half deleted. To replace a broken node on purpose, an admin
+annotates its `Machine` and then deletes it; Cluster API creates a new one:
 
 ```shell
 kubectl -n tenant-<tenant> annotate machine <machine> kurnik.run/allow-part-delete=true
