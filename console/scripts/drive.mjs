@@ -1,0 +1,221 @@
+/*
+ * Copyright 2026 The kurnik authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Works a cluster's page as a person does: opens it in Chrome, presses the
+// buttons, and follows on the page what comes of it. For the end-to-end suite
+// (test/lab) and for trying a change against any API server.
+//
+//   node scripts/drive.mjs URL CONTEXT NAMESPACE CLUSTER ACTION
+//
+// URL is where Headlamp serves the console and CONTEXT the kubeconfig context
+// it signs in with. ACTION is one of
+//   schedule HOURS KEEP   changes the backup schedule
+//   upgrade VERSION       upgrades Kubernetes and follows until all nodes are done
+//   move CLASS            moves to the class and follows until the move is over
+//   restore SNAPSHOT      restores from the backup and follows until it is over
+//
+// It prints "started" once the platform has taken the change, then each new
+// text of the progress. Exit status 1: something was not as it should be; what
+// the page showed is printed. CHROME names the browser, SHOTS a directory for
+// screenshots, FOLLOW_MINUTES how long to follow (60).
+import puppeteer from 'puppeteer-core';
+
+const [url, context, namespace, cluster, action, ...args] = process.argv.slice(2);
+const actions = {
+  schedule: {
+    open: 'Change the schedule',
+    fill: async () => {
+      await type('#kurnik-backup-hours', args[0]);
+      await type('#kurnik-backup-keep', args[1]);
+    },
+    submit: 'Save the schedule',
+  },
+  upgrade: {
+    open: 'Upgrade Kubernetes',
+    fill: () => choose('#kurnik-upgrade-version', args[0]),
+    submit: 'Upgrade the cluster',
+    progress: `Upgrade to Kubernetes ${args[0]}`,
+  },
+  move: {
+    open: 'Move to a newer class',
+    fill: () => choose('#kurnik-move-target', args[0]),
+    submit: 'Move the cluster',
+    progress: `Move to class ${args[0]}`,
+  },
+  restore: {
+    open: 'Restore',
+    row: args[0],
+    // The field appears with the platform's answer.
+    fill: () => type('#kurnik-restore-confirm', cluster),
+    submit: 'Restore the cluster',
+    progress: 'Restore from backup',
+  },
+};
+const act = actions[action];
+if (!act || !args[0] || (action === 'schedule' && !args[1])) {
+  console.error('usage: drive.mjs URL CONTEXT NAMESPACE CLUSTER schedule|upgrade|move|restore ...');
+  process.exit(2);
+}
+
+const browser = await puppeteer.launch({
+  executablePath: process.env.CHROME || '/usr/bin/google-chrome',
+  args: ['--no-sandbox', '--lang=en'],
+  defaultViewport: { width: 1400, height: 1800 },
+});
+const page = await browser.newPage();
+const pageErrors = [];
+page.on('pageerror', e => pageErrors.push(e.message));
+
+const shot = async name =>
+  process.env.SHOTS && page.screenshot({ path: `${process.env.SHOTS}/${action}-${name}.png` });
+
+/** Waits until fn, run in the page, returns something true, and returns that. */
+async function until(what, fn, params = [], seconds = 60) {
+  try {
+    const handle = await page.waitForFunction(
+      fn,
+      { timeout: seconds * 1000, polling: 500 },
+      ...params
+    );
+    return await handle.jsonValue();
+  } catch (err) {
+    throw new Error(`waited ${seconds} s for ${what}: ${err.message}`);
+  }
+}
+
+/** Presses an enabled button; within a table's row when one is given. */
+const press = (label, scope = 'body', row = '') =>
+  until(
+    `the button "${label}"`,
+    (label, scope, row) => {
+      const all = [...document.querySelectorAll(`${scope} button`)];
+      const button = all.find(
+        b =>
+          b.textContent.trim() === label &&
+          !b.disabled &&
+          (!row || b.closest('tr')?.textContent.includes(row))
+      );
+      button?.click();
+      return !!button;
+    },
+    [label, scope, row]
+  );
+
+async function type(selector, text) {
+  await page.waitForSelector(selector, { timeout: 60_000 });
+  await page.focus(selector);
+  await page.keyboard.down('Control');
+  await page.keyboard.press('a');
+  await page.keyboard.up('Control');
+  await page.keyboard.type(text);
+}
+
+/** Picks a value of a MUI select, which is a list that opens. */
+async function choose(selector, value) {
+  await page.waitForSelector(selector, { timeout: 60_000 });
+  await page.click(selector);
+  await until(
+    `the choice "${value}"`,
+    value => {
+      const option = [...document.querySelectorAll('[role=option]')].find(
+        o => o.textContent.trim() === value
+      );
+      option?.click();
+      return !!option;
+    },
+    [value]
+  );
+  await until('the list to close', () => !document.querySelector('[role=option]'));
+}
+
+/** The text of the section with this title; '' when the page has none. */
+const section = title =>
+  page.evaluate(title => {
+    const heading = [...document.querySelectorAll('h1,h2,h3')].find(h =>
+      h.textContent.trim().startsWith(title)
+    );
+    let box = heading;
+    // Up to the box that holds more than the heading.
+    while (box && box.innerText.trim() === heading.innerText.trim()) {
+      box = box.parentElement;
+    }
+    return box?.innerText.replace(/\s+/g, ' ').trim() ?? '';
+  }, title);
+
+async function follow(title) {
+  const end = Date.now() + Number(process.env.FOLLOW_MINUTES || 60) * 60_000;
+  let last = '';
+  let gone = 0;
+  for (let n = 0; ; ) {
+    const text = await section(title);
+    if (text && text !== last) {
+      console.log(`${new Date().toISOString().slice(11, 19)} ${text}`);
+      await shot(`progress-${n++}`);
+      last = text;
+    }
+    // Away for a moment is not over: an upgrade has no old node for a while
+    // when a pool grows, and the page may be reading its lists again.
+    gone = text ? 0 : gone + 1;
+    if (last && gone >= 15) {
+      return;
+    }
+    if (!last && gone >= 60) {
+      throw new Error(`the page never showed "${title}"`);
+    }
+    if (Date.now() > end) {
+      throw new Error(`"${title}" is still on the page; last: ${last}`);
+    }
+    await new Promise(r => setTimeout(r, 2000));
+  }
+}
+
+let failed = false;
+try {
+  await page.goto(`${url}/c/${context}/kurnik/clusters/${namespace}/${cluster}`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await press(act.open, 'body', act.row);
+  await page.waitForSelector('[role=dialog]', { timeout: 60_000 });
+  await act.fill();
+  // The button waits for the platform's answer to a dry run.
+  await until(
+    `"${act.submit}" to be allowed`,
+    label =>
+      [...document.querySelectorAll('[role=dialog] button')].some(
+        b => b.textContent.trim() === label && !b.disabled
+      ),
+    [act.submit]
+  );
+  await shot('dialog');
+  await press(act.submit, '[role=dialog]');
+  await until('the dialog to close', () => !document.querySelector('[role=dialog]'));
+  console.log('started');
+  if (act.progress) {
+    await follow(act.progress);
+  }
+  await shot('done');
+  if (pageErrors.length) {
+    throw new Error(`errors in the page: ${pageErrors.join('; ')}`);
+  }
+} catch (err) {
+  failed = true;
+  console.error(err.message);
+  await shot('failed').catch(() => {});
+  console.error(await page.evaluate(() => document.body.innerText).catch(() => ''));
+} finally {
+  await browser.close();
+}
+process.exit(failed ? 1 : 0);

@@ -165,9 +165,7 @@ spec:
 	}
 
 	// 2. To the broken release: the condition names the chart, no node goes.
-	if out, err := l.moveTo(moveBroken); err != nil {
-		t.Fatalf("the move to %s was refused: %s", moveBroken, out)
-	}
+	shown := l.startMove(moveBroken)
 	l.eventually("the condition names the broken chart", 10*time.Minute, func() string {
 		cond := l.moveCondition()
 		if !strings.Contains(cond, "metrics-server") || !strings.HasPrefix(cond, "UpdatingAddons") {
@@ -188,9 +186,7 @@ spec:
 
 	// 3. On to the fixed release: add-ons, control plane, workers.
 	start := time.Now()
-	if out, err := l.moveTo(moveFixed); err != nil {
-		t.Fatalf("sending the cluster on to %s was refused: %s", moveFixed, out)
-	}
+	shownFixed := l.startMove(moveFixed)
 	restarted, last := false, ""
 	l.eventually("the cluster has moved", 40*time.Minute, func() string {
 		cond := l.moveCondition()
@@ -216,6 +212,8 @@ spec:
 		return ""
 	})
 	t.Logf("the move from %s to %s took %s", from, moveFixed, time.Since(start).Round(time.Second))
+	shown() // It ended when the page had another move to show.
+	shownFixed()
 	if !restarted {
 		t.Error("the operator was not restarted: the phase ReplacingControlPlane was not seen")
 	}
@@ -277,6 +275,20 @@ func (l *lab) testRelease(name, movesFrom, badChart string) (class, addons strin
 		addons = change(addons, "  chartName: "+badChart+"\n", "  chartName: "+badChart+"-does-not-exist\n")
 	}
 	return class, addons
+}
+
+// startMove sends the cluster to another class, in the web console when there
+// is one. The function it returns waits until the console shows the move no
+// more.
+func (l *lab) startMove(class string) (finished func()) {
+	l.t.Helper()
+	if console() != "" {
+		return l.inConsole(moveName, "move", class)
+	}
+	if out, err := l.moveTo(class); err != nil {
+		l.t.Fatalf("the move to %s was refused: %s", class, out)
+	}
+	return func() {}
 }
 
 // moveTo sets the cluster's class as an owner of the tenant.

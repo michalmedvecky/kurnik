@@ -18,38 +18,12 @@ kurnik() { (cd .. && go run ./cmd/kurnik "$@"); }
 cleanup() {
   kurnik console --stop >/dev/null 2>&1 || true
   kubectl config delete-context team-a-owner >/dev/null 2>&1 || true
-  kubectl config delete-user console-alice >/dev/null 2>&1 || true
-  kubectl delete csr console-alice --ignore-not-found >/dev/null 2>&1 || true
+  kubectl config delete-user team-a-owner >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
 
-# A client certificate for alice in group team-a-owners, signed by the
-# cluster's CA, as an owner gets one from the platform.
-openssl req -new -newkey rsa:2048 -nodes -keyout "$work/alice.key" -out "$work/alice.csr" \
-  -subj "/O=team-a-owners/CN=alice" 2>/dev/null
-kubectl delete csr console-alice --ignore-not-found >/dev/null
-kubectl create -f - >/dev/null <<YAML
-apiVersion: certificates.k8s.io/v1
-kind: CertificateSigningRequest
-metadata: {name: console-alice}
-spec:
-  request: $(base64 -w0 <"$work/alice.csr")
-  signerName: kubernetes.io/kube-apiserver-client
-  usages: [client auth]
-YAML
-kubectl certificate approve console-alice >/dev/null
-for _ in $(seq 30); do
-  kubectl get csr console-alice -o jsonpath='{.status.certificate}' | base64 -d >"$work/alice.crt"
-  [ -s "$work/alice.crt" ] && break
-  sleep 1
-done
-[ -s "$work/alice.crt" ] || { echo "the CSR for alice was not signed" >&2; exit 1; }
-cluster="$(kubectl config view --minify -o jsonpath='{.contexts[0].context.cluster}')"
-# The owner's key stays in a file: kurnik console reads it into its copy.
-kubectl config set-credentials console-alice \
-  --client-certificate="$work/alice.crt" --client-key="$work/alice.key" >/dev/null
-kubectl config set-context team-a-owner --cluster="$cluster" --user=console-alice >/dev/null
+scripts/owner-context team-a-owner alice team-a-owners "$work"
 
 kurnik console --image "$image" --port "$port" --context "$admin" --context team-a-owner
 
