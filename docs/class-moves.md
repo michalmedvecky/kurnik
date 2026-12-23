@@ -61,6 +61,8 @@ because the move makes every pod again:
   `privileged`.
 - A pod can have 4096 processes and threads.
 - New Services cannot set `spec.externalIPs`. Existing ones keep theirs.
+- An override of the variable `oidc` for the control plane or a node pool must go
+  before the move.
 - Sign-in tokens that live longer than 24 hours, or than the administrator's
   `--oidc-max-token-lifetime`, are refused. A cluster that uses the platform's
   identity provider also gets its present settings; if the tenant has a client ID

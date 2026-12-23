@@ -106,7 +106,8 @@ func (p ClusterPause) checkOIDC(ctx context.Context, req admission.Request, oldU
 		return false, missing, err
 	}
 	want := clusterOIDC{ClientID: inst.OIDC.ForTenant(t).ClientID}
-	if controller.ClassDeclares(cc, controller.VariableOIDC, controller.FieldTokenLifetime) {
+	takesLimit := controller.ClassDeclares(cc, controller.VariableOIDC, controller.FieldTokenLifetime)
+	if takesLimit {
 		want.Limit = inst.OIDC.MaxTokenLifetimeMinutes
 	}
 	// What the cluster has stays good, also when the installation has other
@@ -115,7 +116,9 @@ func (p ClusterPause) checkOIDC(ctx context.Context, req admission.Request, oldU
 		if now.ClientID == before.ClientID {
 			want.ClientID = before.ClientID
 		}
-		want.Limit = cmp.Or(before.Limit, want.Limit)
+		if takesLimit {
+			want.Limit = cmp.Or(before.Limit, want.Limit)
+		}
 	}
 	if now.ClientID != want.ClientID {
 		return false, fmt.Sprintf("%s Clusters of tenant %s use client ID %q at the platform's identity provider %s, not %q. "+

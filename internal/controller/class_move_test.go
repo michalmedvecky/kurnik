@@ -504,6 +504,29 @@ func TestRefreshOIDC(t *testing.T) {
 	}
 }
 
+// Settings that cannot be used hold what depends on them, and nothing else.
+func TestInvalidOIDCSettings(t *testing.T) {
+	inst := Installation{OIDCIssuer: "https://idp.example", OIDCErr: errors.New("no client ID")}
+	for issuer, refused := range map[string]bool{"": true, "https://idp.example": true, "https://own.example": false} {
+		c := obj(gvkCluster, moveNS, "web", nil, map[string]any{"spec": map[string]any{"topology": map[string]any{}}})
+		if issuer != "" {
+			_ = setVariable(c, VariableOIDC, map[string]any{"issuerURL": issuer, "clientID": "k"})
+		}
+		if got := oidcRefusal(c, inst); (got != "") != refused {
+			t.Errorf("issuer %q: %q", issuer, got)
+		}
+	}
+	w := newMoveWorld(t)
+	c := w.cluster()
+	w.must(setVariable(c, VariableOIDC, map[string]any{"issuerURL": "https://idp.example", "clientID": "k"}))
+	w.must(w.Update(t.Context(), c))
+	cm := &corev1.ConfigMap{}
+	w.must(w.Get(t.Context(), client.ObjectKey{Namespace: SystemNamespace, Name: InstallationConfigMap}, cm))
+	cm.Data[KeyOIDCIssuerURL] = "https://idp.example"
+	w.must(w.Update(t.Context(), cm))
+	checkWaits(t, w, "identity provider is not usable")
+}
+
 // At the grant a cluster that names the installation's provider gets the
 // present client ID and limit, whatever it waited with.
 func TestSetPlatformOIDC(t *testing.T) {

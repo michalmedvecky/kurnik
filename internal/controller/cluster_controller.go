@@ -295,19 +295,11 @@ func installationRefusal(c *unstructured.Unstructured, inst Installation) (reaso
 // oidcRefusal says why a cluster that would get the installation's identity
 // provider cannot be granted while the provider's settings are wrong.
 func oidcRefusal(c *unstructured.Unstructured, inst Installation) string {
-	if inst.OIDCErr == nil || topologyVariableSet(c, "oidc") {
+	if have := oidcValue(c); inst.OIDCErr == nil || have != nil && have["issuerURL"] != inst.OIDCIssuer {
 		return ""
 	}
 	return "the installation's identity provider is not usable: " + inst.OIDCErr.Error() +
 		"; a platform administrator corrects it with kurnik init --oidc-..."
-}
-
-// topologyVariableSet tells whether the cluster sets the named variable.
-func topologyVariableSet(c *unstructured.Unstructured, name string) bool {
-	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
-	var v any
-	variable(vars, name, &v)
-	return v != nil
 }
 
 // setPlatformOIDC gives a new cluster the installation's identity provider

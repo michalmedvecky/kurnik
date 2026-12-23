@@ -700,7 +700,9 @@ func (o initOptions) installationObjects(id string, prev map[string]string) ([]b
 	}
 	data["id"] = id
 	// A forgotten option must not lengthen the life of a token.
-	if had := prev[controller.KeyOIDCMaxLifetime]; had != "" && data[controller.KeyOIDCMaxLifetime] == "" &&
+	had := prev[controller.KeyOIDCMaxLifetime]
+	if n, err := strconv.Atoi(had); err == nil && n >= controller.MinTokenLifetimeMinutes &&
+		n <= controller.MaxTokenLifetimeMinutes && data[controller.KeyOIDCMaxLifetime] == "" &&
 		data[controller.KeyOIDCIssuerURL] != "" {
 		data[controller.KeyOIDCMaxLifetime] = had
 		fmt.Printf("  Keeping the limit on a sign-in token's life, %s minutes; --oidc-max-token-lifetime changes it\n", had)

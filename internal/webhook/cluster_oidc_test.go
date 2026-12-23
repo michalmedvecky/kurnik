@@ -100,6 +100,8 @@ func TestOIDCRules(t *testing.T) {
 			overridden(of("limited", platform, "all", 0, true), "x"), false, "remove its override", ""},
 		{"to another class while it waits", waiting(of("plain", platform, "all", 0, false)),
 			waiting(of("limited", platform, "all", 0, false)), false, "", ":60"},
+		{"to a class without the limit while it waits", waiting(of("limited", platform, "all", 60, false)),
+			waiting(of("plain", platform, "all", 0, false)), false, "", "-"},
 		{"no issuer", of("limited", own, "x", 0, false), noIssuer, false, "", "-"},
 		{"new, another client ID", nil, of("limited", platform, "x", 0, false), false, `client ID "all"`, ""},
 		{"new, the platform's by name", nil, of("limited", platform, "all", 0, false), false, "", "maxTokenLifetimeMinutes"},
