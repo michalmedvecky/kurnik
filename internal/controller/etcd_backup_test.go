@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"filippo.io/age"
@@ -451,6 +452,75 @@ func TestBackupFails(t *testing.T) {
 	f.settle()
 	f.wantState("web", ReasonBackupStored, "The last snapshot")
 	f.wantState("api", ReasonBackupStored, "The last snapshot")
+}
+
+// A cluster that sends its etcd slowly holds a worker for a short time only,
+// then shares one place with all other slow clusters.
+func TestSlowBackup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newBackupFixture(t, "web")
+		take := f.r.Take
+		sends := time.Hour
+		f.r.Take = func(ctx context.Context, c *rest.Config, ca etcdsnapshot.CA, size int64, w io.Writer) (etcdsnapshot.Info, error) {
+			select {
+			case <-ctx.Done():
+				return etcdsnapshot.Info{}, ctx.Err()
+			case <-time.After(sends):
+				return take(ctx, c, ca, size, w)
+			}
+		}
+		round := func(want time.Duration) time.Duration {
+			t.Helper()
+			began := time.Now()
+			next := f.round().RequeueAfter
+			if took := time.Since(began); took != want {
+				t.Errorf("the round took %s, want %s", took, want)
+			}
+			return next
+		}
+		if next := round(quickTime); next != time.Second {
+			t.Errorf("the slow cluster's turn is in %s", next)
+		}
+		f.wantState("web", ReasonBackupPending, "")
+
+		// Another tenant has the place for slow clusters.
+		other := backedUpCluster{Unstructured: &unstructured.Unstructured{}}
+		other.SetUID("other-uid")
+		_, done, err := f.r.beginTake("t2", other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done(true)
+		limit, done, err := f.r.beginTake("t2", other)
+		if err != nil || limit != snapshotTime {
+			t.Fatalf("limit %s, %v", limit, err)
+		}
+		if next := round(0); next != slowPoll {
+			t.Errorf("asks for the place again in %s", next)
+		}
+		done(true)
+		// That tenant may not take it again before the one that waits.
+		if _, _, err := f.r.beginTake("t2", other); !errors.Is(err, errSlow) {
+			t.Errorf("the place went to the same tenant again: %v", err)
+		}
+		sends = 5 * time.Minute
+		round(sends)
+		f.wantState("web", ReasonBackupStored, "The last snapshot")
+
+		// It is still slow, until it is quick again.
+		sends = time.Second
+		f.now = f.now.Add(defaultBackupHours * time.Hour)
+		round(sends)
+		if f.r.slowBusy || len(f.r.slow) != 1 {
+			t.Errorf("busy %v, slow %v; want only the other cluster", f.r.slowBusy, f.r.slow)
+		}
+		// One that sends nothing in all that time has failed.
+		sends = time.Hour
+		f.now = f.now.Add(defaultBackupHours * time.Hour)
+		round(quickTime)
+		round(snapshotTime)
+		f.wantState("web", ReasonBackupFailed, "deadline")
+	})
 }
 
 func TestBackupNotForEveryCluster(t *testing.T) {

@@ -122,6 +122,8 @@ var (
 	// errStore marks an error of the store, whose address and answers are the
 	// platform's business and not the tenant's.
 	errStore = errors.New("the platform's store for backups does not take the snapshot")
+	// errSlow ends a snapshot that has to be taken in the place for slow ones.
+	errSlow  = errors.New("the cluster sends its etcd slowly")
 	errQuota = errors.New("the tenant's quota for backups is used up")
 	errKey   = errors.New("the key to this tenant's stored backups is missing; the platform's administrator has to bring it back " +
 		"(docs/cluster-backup.md, \"When the key is missing\")")
@@ -137,8 +139,10 @@ type BackupStore interface {
 }
 
 // EtcdBackupReconciler takes and deletes the snapshots of one tenant's
-// clusters. It works by tenant, since the quota is the tenant's, and so that
-// a tenant whose clusters answer slowly holds up only one worker.
+// clusters. It works by tenant, since the quota is the tenant's. A cluster
+// answers as slowly as its tenant likes, so one that takes longer than
+// quickTime is slow: of those, one at a time is served, whoever's it is, and
+// the other workers stay with the rest.
 type EtcdBackupReconciler struct {
 	client.Client
 	Recorder record.EventRecorder
@@ -152,6 +156,14 @@ type EtcdBackupReconciler struct {
 
 	mu       sync.Mutex
 	failures map[types.UID]backupFailure
+	// slow are the clusters whose last snapshot took longer than quickTime.
+	slow map[types.UID]bool
+	// slowBusy is true while a snapshot of one is taken. slowTenant is the
+	// tenant that had this place last, and slowWanted when another last asked
+	// for it, whose turn is then next.
+	slowBusy   bool
+	slowTenant types.UID
+	slowWanted time.Time
 }
 
 // backupFailure is a cluster's failed snapshot and when it is tried again.
@@ -261,7 +273,10 @@ func (r *EtcdBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	c, reason, next := r.nextDue(b)
 	if c != nil {
 		s, err := r.snapshot(ctx, b, *c, reason)
-		r.remember(ctx, *c, reason, err)
+		// One that proved slow has not failed: its turn comes with more time.
+		if !errors.Is(err, errSlow) {
+			r.remember(ctx, *c, reason, err)
+		}
 		if err == nil {
 			b.stored = append(b.stored, s)
 		}
@@ -466,6 +481,8 @@ func (r *EtcdBackupReconciler) nextDue(b *tenantBackups) (*backedUpCluster, stri
 		}
 		if at.After(now) {
 			wait = min(wait, at.Sub(now))
+		} else if r.waitsForSlow(b.tenant.UID, *c) {
+			wait = min(wait, slowPoll)
 		} else if first == nil || at.Before(since) {
 			first, firstReason, since = c, reason, at
 		}
@@ -510,6 +527,55 @@ func changeAhead(c backedUpCluster) (string, time.Time) {
 func initialised(c *unstructured.Unstructured) bool {
 	done, _, _ := unstructured.NestedBool(c.Object, "status", "initialization", "controlPlaneInitialized")
 	return done
+}
+
+// waitsForSlow tells whether the cluster is slow and the place for such is
+// not the tenant's to take now.
+func (r *EtcdBackupReconciler) waitsForSlow(tenant types.UID, c backedUpCluster) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.slow[c.GetUID()] && r.slowTaken(tenant)
+}
+
+func (r *EtcdBackupReconciler) slowTaken(tenant types.UID) bool {
+	if tenant == r.slowTenant {
+		return r.slowBusy || r.now().Before(r.slowWanted.Add(2*slowPoll))
+	}
+	if r.slowBusy {
+		r.slowWanted = r.now()
+	}
+	return r.slowBusy
+}
+
+// beginTake says how long the cluster has to send its etcd, or errSlow when it
+// is slow and another took the place just now. done has to be told whether the
+// cluster was slow this time.
+func (r *EtcdBackupReconciler) beginTake(tenant types.UID, c backedUpCluster) (limit time.Duration, done func(slow bool), err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := c.GetUID()
+	limit, had := quickTime, r.slow[id]
+	if had {
+		if r.slowTaken(tenant) {
+			return 0, nil, errSlow
+		}
+		limit, r.slowBusy, r.slowTenant, r.slowWanted = snapshotTime, true, tenant, time.Time{}
+	}
+	return limit, func(slow bool) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if had {
+			r.slowBusy = false
+		}
+		if !slow {
+			delete(r.slow, id)
+			return
+		}
+		if r.slow == nil {
+			r.slow = map[types.UID]bool{}
+		}
+		r.slow[id] = true
+	}, nil
 }
 
 func (r *EtcdBackupReconciler) failure(c backedUpCluster) (backupFailure, bool) {

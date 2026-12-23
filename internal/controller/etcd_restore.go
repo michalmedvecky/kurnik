@@ -95,8 +95,9 @@ const (
 	// prepareFor is how long errors are tried again while nothing has changed
 	// in the cluster yet; then the restore is called off.
 	prepareFor = 15 * time.Minute
-	// saveFor bounds the wait for the snapshot of the present state.
-	saveFor = snapshotTime + time.Minute
+	// saveFor bounds the wait for the snapshot of the present state: that of a
+	// slow cluster is begun twice and may wait for another slow one.
+	saveFor = quickTime + 2*snapshotTime
 	// downloadFor is the longest S3 allows. The object is deleted long before.
 	downloadFor = 7 * 24 * time.Hour
 
