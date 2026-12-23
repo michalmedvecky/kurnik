@@ -11,3 +11,8 @@ class files still name this page. Where each part lives:
 | Moving a cluster to a newer class | [decision 0038](../decisions/0038-class-moves.md) |
 | The variable `kurnik` with platform values | [decision 0042](../decisions/0042-api-choices-of-2026-12-10.md) |
 | The class `hosted` | [proposal 0003](../proposals/0003-class-hosted.md), [decision 0037](../decisions/0037-hosted-endpoints-and-quota.md) |
+
+The draft had more variables, which are not built: `zone`, `controlPlaneStorage`
+and `workerStorage`, `loadBalancerAddressCount`, `registryMirror` (the offline
+bundle needs one, [#231](https://github.com/michalmedvecky/kurnik/issues/231)),
+`sshAuthorizedKeys` and `datastore`. Its `networkMode` became `nativeRouting`.
