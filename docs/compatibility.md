@@ -59,3 +59,9 @@ versions; [move a cluster](class-moves.md) to get newer ones.
 | Kamaji, for hosted control planes | 26.12.4-edge, provider v0.22.0 |
 | Grafana Mimir, for managed monitoring | 3.2.7 |
 | SeaweedFS, the bundled object store | 4.58 |
+
+## Beside kurnik
+
+| | Version |
+| --- | --- |
+| Rancher, outside the management cluster | 2.16.0, tested weekly in CI, see [Import a cluster into Rancher](rancher.md) |
