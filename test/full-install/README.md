@@ -11,7 +11,7 @@ Two jobs run side by side, on the Proxmox of [`test/nested`](../nested/README.md
 | Path | Does |
 | --- | --- |
 | `prepare.sh` | What the page expects to find: Proxmox, prepared by `test/nested/pve-up.sh`. The runner has 16 GiB of memory and the machines ask for 32, so this Proxmox says that it has 64, and swap, merging of equal pages and dropping the guests' page caches make up for it. |
-| `steps/` | One script per step of the page, with its commands and its checks. `14b` opens the console in Chrome, `14c` follows [cluster-backup.md](../../docs/cluster-backup.md). A comment `DEVIATION` marks what the page does not say. |
+| `steps/` | One script per step of the page, with its commands and its checks. `13b` follows [cluster-backup.md](../../docs/cluster-backup.md), `14b` opens the console in Chrome. A comment `DEVIATION` marks what the page does not say. |
 | `browser/` | What `14b` clicks and expects, with Puppeteer. |
 | `vm/` | The other job: steps 2 to 4 on an empty Ubuntu 24.04 in a VM of its own, then again after a restart. |
 | `run.sh` | Runs a script, keeps its transcript, and shows its start and end as notices. |

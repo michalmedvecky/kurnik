@@ -51,15 +51,21 @@ KUBECONFIG=shop.kubeconfig timeout 90 kubectl get nodes
 expect "nodes of shop Ready" "2 of 2" \
   "$(KUBECONFIG=shop.kubeconfig timeout 90 kubectl get nodes --no-headers | awk '$2 == "Ready" { r++ } END { print r + 0 " of " NR }')"
 
-# The positive control, then the block. Each probe gets a second try only when it
+# On a busy machine a cluster's API may be silent for a moment while another
+# cluster starts; the probes below need both.
+for c in web shop; do
+  answers() { KUBECONFIG=$c.kubeconfig timeout 20 kubectl get --raw /readyz >/dev/null 2>&1; }
+  if until_ok 300 answers; then echo "the API of $c answers, waited $WAITED s"; else bad "the API of $c, expected an answer within 5 minutes"; fi
+done
+# The positive control, then the block. A probe is tried again only when it
 # printed nothing useful (an image pull, or output lost by `kubectl run -i`).
 probe() { # probe <kubeconfig> <pattern the output must hold to count> <command...>
   local kc=$1 pat=$2 i o=; shift 2
-  for i in 1 2; do
-    o=$(KUBECONFIG=$kc timeout 180 kubectl run probe --rm -i --restart=Never --image=busybox:1.37 -- "$@" 2>&1 </dev/null)
+  for i in 1 2 3 4; do
+    o=$(KUBECONFIG=$kc timeout 180 kubectl run "probe-$i" --rm -i --restart=Never --image=busybox:1.37 -- "$@" 2>&1 </dev/null)
     grep -qE "$pat" <<<"$o" && break
-    KUBECONFIG=$kc timeout 60 kubectl delete pod probe --ignore-not-found >/dev/null 2>&1
-    [ "$i" = 1 ] && sleep 10
+    KUBECONFIG=$kc timeout 60 kubectl delete pod "probe-$i" --ignore-not-found --wait=false >/dev/null 2>&1
+    [ "$i" = 4 ] || sleep 15
   done
   printf '%s\n' "$o"
 }

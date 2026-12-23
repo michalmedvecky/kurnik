@@ -96,12 +96,14 @@ jobs:
         run: test/full-install/run.sh test/full-install/steps/12-console.sh
       - name: 13-metrics
         run: test/full-install/run.sh test/full-install/steps/13-metrics.sh
+      # Before step 14: a restore replaces nodes, and the second cluster would
+      # leave this machine's CPUs too little for them.
+      - name: 13b-cluster-backup
+        run: test/full-install/run.sh test/full-install/steps/13b-cluster-backup.sh
       - name: 14-isolation
         run: test/full-install/run.sh test/full-install/steps/14-isolation.sh
       - name: 14b-console-browser
         run: test/full-install/run.sh test/full-install/steps/14b-console-browser.sh
-      - name: 14c-cluster-backup
-        run: test/full-install/run.sh test/full-install/steps/14c-cluster-backup.sh
       # Before the uninstall takes away what explains a failure.
       - name: Diagnostics if a check failed
         if: always()
