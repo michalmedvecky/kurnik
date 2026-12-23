@@ -18,8 +18,13 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -138,7 +143,11 @@ func fakeConsole(t *testing.T, existing string, ready error) *[]string {
 	consoleOutput = func(name string, args ...string) (string, error) {
 		return existing, nil
 	}
-	consoleReady = func(string, time.Duration) error { return ready }
+	consoleReady = func(port int, path string, _ time.Duration) error {
+		ran = append(ran, fmt.Sprintf("ready %d%s", port, path))
+		return ready
+	}
+	t.Setenv(consoleBaseURLEnv, "")
 	consoleLogs = func(string) string { return "headlamp: boom" }
 	t.Cleanup(func() {
 		consoleRun, consoleOutput, consoleReady, consoleLogs = run, output, waitForConsole, logs
@@ -153,7 +162,7 @@ func TestConsoleRun(t *testing.T) {
 	if err := o.run(); err != nil {
 		t.Fatal(err)
 	}
-	if len(*ran) != 2 || (*ran)[0] != "docker rm --force kurnik-console" {
+	if len(*ran) != 3 || (*ran)[0] != "docker rm --force kurnik-console" {
 		t.Fatalf("ran %q", *ran)
 	}
 	file := filepath.Join(o.dir, "kubeconfig")
@@ -162,6 +171,23 @@ func TestConsoleRun(t *testing.T) {
 		if !strings.Contains((*ran)[1], want) {
 			t.Errorf("docker run lacks %q: %s", want, (*ran)[1])
 		}
+	}
+	// Other users of the machine see Docker's command line, not its
+	// environment.
+	path := os.Getenv(consoleBaseURLEnv)
+	if !regexp.MustCompile(`^/[0-9a-f]{32}$`).MatchString(path) {
+		t.Errorf("the console's path is %q, want 128 random bits", path)
+	}
+	if strings.Contains((*ran)[1], path) || !strings.Contains((*ran)[1], "--env "+consoleBaseURLEnv+" ") {
+		t.Errorf("the path must reach Docker by the environment only: %s", (*ran)[1])
+	}
+	if want := "ready 4466" + path; (*ran)[2] != want {
+		t.Errorf("got %q, want %q", (*ran)[2], want)
+	}
+	// A container that starts again could bind the port with a path that
+	// another user learned in between.
+	if strings.Contains((*ran)[1], "--restart") {
+		t.Errorf("Docker restarts the console: %s", (*ran)[1])
 	}
 	fi, err := os.Stat(file)
 	if err != nil {
@@ -177,12 +203,67 @@ func TestConsoleRun(t *testing.T) {
 }
 
 func TestConsoleRunNotReady(t *testing.T) {
-	fakeConsole(t, "", errors.New("connection refused"))
+	ran := fakeConsole(t, "abc123\n", errors.New("connection refused"))
 	o := consoleOptions{kubeconfig: writeKubeconfig(t), port: 4466, image: "i", name: "kurnik-console",
 		dir: t.TempDir()}
 	err := o.run()
 	if err == nil || !strings.Contains(err.Error(), "headlamp: boom") {
 		t.Fatalf("got %v, want the container's log", err)
+	}
+	if last := (*ran)[len(*ran)-1]; last != "docker rm --force kurnik-console" {
+		t.Errorf("the container that does not answer stays; ran last: %s", last)
+	}
+	if strings.Contains(err.Error(), os.Getenv(consoleBaseURLEnv)) {
+		t.Errorf("the error shows the console's path: %v", err)
+	}
+}
+
+// TestWaitForConsole has a server on the console's port, first as this user's
+// and then, by a made-up list of sockets, as another user's, which must not
+// get the path.
+func TestWaitForConsole(t *testing.T) {
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Path)
+	}))
+	defer srv.Close()
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	if err := waitForConsole(port, "/secret", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || asked[0] != "/secret/config" {
+		t.Fatalf("asked %q", asked)
+	}
+
+	real := procNetTCP
+	defer func() { procNetTCP = real }()
+	line := func(addr, state string, uid int) string {
+		return fmt.Sprintf("   0: %s:%04X 00000000:0000 %s 00000000:00000000 00:00000000 00000000 %5d        0 1 1\n",
+			addr, port, state, uid)
+	}
+	me, other := os.Getuid(), os.Getuid()+1
+	for name, c := range map[string]struct {
+		sockets, want string
+	}{
+		"another user's":               {line("0100007F", "0A", other), "another user"},
+		"another user's, everywhere":   {line("00000000", "0A", other), "another user"},
+		"mine beside another user's":   {line("00000000", "0A", other) + line("0100007F", "0A", me), ""},
+		"mine only on another address": {line("0A0200C0", "0A", me), "nothing listens"},
+		"mine is only a connection":    {line("0100007F", "01", me), "nothing listens"},
+		"none":                         {"", "nothing listens"},
+	} {
+		asked = nil
+		procNetTCP = filepath.Join(t.TempDir(), "tcp")
+		if err := os.WriteFile(procNetTCP, []byte("  sl  local_address\n"+c.sockets), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := waitForConsole(port, "/secret", 0)
+		if c.want == "" && (err != nil || len(asked) != 1) {
+			t.Errorf("%s: %v, asked %q", name, err, asked)
+		}
+		if c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want) || len(asked) != 0) {
+			t.Errorf("%s: got %v and asked %q, want %q and nothing asked", name, err, asked, c.want)
+		}
 	}
 }
 

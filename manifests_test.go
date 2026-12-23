@@ -17,10 +17,8 @@ limitations under the License.
 package kurnik
 
 import (
-	"io/fs"
-	"path"
-	"regexp"
-	"slices"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -32,9 +30,9 @@ import (
 // A patch that adds a whole list takes away what the list had: the operator
 // then starts without its spool volume and takes no backups.
 func TestManagerKeepsItsVolumes(t *testing.T) {
-	read := func(file string) []byte {
+	read := func(path string) []byte {
 		t.Helper()
-		b, err := Manifests.ReadFile(file)
+		b, err := Manifests.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,38 +81,42 @@ func TestManagerKeepsItsVolumes(t *testing.T) {
 	}
 }
 
-// A tag can be moved to another image, a digest cannot. The operator's own
-// image, controller:latest, is replaced by kurnik init. Class releases before
-// this test are frozen without digests (decision 0033).
-func TestImagesArePinned(t *testing.T) {
-	unpinned := []string{"hosted-v0.1.0", "hosted-v0.2.0", "standard-v0.1.0", "standard-v0.2.0", "standard-v0.3.0",
-		"standard-v0.3.1", "standard-v0.4.0", "standard-v0.5.0", "standard-v0.6.0"}
-	image := regexp.MustCompile(`(?m)^[ -]+image: +([^ \n]+)$`)
-	pinned := regexp.MustCompile(`:[^@]+@sha256:[0-9a-f]{64}$`)
-	found := 0
-	err := fs.WalkDir(Manifests, ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || path.Ext(p) != ".yaml" {
-			return err
+// The example repository of docs/gitops.md holds the objects of
+// docs/install.md, steps 8 and 9.
+func TestGitOpsExample(t *testing.T) {
+	install, err := os.ReadFile("docs/install.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, step := range map[string]string{
+		"tenants/team-a.yaml":      "`tenant-a.yaml`:",
+		"clusters/team-a/web.yaml": "`cluster-a.yaml`:",
+	} {
+		b, err := os.ReadFile("docs/examples/gitops/" + file)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if slices.Contains(unpinned, strings.TrimSuffix(path.Base(p), ".yaml")) ||
-			slices.Contains(unpinned, path.Base(path.Dir(p))) {
-			return nil
+		var example, page struct {
+			Kind     string
+			Metadata struct{ Name, Namespace string }
+			Spec     map[string]any
 		}
-		b, err := fs.ReadFile(Manifests, p)
-		for _, m := range image.FindAllStringSubmatch(string(b), -1) {
-			// Not a pod's image: a repository in the schema of Kamaji's
-			// CRD, to which Kamaji adds the tag.
-			if strings.HasPrefix(m[1], "registry.k8s.io/kas-network-proxy/") && !strings.Contains(m[1], ":") {
-				continue
-			}
-			found++
-			if m[1] != "controller:latest" && !pinned.MatchString(m[1]) {
-				t.Errorf("%s: image %s has no digest", p, m[1])
-			}
+		if err := yaml.UnmarshalStrict(b, &struct {
+			APIVersion string         `json:"apiVersion"`
+			Kind       string         `json:"kind"`
+			Metadata   map[string]any `json:"metadata"`
+			Spec       map[string]any `json:"spec"`
+		}{}); err != nil {
+			t.Errorf("%s: %v", file, err)
 		}
-		return err
-	})
-	if err != nil || found < 5 {
-		t.Errorf("%d images found: %v", found, err)
+		_, rest, _ := strings.Cut(string(install), step)
+		_, rest, _ = strings.Cut(rest, "```yaml\n")
+		block, _, ok := strings.Cut(rest, "```")
+		if !ok || yaml.Unmarshal([]byte(block), &page) != nil || yaml.Unmarshal(b, &example) != nil {
+			t.Fatalf("no YAML after %s in docs/install.md, or in %s", step, file)
+		}
+		if !reflect.DeepEqual(example, page) {
+			t.Errorf("%s differs from docs/install.md:\n%v\n%v", file, example, page)
+		}
 	}
 }

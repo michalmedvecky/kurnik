@@ -38,7 +38,10 @@ kubectl get clusterclass -n kurnik-system \
   -o custom-columns='CLASS:.metadata.name,TAKES:.metadata.annotations.kurnik\.run/moves-from'
 ```
 
-Change the class in the cluster's file and apply it, or:
+In the [web console](poc-quickstart.md#web-console), the cluster's page has
+**Move to a newer class** when there is one; it also shows the progress and
+cancels. Without the console, change the class in the cluster's file and
+apply it, or:
 
 ```shell
 kubectl patch cluster web -n tenant-team-a --type=merge \

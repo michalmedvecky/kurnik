@@ -26,11 +26,18 @@ import {
   SimpleTable,
 } from '@kinvolk/headlamp-plugin/lib/CommonComponents';
 import { Alert, Box, Grid, Typography } from '@mui/material';
+import { ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
-import { clusterState, findCondition, workerCountLabel } from '../lib/clusterState';
+import {
+  clusterState,
+  controlPlaneNodes,
+  findCondition,
+  workerCountLabel,
+} from '../lib/clusterState';
 import { clusterReserved, usageRows } from '../lib/quota';
-import { CapiCluster, Tenant } from '../resources/kubeObjects';
+import { CapiCluster, EtcdSnapshot, Tenant } from '../resources/kubeObjects';
 import { ClusterObject, TenantObject } from '../resources/types';
+import { TenantBackupsSection } from './Backups';
 import { ConditionAlert, PhaseLabel, ReasonAlert, UsageBar } from './common';
 
 export const routeCluster = 'kurnik-cluster';
@@ -99,7 +106,7 @@ export function ClusterTable({
     { label: t('Class'), getter: (c: ClusterObject) => c.spec.topology?.classRef.name ?? '' },
     {
       label: t('Control plane'),
-      getter: (c: ClusterObject) => c.spec.topology?.controlPlane?.replicas ?? 1,
+      getter: (c: ClusterObject) => controlPlaneNodes(c) ?? t('hosted'),
     },
     { label: t('Workers'), getter: (c: ClusterObject) => workerCountLabel(c) },
     {
@@ -149,10 +156,13 @@ export function TenantOverviewView({
   tenant,
   clusters,
   clustersError,
+  backups,
 }: {
   tenant: TenantObject;
   clusters: ClusterObject[] | null;
   clustersError?: string | null;
+  /** The section with what the tenant's backups take. */
+  backups?: ReactNode;
 }) {
   const { t } = useTranslation();
   return (
@@ -175,6 +185,7 @@ export function TenantOverviewView({
         {clusters && <WaitingClusters clusters={clusters} />}
         <ClusterTable clusters={clusters} error={clustersError} />
       </SectionBox>
+      {backups}
     </>
   );
 }
@@ -210,11 +221,19 @@ export function TenantOverview({ name }: { name: string }) {
 function TenantClusters({ tenant, namespace }: { tenant: TenantObject; namespace: string }) {
   const { t } = useTranslation();
   const [clusters, error] = CapiCluster.useList({ namespace });
+  const [snapshots, snapshotsError] = EtcdSnapshot.useList({ namespace });
   return (
     <TenantOverviewView
       tenant={tenant}
       clusters={clusters?.map(c => c.jsonData) ?? null}
       clustersError={error ? t('Could not read the clusters.') : null}
+      backups={
+        <TenantBackupsSection
+          tenant={tenant}
+          snapshots={snapshots?.map(s => s.jsonData) ?? null}
+          error={snapshotsError ? t('Could not read the backups.') : null}
+        />
+      }
     />
   );
 }

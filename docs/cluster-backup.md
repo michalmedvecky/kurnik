@@ -22,6 +22,9 @@ web-20261222-000011   web       2026-12-22T00:00:11Z   scheduled         v1.36.7
 web-20261222-071530   web       2026-12-22T07:15:30Z   before-v1.36.8    v1.36.7      standard-v0.5.0   2830912
 ```
 
+The [web console](poc-quickstart.md#web-console) shows the same list on the
+cluster's page, and on the tenant's page how much of the quota is used.
+
 Owners can read the list and change nothing in it. The cluster itself says
 how its backup is doing:
 
@@ -82,6 +85,9 @@ It needs:
 ```shell
 kurnik cluster restore web --tenant team-a --snapshot web-20261222-000011
 ```
+
+In the [web console](poc-quickstart.md#web-console), the cluster's page lists
+the backups, each with **Restore**. Both ways ask the same question.
 
 The command says what is lost, asks you to type the cluster's name and then
 follows the restore. Stopping the command does not stop the restore.

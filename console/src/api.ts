@@ -19,6 +19,7 @@
 
 import { ApiProxy, Utils } from '@kinvolk/headlamp-plugin/lib';
 import { useEffect, useState } from 'react';
+import { annotationRestoreConfirm, annotationRestoreSnapshot } from './lib/etcdRestore';
 import { apiErrorMessage, parseWarningHeader } from './lib/reasons';
 import {
   adminReviewRequest,
@@ -27,6 +28,7 @@ import {
   rulesReviewRequest,
   Viewer,
 } from './lib/whoami';
+import { Quota } from './resources/types';
 
 function post(path: string, body: object) {
   return ApiProxy.request(path, {
@@ -143,7 +145,7 @@ export async function createCluster(
  */
 export async function patchTenantQuota(
   name: string,
-  quota: { vcpus: number; memoryGiB: number; diskGiB: number; clusters: number },
+  quota: Quota,
   dryRun: boolean
 ): Promise<AdmissionAnswer> {
   const path =
@@ -159,6 +161,83 @@ export async function patchTenantQuota(
   } catch (err) {
     return { warnings: [], error: apiErrorMessage(err) };
   }
+}
+
+/** Sends a merge patch of a Cluster, as a dry run or for real. */
+async function patchCluster(
+  namespace: string,
+  name: string,
+  patch: object,
+  dryRun: boolean
+): Promise<AdmissionAnswer> {
+  const path =
+    `/apis/cluster.x-k8s.io/v1beta2/namespaces/${encodeURIComponent(namespace)}` +
+    `/clusters/${encodeURIComponent(name)}` +
+    (dryRun ? '?dryRun=All' : '');
+  try {
+    const res: Response = await ApiProxy.request(path, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+      headers: { 'Content-Type': 'application/merge-patch+json' },
+      isJSON: false,
+    });
+    return { warnings: parseWarningHeader(res.headers.get('Warning')), error: null };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    return {
+      warnings: [],
+      error: apiErrorMessage(err),
+      unreachable: isUnreachable(status),
+      status,
+    };
+  }
+}
+
+/**
+ * Moves a cluster to another class release (decision 0038): the one field a
+ * user changes in the cluster's file. Putting the old class back while the
+ * move is prepared cancels it.
+ */
+export function setClusterClass(
+  namespace: string,
+  name: string,
+  className: string,
+  dryRun: boolean
+): Promise<AdmissionAnswer> {
+  const patch = { spec: { topology: { classRef: { name: className } } } };
+  return patchCluster(namespace, name, patch, dryRun);
+}
+
+/**
+ * Asks for a restore of a cluster's etcd from one of its snapshots (decision
+ * 0039). Without the confirmation the webhook refuses and says what would be
+ * lost, so ask that as a dry run first.
+ */
+export function restoreCluster(
+  namespace: string,
+  name: string,
+  snapshot: string,
+  confirmed: boolean
+): Promise<AdmissionAnswer> {
+  const annotations: Record<string, string> = { [annotationRestoreSnapshot]: snapshot };
+  if (confirmed) {
+    annotations[annotationRestoreConfirm] = snapshot;
+  }
+  return patchCluster(namespace, name, { metadata: { annotations } }, !confirmed);
+}
+
+/**
+ * Takes the annotations of a restore off a cluster. While a restore can still
+ * be cancelled this cancels it. With a resourceVersion the API server refuses
+ * when the cluster has changed since.
+ */
+export function clearRestore(
+  namespace: string,
+  name: string,
+  resourceVersion?: string
+): Promise<AdmissionAnswer> {
+  const annotations = { [annotationRestoreSnapshot]: null, [annotationRestoreConfirm]: null };
+  return patchCluster(namespace, name, { metadata: { resourceVersion, annotations } }, false);
 }
 
 /**
