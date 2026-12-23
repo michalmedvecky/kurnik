@@ -1,6 +1,7 @@
 # Proposal 0008: LoadBalancer addresses while the API is away
 
-Status: **proposed**, waits for the product owner. Nothing is built.
+Status: **accepted** by the product owner on 2026-12-23: option D, MetalLB, released
+only if the checks of section 6 pass. Nothing is built yet.
 
 Date: 2026-12-23. Issue #197.
 
@@ -18,8 +19,8 @@ in our measurements another node also took over from a dead one in 6 to 8
 seconds instead of 18 to 22. The price is one more component in each cluster,
 about 20 to 70 MiB of memory per node.
 
-If the product owner prefers no new component now, option A (leave it) is
-sound: the case is rare and documented.
+The alternative without a new component was option A (leave it): the case is
+rare and documented.
 
 ## 2. What happens today
 
@@ -108,11 +109,11 @@ have it.
 4. The settling time for new nodes in the operator (45 seconds, made for
    Cilium) is measured again for MetalLB.
 
-## 7. Decision for the product owner
+## 7. Decision of the product owner
 
-Which way for the address while the API is away?
+Which way for the address while the API is away? The product owner chose 1.
 
-1. **MetalLB in the next class release** (recommended), released only if the
+1. **MetalLB in the next class release** (recommended, **chosen**), released only if the
    checks of section 6 pass.
 2. Leave it as it is, documented.
 3. Leave it now and offer BGP later to sites that have it.
