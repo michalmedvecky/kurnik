@@ -1,9 +1,9 @@
 # appliance
 
-The kurnik appliance: a qcow2 disk image that an administrator imports into
-Proxmox VE and starts, to install kurnik from inside Proxmox
-([proposal 0002](../dev-docs/proposals/0002-proxmox-appliance.md); qcow2 only
-in 0.2). Built and tested in CI by
+The kurnik appliance: a disk image (qcow2, or an OVA made from it) that an
+administrator imports into Proxmox VE and starts, to install kurnik from
+inside Proxmox
+([proposal 0002](../dev-docs/proposals/0002-proxmox-appliance.md)). Built and tested in CI by
 [`.github/workflows/appliance.yml`](../.github/workflows/appliance.yml).
 Owned by team 5 (build, CI, signing); the console parts are team 4's.
 
@@ -11,6 +11,7 @@ Owned by team 5 (build, CI, signing); the console parts are team 4's.
 | --- | --- |
 | `build.sh VERSION OUT` | Builds `kurnik-appliance-VERSION.qcow2`, its `.sha256`, the SBOMs and `.env` (what it ships). |
 | `smoke.sh IMAGE WORK` | Boots the image in QEMU as Proxmox would, checks it, replaces the OS disk, checks that state survived. |
+| `make-ova.sh IMAGE OVA` | Makes the OVA from the qcow2: both disks on SATA, which is what lets it boot with what Proxmox proposes (issue #137). `test/nested/ova-e2e.sh` imports and boots it. |
 | `versions.env` | Every pinned input: Ubuntu cloud image (URL and SHA-256), kind, kubectl, clusterctl, CAPMOX. |
 | `test-network.sh` | Checks the network dialog against a scratch directory; runs in seconds, no VM. |
 | `guest/install.sh` | Runs once inside the build VM: packages, payload, units, clean-up. |
@@ -69,6 +70,10 @@ and saves them and the key under `/var/lib/kurnik-data/network`, so a
 replaced OS disk gets them back. IPv4 only; anything else through cloud-init.
 Ctrl-C skips it; the console banner then says how to get it back.
 
+With neither saved settings nor a cloud-init drive, it first tries DHCP on
+every device (Ubuntu turns cloud-init off then, and nothing else would). That
+file is under `/run/netplan`, so a drive added later wins at the next boot.
+
 ```sh
 sudo kurnik-appliance-network                       # ask
 sudo kurnik-appliance-network --address 192.0.2.10/24 --gateway 192.0.2.1 \
@@ -87,6 +92,7 @@ On Linux with KVM:
 sudo apt-get install qemu-system-x86 qemu-utils cloud-image-utils e2fsprogs
 appliance/build.sh dev-local /tmp/appliance-out
 appliance/smoke.sh /tmp/appliance-out/kurnik-appliance-dev-local.qcow2 /tmp/appliance-smoke
+appliance/make-ova.sh /tmp/appliance-out/kurnik-appliance-dev-local.qcow2 /tmp/appliance-out/kurnik-appliance-dev-local.ova
 ```
 
 Docker and Go are needed too; `syft` on `PATH` adds the SBOMs. The build
@@ -96,8 +102,9 @@ takes about 15 minutes, most of it the two image builds and compression.
 
 On a `v*` tag the workflow builds and smoke-tests the image, signs it with
 cosign (keyless, the workflow's GitHub identity) and attaches to the tag's
-release (made as a draft when missing): the qcow2, its `.sha256` (pasted into
-Proxmox's Download from URL dialog), the `.sigstore.json` bundle, the SBOMs
+release (made as a draft when missing): the qcow2 and the OVA, each with its
+`.sha256` (pasted into Proxmox's Download from URL dialog) and
+`.sigstore.json` bundle, the SBOMs
 (`.sbom.tar.gz`: SPDX for the OS and each shipped image) and the `.env`.
 Check a download:
 
