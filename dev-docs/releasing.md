@@ -9,7 +9,7 @@ and the signatures are in Sigstore's public log.
 | --- | --- | --- |
 | `kurnik` for Linux and macOS, amd64 and arm64; SBOMs; `SHA256SUMS`; `images.txt` with every image's digest | `scripts/release.sh`, `.github/workflows/release.yml` | `SHA256SUMS`, with cosign |
 | Images `kurnik-operator`, `kurnik-console` and `kurnik-capmox` (the Proxmox provider with [the patches kurnik carries](../PATCHES.md)) in `ghcr.io/michalmedvecky`, for amd64 | the same | each image, with cosign |
-| The appliance, `kurnik-appliance-<version>.qcow2` | `appliance/build.sh`, `.github/workflows/appliance.yml` | the image, with cosign |
+| The appliance, `kurnik-appliance-<version>.qcow2` and `.ova` | `appliance/build.sh`, `appliance/make-ova.sh`, `.github/workflows/appliance.yml` | each file, with cosign |
 
 A released `kurnik` installs its own release's images without options. The images
 are for amd64, so the management host is too; the other builds of the CLI are
