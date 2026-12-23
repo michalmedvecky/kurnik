@@ -39,6 +39,8 @@ const (
 	// questions is how many clusters are asked at the same time. The answers
 	// take memory, and the operator serves the webhooks of all tenants.
 	questions = 4
+	// maxWaiting is how many deletions of a tenant wait for their turn.
+	maxWaiting = 10
 )
 
 // RetainedVolumes finds the volumes that a cluster's user wants to keep.
@@ -50,15 +52,32 @@ type RetainedVolumes struct {
 	// tenants has the namespaces whose clusters are asked now: one at a time,
 	// so that a tenant with slow clusters does not take every turn.
 	tenants map[string]bool
+	waiting map[string]int
 }
 
 // NewRetainedVolumes reads the clusters' kubeconfigs with r.
 func NewRetainedVolumes(r client.Reader) *RetainedVolumes {
-	return &RetainedVolumes{Reader: r, asking: make(chan struct{}, questions), tenants: map[string]bool{}}
+	return &RetainedVolumes{Reader: r, asking: make(chan struct{}, questions), tenants: map[string]bool{},
+		waiting: map[string]int{}}
 }
 
 // turn waits until the cluster may be asked.
 func (v *RetainedVolumes) turn(ctx context.Context, namespace string) (done func(), err error) {
+	busy := errors.New("other clusters are being asked at the moment")
+	v.mu.Lock()
+	if v.waiting[namespace] >= maxWaiting {
+		v.mu.Unlock()
+		return nil, busy
+	}
+	v.waiting[namespace]++
+	v.mu.Unlock()
+	defer func() {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		if v.waiting[namespace]--; v.waiting[namespace] == 0 {
+			delete(v.waiting, namespace)
+		}
+	}()
 	for {
 		v.mu.Lock()
 		if !v.tenants[namespace] {
@@ -78,7 +97,7 @@ func (v *RetainedVolumes) turn(ctx context.Context, namespace string) (done func
 		v.mu.Unlock()
 		select {
 		case <-ctx.Done():
-			return nil, errors.New("other clusters are being asked at the moment")
+			return nil, busy
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
@@ -103,13 +122,13 @@ func (v *RetainedVolumes) Of(ctx context.Context, c *unstructured.Unstructured) 
 	defer done()
 	config, err := workloadConfig(ctx, v.Reader, c)
 	if err != nil {
-		return "", errors.New(brief(err))
+		return "", errors.New(printable(brief(err)))
 	}
 	// Volumes of other clusters, which only a hand-written PersistentVolume
 	// names, are not deleted with this one.
 	disks, err := etcdsnapshot.RetainedDisks(ctx, config, csiDriver, "vm-"+vmid+"-", maxRetained)
 	if err != nil {
-		return "", errors.New(brief(err))
+		return "", errors.New(printable(brief(err)))
 	}
 	if len(disks) == 0 {
 		return "", nil

@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -123,6 +124,27 @@ func TestHostileLists(t *testing.T) {
 	if _, err := RetainedDisks(t.Context(), &rest.Config{Host: endless.URL}, "d", "vm-1-", 9); err == nil {
 		t.Error("a list without an end was read to its end")
 	}
+	// Names as large as a page, one on each. What is kept is what counts:
+	// without a limit it would be 100 MiB.
+	long := strings.Repeat("a", 900<<10)
+	large := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"metadata":{"continue":"more"},"items":[{"spec":{"persistentVolumeReclaimPolicy":"Retain",`+
+			`"csi":{"driver":"d","volumeHandle":"`+long+`/vm-1-`+long[:100<<10]+`"}}}]}`)
+	}))
+	defer large.Close()
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	disks, err := RetainedDisks(t.Context(), &rest.Config{Host: large.URL}, "d", "vm-1-", 60)
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	if err != nil || len(disks) != 60 || len(disks[0]) != maxDiskName {
+		t.Errorf("%d disks, %v", len(disks), err)
+	}
+	if kept := (int64(after.HeapAlloc) - int64(before.HeapAlloc)) >> 20; kept > 10 {
+		t.Errorf("%d MiB are kept of large names", kept)
+	}
+	runtime.KeepAlive(disks)
 	// Many items that fit in the size.
 	var l items[Node]
 	if err := json.Unmarshal([]byte("["+strings.Repeat("{},", maxItems)+"{}]"), &l); err == nil || len(l) > maxItems+1 {

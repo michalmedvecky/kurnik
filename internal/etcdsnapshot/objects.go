@@ -173,6 +173,8 @@ const (
 	pageLength    = 50
 	maxVolumePage = 1 << 20
 	maxPages      = 200
+	// maxDiskName is what is kept of a name; Proxmox has none that long.
+	maxDiskName = 200
 )
 
 // volumeList is what matters here of a PersistentVolumeList.
@@ -193,7 +195,7 @@ type volumeList struct {
 
 // RetainedDisks returns the disks that PersistentVolumes with reclaim policy
 // Retain name for a CSI driver, if their name starts with prefix, and at most
-// most of them. A tenant decides how often this is asked, so it reads page by
+// most of them, each cut to maxDiskName. A tenant decides how often this is asked, so it reads page by
 // page and keeps little.
 func RetainedDisks(ctx context.Context, config *rest.Config, driver, prefix string, most int) ([]string, error) {
 	a, err := newAPIServer(config)
@@ -214,7 +216,8 @@ func RetainedDisks(ctx context.Context, config *rest.Config, driver, prefix stri
 				!strings.HasPrefix(disk, prefix) {
 				continue
 			}
-			if disks = append(disks, disk); len(disks) == most {
+			// A copy, or the whole handle stays in memory.
+			if disks = append(disks, strings.Clone(disk[:min(len(disk), maxDiskName)])); len(disks) == most {
 				return disks, nil
 			}
 		}

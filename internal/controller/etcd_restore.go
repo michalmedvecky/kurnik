@@ -1031,15 +1031,19 @@ func listed(volumes []string) string {
 		if len(v) > 150 {
 			v = strings.ToValidUTF8(v[:150], "") + "..."
 		}
-		// It ends in a terminal, so no control characters.
-		names = append(names, strings.Map(func(r rune) rune {
-			if !unicode.IsPrint(r) {
-				return '?'
-			}
-			return r
-		}, v))
+		names = append(names, printable(v))
 	}
 	return strings.Join(names, ", ") + more
+}
+
+// printable is for text that ends in a terminal: no control characters.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return '?'
+		}
+		return r
+	}, s)
 }
 
 // disks lists the cluster's volumes on Proxmox. As when a cluster is deleted,

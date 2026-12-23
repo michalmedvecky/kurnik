@@ -119,8 +119,15 @@ func TestRetainedVolumesTakesTurns(t *testing.T) {
 	if _, err := v.turn(soon(), "tenant-z"); err == nil {
 		t.Errorf("more than %d clusters are asked at once", questions)
 	}
+	v.waiting["tenant-y"] = maxWaiting
+	if _, err := v.turn(t.Context(), "tenant-y"); err == nil {
+		t.Error("any number of deletions waits")
+	}
 	first()
 	if _, err := v.turn(soon(), "tenant-a"); err != nil {
 		t.Errorf("no turn after the first has ended: %v", err)
+	}
+	if len(v.waiting) != 1 {
+		t.Errorf("waiting %v", v.waiting)
 	}
 }
