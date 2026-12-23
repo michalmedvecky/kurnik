@@ -249,8 +249,10 @@ without those ports cannot get them later, so make it again:
 - **Proxmox may have moved on since the backup.** VMs created after it are not
   known to the restored cluster; look for `kurnik-*` VMs without a `Machine`
   and delete them. A tenant whose Proxmox token was rotated after the backup
-  has a token that Proxmox already deleted; until the operator re-makes it on
-  its own (planned), the tenant's clusters cannot change.
+  has a token that Proxmox already deleted; the operator notices and makes a
+  new one by itself. If you replaced the platform's own token after the backup
+  (`kurnik init --new-platform-token`), run `kurnik init` again with your usual
+  options first.
 - **Backups of clusters made after the backup** look like those of deleted
   clusters: kurnik deletes them a week after the restore, and those of a
   tenant it does not know a week after they were taken. If you need one, copy

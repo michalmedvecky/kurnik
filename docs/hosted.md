@@ -28,7 +28,7 @@ Add `--hosted` to `kurnik init`, with every option you use otherwise:
 
 ```shell
 kurnik init --environment environment.yaml --token-file token \
-  --hosted --hosted-address 192.0.2.1
+  --hosted --hosted-address 192.0.2.10
 ```
 
 - `--hosted-address` is this host's IPv4 address as the tenants' nodes reach
@@ -91,7 +91,7 @@ above, with the default worker of 4 vCPUs, 8 GiB and 60 GiB, reserves
 
 If the control plane runs but nodes do not join, a node cannot reach the
 management host: from a VM in the tenant's network, try
-`curl -k https://192.0.2.1:30000/livez` with the port of
+`curl -k https://192.0.2.10:30000/livez` with the port of
 `spec.controlPlaneEndpoint`.
 
 **A deleted cluster does not go.** Kamaji empties the cluster's etcd before
