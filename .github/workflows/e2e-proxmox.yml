@@ -3,14 +3,15 @@ name: End-to-end on nested Proxmox
 # The lab suite (test/lab) against a throwaway Proxmox VE 9 that runs in a
 # privileged container on the runner; see test/nested/README.md.
 
+# Of the documentation, only what the suite reads starts it.
 on:
   # The console has its own workflow. Two legs work in it, but a change of the
   # console alone does not take the whole suite.
   push:
     branches: [main]
-    paths-ignore: ['docs/**', 'dev-docs/**', 'console/**', '**.md']
+    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
   pull_request:
-    paths-ignore: ['docs/**', 'dev-docs/**', 'console/**', '**.md']
+    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
   workflow_dispatch:
 
 permissions: {}

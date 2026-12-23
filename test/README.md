@@ -45,6 +45,11 @@ control-plane node and its worker, one after the other: the VMs are switched
 off, and the class's health checks must replace them
 (`lab/node_failure_test.go`).
 
+`lab/cis_test.go`, a step of the lifecycle test, runs kube-bench on a
+control-plane node and a worker and compares what does not pass with the table in
+`docs/cis-benchmark.md`. A class release that changes the results changes the
+table.
+
 `lab/upgrade_test.go` checks that `kurnik init` of a new version leaves a
 running cluster alone (decision 0033): run it with `KURNIK_LAB_UPGRADE=before`
 against the old installation, run `kurnik init` of the new version, then run
