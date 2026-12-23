@@ -1017,7 +1017,7 @@ func (r *EtcdRestoreReconciler) compareVolumes(ctx context.Context, c *unstructu
 	}
 	var msg string
 	if left := without(before, known); len(left) > 0 {
-		msg += " Disks made since the snapshot, which the cluster no longer knows and kurnik does not delete: " + listed(left) + "."
+		msg += " Disks made since the snapshot, which the cluster no longer knows and kurnik deletes only with the cluster: " + listed(left) + "."
 	}
 	if lost := without(known, after); len(lost) > 0 {
 		msg += " Volumes whose disks were deleted since the snapshot, so pods that use them do not start: " + listed(lost) + "."
@@ -1042,15 +1042,19 @@ func listed(volumes []string) string {
 		if len(v) > 150 {
 			v = strings.ToValidUTF8(v[:150], "") + "..."
 		}
-		// It ends in a terminal, so no control characters.
-		names = append(names, strings.Map(func(r rune) rune {
-			if !unicode.IsPrint(r) {
-				return '?'
-			}
-			return r
-		}, v))
+		names = append(names, printable(v))
 	}
 	return strings.Join(names, ", ") + more
+}
+
+// printable is for text that ends in a terminal: no control characters.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return '?'
+		}
+		return r
+	}, s)
 }
 
 // disks lists the cluster's volumes on Proxmox. As when a cluster is deleted,

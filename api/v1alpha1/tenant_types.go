@@ -178,6 +178,14 @@ type TenantToken struct {
 // TenantClusterStatus is one cluster of the tenant (console contract, C2).
 type TenantClusterStatus struct {
 	Name string `json:"name"`
+	// Class the cluster names.
+	// +optional
+	Class string `json:"class,omitempty"`
+	// NewerClass is the newest installed release of the cluster's class;
+	// empty when the cluster has it, and when the class has no releases or is
+	// not installed.
+	// +optional
+	NewerClass string `json:"newerClass,omitempty"`
 	// +optional
 	ControllerVMID int `json:"controllerVMID,omitempty"`
 	// Granted is true once the cluster's quota is reserved and it may start.

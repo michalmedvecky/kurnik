@@ -33,6 +33,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
@@ -219,6 +220,7 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "cluster-grant")
 		os.Exit(1)
 	}
+	metrics.Registry.MustRegister(controller.ClassCollector{Reader: mgr.GetCache()})
 	if err := (&controller.ClusterControllersReconciler{
 		Client: mgr.GetClient(), VolumeGuardImage: volumeGuardImage,
 		Recorder:   mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
@@ -314,6 +316,8 @@ func main() {
 			&webhook.Admission{Handler: kwebhook.CredentialsNamespace{}})
 		mgr.GetWebhookServer().Register("/validate-cluster-parts",
 			&webhook.Admission{Handler: kwebhook.ClusterParts{Reader: mgr.GetAPIReader()}})
+		mgr.GetWebhookServer().Register("/validate-cluster-delete",
+			&webhook.Admission{Handler: kwebhook.ClusterDelete{Retained: controller.NewRetainedVolumes(mgr.GetAPIReader()).Of}})
 	}
 	_ = admission.Allowed
 	// +kubebuilder:scaffold:builder
