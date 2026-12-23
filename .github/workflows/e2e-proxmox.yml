@@ -28,6 +28,7 @@ env:
   CAPMOX_REF: v0.9.2
   CAPMOX_IMAGE: capmox:v0.9.2-kurnik.3
   KIND_VERSION: v0.33.0
+  KUBELOGIN_VERSION: v1.36.5
   CLUSTERCTL_VERSION: v1.15.0
   CLUSTERCTL_SHA256: 7294fd8af691a586a7b66c300afc8938ff27918ed5e53d95c97e778589b5617c
 
@@ -129,6 +130,9 @@ jobs:
             "https://github.com/kubernetes-sigs/cluster-api/releases/download/${CLUSTERCTL_VERSION}/clusterctl-linux-amd64"
           echo "${CLUSTERCTL_SHA256}  /tmp/clusterctl" | sha256sum -c -
           sudo install /tmp/clusterctl /usr/local/bin/clusterctl
+          # The kubectl plugin people sign in with; it needs a newer Go than kurnik.
+          GOTOOLCHAIN=auto GOBIN=/tmp/kubelogin go install "github.com/int128/kubelogin@${KUBELOGIN_VERSION}"
+          sudo install /tmp/kubelogin/kubelogin /usr/local/bin/kubectl-oidc_login
           kind version; clusterctl version; kubectl version --client
 
       - name: Start Proxmox VE
@@ -285,6 +289,7 @@ jobs:
           # Users of test/nested/idp.sh: sign in to the workload cluster.
           KURNIK_LAB_OWNER_GROUP: ci-owners
           KURNIK_LAB_OIDC_CLIENT: kubernetes:kubernetes
+          KURNIK_LAB_OIDC_TENANT_CLIENT: kubernetes-tenant:tenant
           KURNIK_LAB_OIDC_OWNER: owner@example.com:password
           KURNIK_LAB_OIDC_OTHER: other@example.com:password
           # Destroy and restore the management cluster mid-test (decision 0034).
