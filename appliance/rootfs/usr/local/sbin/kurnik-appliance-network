@@ -12,8 +12,8 @@ the data disk, so they come back when the OS disk is replaced.
       --dns 192.0.2.53 [--ssh-key KEY] --yes  set without asking
   kurnik-appliance-network --reset          back to cloud-init or DHCP
   kurnik-appliance-network --boot           at boot (unit
-      kurnik-appliance-network): restore saved settings; with no address
-      after a while, ask on the console
+      kurnik-appliance-network): restore saved settings; with no settings at
+      all, try DHCP; with no address after a while, ask on the console
 
 Once set here, these settings win over a cloud-init drive; --reset hands the
 network back to cloud-init at the next boot.
@@ -33,6 +33,8 @@ ROOT = pathlib.Path(os.environ.get("KURNIK_APPLIANCE_ROOT", "/"))
 NETPLAN = ROOT / "etc/netplan/60-kurnik-appliance.yaml"
 CLOUD_INIT_OFF = ROOT / "etc/cloud/cloud.cfg.d/99-kurnik-appliance-network.cfg"
 CLOUD_INIT_NETPLAN = ROOT / "etc/netplan/50-cloud-init.yaml"
+# Under /run, so that a cloud-init drive added later finds nothing in its way.
+DHCP_NETPLAN = ROOT / "run/netplan/60-kurnik-appliance-dhcp.yaml"
 SAVED = ROOT / "var/lib/kurnik-data/network"
 DATA_DISK = ROOT / "var/lib/kurnik-data"
 KURNIK_HOME = ROOT / "home/kurnik"
@@ -139,6 +141,8 @@ def install(yaml_text, ssh_key):
     write(CLOUD_INIT_OFF, "# Written by kurnik-appliance-network.\nnetwork: {config: disabled}\n", 0o644)
     if CLOUD_INIT_NETPLAN.exists():
         CLOUD_INIT_NETPLAN.unlink()
+    if DHCP_NETPLAN.exists():
+        DHCP_NETPLAN.unlink()
     if ssh_key:
         add_ssh_key(ssh_key)
     if os.path.ismount(DATA_DISK) or (ROOT != pathlib.Path("/") and DATA_DISK.is_dir()):
@@ -147,6 +151,23 @@ def install(yaml_text, ssh_key):
         if ssh_key:
             write(SAVED / "authorized_keys", ssh_key + "\n", 0o600)
     run("netplan", "apply")
+
+
+def try_dhcp():
+    """Without a cloud-init drive Ubuntu turns cloud-init off, and then nothing
+    configures the network, not even DHCP."""
+    if any((ROOT / "etc/netplan").glob("*.yaml")):
+        return
+    macs = [mac for _, mac in interfaces()]
+    if not macs:
+        return
+    DHCP_NETPLAN.parent.mkdir(parents=True, exist_ok=True)
+    write(DHCP_NETPLAN, (
+        "# Written by kurnik-appliance-network: no other network settings.\n"
+        "network:\n  version: 2\n  ethernets:\n"
+        + "".join(f"    dhcp{i}: {{match: {{macaddress: \"{mac}\"}}, dhcp4: true, optional: true}}\n"
+                  for i, mac in enumerate(macs))), 0o600)
+    run("netplan", "apply", check=False)
 
 
 def add_ssh_key(key):
@@ -285,6 +306,7 @@ def boot(wait):
         key = key_file.read_text().strip() if key_file.exists() else ""
         install(saved.read_text(), key)
         print("kurnik-appliance-network: restored the network settings from the data disk")
+    try_dhcp()
     if wait_for_address(wait):
         refresh_banner()
         return 0

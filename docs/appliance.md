@@ -78,9 +78,10 @@ With the OVA (`kurnik-appliance-<version>.ova`) you skip these settings, but
 the import takes a few minutes instead of seconds. Proxmox extracts it on a
 file-based storage with the content type *Disk image*: add that to the Import
 storage, or choose another one as *Import Working Storage* in the dialog.
-Download it the same way, select it in the Import storage, press *Import*, and choose the storage, the
-bridge and, on the General tab, a VMID outside the range kurnik will use. The
-OVA brings 4 cores, 6 GiB of memory and both disks. Before the first start:
+Download it the same way, select it in the Import storage, press *Import*,
+and choose the storage, the bridge and, on the General tab, a VMID outside
+the range kurnik will use. The OVA brings 4 cores, 6 GiB of memory and both
+disks. Before the first start:
 
 - put the VM into the administrators-only pool and tick *Firewall* on its
   network card, as above;
@@ -88,8 +89,8 @@ OVA brings 4 cores, 6 GiB of memory and both disks. Before the first start:
   step 3. Without it, the console asks for the address;
 - under Options, turn *QEMU Guest Agent* on.
 
-The same as steps 1 to 4 from a node's shell. VMID 7050, storage `shared`, import storage
-`local`, pool `kurnik-admin`, bridge `vmbr0` and the addresses are
+The same as steps 1 to 4 from a node's shell. VMID 7050, storage `shared`,
+import storage `local`, pool `kurnik-admin`, bridge `vmbr0` and the addresses are
 examples, use yours:
 
 ```shell

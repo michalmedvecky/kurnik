@@ -1,7 +1,8 @@
 # appliance
 
-The kurnik appliance: a disk image (qcow2, or an OVA made from it) that an administrator imports into
-Proxmox VE and starts, to install kurnik from inside Proxmox
+The kurnik appliance: a disk image (qcow2, or an OVA made from it) that an
+administrator imports into Proxmox VE and starts, to install kurnik from
+inside Proxmox
 ([proposal 0002](../dev-docs/proposals/0002-proxmox-appliance.md)). Built and tested in CI by
 [`.github/workflows/appliance.yml`](../.github/workflows/appliance.yml).
 Owned by team 5 (build, CI, signing); the console parts are team 4's.
@@ -68,6 +69,10 @@ address), turns cloud-init's network configuration off, applies the settings
 and saves them and the key under `/var/lib/kurnik-data/network`, so a
 replaced OS disk gets them back. IPv4 only; anything else through cloud-init.
 Ctrl-C skips it; the console banner then says how to get it back.
+
+With neither saved settings nor a cloud-init drive, it first tries DHCP on
+every device (Ubuntu turns cloud-init off then, and nothing else would). That
+file is under `/run/netplan`, so a drive added later wins at the next boot.
 
 ```sh
 sudo kurnik-appliance-network                       # ask
