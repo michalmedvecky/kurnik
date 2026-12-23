@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -33,6 +34,17 @@ func tokenSecret() *corev1.Secret {
 		"url": []byte("https://pve.example.com:8006/"), "token": []byte("kurnik-abcde-t@pve!csi"),
 		"secret": []byte("s"), "insecure": []byte("true"),
 	}}
+}
+
+// A tag can be moved to another image, a digest cannot.
+func TestControllerImagesArePinned(t *testing.T) {
+	pinned := regexp.MustCompile(`:[^@]+@sha256:[0-9a-f]{64}$`)
+	for _, image := range []string{ImageCCM, ImageCSI, ImageAttacher, ImageProvisioner, ImageResizer,
+		ImageAutoscaler, ImageHostedEtcd} {
+		if !pinned.MatchString(image) {
+			t.Errorf("image %s has no digest", image)
+		}
+	}
 }
 
 func TestCloudConfig(t *testing.T) {

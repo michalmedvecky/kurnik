@@ -50,6 +50,27 @@ var providers = []string{
 	"--addon", "helm:v0.6.6",
 }
 
+// imageCAPMOX is clusterctl's name for the Proxmox provider.
+const imageCAPMOX = "infrastructure-proxmox"
+
+// providerImages are the images of the providers above, by clusterctl's name
+// for the component. clusterctl installs them by tag alone; the digest pins
+// them. Upstream's CAPMOX is used without --capmox-image only.
+var providerImages = map[string]string{
+	"cluster-api": "registry.k8s.io/cluster-api/cluster-api-controller:v1.15.0" +
+		"@sha256:7cc145bbe00821bee6a710e29289bedf8f0dc567d2a2f4b57cc292bd81f181db",
+	"bootstrap-kubeadm": "registry.k8s.io/cluster-api/kubeadm-bootstrap-controller:v1.15.0" +
+		"@sha256:e8c30db6bb4d097a6be3fe22020205ff6d57b96576ce16038a6eb1a4c20675a3",
+	"control-plane-kubeadm": "registry.k8s.io/cluster-api/kubeadm-control-plane-controller:v1.15.0" +
+		"@sha256:3d3626bbe5c23949638bb5698bf391e39a014057441e0421ee8102dc9f3b2349",
+	imageCAPMOX: "ghcr.io/ionos-cloud/cluster-api-provider-proxmox:v0.9.2" +
+		"@sha256:682df819bb9a3b42eb12b784e47a29044555cc4d98178c71e220d97a84183252",
+	"ipam-in-cluster": "registry.k8s.io/capi-ipam-ic/cluster-api-ipam-in-cluster-controller:v1.1.1" +
+		"@sha256:49a4cc0c5d7cd8deef20105e71ce168407ddcaab612f5819947163bd4b66ff0b",
+	"addon-helm": "registry.k8s.io/cluster-api-helm/cluster-api-helm-controller:v0.6.6" +
+		"@sha256:7723bae58324592304fea89fd6f46e4252dd9fe3b91a03ea9392819e87fe4164",
+}
+
 const (
 	flagContext = "--context"
 	flagName    = "--name"
@@ -885,22 +906,38 @@ func installationID(ctx string) (string, error) {
 	}
 }
 
+// clusterctlConfig writes the clusterctl configuration that has the providers
+// run providerImages, and capmoxImage in the place of upstream's if given.
 func clusterctlConfig(capmoxImage string) (string, error) {
 	f, err := os.CreateTemp("", "clusterctl-*.yaml")
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
-	if capmoxImage != "" {
-		repo, name, tag, err := splitImage(capmoxImage)
+	images := map[string]map[string]string{}
+	for component, ref := range providerImages {
+		digest := ""
+		if component == imageCAPMOX && capmoxImage != "" {
+			ref = capmoxImage
+		} else {
+			ref, digest, _ = strings.Cut(ref, "@")
+		}
+		repo, name, tag, err := splitImage(ref)
 		if err != nil {
 			return "", err
 		}
-		_, err = fmt.Fprintf(f, "images:\n  infrastructure-proxmox:\n"+
-			"    repository: %q\n    name: %q\n    tag: %q\n", repo, name, tag)
-		if err != nil {
-			return "", err
+		if digest != "" {
+			// clusterctl puts the tag behind the name as it is.
+			tag += "@" + digest
 		}
+		images[component] = map[string]string{"repository": repo, keyName: name, "tag": tag}
+	}
+	b, err := yaml.Marshal(map[string]any{"images": images})
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.Write(b); err != nil {
+		return "", err
 	}
 	return f.Name(), nil
 }
