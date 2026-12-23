@@ -197,8 +197,10 @@ safe and keeps the installation ID.
 To let tenant owners sign in to their clusters with your OpenID Connect
 provider, add `--oidc-issuer-url https://idp.example.com --oidc-client-id
 kubernetes`. Options: `--oidc-username-claim` (default `email`),
-`--oidc-groups-claim` (default `groups`) and `--oidc-ca-file` when the
-issuer's certificate is not from a public authority. Every cluster created
+`--oidc-groups-claim` (default `groups`), `--oidc-scopes` (default
+`email,groups`: what a sign-in asks for next to `openid`) and
+`--oidc-ca-file` when the issuer's certificate is not from a public
+authority. Every cluster created
 afterwards trusts the provider; clusters created before keep the admin
 kubeconfig only. The clusters' API servers must reach the issuer. To add or
 change the provider later, run `kurnik init` again with the same options and
@@ -405,38 +407,56 @@ through the management cluster's API, for example:
 kubectl get --raw '/apis/monitoring.kurnik.run/v1alpha1/tenants/team-a/prometheus/api/v1/query?query=up'
 ```
 
-With an identity provider, the tenant's owners are `cluster-admin` in the
-cluster under their provider names with the prefix `oidc:`: the owner
-`group:team-a-admins` is the group `oidc:team-a-admins`. What a kubeconfig
-needs is in the ConfigMap `web-access`, which owners can read: `server`,
-`ca.crt`, `oidcIssuerURL` and `oidcClientID`. With the
-[kubelogin](https://github.com/int128/kubelogin) plugin:
+The platform's administrator gets into the cluster with a certificate that
+ends by itself, after an hour or after `--lifetime` (at most `24h`):
 
 ```shell
-kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.ca\.crt}' > web-ca.crt
-kubectl config set-cluster web --server "$(kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.server}')" \
-  --certificate-authority web-ca.crt --embed-certs
-kubectl config set-credentials web-oidc --exec-api-version client.authentication.k8s.io/v1 \
-  --exec-command kubectl --exec-arg oidc-login,get-token \
-  --exec-arg --oidc-issuer-url="$(kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.oidcIssuerURL}')" \
-  --exec-arg --oidc-client-id="$(kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.oidcClientID}')" \
-  --exec-arg --oidc-extra-scope=email --exec-arg --oidc-extra-scope=groups
-kubectl config set-context web --cluster web --user web-oidc
-kubectl --context web get nodes
+kurnik kubeconfig web --tenant team-a --admin --output web-admin.kubeconfig
+KUBECONFIG=web-admin.kubeconfig kubectl get nodes
 ```
 
-The extra scopes ask the provider to put the e-mail and the groups into the
-token (leave out `groups` where the provider has no such scope); add
-`--exec-arg --oidc-client-secret=...` if your provider treats the client as
-confidential.
+It cannot be withdrawn before it ends, so ask for no more time than you need.
+Its user name is `kurnik:admin:` and your name in the management cluster. The
+Secret `web-kubeconfig` holds Cluster API's own kubeconfig, valid for a year:
+do not copy it out.
 
-The admin kubeconfig is in the Secret `web-kubeconfig`, key `value`, for
-break-glass use; only the platform's administrator can read it:
+With an identity provider (`--oidc-*` options of `kurnik init`), the tenant's
+owners are `cluster-admin` in the cluster under their provider names with the
+prefix `oidc:`: the owner `group:team-a-admins` is the group
+`oidc:team-a-admins`. Write them a kubeconfig and hand it over; an owner who
+can reach the management cluster runs the same command, or downloads the file
+in the console:
 
 ```shell
-kubectl -n tenant-team-a get secret web-kubeconfig -o jsonpath='{.data.value}' | base64 -d > web.kubeconfig
+kurnik kubeconfig web --tenant team-a --output web.kubeconfig
+```
+
+The file holds no secret. It needs the kubectl plugin
+[oidc-login](https://github.com/int128/kubelogin) (`kubectl krew install
+oidc-login`), which opens the browser for the sign-in:
+
+```shell
 KUBECONFIG=web.kubeconfig kubectl get nodes
 ```
+
+- **At the provider**, the client must be public (no secret) and allow the
+  redirect addresses `http://localhost:8000` and `http://localhost:18000`. The
+  plugin uses PKCE when the provider says it supports it; if yours needs it
+  without saying so, add `--oidc-pkce-method=S256` to `args`. For a client
+  with a secret, each person adds `--oidc-client-secret=...` to `args` in
+  their own copy of the file.
+- **How long it lasts** is the provider's setting: an ID token works until it
+  expires, also after the person has left the group. Set it to an hour or
+  less there. When it ends, the plugin opens the browser again; with
+  `offline_access` in `--oidc-scopes`, where the provider gives refresh tokens
+  for it, it gets a new one without asking. The plugin keeps tokens in
+  `~/.kube/cache/oidc-login`; `kubectl oidc-login clean` removes them.
+- **A provider the owner chose** (`oidc` in the cluster's own variables) is
+  refused, because the sign-in would go there. `--own-provider` accepts it,
+  and `--scopes` says what to ask it for.
+- **Without kurnik**, everything the file needs is in the ConfigMap
+  `web-access`, which owners can read: `server`, `ca.crt`, `oidcIssuerURL`,
+  `oidcClientID`, `oidcCA` and `oidcScopes`.
 
 The cluster comes with Cilium, a `LoadBalancer` implementation on the
 tenant's addresses and the default StorageClass `kurnik-default` on the
@@ -464,7 +484,7 @@ tries to attach it, with `PermissionDenied` in the VolumeAttachment, and a
 StorageClass with another `storage` provisions nothing:
 
 ```shell
-KUBECONFIG=web.kubeconfig kubectl get volumeattachment \
+KUBECONFIG=web-admin.kubeconfig kubectl get volumeattachment \
   -o custom-columns=PV:.spec.source.persistentVolumeName,ERROR:.status.attachError.message
 ```
 
@@ -474,7 +494,7 @@ does not fit is refused with `ResourceExhausted`; the claim's events say how
 much is left:
 
 ```shell
-KUBECONFIG=web.kubeconfig kubectl describe pvc <claim>
+KUBECONFIG=web-admin.kubeconfig kubectl describe pvc <claim>
 ```
 
 To count volumes on a storage that is local to each node, kurnik reads it on

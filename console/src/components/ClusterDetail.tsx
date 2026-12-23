@@ -46,6 +46,7 @@ import {
 import { etcdRestore } from '../lib/etcdRestore';
 import {
   AccessData,
+  accessOf,
   accessProblem,
   buildKubeconfig,
   providerFromPlatform,
@@ -485,7 +486,7 @@ export function ClusterDetail() {
         cluster={cluster.jsonData}
         deployments={deployments?.map(d => d.jsonData) ?? []}
         machines={machines?.map(m => m.jsonData) ?? null}
-        access={(access?.jsonData?.data as AccessData | undefined) ?? null}
+        access={accessOf(cluster.jsonData, access?.jsonData)}
         accessError={!!accessErr && accessErr.status !== 404}
         backups={
           <BackupsSection

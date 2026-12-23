@@ -159,6 +159,9 @@ spec:
     classRef: { name: standard-v0.1.0, namespace: kurnik-system }
     version: v1.36.7
     controlPlane: { replicas: 3 }
+    variables:
+    - name: oidc
+      value: { issuerURL: "https://login.example.com/realms/kurnik", clientID: kurnik }
     workers:
       machineDeployments:
       - class: worker
