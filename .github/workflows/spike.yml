@@ -5,7 +5,7 @@ name: Spike on nested Proxmox
 
 on:
   push:
-    branches: ['claude/spike-rancher']
+    branches: ['claude/spike-rancher-outside']
 
 permissions: {}
 
@@ -36,7 +36,7 @@ jobs:
     needs: node-image
     strategy:
       fail-fast: false
-      matrix: {part: [a, b]}
+      matrix: {part: [c]}
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -113,7 +113,7 @@ jobs:
 
       - name: Spike
         timeout-minutes: 125
-        run: test/spikes/spike.sh 2>&1 | tee "$WORK/logs/80-spike.log"
+        run: test/spikes/outside.sh 2>&1 | tee "$WORK/logs/80-spike.log"
 
       - name: Results 1
         if: always()
