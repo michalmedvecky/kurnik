@@ -32,7 +32,7 @@ export function volumesToLose(error: string | null | undefined): ReasonedMessage
   if (reason !== 'RetainedVolumes' && reason !== 'VolumesUnknown') {
     return null;
   }
-  return { reason, text: text.replace(/ (Then agree to the loss|If it never will, or) .*$/s, '') };
+  return { reason, text: text.replace(/ (Then agree to the loss|If it never will, or) .*$/, '') };
 }
 
 /** Whether two answers say the same is lost. Why a cluster does not answer may differ. */
