@@ -15,6 +15,7 @@ Two jobs run side by side, on the Proxmox of [`test/nested`](../nested/README.md
 | `browser/` | What `14b` clicks and expects, with Puppeteer. |
 | `vm/` | The other job: steps 2 to 4 on an empty Ubuntu 24.04 in a VM of its own, then again after a restart. |
 | `run.sh` | Runs a script, keeps its transcript, and shows its start and end as notices. |
+| `diagnostics.sh` | Collects logs and objects after a failure, before the uninstall. |
 | `verdict.sh` | Fails the job if any check failed. A step goes on after a failed check where it can, so that the uninstall is still tried. |
 
 **When you change `docs/install.md`, change the step's script too.** The scripts read the Kubernetes version,

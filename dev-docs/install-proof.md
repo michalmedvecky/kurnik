@@ -1,13 +1,13 @@
 # What proves the install page, and what does not
 
 The commands of [Install kurnik, step by step](../docs/install.md) were run by script on 2026-12-23,
-with kurnik at 136c07a (and twice the day before, at 9078e22), on a throwaway Proxmox VE 9.3 in CI (the container of
+with kurnik at 136c07a (the day before at 9078e22 too), on a throwaway Proxmox VE 9.3 in CI (the container of
 [`test/nested`](../test/nested/README.md)). Not done as written: `test/nested` prepared Proxmox and only the
 checks of step 1 were run, without the one of IP forwarding; a separate CI job built the node image with the
 page's script; tools that the CI machine already had were kept. Team 5 owns this page. Update it when the
 install page changes what is proven.
 
-The same run now repeats every Saturday, and by hand: [`test/full-install`](../test/full-install/README.md).
+The same run now repeats every Saturday, by hand, and for pull requests that change it: [`test/full-install`](../test/full-install/README.md).
 
 ## Proven
 
@@ -30,7 +30,8 @@ Most of this needs real hardware:
   equal pages, and from dropping the nodes' page caches when memory was short. Clusters under load at these
   sizes were not run.
 - **Times.** On that machine a cluster was `Available` after 4 to 8 minutes. A slow disk or link changes that; on a
-  host whose CPUs are fully taken a node can also be replaced or never become ready ([#226](https://github.com/michalmedvecky/kurnik/issues/226)).
+  host whose CPUs are fully taken a node can also be replaced or never become ready (fix in [#227](https://github.com/michalmedvecky/kurnik/pull/227)).
+- **A restore beside another tenant's cluster.** `web` was restored before `shop` was made, for lack of CPUs.
 - **Several Proxmox nodes:** an SDN zone that spans nodes, placement, and the loss of a node.
 - **Shared storage** (LVM on a SAN, Ceph, NFS). The run used thin LVM on one node.
 - **Proxmox on its own kernel and network.** The container uses the CI machine's kernel and a virtual bridge,
