@@ -131,14 +131,6 @@ func (l *lab) etcdLossCheck(cluster string, wl func(stdin string, args ...string
 		}
 		return slices.DeleteFunc(list.Items, func(s kurnikv1.EtcdSnapshot) bool { return s.Spec.ClusterName != cluster })
 	}
-	have := snapshots()
-	if len(have) == 0 {
-		t.Fatal("there is no snapshot to come back from")
-	}
-	newest := slices.MaxFunc(have, func(a, b kurnikv1.EtcdSnapshot) int { return a.Spec.Time.Compare(b.Spec.Time.Time) })
-	if out, err := wl("", "create", "configmap", "after-the-snapshot"); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
 	address, err := wl("", "get", "svc", "smoke", "-o", "jsonpath={.status.loadBalancer.ingress[0].ip}")
 	if err != nil || address == "" {
 		t.Fatalf("the workload's address: %v %q", err, address)
@@ -152,6 +144,18 @@ func (l *lab) etcdLossCheck(cluster string, wl func(stdin string, args ...string
 		}
 		return ""
 	})
+	// Taken only now: a snapshot from before the pod was replaced brings the old
+	// pod back, and then the application restarts whatever its address does.
+	newest := l.freshSnapshot(cluster)
+	podNow := func() string {
+		out, err := wl("", "get", "pods", "-l", "app=smoke", "-o",
+			`jsonpath={range .items[*]}{.metadata.name} on {.spec.nodeName}, running since {.status.containerStatuses[0].state.running.startedAt}; {end}`)
+		return out + errText(err)
+	}
+	podBefore := podNow()
+	if out, err := wl("", "create", "configmap", "after-the-snapshot"); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
 	nodes, err := wl("", "get", "nodes", "-l", "node-role.kubernetes.io/control-plane", "-o", "jsonpath={.items[*].metadata.name}")
 	names := strings.Fields(nodes)
 	if err != nil || len(names) != controlPlanes(t) {
@@ -187,7 +191,7 @@ func (l *lab) etcdLossCheck(cluster string, wl func(stdin string, args ...string
 
 	start := time.Now()
 	b, err := exec.CommandContext(t.Context(), "timeout", "40m", "kurnik", "cluster", "restore", cluster, "--tenant", l.tenant,
-		"--snapshot", newest.Name, "--yes", "--context", l.context).CombinedOutput()
+		"--snapshot", newest, "--yes", "--context", l.context).CombinedOutput()
 	t.Logf("kurnik cluster restore took %s:\n%s", time.Since(start).Round(time.Second), b)
 	if err != nil {
 		t.Fatalf("kurnik cluster restore of a cluster without etcd: %v", err)
@@ -207,14 +211,10 @@ func (l *lab) etcdLossCheck(cluster string, wl func(stdin string, args ...string
 	close(stop)
 	appSilent := <-app
 	measured(t, "silent from the loss to the end of the restore: API %s; application %s", silences(<-api), silences(appSilent))
-	// The snapshot is from before the pod was last replaced. So when the API is
-	// back, the kubelet stops the present pod and starts the one of then: the
-	// application restarts once. Before that nothing touches it or its address.
-	const podRestart = 30 * time.Second
 	for _, s := range appSilent {
-		if s.lasted() > podRestart {
-			t.Errorf("the application did not answer for %s from %s on; want at most the restart of its pod", s.lasted().Round(time.Second),
-				s.from.UTC().Format(time.TimeOnly))
+		if s.lasted() > maxSilence {
+			t.Errorf("the application did not answer for %s from %s on although its node was not touched\nits pod before: %s\nits pod now: %s",
+				s.lasted().Round(time.Second), s.from.UTC().Format(time.TimeOnly), podBefore, podNow())
 		}
 	}
 	l.eventually("a pod starts with the data of its volume", 10*time.Minute, func() string {

@@ -59,30 +59,7 @@ func (l *lab) etcdRestoreCheck(cluster string, wl func(stdin string, args ...str
 	// The first snapshot is of an empty cluster. When the store has none, the
 	// next one is due at once.
 	must("create", "configmap", "deleted-later")
-	bucket, _, stop := l.etcdStore()
-	stored, err := bucket.List(t.Context(), etcdarchive.InstallationPrefix(
-		l.jsonpath("-n", "kurnik-system", "get", "configmap", "kurnik-installation", "-o", "jsonpath={.data.id}")), false)
-	for _, o := range stored {
-		if s, ok := etcdarchive.ParseKey(o.Key, o.Size); ok && s.Tenant == l.tenant && s.Cluster == cluster && err == nil {
-			err = bucket.Delete(t.Context(), o.Key)
-		}
-	}
-	stop()
-	if err != nil {
-		t.Fatalf("emptying the store: %v", err)
-	}
-	emptied := time.Now()
-	l.must("", "-n", l.ns, "annotate", "cluster", cluster, "--overwrite", "kurnik.run/etcd-backup-every-hours=24")
-	snapshot := ""
-	l.eventually("a new snapshot", 5*time.Minute, func() string {
-		for _, s := range snapshots() {
-			if s.Spec.Time.After(emptied.Add(-time.Second)) {
-				snapshot = s.Name
-				return ""
-			}
-		}
-		return "none yet"
-	})
+	snapshot := l.freshSnapshot(cluster)
 
 	must("create", "configmap", "made-later")
 	must("delete", "configmap", "deleted-later")
@@ -178,4 +155,40 @@ func (l *lab) etcdRestoreCheck(cluster string, wl func(stdin string, args ...str
 	}
 	l.eventually("every node is Ready after the second restore", 20*time.Minute, settled)
 	l.eventually("a pod starts after the second restore", 5*time.Minute, newPod)
+}
+
+// freshSnapshot empties the cluster's part of the store, so that the next
+// snapshot is due at once, and returns that one's name.
+func (l *lab) freshSnapshot(cluster string) string {
+	t := l.t
+	t.Helper()
+	bucket, _, stop := l.etcdStore()
+	stored, err := bucket.List(t.Context(), etcdarchive.InstallationPrefix(
+		l.jsonpath("-n", "kurnik-system", "get", "configmap", "kurnik-installation", "-o", "jsonpath={.data.id}")), false)
+	for _, o := range stored {
+		if s, ok := etcdarchive.ParseKey(o.Key, o.Size); ok && s.Tenant == l.tenant && s.Cluster == cluster && err == nil {
+			err = bucket.Delete(t.Context(), o.Key)
+		}
+	}
+	stop()
+	if err != nil {
+		t.Fatalf("emptying the store: %v", err)
+	}
+	emptied := time.Now()
+	l.must("", "-n", l.ns, "annotate", "cluster", cluster, "--overwrite", "kurnik.run/etcd-backup-every-hours=24")
+	snapshot := ""
+	l.eventually("a new snapshot", 5*time.Minute, func() string {
+		var list kurnikv1.EtcdSnapshotList
+		if err := json.Unmarshal([]byte(l.jsonpath("-n", l.ns, "get", "etcdsnapshots", "-o", "json")), &list); err != nil {
+			return err.Error()
+		}
+		for _, s := range list.Items {
+			if s.Spec.ClusterName == cluster && s.Spec.Time.After(emptied.Add(-time.Second)) {
+				snapshot = s.Name
+				return ""
+			}
+		}
+		return "none yet"
+	})
+	return snapshot
 }
