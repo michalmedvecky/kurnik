@@ -37,7 +37,7 @@ the product owner decided.
 
 | Who | Object | Fields |
 | --- | --- | --- |
-| Tenant owner | `Cluster` (`cluster.x-k8s.io/v1beta2`) in `tenant-<tenant>`: create, update, delete | `metadata.name`; `spec.topology.classRef.name`; `spec.topology.classRef.namespace`, always `kurnik-system`; `spec.topology.version`; `spec.topology.controlPlane.replicas` and variable `controlPlaneSize`, neither for a class `hosted-*`; variable `nodeOS` ([decision 0036](../decisions/0036-node-os-variable.md)); `spec.topology.workers.machineDeployments[]`: `class`, `name`, `replicas`, the autoscaler annotations `cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size` and `-max-size`, the override of `workerSize`; to restore a cluster, the annotations `kurnik.run/etcd-restore-snapshot` and `kurnik.run/etcd-restore-confirm`, and to change its backup schedule `kurnik.run/etcd-backup-every-hours` and `kurnik.run/etcd-backup-keep` ([decision 0039](../decisions/0039-workload-etcd-backup.md)) |
+| Tenant owner | `Cluster` (`cluster.x-k8s.io/v1beta2`) in `tenant-<tenant>`: create, update, delete | `metadata.name`; `spec.topology.classRef.name`; `spec.topology.classRef.namespace`, always `kurnik-system`; `spec.topology.version`; `spec.topology.controlPlane.replicas` and variable `controlPlaneSize`, neither for a class `hosted-*`; variable `nodeOS` ([decision 0036](../decisions/0036-node-os-variable.md)); `spec.topology.workers.machineDeployments[]`: `class`, `name`, `replicas`, the autoscaler annotations `cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size` and `-max-size`, the override of `workerSize`; to delete a cluster with volumes to keep (reasons `RetainedVolumes` and `VolumesUnknown`), the annotation `kurnik.run/allow-delete-with-retained-volumes`; to restore a cluster, the annotations `kurnik.run/etcd-restore-snapshot` and `kurnik.run/etcd-restore-confirm`, and to change its backup schedule `kurnik.run/etcd-backup-every-hours` and `kurnik.run/etcd-backup-keep` ([decision 0039](../decisions/0039-workload-etcd-backup.md)) |
 | Platform administrator | `Tenant` (`kurnik.run/v1alpha1`) | the whole `spec` |
 | Platform administrator | `ProxmoxEnvironment` | nothing in the first console; read only |
 
@@ -86,6 +86,8 @@ written today. Each entry gets:
 
 ```yaml
 - name: prod
+  class: standard-v0.5.0
+  newerClass: standard-v0.6.0           # the newest installed release of the class; absent when the cluster has it, or the class has no releases
   granted: false                        # reserved is absent until the grant
   reason: OverQuota                     # why the cluster still waits for its grant; empty once granted
   message: Cluster "prod" needs ...     # conventions section 7

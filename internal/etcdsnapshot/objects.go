@@ -23,7 +23,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -148,17 +152,8 @@ func Volumes(ctx context.Context, config *rest.Config, driver string) ([]string,
 	if err != nil {
 		return nil, err
 	}
-	var list struct {
-		Items items[struct {
-			Spec struct {
-				CSI struct {
-					Driver       string `json:"driver"`
-					VolumeHandle string `json:"volumeHandle"`
-				} `json:"csi"`
-			} `json:"spec"`
-		}] `json:"items"`
-	}
-	if err := a.list(ctx, nil, "application/json", maxVolumeList, &list, "api/v1/persistentvolumes"); err != nil {
+	var list volumeList
+	if err := a.list(ctx, nil, "application/json", maxVolumeList, &list, volumesPath); err != nil {
 		return nil, err
 	}
 	var out []string
@@ -168,4 +163,68 @@ func Volumes(ctx context.Context, config *rest.Config, driver string) ([]string,
 		}
 	}
 	return out, nil
+}
+
+const (
+	volumesPath = "api/v1/persistentvolumes"
+
+	// A page of PersistentVolumes takes about 100 KiB, and maxPages of them
+	// hold more than a cluster can attach.
+	pageLength    = 50
+	maxVolumePage = 1 << 20
+	maxPages      = 200
+	// maxDiskName is what is kept of a name; Proxmox has none that long.
+	maxDiskName = 200
+)
+
+// volumeList is what matters here of a PersistentVolumeList.
+type volumeList struct {
+	Metadata struct {
+		Continue string `json:"continue"`
+	} `json:"metadata"`
+	Items items[struct {
+		Spec struct {
+			ReclaimPolicy corev1.PersistentVolumeReclaimPolicy `json:"persistentVolumeReclaimPolicy"`
+			CSI           struct {
+				Driver       string `json:"driver"`
+				VolumeHandle string `json:"volumeHandle"`
+			} `json:"csi"`
+		} `json:"spec"`
+	}] `json:"items"`
+}
+
+// RetainedDisks returns the disks that PersistentVolumes with reclaim policy
+// Retain name for a CSI driver, if their name starts with prefix, and at most
+// most of them, each cut to maxDiskName. A tenant decides how often this is asked, so it reads page by
+// page and keeps little.
+func RetainedDisks(ctx context.Context, config *rest.Config, driver, prefix string, most int) ([]string, error) {
+	a, err := newAPIServer(config)
+	if err != nil {
+		return nil, err
+	}
+	var disks []string
+	query := url.Values{"limit": {strconv.Itoa(pageLength)}}
+	for range maxPages {
+		var list volumeList
+		if err := a.list(ctx, query, "application/json", maxVolumePage, &list, volumesPath); err != nil {
+			return nil, err
+		}
+		for _, i := range list.Items {
+			// The handle is region/zone/storage/disk.
+			disk := i.Spec.CSI.VolumeHandle[strings.LastIndex(i.Spec.CSI.VolumeHandle, "/")+1:]
+			if i.Spec.CSI.Driver != driver || i.Spec.ReclaimPolicy != corev1.PersistentVolumeReclaimRetain ||
+				!strings.HasPrefix(disk, prefix) {
+				continue
+			}
+			// A copy, or the whole handle stays in memory.
+			if disks = append(disks, strings.Clone(disk[:min(len(disk), maxDiskName)])); len(disks) == most {
+				return disks, nil
+			}
+		}
+		if list.Metadata.Continue == "" {
+			return disks, nil
+		}
+		query.Set("continue", list.Metadata.Continue)
+	}
+	return nil, errors.New("the cluster has too many PersistentVolumes")
 }

@@ -849,7 +849,7 @@ func classTakes(ctx context.Context, r client.Reader, c *unstructured.Unstructur
 		ns = c.GetNamespace()
 	}
 	cc := &unstructured.Unstructured{}
-	cc.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: "ClusterClass"})
+	cc.SetGroupVersionKind(gvkClusterClass)
 	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, cc); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
@@ -884,7 +884,7 @@ func classExists(ctx context.Context, r client.Reader, c *unstructured.Unstructu
 		ns = c.GetNamespace()
 	}
 	cc := &unstructured.Unstructured{}
-	cc.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: "ClusterClass"})
+	cc.SetGroupVersionKind(gvkClusterClass)
 	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, cc); err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil
@@ -1144,6 +1144,9 @@ func (r *ClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// the tenant is within it.
 		Watches(&kurnikv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfTenant),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// A new class release makes others older, which the tenants' status says.
+		WatchesMetadata(classMetadata(), handler.EnqueueRequestsFromMapFunc(r.oneClusterPerTenant),
+			builder.WithPredicates(predicate.LabelChangedPredicate{})).
 		Named("cluster-grant").
 		Complete(r)
 }

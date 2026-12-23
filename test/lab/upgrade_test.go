@@ -284,6 +284,6 @@ func (l *lab) workload(cluster string) func(args ...string) (string, error) {
 }
 
 func (l *lab) deleteTenant() {
-	_, _ = l.kubectl("", "delete", "cluster", "--all", "-n", l.ns, "--wait=true", "--timeout=15m")
+	l.deleteAllClusters()
 	_, _ = l.kubectl("", "delete", "tenant", l.tenant, "--wait=true", "--timeout=10m")
 }

@@ -26,7 +26,9 @@ Replace the addresses and names, as in [Install](install.md), steps 8 and 9.
   anything, also when its own `Application` is deleted. To delete a cluster,
   remove its file, wait until the tool has applied that commit, then use
   `kubectl delete cluster`. In the other order the tool makes a new, empty
-  cluster of the same name. A tenant goes the same way, after its clusters.
+  cluster of the same name. kurnik refuses to delete a cluster that has
+  volumes with reclaim policy `Retain`, until you
+  [agree to lose them](poc-quickstart.md#delete-a-cluster). A tenant goes the same way, after its clusters.
 - **A cluster over the quota waits.** The file is applied, the cluster gets the
   annotation `kurnik.run/refused` and starts when there is room. A change that
   would make a running cluster too large is refused, and the tool shows why.

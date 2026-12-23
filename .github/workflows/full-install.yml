@@ -1,0 +1,126 @@
+name: Full install
+
+# docs/install.md from its first step to its last, on a throwaway Proxmox VE:
+# five VMs of the default sizes, the console in a browser, the restore of a
+# cluster, the uninstall; see test/full-install/README.md. Weekly, by hand and
+# when it changes itself, not for every pull request: it takes up to an hour.
+
+on:
+  schedule:
+    - cron: '17 2 * * 6'
+  workflow_dispatch:
+  pull_request:
+    paths: ['.github/workflows/full-install.yml', 'test/full-install/**', '!**.md']
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A new push makes a pull request's run useless; a weekly one ends.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/node-image.yml
+  host:
+    name: Management host from an empty Ubuntu, and after a reboot
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Steps 2 to 4 in a new VM
+        run: |
+          test/nested/enable-kvm.sh
+          sudo apt-get install -yq qemu-system-x86 qemu-utils xorriso >/dev/null
+          sudo chown "$USER" /mnt
+          test/full-install/run.sh test/full-install/vm/run.sh
+      - name: Keep the transcripts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: transcripts-host, path: ~/transcripts, retention-days: 30 }
+  install:
+    name: Steps 0 to 15, five VMs of the default sizes
+    needs: image
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      WORK: /mnt/kurnik-ci
+      WEB_WORKERS: 2
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: The administrator prepares Proxmox
+        run: test/full-install/prepare.sh
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/node-image.qcow2
+          key: ${{ needs.image.outputs.key }}
+          fail-on-cache-miss: true
+      - name: The node image, built by the page's script
+        run: mkdir -p ~/kurnik-image && mv /mnt/node-image.qcow2 ~/kurnik-image/node-${{ needs.image.outputs.kubernetes-version }}.qcow2
+      - name: 00-inputs
+        run: test/full-install/run.sh test/full-install/steps/00-inputs.sh
+      - name: 01-prepare-proxmox
+        run: test/full-install/run.sh test/full-install/steps/01-prepare-proxmox.sh
+      - name: 02-prepare-host
+        run: test/full-install/run.sh test/full-install/steps/02-prepare-host.sh
+      - name: 03-routes
+        run: test/full-install/run.sh test/full-install/steps/03-routes.sh
+      - name: 04-build
+        run: test/full-install/run.sh test/full-install/steps/04-build.sh
+      - name: 05-environment
+        run: test/full-install/run.sh test/full-install/steps/05-environment.sh
+      - name: 06-template
+        run: test/full-install/run.sh test/full-install/steps/06-template.sh
+      - name: 07-init
+        run: test/full-install/run.sh test/full-install/steps/07-init.sh
+      - name: 08-tenant-a
+        run: test/full-install/run.sh test/full-install/steps/08-tenant-a.sh
+      - name: 09-cluster-a
+        run: test/full-install/run.sh test/full-install/steps/09-cluster-a.sh
+      - name: 10-kubeconfig
+        run: test/full-install/run.sh test/full-install/steps/10-kubeconfig.sh
+      - name: 11-app
+        run: test/full-install/run.sh test/full-install/steps/11-app.sh
+      - name: 12-console
+        run: test/full-install/run.sh test/full-install/steps/12-console.sh
+      - name: 13-metrics
+        run: test/full-install/run.sh test/full-install/steps/13-metrics.sh
+      # Before step 14: a restore replaces nodes, and the second cluster would
+      # leave this machine's CPUs too little for them.
+      - name: 13b-cluster-backup
+        run: test/full-install/run.sh test/full-install/steps/13b-cluster-backup.sh
+      - name: 14-isolation
+        run: test/full-install/run.sh test/full-install/steps/14-isolation.sh
+      - name: 14b-console-browser
+        run: test/full-install/run.sh test/full-install/steps/14b-console-browser.sh
+      # Before the uninstall takes away what explains a failure.
+      - name: Diagnostics if a check failed
+        if: always()
+        run: test/full-install/verdict.sh so-far >/dev/null || test/full-install/diagnostics.sh
+      - name: 15-uninstall
+        run: test/full-install/run.sh test/full-install/steps/15-uninstall.sh
+      # A step goes on after a failed check, so that the uninstall still runs.
+      - name: Every check passed
+        if: always()
+        run: test/full-install/verdict.sh
+      - name: Diagnostics if the uninstall failed
+        if: failure()
+        run: "[ -d \"$WORK/diagnostics\" ] || test/full-install/diagnostics.sh"
+      - name: Keep the transcripts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: transcripts-install, path: ~/transcripts, retention-days: 30 }

@@ -779,8 +779,8 @@ On Proxmox, team-b has its own pool `kurnik-<ID>/team-b` and users
 
 ## 15. Uninstall
 
-**Destructive.** This deletes every cluster with its VMs and volumes, every
-tenant, and the management cluster. Look at what it would delete first:
+**Destructive.** This deletes every cluster with its VMs and all its volumes,
+also those with reclaim policy `Retain`, every tenant, and the management cluster. Look at what it would delete first:
 
 ```shell
 cd ~/kurnik-install

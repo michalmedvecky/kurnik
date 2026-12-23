@@ -427,7 +427,7 @@ func (w *restoreWorld) reported(saved string) {
 	if c.Status != metav1.ConditionTrue || c.Reason != ReasonRestored {
 		t.Errorf("condition %+v", c)
 	}
-	for _, want := range []string{"2026-12-21 18:00 UTC", saved, "does not delete: n1/s/vm-1-young.", "do not start: n1/s/vm-1-lost."} {
+	for _, want := range []string{"2026-12-21 18:00 UTC", saved, "deletes only with the cluster: n1/s/vm-1-young.", "do not start: n1/s/vm-1-lost."} {
 		if !strings.Contains(c.Message, want) {
 			t.Errorf("the report lacks %q: %s", want, c.Message)
 		}

@@ -77,6 +77,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/michalmedvecky/kurnik/internal/controller"
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
 
@@ -214,7 +215,7 @@ spec:
 	tenantDeleted := false
 	t.Cleanup(func() {
 		if !tenantDeleted && os.Getenv("KURNIK_LAB_KEEP") == "" {
-			_, _ = l.kubectl("", "delete", "cluster", "--all", "-n", l.ns, "--wait=true", "--timeout=15m")
+			l.deleteAllClusters()
 			_, _ = l.kubectl("", "delete", "tenant", l.tenant, "--wait=true", "--timeout=10m")
 		}
 	})
@@ -504,6 +505,7 @@ spec:
 		!proxmox.IsPlaceholder(*ph, strings.TrimSuffix(prefix, "-")) {
 		t.Errorf("placeholder VM on controller VMID %s: %+v", vmid, ph)
 	}
+	l.retainedVolumeCheck("app", wl)
 	l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
 	if ph := placeholder(); ph != nil {
 		t.Errorf("placeholder VM %s is left after the cluster: %+v", vmid, ph)
@@ -1219,6 +1221,54 @@ spec:
 			l.t.Errorf("volume %s is still on Proxmox after its PersistentVolume is gone", volid)
 		}
 	}
+}
+
+// deleteAllClusters cleans up, whatever state the test left the clusters in.
+func (l *lab) deleteAllClusters() {
+	_, _ = l.kubectl("", "annotate", "cluster", "--all", "-n", l.ns, "--overwrite", controller.AnnotationDeleteRetained+"=true")
+	_, _ = l.kubectl("", "delete", "cluster", "--all", "-n", l.ns, "--wait=true", "--timeout=15m")
+}
+
+// retainedVolumeCheck makes a volume with reclaim policy Retain: deleting the
+// cluster is refused and names it, until the owner agrees to lose it.
+func (l *lab) retainedVolumeCheck(cluster string, wl func(string, ...string) (string, error)) {
+	const claim = `apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: e2e-retained}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}, storageClassName: kurnik-default}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: e2e-retained}
+spec:
+  containers: [{name: c, image: nginx:1.29, volumeMounts: [{name: v, mountPath: /data}]}]
+  volumes: [{name: v, persistentVolumeClaim: {claimName: e2e-retained}}]
+`
+	if out, err := wl(claim, "apply", "-f", "-"); err != nil {
+		l.t.Fatalf("claim to retain: %v\n%s", err, out)
+	}
+	var pv, disk string
+	l.eventually("the claim to retain is bound", 5*time.Minute, func() string {
+		pv, _ = wl("", "get", "pvc", "e2e-retained", "-o", "jsonpath={.spec.volumeName}")
+		if pv == "" {
+			return "not bound"
+		}
+		disk, _ = wl("", "get", "pv", pv, "-o", "jsonpath={.spec.csi.volumeHandle}")
+		return ""
+	})
+	disk = disk[strings.LastIndex(disk, "/")+1:]
+	if !strings.HasPrefix(disk, "vm-") {
+		l.t.Fatalf("PersistentVolume %s names no disk: %q", pv, disk)
+	}
+	if out, err := wl("", "patch", "pv", pv, "-p", `{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}`); err != nil {
+		l.t.Fatalf("retaining %s: %v\n%s", pv, err, out)
+	}
+	owner := []string{"--as=e2e-owner", "--as-group=" + l.owners, "-n", l.ns}
+	out, err := l.kubectl("", append(owner, "delete", "cluster", cluster, "--wait=false")...)
+	if err == nil || !strings.Contains(out, "[RetainedVolumes]") || !strings.Contains(out, disk) {
+		l.t.Fatalf("deleting a cluster with the retained volume %s: %v\n%s", disk, err, out)
+	}
+	l.must("", append(owner, "annotate", "cluster", cluster, controller.AnnotationDeleteRetained+"=true")...)
 }
 
 // taskLogCheck reads the task log with the tenant's CSI and cloud controller
