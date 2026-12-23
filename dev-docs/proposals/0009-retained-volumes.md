@@ -21,6 +21,10 @@ the volumes with the cluster. This proposal makes them stay.
 - To get rid of the data, the owner deletes the object. That deletes the disk.
 - A retained volume counts against the tenant's disk quota until it is deleted.
 
+**The main limit:** a tenant has 10 cluster slots (controller VMIDs). Each deleted cluster with at
+least one retained volume keeps its slot until its last retained volume is deleted, also while
+another cluster uses it.
+
 It needs no wider right on Proxmox. It adds one kind to the public API and changes what the
 annotation `kurnik.run/allow-delete-with-retained-volumes` does: from "delete them too" to "go
 ahead, they stay".
@@ -53,7 +57,7 @@ vm-7190-pvc-3f…   prod   shop/data-db-0   20Gi             True
 To use it in another cluster:
 
 ```console
-$ kubectl -n tenant-team-a patch retainedvolume vm-7190-pvc-3f… --type merge -p '{"spec":{"cluster":"prod2"}}'
+$ kubectl -n tenant-team-a patch retainedvolume vm-7190-pvc-3f… --type merge -p '{"spec":{"clusterName":"prod2"}}'
 ```
 
 A `PersistentVolume` for the claim `shop/data-db-0` appears in `prod2`. The same `StatefulSet`
@@ -66,112 +70,116 @@ To delete the data for good: `kubectl -n tenant-team-a delete retainedvolume vm-
 
 ### 4.1 The object
 
-`RetainedVolume`, group `kurnik.run/v1alpha1`, namespaced, named like the disk. The operator alone
-creates it.
+`RetainedVolume`, group `kurnik.run/v1alpha1`, namespaced. The operator alone creates it. Its name is
+the disk's name without directory and extension.
 
 | Part | Writer | Contents |
 | --- | --- | --- |
-| `spec.cluster` | owner | the cluster that may use the disk; empty by default |
-| `status` | operator | the cluster it came from; claim, storage class, file system, access modes, volume mode; storage and Proxmox node; size; the cluster that may use it now; conditions |
+| `spec.clusterName` | owner, never the operator | the cluster that may use the disk; empty at first |
+| `status` | operator | the cluster it came from; storage, Proxmox node and size, as listed by Proxmox; what a `PersistentVolume` needs: claim, storage class, file system, access modes, volume mode, mount options, names of the encryption secrets, allowed attributes; name and UID of the cluster that has it now; conditions |
 
-Owners may read, patch and delete it, not create it. What the operator deletes or hands over is
-decided by the object's name and the `Tenant`, checked against Proxmox as for a released volume
-today (decision [0027](../decisions/0027-operator-deletes-released-volumes.md)), and never by text that came
-from a workload cluster.
+Owners may read, patch and delete it, not create it. Which disk is deleted or handed over comes from
+Proxmox's own listing and the `Tenant`, as for a released volume today (decision
+[0027](../decisions/0027-operator-deletes-released-volumes.md)), never from text of a workload
+cluster. If two disks have the same name, kurnik touches neither and reports it.
 
-Only disks that lost their cluster get an object. An object for every volume, as in the closed
-draft of the guard contract (PR #17), is not needed: the guard measures usage on Proxmox.
+The [conventions](../conventions.md) plan a kind `Volume`, one object for every disk. This kind
+replaces it: the guard measures usage on Proxmox and needs no object per disk. A volume whose claim
+is gone but whose cluster lives gets no object; its owner sees the `PersistentVolume`.
 
 ### 4.2 Which disks stay
 
-When the disks are to be deleted, the cluster's API is gone already. So the policies are written
-down before:
+kurnik deletes a disk only when it has read, **after the deletion was requested**, that the disk's
+`PersistentVolume` says `Delete`. Every other disk stays:
 
-- The operator reads the cluster's `PersistentVolume`s regularly and keeps what it needs of them in
-  a record in the tenant's namespace: disk, policy, and the fields of 4.1.
-- The webhook that admits the deletion reads them anyway. It updates the record, so the usual
-  deletion works with the state of that moment. If the deletion is then refused, the record is just
-  newer.
-
-Then, for each disk of the cluster's VMID:
-
-| Last policy seen | The disk |
+| What kurnik read | The disk |
 | --- | --- |
 | `Delete` | is deleted, as today |
-| `Retain`, also when the `PersistentVolume` is gone by now | stays |
-| never seen | stays: a disk too many can be deleted later, a deleted one cannot come back |
+| `Retain` | stays |
+| no `PersistentVolume` names the disk | stays |
+| the cluster's API did not answer | all disks of the cluster stay |
 
-A cluster that never got an API has no record and no disks. A cluster whose API is broken for good
-can still be deleted with the annotation, and its last record decides.
+A disk too many can be deleted later; a deleted one cannot come back. An older reading is not used:
+the owner may have changed the policy since.
 
-The refusal without the annotation stays, as the specification says: retained volumes take quota,
-and the owner should know.
+The operator reads once, as soon as the `Cluster` is marked for deletion, and stores the result.
+Cluster API takes the machines down at the same time, workers before the control plane, so the API
+should normally still answer. Clusters without workers and hosted ones are the doubtful cases. The
+first pull request measures them and, if the API is often gone too soon, holds the control plane
+back until the reading is done.
+
+The refusal without the annotation stays, as the specification says: retained volumes take quota and
+a slot, and the owner should know. It also names retained volumes that the cluster took over from an
+earlier one.
 
 ### 4.3 Disk, placeholder and VMID
 
-The disk and the placeholder stay as they are. The VMID is not given to a new cluster while a
-`RetainedVolume` carries it. When the last one is gone, the operator deletes the placeholder and
-the VMID is free.
+- The disk and the placeholder stay as they are. The objects are made before kurnik lets the
+  `Cluster` go, so there is no moment without either.
+- A new cluster never gets a VMID that a `RetainedVolume` carries or on which Proxmox has a
+  placeholder. The second rule also covers a restored management cluster with objects missing.
+- Every disk on a VMID without a cluster gets an object if it has none. After a restore the claim may
+  be unknown; the `PersistentVolume` is then reserved for nobody.
+- The placeholder is deleted only when Proxmox lists no disk on its VMID. Today's function deletes
+  the disks with it and must not be used here.
 
-A tenant has 10 controller VMIDs. Each deleted cluster with retained volumes keeps one, also while
-another cluster uses them. A tenant that runs out gets a refusal which names the retained volumes
-that hold VMIDs. Section 6 says how this could be lifted later.
+### 4.4 Taking and releasing a volume
 
-### 4.4 Use in another cluster
+**Taking.** When `spec.clusterName` is set, the operator checks that the cluster is one of the
+tenant's, granted and not being deleted, and that no VM holds the disk. It writes the cluster's name
+and UID into `status`, which is what the guard goes by, and creates the `PersistentVolume` with
+policy `Retain`. A `PersistentVolume` of that name which is already there is left alone and
+reported.
 
-When `spec.cluster` is set, the operator:
+The guard then accepts a disk if its name carries the cluster's own VMID, as today, or if the
+`status` of the disk's object names the cluster. It reads the object at each call.
 
-1. checks that the cluster is one of the tenant's, is granted and is not being deleted;
-2. checks that no VM holds the disk in its configuration;
-3. writes the cluster into `status`, which is what the guard goes by;
-4. creates the `PersistentVolume` in that cluster, with policy `Retain`, built from the named fields
-   of `status` and not copied. An object of that name which is already there is left alone and
-   reported.
+**Releasing.** The same steps run when `spec.clusterName` changes or is emptied, when the object is
+deleted, and when the cluster that has the disk is deleted:
 
-The volume guard then accepts a disk if its name carries the cluster's own VMID, as today, or if the
-disk's `RetainedVolume` names the cluster in `status`. The guard reads the object at each call, so
-nothing restarts. If it cannot read it, it refuses and the call is retried.
+1. `status` says "releasing". The guard refuses to attach, expand or delete, but still detaches.
+2. The operator waits longer than a CSI call may run, then until no VM holds the disk. A condition
+   names the cluster and the VM meanwhile.
+3. The cluster goes out of `status`. Then the next cluster gets the disk, or it is deleted, or it
+   waits for the owner.
 
-- One disk belongs to one cluster at a time. Changing or emptying `spec.cluster` first takes the
-  cluster out of `status`, waits longer than a CSI call may run, and goes on only when no VM holds
-  the disk. The old `PersistentVolume` stays in the old cluster, where the guard refuses it.
-- When the cluster that uses it is deleted, its last policy decides again: with `Retain` the object
-  stays and `spec.cluster` is emptied, with `Delete` the disk goes.
-- A volume on node-local storage still works only on its Proxmox node; the `PersistentVolume` says
-  so, and pods wait if the cluster has no node there.
-- The volume context of a `PersistentVolume` is written by the tenant. With `replicate` in it, the
-  CSI plugin (v0.23.0) would try to migrate the VM that owns the disk when that VMID is not the
-  cluster's own. This cannot happen today. The guard must refuse `replicate` when it attaches a
-  volume.
+Rules that keep the data safe:
 
-### 4.5 Deletion
+- Today the guard answers "detached" for a disk that is not the cluster's. If it cannot read the
+  object, it must say "try again" instead, or a disk could end up attached to two VMs.
+- A request to delete a disk counts only while it comes from the cluster that has the disk. An old
+  request from a former one is dropped.
+- When the cluster that has the disk is deleted, or deletes the volume, the policy decides as in 4.2.
+  If the disk goes, its object goes too.
+- The object remembers the cluster's UID. A new cluster with the same name does not get the disk by
+  itself: a condition asks the owner to empty the field and set it again.
+- The guard refuses `replicate` among the attributes when it attaches a volume: with it the CSI
+  plugin would try to move the placeholder.
 
-Deleting the object deletes the disk through the placeholder, by the way of decision 0027. A
-finalizer holds the object until the disk is gone. While a VM holds the disk, the deletion waits and
-a condition names the cluster.
+Limits: a volume on node-local storage works only on its Proxmox node, and pods wait if the cluster
+has no node there. For an encrypted volume kurnik keeps the name of the secret, not the passphrase:
+the owner must have it. The refusal and the docs say so.
 
-### 4.6 Quota, tenant, uninstall, backup
+### 4.5 Quota, tenant, uninstall
 
-- **Quota.** The guard already sums all disks of the tenant's VMIDs, so retained volumes count
-  without a change. Tenant status and the console show their share.
+- **Quota.** The guard already sums all disks of the tenant's VMIDs, so retained volumes leave less
+  room for other volumes. As with all volumes today, they do not count when a new cluster is
+  granted. Tenant status and the console show their share.
 - **Deleting a tenant** waits while it has retained volumes, with a condition that names them, as it
   does for clusters today. The specification asks for this.
-- **`kurnik uninstall`** lists the retained volumes before it asks for `--yes`, and then deletes
-  them: with the installation gone, nothing could give them back.
-- **Backup of the management cluster.** After a restore from an older backup, an object may be
-  missing for a disk on Proxmox. The operator makes one for each disk whose placeholder has neither
-  a cluster nor an object. The claim is unknown then, so the `PersistentVolume` is reserved for
-  nobody.
+- **`kurnik uninstall`** deletes the retained volumes, after the clusters and before the tenants: with
+  the installation gone, nothing could give them back. Its preview lists them, and the clusters with
+  `Retain` volumes, or says which clusters did not answer.
 
-### 4.7 Rights
+### 4.6 Rights
 
 - **Proxmox: no new right.** The platform token already manages placeholders and deletes through
-  them. The tenant's CSI token already has `VM.Config.Disk` on the tenant's controller VMIDs that
-  hold a placeholder.
+  them. The tenant's CSI token has `VM.Config.Disk` on each of the tenant's controller VMIDs that
+  holds a placeholder, whether or not the cluster lives.
 - **Between tenants: no change.** Everything stays in one tenant's namespace, VMIDs and storages.
-- **Inside a tenant:** a cluster can reach a disk of another, deleted cluster of the same tenant,
-  after an owner says so. The specification allows it: it asks for the tenant's VMID in the name;
-  the guard is stricter today.
+- **Inside a tenant:** a cluster can reach a disk of a deleted cluster of the same tenant, after an
+  owner says so. The specification asks for the tenant's VMID in the name; the guard is stricter
+  today.
 - **Management cluster:** the guard's service account may read `RetainedVolume`s in its namespace.
 
 ## 5. What changes for existing users
@@ -194,17 +202,21 @@ volumes with its actions is part of the work.
 
 ## 7. Work and proof
 
-Four pull requests, in this order; the first two alone already keep the data.
+Four pull requests, in this order; the first two alone already keep the data. The third carries most
+of the risk.
 
-1. The kind, its documentation in the API contract, the record of policies.
+1. The kind, its documentation in the API contract and conventions, the reading of policies.
 2. Deletion keeps disks; VMIDs; deleting a `RetainedVolume`, a tenant, an installation.
-3. Use in another cluster: guard, `PersistentVolume`.
+3. Use in another cluster: guard, `PersistentVolume`, releasing.
 4. Console, user docs.
 
 The end-to-end suite on the nested Proxmox proves it: write data to a `Retain` and a `Delete` volume,
-delete the cluster, find one disk left; attach it to a second cluster and read the data; delete that
-cluster and the object, and find nothing left on Proxmox. Refusals are tested too: a third cluster
-and another tenant cannot attach the disk, and a new cluster does not get the VMID.
+delete the cluster, find one disk left; use it in a second cluster and read the data; delete that
+cluster and the object, and find nothing left on Proxmox. Also tested:
+
+- a third cluster and another tenant cannot attach the disk, and a new cluster does not get the VMID;
+- the disk is released while a pod uses it, and while the management API is away;
+- the policy changes just before the deletion, and the cluster's API is dead during it.
 
 The nested Proxmox has one node and local storage. Shared LVM comes with the hardware tests (#234).
 
@@ -215,8 +227,10 @@ gets the guard's second rule.
 
 | # | Question | Recommended |
 | --- | --- | --- |
-| 1 | Is the new kind `RetainedVolume` with `spec.cluster` accepted as public API? | yes |
-| 2 | Is use in another cluster part of 0.1, or only keeping and deleting? | part of 0.1 |
-| 3 | Do retained volumes count against `diskGiB`? | yes; otherwise deleting clusters would be a way around the quota |
-| 4 | May the tenant's owner delete a retained volume for good without an administrator? | yes, as with every other volume of theirs |
-| 5 | May the annotation change from "delete them too" to "they stay"? | yes; the specification describes it so |
+| 1 | Is the new kind `RetainedVolume` with `spec.clusterName` accepted as public API? | yes |
+| 2 | Is use in another cluster part of 0.1, or only keeping and deleting? | part of 0.1, although it is the riskiest part: without it only a Proxmox administrator gets at the data |
+| 3 | Is it acceptable for 0.1 that a deleted cluster with retained volumes keeps one of the tenant's 10 slots? | yes; the way out is in section 6 |
+| 4 | Do retained volumes count against `diskGiB`? | yes; otherwise deleting clusters would be a way around the quota |
+| 5 | May the tenant's owner delete a retained volume for good without an administrator? | yes, as with every other volume of theirs |
+| 6 | May the annotation change from "delete them too" to "they stay"? | yes; the specification describes it so |
+| 7 | When the cluster's API does not answer, do all its disks stay? | yes; the owner deletes what is not needed |
