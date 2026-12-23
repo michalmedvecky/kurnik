@@ -72,6 +72,10 @@ export function reasonTitle(t: T, reason: string): string | null {
       return t('Native routing is not allowed for this cluster');
     case 'MeasurementFailed':
       return t('Usage could not be measured');
+    case 'RetainedVolumes':
+      return t('This cluster has volumes marked to be kept');
+    case 'VolumesUnknown':
+      return t('Nobody knows whether this cluster has volumes to keep');
     default:
       return null;
   }

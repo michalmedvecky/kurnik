@@ -24,17 +24,20 @@ import { SectionBox } from '@kinvolk/headlamp-plugin/lib/CommonComponents';
 import {
   Alert,
   Button,
+  Checkbox,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   LinearProgress,
   TextField,
   Typography,
 } from '@mui/material';
 import { useEffect, useState } from 'react';
-import { AdmissionAnswer, deleteCluster } from '../api';
+import { AdmissionAnswer, agreeToLoseVolumes, deleteCluster } from '../api';
 import { DeletionProgress } from '../lib/clusterState';
+import { sameVolumes, volumesToLose } from '../lib/deleteCluster';
 import { parseReason } from '../lib/reasons';
 import { ReasonAlert } from './common';
 
@@ -54,6 +57,7 @@ export function DeleteClusterDialog({
   const [check, setCheck] = useState<AdmissionAnswer | null>(null);
   const [result, setResult] = useState<AdmissionAnswer | null>(null);
   const [busy, setBusy] = useState(false);
+  const [agreed, setAgreed] = useState(false);
 
   // Ask the API server, as a dry run, whether it would allow the deletion.
   useEffect(() => {
@@ -62,6 +66,7 @@ export function DeleteClusterDialog({
     }
     let live = true;
     setTyped('');
+    setAgreed(false);
     setCheck(null);
     setResult(null);
     deleteCluster(namespace, name, true).then(a => live && setCheck(a));
@@ -71,11 +76,38 @@ export function DeleteClusterDialog({
   }, [open, namespace, name]);
 
   const confirmed = typed.trim() === name;
-  const refused = !!check?.error && !check.unreachable;
+  const loss = check?.unreachable ? null : volumesToLose(check?.error);
+  const refused = !!check?.error && !check.unreachable && !loss;
 
   async function remove() {
     setBusy(true);
+    setResult(null);
+    if (loss) {
+      // What was agreed to has to be what is true now.
+      const now = await deleteCluster(namespace, name, true);
+      if (now.status === 404) {
+        setBusy(false);
+        onClose();
+        return;
+      }
+      if (now.error && !sameVolumes(volumesToLose(now.error), loss)) {
+        setBusy(false);
+        setAgreed(false);
+        setCheck(now);
+        return;
+      }
+      const agreement = await agreeToLoseVolumes(namespace, name, true);
+      if (agreement.error) {
+        setBusy(false);
+        setResult(agreement);
+        return;
+      }
+    }
     const answer = await deleteCluster(namespace, name, false);
+    if (loss && answer.error && answer.status !== 404) {
+      // The cluster stays, so its volumes are protected again.
+      await agreeToLoseVolumes(namespace, name, false);
+    }
     setBusy(false);
     setResult(answer);
     // Someone else may have deleted it first: then it is gone, as asked.
@@ -104,6 +136,21 @@ export function DeleteClusterDialog({
         {refused && check?.error && (
           <ReasonAlert message={parseReason(check.error)} severity="error" />
         )}
+        {loss && (
+          <>
+            <ReasonAlert message={loss} severity="warning" />
+            <FormControlLabel
+              control={
+                <Checkbox
+                  checked={agreed}
+                  onChange={e => setAgreed(e.target.checked)}
+                  disabled={busy}
+                />
+              }
+              label={t('Delete all volumes too. I do not need their data.')}
+            />
+          </>
+        )}
         {check?.warnings.map(w => (
           <ReasonAlert key={w} message={parseReason(w)} />
         ))}
@@ -131,7 +178,7 @@ export function DeleteClusterDialog({
           color="error"
           variant="contained"
           onClick={remove}
-          disabled={!check || !confirmed || refused || busy}
+          disabled={!check || !confirmed || refused || (!!loss && !agreed) || busy}
         >
           {t('Delete cluster')}
         </Button>
