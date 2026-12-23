@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"filippo.io/age"
@@ -451,6 +452,117 @@ func TestBackupFails(t *testing.T) {
 	f.settle()
 	f.wantState("web", ReasonBackupStored, "The last snapshot")
 	f.wantState("api", ReasonBackupStored, "The last snapshot")
+}
+
+// A cluster that sends its etcd slowly holds a worker for a short time only,
+// then shares one place with all other slow clusters.
+func TestSlowBackup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newBackupFixture(t, "web")
+		take := f.r.Take
+		sends := time.Hour
+		f.r.Take = func(ctx context.Context, c *rest.Config, ca etcdsnapshot.CA, size int64, w io.Writer) (etcdsnapshot.Info, error) {
+			select {
+			case <-ctx.Done():
+				return etcdsnapshot.Info{}, ctx.Err()
+			case <-time.After(sends):
+				return take(ctx, c, ca, size, w)
+			}
+		}
+		round := func(want time.Duration) time.Duration {
+			t.Helper()
+			began := time.Now()
+			next := f.round().RequeueAfter
+			if took := time.Since(began); took != want {
+				t.Errorf("the round took %s, want %s", took, want)
+			}
+			return next
+		}
+		if next := round(quickTime); next != time.Second {
+			t.Errorf("the slow cluster's turn is in %s", next)
+		}
+		f.wantState("web", ReasonBackupPending, "")
+
+		// Another tenant has the place for slow clusters.
+		other := backedUpCluster{Unstructured: &unstructured.Unstructured{}}
+		other.SetUID("other-uid")
+		_, done, err := f.r.beginTake("t2", other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done(true)
+		limit, done, err := f.r.beginTake("t2", other)
+		if err != nil || limit != snapshotTime {
+			t.Fatalf("limit %s, %v", limit, err)
+		}
+		if next := round(0); next != slowPoll {
+			t.Errorf("asks for the place again in %s", next)
+		}
+		// Two others ask after it, again and again. They do not get its turn.
+		third := backedUpCluster{Unstructured: &unstructured.Unstructured{}}
+		third.SetUID("third-uid")
+		if _, done, err := f.r.beginTake("t3", third); err != nil {
+			t.Fatal(err)
+		} else {
+			done(true)
+		}
+		ask := func() {
+			t.Helper()
+			for tenant, c := range map[types.UID]backedUpCluster{"t2": other, "t3": third} {
+				if _, _, err := f.r.beginTake(tenant, c); !errors.Is(err, errSlow) {
+					t.Errorf("%s got the place before the one that waits: %v", tenant, err)
+				}
+			}
+		}
+		ask()
+		done(true)
+		ask()
+		sends = 5 * time.Minute
+		round(sends)
+		f.wantState("web", ReasonBackupStored, "The last snapshot")
+
+		// It is still slow, until it is quick again.
+		sends = time.Second
+		f.now = f.now.Add(defaultBackupHours * time.Hour)
+		round(sends)
+		if f.r.slowBusy || len(f.r.slow) != 2 {
+			t.Errorf("busy %v, slow %v; want only the other clusters", f.r.slowBusy, f.r.slow)
+		}
+		// One that sends nothing in all that time has failed.
+		sends = time.Hour
+		f.now = f.now.Add(defaultBackupHours * time.Hour)
+		round(quickTime)
+		round(snapshotTime)
+		f.wantState("web", ReasonBackupFailed, "deadline")
+	})
+}
+
+// The line for the place for slow clusters moves on, however rarely tenants
+// ask and whatever they use their turn for.
+func TestSlowLine(t *testing.T) {
+	now := time.Unix(0, 0)
+	r := &EtcdBackupReconciler{Now: func() time.Time { return now }}
+	turn := func(tenant types.UID, want bool) {
+		t.Helper()
+		now = now.Add(slowTurnKept / 2)
+		if got := r.askTurn(tenant); got != want {
+			t.Errorf("turn of %s: %v, want %v; line %+v", tenant, got, want, r.slowLine)
+		}
+	}
+	turn("a", true)
+	turn("b", false)
+	r.passTurn("b") // it is not its turn, so it stays in the line
+	r.passTurn("a") // a snapshot that did not begin
+	turn("a", false)
+	turn("b", true)
+	now = now.Add(2 * slowTurnKept)
+	turn("b", true) // comes late, and is still before the others
+	turn("a", false)
+	r.leaveLine("b")
+	turn("a", true)
+	turn("b", false)
+	now = now.Add(2 * slowTurnKept)
+	turn("c", true) // the others are gone
 }
 
 func TestBackupNotForEveryCluster(t *testing.T) {
