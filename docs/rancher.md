@@ -33,17 +33,26 @@ other clusters.
 
 1. In Rancher open **☰ > Cluster Management**, click **Import Existing**, choose
    **Generic**, give the cluster a name and click **Create**.
-2. Rancher shows a command with a link to a manifest. Run it with the
-   cluster's kubeconfig, here for the owner's context `web`:
+2. Rancher shows a command with a link to a manifest. Take **only the link** and
+   apply it in the cluster, here with the owner's context `web`:
 
    ```shell
    kubectl --context web get nodes           # is this the right cluster?
-   kubectl --context web apply -f https://rancher.example.com/v3/import/<token>_<cluster>.yaml
+   kubectl --context web apply -f 'https://rancher.example.com/v3/import/<token>_<cluster>.yaml'
    ```
 
-   When Rancher has a certificate of a private CA, take the command with
-   `curl` that it shows below. The link lets a cluster join Rancher under this
-   name: do not share it.
+   Rancher's own command names no cluster. Run on the management host, it would give
+   Rancher every right in the management cluster, the Proxmox credentials included.
+
+   When Rancher has a certificate of a private CA, get the CA's certificate from its
+   administrator, do not use Rancher's variant with `--insecure`:
+
+   ```shell
+   curl -fsSL --cacert rancher-ca.pem 'https://rancher.example.com/v3/import/<token>_<cluster>.yaml' |
+     kubectl --context web apply -f -
+   ```
+
+   The link lets a cluster join Rancher under this name: do not share it.
 
 **Check:** the agent runs, and after two or three minutes the cluster is **Active** in
 Rancher and shows its nodes.
@@ -63,11 +72,24 @@ kubectl --context web -n cattle-system get pods
 
 ## Remove from Rancher
 
-In Rancher open **☰ > Cluster Management**, select the cluster and click **Delete**. The
-cluster keeps running and Rancher removes its agent from it. Check:
+Do it while the cluster is **Active**. In Rancher open **☰ > Cluster Management**, select
+the cluster and click **Delete**. The cluster keeps running, and a job in it removes Rancher's agent,
+its rights and its webhook. Check:
 
 ```shell
-kubectl --context web get namespace cattle-system     # NotFound after a few minutes
+kubectl --context web get namespace cattle-system                        # NotFound after a few minutes
+kubectl --context web get clusterrolebinding cattle-admin-binding        # NotFound
+```
+
+Rancher's custom resource definitions (`*.cattle.io`) stay; they do nothing without it.
+
+If Rancher cannot reach the cluster, it drops the entry and **leaves the agent with all its rights**. Remove
+it by hand, the webhook first (these commands are not tested in CI):
+
+```shell
+kubectl --context web delete validatingwebhookconfiguration,mutatingwebhookconfiguration rancher.cattle.io --ignore-not-found
+kubectl --context web delete clusterrolebinding cattle-admin-binding --ignore-not-found
+kubectl --context web delete namespace cattle-system cattle-fleet-system cattle-impersonation-system --ignore-not-found
 ```
 
 **Tested** in CI with Rancher 2.16.0 and a cluster of class `standard`: an owner

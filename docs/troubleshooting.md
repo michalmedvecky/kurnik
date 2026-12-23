@@ -114,6 +114,41 @@ once on one machine. They are harmless if no new ones appear and every pod
 is `Running`. Headlamp keeps showing them until they expire, about an hour
 later.
 
+### Rancher was installed in the management cluster
+
+Rancher's Turtles brings an older Cluster API of its own and lets it take over: two
+Deployments `capi-controller-manager` exist, and Cluster API's webhooks belong to
+the namespace `cattle-capi-system`:
+
+```shell
+kubectl get deploy -A -l cluster.x-k8s.io/provider=cluster-api
+kubectl get validatingwebhookconfiguration capi-validating-webhook-configuration -o jsonpath='{.webhooks[0].clientConfig.service.namespace}{"\n"}'   # want capi-system
+```
+
+Clusters keep running, and `kurnik init` does not repair it. First turn Rancher's
+Cluster API off and wait until its Deployment is gone:
+
+```shell
+kubectl -n cattle-system patch configmap rancher-config --type=merge -p '{"data":{"rancher-turtles":"cluster-api-operator: {cluster-api: {enabled: false}}"}}'
+kubectl -n cattle-system rollout restart deploy/rancher
+kubectl -n cattle-capi-system wait deploy/capi-controller-manager --for=delete --timeout=5m
+```
+
+Then put kurnik's Cluster API back, with the `clusterctl` of
+[Tested versions](compatibility.md):
+
+```shell
+clusterctl generate provider --core cluster-api:v1.15.0 --target-namespace capi-system | kubectl apply --server-side --force-conflicts -f -
+kubectl -n capi-system rollout restart deploy/capi-controller-manager
+```
+
+While Rancher is there, new tenants do not get ready either: its webhook refuses their
+namespace (`rancher.cattle.io.namespaces.create-non-kubesystem`, `Unauthorized`). Remove it
+with Rancher's own instructions, which nobody has tested beside kurnik, and run it in a
+cluster of its own, see [Import a cluster into Rancher](rancher.md). Its administrators
+could read everything in the management cluster: if they should not have, replace the Proxmox
+tokens.
+
 ## Tenants and clusters
 
 ### A tenant stays not Ready
@@ -262,35 +297,3 @@ It names what cannot go and the command that shows why. Fix that and run
 it again. With `--all` it deletes nothing on Proxmox while an
 installation's pool still holds a VM or a bootstrap storage a volume: find
 out whose they are before you delete them by hand.
-
-### Rancher was installed in the management cluster
-
-Rancher's Turtles brings an older Cluster API of its own and lets it take over: two
-Deployments `capi-controller-manager` exist, and Cluster API's webhooks belong to
-the namespace `cattle-capi-system`:
-
-```shell
-kubectl get deploy -A -l cluster.x-k8s.io/provider=cluster-api
-kubectl get validatingwebhookconfiguration capi-validating-webhook-configuration -o jsonpath='{.webhooks[0].clientConfig.service.namespace}{"\n"}'   # want capi-system
-```
-
-Clusters keep running, and `kurnik init` does not repair it. First turn Rancher's
-Cluster API off and wait until its Deployment is gone:
-
-```shell
-kubectl -n cattle-system patch configmap rancher-config --type=merge -p '{"data":{"rancher-turtles":"cluster-api-operator: {cluster-api: {enabled: false}}"}}'
-kubectl -n cattle-system rollout restart deploy/rancher
-kubectl -n cattle-capi-system wait deploy/capi-controller-manager --for=delete --timeout=5m
-```
-
-Then put kurnik's Cluster API back, with the `clusterctl` of
-[Tested versions](compatibility.md):
-
-```shell
-clusterctl generate provider --core cluster-api:v1.15.0 --target-namespace capi-system | kubectl apply --server-side --force-conflicts -f -
-kubectl -n capi-system rollout restart deploy/capi-controller-manager
-```
-
-While Rancher is there, new tenants do not get ready either: its webhook refuses their
-namespace (`rancher.cattle.io.namespaces.create-non-kubesystem`, `Unauthorized`). Move
-Rancher to a cluster of its own, see [Import a cluster into Rancher](rancher.md).

@@ -81,28 +81,25 @@ spec:
 	l.must("", "-n", l.ns, "wait", "cluster/"+cluster, "--for=condition=Available", "--timeout=15m")
 	machines := l.jsonpath("-n", l.ns, "get", "machines", "-o", "jsonpath={.items[*].metadata.uid}")
 
-	// What "Import Existing" does in Rancher's UI.
-	id := strings.TrimSpace(r.must(`apiVersion: management.cattle.io/v3
+	// The object that "Import Existing" makes in Rancher's UI.
+	r.must(`apiVersion: provisioning.cattle.io/v1
 kind: Cluster
-metadata: {generateName: c-}
-spec: {displayName: app}
-`, "create", "-f", "-", "-o", "jsonpath={.metadata.name}"))
-	r.eventually("Rancher takes a registration token", 2*time.Minute, func() string {
-		// Its namespace comes a moment after the cluster.
-		if out, err := r.kubectl(fmt.Sprintf(`apiVersion: management.cattle.io/v3
-kind: ClusterRegistrationToken
-metadata: {name: import, namespace: %[1]s}
-spec: {clusterName: %[1]s}
-`, id), "apply", "-f", "-"); err != nil {
-			return out
+metadata: {name: app, namespace: fleet-default}
+spec: {}
+`, "apply", "-f", "-")
+	id := ""
+	r.eventually("Rancher takes the cluster", 2*time.Minute, func() string {
+		if id = r.jsonpath("-n", "fleet-default", "get", "clusters.provisioning.cattle.io", "app",
+			"-o", "jsonpath={.status.clusterName}"); id == "" {
+			return "no clusterName"
 		}
 		return ""
 	})
 	token := func(field string) string {
-		return r.jsonpath("-n", id, "get", "clusterregistrationtokens.management.cattle.io", "import",
+		return r.jsonpath("-n", id, "get", "clusterregistrationtokens.management.cattle.io", "default-token",
 			"-o", "jsonpath={.status."+field+"}")
 	}
-	manifest := filepath.Join(t.TempDir(), "import.yaml")
+	manifest, ca := filepath.Join(t.TempDir(), "import.yaml"), filepath.Join(t.TempDir(), "rancher-ca.pem")
 	r.eventually("Rancher gives the manifest", 2*time.Minute, func() string {
 		url := token("manifestUrl")
 		if url == "" {
@@ -112,8 +109,11 @@ spec: {clusterName: %[1]s}
 			url = strings.ReplaceAll(url, "{token}", r.jsonpath("-n", id, "get", "secret", secret,
 				"-o", "go-template={{.data.token | base64decode}}"))
 		}
-		// Its certificate is of its own CA, and the URL is a secret: no output.
-		if err := exec.Command("curl", "-skf", "-m", "20", "-o", manifest, url).Run(); err != nil {
+		if msg := writeFile(ca, r.jsonpath("get", "settings.management.cattle.io", "cacerts", "-o", "jsonpath={.value}")); msg != "" {
+			return msg
+		}
+		// The URL is a secret: no output.
+		if err := exec.Command("curl", "-sfL", "--cacert", ca, "-m", "20", "-o", manifest, url).Run(); err != nil {
 			return "download: " + err.Error()
 		}
 		return ""
@@ -158,14 +158,20 @@ spec: {clusterName: %[1]s}
 		t.Errorf("Rancher left something in the management cluster:\n%s", out)
 	}
 
-	r.must("", "delete", "clusters.management.cattle.io", id, "--timeout=10m")
-	l.eventually("Rancher's agent is gone from the cluster", 10*time.Minute, func() string {
-		if out, err := kubectl("get", "namespace", "cattle-system"); err == nil || !strings.Contains(out, "NotFound") {
-			return fmt.Sprintf("%v %.300s", err, out)
+	r.must("", "-n", "fleet-default", "delete", "clusters.provisioning.cattle.io", "app", "--timeout=10m")
+	l.eventually("Rancher's agent, its rights and its webhook are gone from the cluster", 10*time.Minute, func() string {
+		for _, object := range []string{"namespace/cattle-system", "clusterrolebinding/cattle-admin-binding",
+			"validatingwebhookconfiguration/rancher.cattle.io", "mutatingwebhookconfiguration/rancher.cattle.io"} {
+			if out, err := kubectl("get", object); err == nil || !strings.Contains(out, "NotFound") {
+				return fmt.Sprintf("%s: %v %.300s", object, err, out)
+			}
 		}
 		return ""
 	})
-	for _, kind := range []string{"namespaces", "crd", "clusterrolebindings", "validatingwebhookconfigurations", "mutatingwebhookconfigurations"} {
+	if out, err := asOwner("create", "namespace", "after-rancher"); err != nil {
+		t.Errorf("the owner cannot make a namespace after Rancher: %v %.400s", err, out)
+	}
+	for _, kind := range []string{"namespaces", "clusterroles", "clusterrolebindings"} {
 		out, _ := kubectl("get", kind, "-o", "name")
 		for line := range strings.Lines(out) {
 			if strings.Contains(line, "cattle") || strings.Contains(line, "fleet") {

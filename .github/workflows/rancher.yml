@@ -155,6 +155,19 @@ jobs:
           fi
           test/nested/annotate.sh "$(ls "$WORK"/logs/*.log | tail -1)" 60
           test/nested/collect.sh "$WORK/diagnostics"
+          {
+            kubectl --context kind-rancher get pods -A -o wide
+            kubectl --context kind-rancher get events -A --sort-by=.lastTimestamp | tail -40
+            # Never its tokens or the manifest.
+            kubectl --context kind-rancher get clusters.management.cattle.io -o yaml | grep -v -i token
+            kubectl --context kind-rancher -n cattle-system logs deploy/rancher --tail=300 | grep -v -i token
+            for ns in $(kubectl get clusters.cluster.x-k8s.io -A -o jsonpath='{.items[*].metadata.namespace}'); do
+              kubectl -n "$ns" get secret app-kubeconfig -o go-template='{{.data.value | base64decode}}' > /tmp/app.kubeconfig
+              kubectl --kubeconfig /tmp/app.kubeconfig get pods -A -o wide
+              kubectl --kubeconfig /tmp/app.kubeconfig -n cattle-system logs deploy/cattle-cluster-agent --tail=100 | grep -v -i token
+            done
+          } > "$WORK/diagnostics/rancher.txt" 2>&1 || true
+          test/nested/annotate.sh "$WORK/diagnostics/rancher.txt" 60
           test/nested/annotate.sh "$WORK/diagnostics/summary.txt" 30
           test/nested/annotate.sh "$WORK/diagnostics/machines.txt" 80
           test/nested/annotate.sh "$WORK/diagnostics/guest.txt" 60
