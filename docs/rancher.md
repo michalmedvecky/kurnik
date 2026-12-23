@@ -81,7 +81,9 @@ kubectl --context web get namespace cattle-system                        # NotFo
 kubectl --context web get clusterrolebinding cattle-admin-binding        # NotFound
 ```
 
-Rancher's custom resource definitions (`*.cattle.io`) stay; they do nothing without it.
+Rancher's custom resource definitions (`*.cattle.io`) stay, and so do two cluster roles with
+their bindings that no longer give anyone access to your objects: `cattle-unauthenticated`
+and `cattle-fleet-system-fleet-agent-role`.
 
 If Rancher cannot reach the cluster, it drops the entry and **leaves the agent with all its rights**. Remove
 it by hand, the webhook first (these commands are not tested in CI):
