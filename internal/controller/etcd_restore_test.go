@@ -597,6 +597,11 @@ func TestRestoreSignsAgain(t *testing.T) {
 	w.round()
 	w.until(RestoreRemoving)
 	d := w.download()
+	// The store has got a certificate of the site's own CA since.
+	var settings corev1.Secret
+	w.do(w.cl.Get(t.Context(), client.ObjectKey{Namespace: SystemNamespace, Name: EtcdStoreSecret}, &settings))
+	settings.Data = map[string][]byte{KeyStoreCA: []byte("PEM")}
+	w.do(w.cl.Update(t.Context(), &settings))
 	for _, tc := range []struct {
 		age  time.Duration
 		want string
@@ -608,6 +613,9 @@ func TestRestoreSignsAgain(t *testing.T) {
 		if d = w.download(); !strings.HasPrefix(string(d.Data[monitoring.KeyURL]), tc.want) {
 			t.Errorf("after %s: %s", tc.age, d.Data[monitoring.KeyURL])
 		}
+	}
+	if string(d.Data[monitoring.KeyCA]) != "PEM" {
+		t.Errorf("the gateway does not know the store's CA: %q", d.Data[monitoring.KeyCA])
 	}
 }
 

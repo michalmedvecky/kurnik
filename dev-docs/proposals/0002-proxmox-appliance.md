@@ -161,7 +161,7 @@ section 11 even if the appliance is meant as a seed (decision 3 in section
   through its pool) can read it, so the appliance must be in an
   administrators-only pool before its first start, and the docs say so in
   step 2. The code is single use, expires after an hour (a new one appears
-  on the console), and the wizard locks out after a few wrong attempts; it
+  on the console), and the wizard delays the address that sends wrong codes; it
   is gone when the wizard switches itself off.
 - **TLS.** The appliance makes a self-signed certificate on first boot and
   shows its fingerprint on the console, so the administrator can check it

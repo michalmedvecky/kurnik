@@ -41,7 +41,10 @@ first to a copy with a broken chart, where no node may change, then on to a
 good one. An application and the API are asked all the while. CI runs it with
 one control-plane node and with three; three start from `standard-v0.3.0`, the
 first class whose kubeadm waits long enough for a slow machine, so a move of
-three from an older class is not tested.
+three from an older class is not tested. The cluster with three then loses a
+control-plane node and its worker, one after the other: the VMs are switched
+off, and the class's health checks must replace them
+(`lab/node_failure_test.go`).
 
 `lab/cis_test.go`, a step of the lifecycle test, runs kube-bench on a
 control-plane node and a worker and compares what does not pass with the table in
