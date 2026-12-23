@@ -38,6 +38,11 @@ limitations under the License.
 // (KURNIK_LAB_MOVE=1) and TestEtcdRestore (KURNIK_LAB_ETCD_RESTORE=1) three
 // control-plane nodes; run those tests alone (-run) then.
 //
+// Optional: KURNIK_LAB_CONSOLE is the address that kurnik console prints, without
+// the last slash. TestClassMove and TestKubernetesUpgrade then work in it with a
+// browser, signed in with the kubeconfig context KURNIK_LAB_CONSOLE_CONTEXT, a
+// user in KURNIK_LAB_OWNER_GROUP. Needs Node.js, Chrome and npm ci in console/.
+//
 // Optional: KURNIK_LAB_NODE_OS=flatcar makes the nodes Flatcar instead of
 // Ubuntu (class variable nodeOS); its node template must be imported.
 //
@@ -375,6 +380,9 @@ spec:
 		}
 		return ""
 	})
+
+	// 3d'. The CIS benchmark finds what docs/cis-benchmark.md says.
+	l.cisChecks("standard", wl)
 
 	// 3e. Add-ons let the cluster autoscaler empty their node: each budget
 	// finds its pods, and those with a volume are marked as movable.

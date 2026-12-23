@@ -27,6 +27,12 @@ Kubernetes for each operating system. The last three also import the node
 templates of the next version (VMIDs 7003 and 7004) and set
 `KURNIK_LAB_UPGRADE_TO`.
 
+In the legs `move` and `upgrade-ubuntu` the tenant's owner works in the web
+console (`KURNIK_LAB_CONSOLE`): a browser starts the moves, the upgrade, a new
+backup schedule and the restore, and follows them on the cluster's page
+(`console/scripts/drive.mjs`). The other legs do the same with `kubectl` and
+`kurnik`. A change of the console alone does not start this workflow.
+
 CI installs what a real installation has: managed monitoring at 192.0.2.1,
 sized for 20000 series; an identity provider (Dex, `idp.sh`), at which the
 suite signs in to the workload cluster as an owner and as a stranger; and
@@ -36,7 +42,8 @@ Proxmox keyring by checksum, image-builder and CAPMOX by release tag. The
 images kurnik installs are pinned by digest, except those of cert-manager and
 of released add-on sets; the suite's own are pinned by tag. Proxmox's packages are not pinned: each run gets the current ones, on purpose.
 
-The workflow skips pull requests that change only documentation, so do not
+The workflow skips pull requests that change only documentation, except the two
+files the suite reads (the CIS benchmark), so do not
 make its check required as it is.
 
 | Script | Does |
@@ -49,6 +56,7 @@ make its check required as it is.
 | `s3.sh` | Garage behind nginx in containers beside the management cluster, `https://192.0.2.1:8333`, as a site's own S3 store: another product than the bundled SeaweedFS, a region of its own and a certificate of a private CA (`kurnik init --monitoring-s3-endpoint`, `-region`, `-ca-file`). |
 | `foreign.sh` | Tenant `ci-foreign` and a VM (of the node image, Ubuntu or Flatcar) answering HTTP on 203.0.113.20, behind the firewall kurnik writes for node VMs (`foreignfw/` calls the operator's own code): the other tenant the isolation check needs. |
 | `appliance-e2e.sh IMAGE NODE-IMAGE VERSION` | The appliance end to end (issues #134, #148), run by `.github/workflows/appliance.yml` after the image is built: vnet `kapp` (203.0.113.0/24) for it, the image downloaded into the Import storage through the Proxmox API as *Download from URL* does (a wrong checksum refused for that reason and nothing kept, the task followed on the node its UPID names), the VM made with the `qm create` of `docs/appliance.md` (without a pool, with a cloud-init user and SSH key for the test), the setup wizard's API driven as its page does (setup code read through the guest agent, fingerprint compared with Proxmox's, a token that expires in an hour, discovery, `kurnik init`, the printed delete command run), the node template imported from the runner with the appliance's environment file at the VMID the wizard suggests, a tenant and a cluster of two 3 GiB nodes made by the appliance (nodes Ready, the cluster's agent sending to the appliance's gateway on port 30443 with no sample refused), then the upgrade of `docs/appliance.md` (the image uploaded through the API, OS disk replaced, the wizard in upgrade mode, platform token unchanged, the cluster still Available and sending metrics, a second tenant). |
+| `ova-e2e.sh OVA` | The appliance's OVA imported as the Proxmox UI does it, with only what Proxmox proposes, a storage and a bridge (issue #137): boots, gets an address from DHCP, serves the wizard, keeps its state on the second disk. Own job of `.github/workflows/appliance.yml`. |
 | `collect.sh` | Diagnostics on failure, uploaded as the artifact `e2e-diagnostics-<leg>`. |
 
 Networks are documentation ranges: 192.0.2.0/24 between the runner and
