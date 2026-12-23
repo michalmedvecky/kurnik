@@ -118,6 +118,7 @@ export function BackupsSection({
     <SectionBox
       title={t('Backups')}
       headerProps={{
+        headerStyle: 'subsection',
         actions:
           onSchedule && schedulable
             ? [
