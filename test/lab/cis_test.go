@@ -258,8 +258,23 @@ func (l *lab) cisNodes(jobs []string, wl func(string, ...string) (string, error)
 func (l *lab) cisHosted(cluster string) []cisResult {
 	l.t.Helper()
 	pod := func(sel string) string {
-		name, _, _ := strings.Cut(l.jsonpath("-n", l.ns, "get", "pods", "-l", sel,
-			"--field-selector=status.phase=Running", "-o", "jsonpath={.items[*].metadata.name}"), " ")
+		name := ""
+		// A pod that is being replaced still counts as running, but starts no
+		// container any more.
+		l.eventually("no pod of "+sel+" is being replaced", 5*time.Minute, func() string {
+			out := l.jsonpath("-n", l.ns, "get", "pods", "-l", sel, "-o",
+				`jsonpath={range .items[*]}{.metadata.name}={.status.phase}{.metadata.deletionTimestamp} {end}`)
+			for p := range strings.FieldsSeq(out) {
+				var ok bool
+				if name, ok = strings.CutSuffix(p, "=Running"); !ok {
+					return out
+				}
+			}
+			if name == "" {
+				return "there is none"
+			}
+			return ""
+		})
 		return name
 	}
 	// The same image as in the file for users.
