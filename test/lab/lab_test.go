@@ -1214,14 +1214,18 @@ spec:
 		return ""
 	})
 	disk = disk[strings.LastIndex(disk, "/")+1:]
+	if !strings.HasPrefix(disk, "vm-") {
+		l.t.Fatalf("PersistentVolume %s names no disk: %q", pv, disk)
+	}
 	if out, err := wl("", "patch", "pv", pv, "-p", `{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}`); err != nil {
 		l.t.Fatalf("retaining %s: %v\n%s", pv, err, out)
 	}
-	out, err := l.kubectl("", "-n", l.ns, "delete", "cluster", cluster, "--wait=false")
+	owner := []string{"--as=e2e-owner", "--as-group=" + l.owners, "-n", l.ns}
+	out, err := l.kubectl("", append(owner, "delete", "cluster", cluster, "--wait=false")...)
 	if err == nil || !strings.Contains(out, "[RetainedVolumes]") || !strings.Contains(out, disk) {
 		l.t.Fatalf("deleting a cluster with the retained volume %s: %v\n%s", disk, err, out)
 	}
-	l.must("", "-n", l.ns, "annotate", "cluster", cluster, controller.AnnotationDeleteRetained+"=true")
+	l.must("", append(owner, "annotate", "cluster", cluster, controller.AnnotationDeleteRetained+"=true")...)
 }
 
 // taskLogCheck reads the task log with the tenant's CSI and cloud controller

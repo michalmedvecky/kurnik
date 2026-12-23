@@ -515,6 +515,14 @@ kubectl -n tenant-<tenant> annotate cluster <cluster> \
   kurnik.run/allow-delete-with-retained-volumes=true
 ```
 
+Set the annotation only when you delete the cluster, not in its file in Git:
+while it is there, nothing protects the volumes. If you change your mind,
+remove it (`kurnik.run/allow-delete-with-retained-volumes-`).
+
+kurnik looks at the PersistentVolumes of the cluster. It does not warn of a
+disk whose PersistentVolume you deleted, nor of volumes that only a
+StatefulSet or a claim keeps: their policy is `Delete`.
+
 Once the VMs are gone, the cluster stays until kurnik has deleted its
 volumes: the event `VolumesDeleted` lists them, and `VolumeCleanupFailed`
 says why it cannot yet
@@ -801,7 +809,8 @@ kurnik uninstall --all --token-file token        # shows what it would delete
 kurnik uninstall --all --token-file token --yes
 ```
 
-It deletes every cluster (their VMs and volumes), then every tenant (their
+It deletes every cluster (their VMs and all their volumes, also those with
+reclaim policy `Retain`), then every tenant (their
 Proxmox pools, users, tokens and networks). With `--all` it then stops the
 operator and deletes what the installation itself keeps on Proxmox, every
 object named `kurnik-<installation ID>-*`: the platform user and its token,

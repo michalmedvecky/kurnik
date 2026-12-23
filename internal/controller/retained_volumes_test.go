@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
@@ -24,9 +25,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -43,7 +45,8 @@ func TestRetainedVolumes(t *testing.T) {
 		}
 		// The second is another cluster's, the third's number only begins alike.
 		_, _ = io.WriteString(w, `{"items":[`+pv("Retain", "r//san/vm-7390-pvc-a")+","+pv("Retain", "r//san/vm-99999-pvc-b")+","+
-			pv("Retain", "r//san/vm-73901-pvc-c")+","+pv("Delete", "r//san/vm-7390-pvc-d")+`]}`)
+			pv("Retain", "r//san/vm-73901-pvc-c")+","+pv("Delete", "r//san/vm-7390-pvc-d")+","+
+			strings.ReplaceAll(pv("Retain", "r//san/vm-7390-pvc-eESC[2J"), "ESC", `\u001b`)+`]}`)
 	}))
 	defer srv.Close()
 	u, err := url.Parse(srv.URL)
@@ -57,6 +60,7 @@ func TestRetainedVolumes(t *testing.T) {
 			`"contexts":[{"name":"a","context":{"cluster":"c","user":"u"}}],"users":[{"name":"u","user":{}}],` +
 			`"clusters":[{"name":"c","cluster":{"server":"https://example.com","certificate-authority-data":"` + ca + `"}}]}`)}}
 	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(kubeconfig).Build()
+	v := NewRetainedVolumes(cl)
 
 	cluster := func(name string, up bool, annotations map[string]string) *unstructured.Unstructured {
 		c := &unstructured.Unstructured{Object: map[string]any{
@@ -69,11 +73,11 @@ func TestRetainedVolumes(t *testing.T) {
 	}
 	granted := map[string]string{AnnotationControllerVMID: "7390"}
 	restoring := map[string]string{AnnotationControllerVMID: "7390", AnnotationEtcdRestore: "{}"}
-	want := []string{"vm-7390-pvc-a"}
+	const want = "vm-7390-pvc-a, vm-7390-pvc-e?[2J"
 	for name, c := range map[string]struct {
 		cluster *unstructured.Unstructured
 		status  int
-		want    []string
+		want    string
 		fails   bool
 	}{
 		"running":              {cluster: cluster("web", true, granted), want: want},
@@ -85,10 +89,38 @@ func TestRetainedVolumes(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			status = max(c.status, http.StatusOK)
-			got, err := RetainedVolumes(t.Context(), cl, c.cluster)
-			if (err != nil) != c.fails || !slices.Equal(got, c.want) {
-				t.Errorf("got %v, %v; want %v", got, err, c.want)
+			got, err := v.Of(t.Context(), c.cluster)
+			if (err != nil) != c.fails || got != c.want {
+				t.Errorf("got %q, %v; want %q", got, err, c.want)
 			}
 		})
+	}
+}
+
+func TestRetainedVolumesTakesTurns(t *testing.T) {
+	v := NewRetainedVolumes(nil)
+	soon := func() context.Context {
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		t.Cleanup(cancel)
+		return ctx
+	}
+	first, err := v.turn(soon(), "tenant-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.turn(soon(), "tenant-a"); err == nil {
+		t.Error("two clusters of one tenant are asked at once")
+	}
+	for i := range questions - 1 {
+		if _, err := v.turn(soon(), "tenant-"+strconv.Itoa(i)); err != nil {
+			t.Errorf("another tenant waits: %v", err)
+		}
+	}
+	if _, err := v.turn(soon(), "tenant-z"); err == nil {
+		t.Errorf("more than %d clusters are asked at once", questions)
+	}
+	first()
+	if _, err := v.turn(soon(), "tenant-a"); err != nil {
+		t.Errorf("no turn after the first has ended: %v", err)
 	}
 }

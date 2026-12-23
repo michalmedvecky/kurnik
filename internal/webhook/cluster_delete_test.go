@@ -26,14 +26,33 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	"github.com/michalmedvecky/kurnik/internal/controller"
 )
+
+// The owner can agree, on a new cluster and on a running one.
+func TestOwnerAgreesToLoseVolumes(t *testing.T) {
+	agreed := map[string]string{controller.AnnotationDeleteRetained: annotationTrue}
+	if k := changedPlatformAnnotation(nil, agreed); k != "" {
+		t.Errorf("the owner may not set %s", k)
+	}
+	if k := changedPlatformAnnotation(agreed, nil); k != "" {
+		t.Errorf("the owner may not remove %s", k)
+	}
+	u := &unstructured.Unstructured{Object: sized("web", 1, reservation(1))}
+	u.SetAnnotations(nil)
+	before := createRules(u)
+	u.SetAnnotations(agreed)
+	if after := createRules(u); len(after) != len(before) {
+		t.Errorf("a new cluster with the annotation is refused: %v", after)
+	}
+}
 
 func TestClusterDelete(t *testing.T) {
 	const agree = "kubectl -n tenant-a annotate cluster web kurnik.run/allow-delete-with-retained-volumes=true"
 	for name, c := range map[string]struct {
-		disks       []string
+		disks       string
 		err         error
 		annotations map[string]string
 		deleting    bool
@@ -41,13 +60,12 @@ func TestClusterDelete(t *testing.T) {
 		want        []string // parts of the refusal; none: allowed
 	}{
 		"nothing to keep":     {asks: true},
-		"a volume to keep":    {disks: []string{"vm-1-pvc-a"}, asks: true, want: []string{"[RetainedVolumes]", "has 1 volumes", "(vm-1-pvc-a)", agree}},
-		"many volumes":        {disks: []string{"a", "b", "c", "d", "e", "f", "g"}, asks: true, want: []string{"(a, b, c, d, e and 2 more)"}},
+		"a volume to keep":    {disks: "vm-1-pvc-a", asks: true, want: []string{"[RetainedVolumes]", "too: vm-1-pvc-a.", agree}},
 		"no answer":           {err: errors.New("no route"), asks: true, want: []string{"[VolumesUnknown]", "no route", agree}},
-		"agreed":              {disks: []string{"a"}, annotations: map[string]string{"kurnik.run/allow-delete-with-retained-volumes": "true"}},
-		"agreed to nothing":   {disks: []string{"a"}, asks: true, annotations: map[string]string{"kurnik.run/allow-delete-with-retained-volumes": "false"}, want: []string{"[RetainedVolumes]"}},
-		"moved by clusterctl": {disks: []string{"a"}, annotations: map[string]string{annotationDeleteForMove: ""}},
-		"already deleting":    {disks: []string{"a"}, deleting: true},
+		"agreed":              {disks: "a", annotations: map[string]string{"kurnik.run/allow-delete-with-retained-volumes": "true"}},
+		"agreed to nothing":   {disks: "a", asks: true, annotations: map[string]string{"kurnik.run/allow-delete-with-retained-volumes": "false"}, want: []string{"[RetainedVolumes]"}},
+		"moved by clusterctl": {disks: "a", annotations: map[string]string{annotationDeleteForMove: ""}},
+		"already deleting":    {disks: "a", deleting: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			u := &unstructured.Unstructured{Object: sized("web", 1, reservation(1))}
@@ -58,7 +76,7 @@ func TestClusterDelete(t *testing.T) {
 				u.SetDeletionTimestamp(&now)
 			}
 			asked := false
-			d := ClusterDelete{Retained: func(ctx context.Context, _ client.Reader, _ *unstructured.Unstructured) ([]string, error) {
+			d := ClusterDelete{Retained: func(ctx context.Context, _ *unstructured.Unstructured) (string, error) {
 				asked = true
 				if _, bounded := ctx.Deadline(); !bounded {
 					t.Error("the question to the cluster has no time limit")

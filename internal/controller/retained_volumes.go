@@ -18,8 +18,9 @@ package controller
 
 import (
 	"context"
-	"fmt"
-	"strings"
+	"errors"
+	"sync"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,32 +32,87 @@ import (
 // also deletes the volumes with reclaim policy Retain.
 const AnnotationDeleteRetained = "kurnik.run/allow-delete-with-retained-volumes"
 
-// RetainedVolumes returns the disks on Proxmox that go with the cluster (see
-// cleanup) although a PersistentVolume of the cluster says Retain. The answer
-// is the cluster's own, so an error means that nobody knows.
-func RetainedVolumes(ctx context.Context, r client.Reader, c *unstructured.Unstructured) ([]string, error) {
-	vmid := c.GetAnnotations()[AnnotationControllerVMID]
-	if vmid == "" || vmid == "0" {
-		return nil, nil // never granted: it has no volumes
-	}
-	if _, restoring := c.GetAnnotations()[AnnotationEtcdRestore]; !initialised(c) && !restoring {
-		return nil, nil // its API never answered, so nobody made a volume
-	}
-	config, err := workloadConfig(ctx, r, c)
-	if err != nil {
-		return nil, err
-	}
-	handles, err := etcdsnapshot.RetainedVolumes(ctx, config, csiDriver)
-	if err != nil {
-		return nil, fmt.Errorf("listing the cluster's PersistentVolumes: %w", err)
-	}
-	var disks []string
-	for _, h := range handles {
-		// The handle is region/zone/storage/disk. Volumes of other
-		// clusters, which only a hand-written PersistentVolume names, stay.
-		if disk := h[strings.LastIndex(h, "/")+1:]; strings.HasPrefix(disk, "vm-"+vmid+"-") {
-			disks = append(disks, disk)
+const (
+	// maxRetained is how many retained volumes are looked for: enough to
+	// name some.
+	maxRetained = 100
+	// questions is how many clusters are asked at the same time. The answers
+	// take memory, and the operator serves the webhooks of all tenants.
+	questions = 4
+)
+
+// RetainedVolumes finds the volumes that a cluster's user wants to keep.
+type RetainedVolumes struct {
+	Reader client.Reader
+
+	asking chan struct{}
+	mu     sync.Mutex
+	// tenants has the namespaces whose clusters are asked now: one at a time,
+	// so that a tenant with slow clusters does not take every turn.
+	tenants map[string]bool
+}
+
+// NewRetainedVolumes reads the clusters' kubeconfigs with r.
+func NewRetainedVolumes(r client.Reader) *RetainedVolumes {
+	return &RetainedVolumes{Reader: r, asking: make(chan struct{}, questions), tenants: map[string]bool{}}
+}
+
+// turn waits until the cluster may be asked.
+func (v *RetainedVolumes) turn(ctx context.Context, namespace string) (done func(), err error) {
+	for {
+		v.mu.Lock()
+		if !v.tenants[namespace] {
+			select {
+			case v.asking <- struct{}{}:
+				v.tenants[namespace] = true
+				v.mu.Unlock()
+				return func() {
+					v.mu.Lock()
+					defer v.mu.Unlock()
+					delete(v.tenants, namespace)
+					<-v.asking
+				}, nil
+			default:
+			}
+		}
+		v.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, errors.New("other clusters are being asked at the moment")
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	return disks, nil
+}
+
+// Of names the disks on Proxmox that go with the cluster (see cleanup)
+// although a PersistentVolume of the cluster says Retain; "" when there are
+// none. The answer is the cluster's own, so an error means that nobody knows.
+// Both end in a terminal and are safe to show.
+func (v *RetainedVolumes) Of(ctx context.Context, c *unstructured.Unstructured) (string, error) {
+	vmid := c.GetAnnotations()[AnnotationControllerVMID]
+	if vmid == "" || vmid == "0" {
+		return "", nil // never granted: it has no volumes
+	}
+	if _, restoring := c.GetAnnotations()[AnnotationEtcdRestore]; !initialised(c) && !restoring {
+		return "", nil // its API never answered, so nobody made a volume
+	}
+	done, err := v.turn(ctx, c.GetNamespace())
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	config, err := workloadConfig(ctx, v.Reader, c)
+	if err != nil {
+		return "", errors.New(brief(err))
+	}
+	// Volumes of other clusters, which only a hand-written PersistentVolume
+	// names, are not deleted with this one.
+	disks, err := etcdsnapshot.RetainedDisks(ctx, config, csiDriver, "vm-"+vmid+"-", maxRetained)
+	if err != nil {
+		return "", errors.New(brief(err))
+	}
+	if len(disks) == 0 {
+		return "", nil
+	}
+	return listed(disks), nil
 }

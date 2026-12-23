@@ -49,6 +49,9 @@ func TestObjects(t *testing.T) {
 			_, _ = io.WriteString(w, `{"items":[{"metadata":{"name":"web-1","uid":"u1","annotations":{"other":"x",
 				"cluster.x-k8s.io/cluster-name":"web","cluster.x-k8s.io/cluster-namespace":"tenant-a","cluster.x-k8s.io/machine":"web-m"}}},
 				{"metadata":{"name":"own"}}]}`)
+		case r.URL.Query().Get("limit") != "" && r.URL.Query().Get("continue") == "":
+			_, _ = io.WriteString(w, `{"metadata":{"continue":"next"},"items":[
+				{"spec":{"persistentVolumeReclaimPolicy":"Retain","csi":{"driver":"d","volumeHandle":"r/n/s/vm-1-first"}}}]}`)
 		case r.URL.Path == "/api/v1/persistentvolumes":
 			_, _ = io.WriteString(w, `{"items":[{"spec":{"persistentVolumeReclaimPolicy":"Delete","csi":{"driver":"d","volumeHandle":"r/n/s/vm-1-pvc"}}},
 				{"spec":{"persistentVolumeReclaimPolicy":"Retain","csi":{"driver":"d","volumeHandle":"r/n/s/vm-1-kept"}}},
@@ -67,8 +70,14 @@ func TestObjects(t *testing.T) {
 	if v, err := Volumes(ctx, config, "d"); err != nil || !slices.Equal(v, []string{"r/n/s/vm-1-pvc", "r/n/s/vm-1-kept"}) {
 		t.Errorf("volumes %v, %v", v, err)
 	}
-	if v, err := RetainedVolumes(ctx, config, "d"); err != nil || !slices.Equal(v, []string{"r/n/s/vm-1-kept"}) {
-		t.Errorf("retained volumes %v, %v", v, err)
+	if v, err := RetainedDisks(ctx, config, "d", "vm-1-", 9); err != nil || !slices.Equal(v, []string{"vm-1-first", "vm-1-kept"}) {
+		t.Errorf("retained disks %v, %v", v, err)
+	}
+	if v, err := RetainedDisks(ctx, config, "d", "vm-1-", 1); err != nil || !slices.Equal(v, []string{"vm-1-first"}) {
+		t.Errorf("at most one retained disk: %v, %v", v, err)
+	}
+	if v, err := RetainedDisks(ctx, config, "d", "vm-2-", 9); err != nil || len(v) != 0 {
+		t.Errorf("another cluster's retained disks: %v, %v", v, err)
 	}
 	for name, ok := range map[string]bool{"web-1": true, "gone": true, "kept": false, "../../namespaces/kube-system": false} {
 		if err := DeleteNode(ctx, config, Node{Name: name, UID: "u1"}); (err == nil) != ok {
@@ -98,12 +107,21 @@ func TestHostileLists(t *testing.T) {
 		for what, f := range map[string]func() error{
 			"nodes":   func() error { _, err := Nodes(t.Context(), config); return err },
 			"volumes": func() error { _, err := Volumes(t.Context(), config, "d"); return err },
+			"disks":   func() error { _, err := RetainedDisks(t.Context(), config, "d", "vm-1-", 9); return err },
 		} {
 			var err error
 			if heap := peakHeap(func() { err = f() }); err == nil || heap > 96 {
 				t.Errorf("%s of %q: %d MiB, %v", what, item, heap, err)
 			}
 		}
+	}
+	// A list that has no end.
+	endless := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"metadata":{"continue":"more"},"items":[]}`)
+	}))
+	defer endless.Close()
+	if _, err := RetainedDisks(t.Context(), &rest.Config{Host: endless.URL}, "d", "vm-1-", 9); err == nil {
+		t.Error("a list without an end was read to its end")
 	}
 	// Many items that fit in the size.
 	var l items[Node]

@@ -1006,7 +1006,7 @@ func (r *EtcdRestoreReconciler) compareVolumes(ctx context.Context, c *unstructu
 	}
 	var msg string
 	if left := without(before, known); len(left) > 0 {
-		msg += " Disks made since the snapshot, which the cluster no longer knows and kurnik does not delete: " + listed(left) + "."
+		msg += " Disks made since the snapshot, which the cluster no longer knows and kurnik deletes only with the cluster: " + listed(left) + "."
 	}
 	if lost := without(known, after); len(lost) > 0 {
 		msg += " Volumes whose disks were deleted since the snapshot, so pods that use them do not start: " + listed(lost) + "."
