@@ -162,6 +162,51 @@ export async function patchTenantQuota(
   }
 }
 
+/** Sends a merge patch of a Cluster, as a dry run or for real. */
+async function patchCluster(
+  namespace: string,
+  name: string,
+  patch: object,
+  dryRun: boolean
+): Promise<AdmissionAnswer> {
+  const path =
+    `/apis/cluster.x-k8s.io/v1beta2/namespaces/${encodeURIComponent(namespace)}` +
+    `/clusters/${encodeURIComponent(name)}` +
+    (dryRun ? '?dryRun=All' : '');
+  try {
+    const res: Response = await ApiProxy.request(path, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+      headers: { 'Content-Type': 'application/merge-patch+json' },
+      isJSON: false,
+    });
+    return { warnings: parseWarningHeader(res.headers.get('Warning')), error: null };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    return {
+      warnings: [],
+      error: apiErrorMessage(err),
+      unreachable: isUnreachable(status),
+      status,
+    };
+  }
+}
+
+/**
+ * Moves a cluster to another class release (decision 0038): the one field a
+ * user changes in the cluster's file. Putting the old class back while the
+ * move is prepared cancels it.
+ */
+export function setClusterClass(
+  namespace: string,
+  name: string,
+  className: string,
+  dryRun: boolean
+): Promise<AdmissionAnswer> {
+  const patch = { spec: { topology: { classRef: { name: className } } } };
+  return patchCluster(namespace, name, patch, dryRun);
+}
+
 /**
  * Deletes a Cluster, as a dry run or for real. Cluster API then removes its
  * machines, and the platform their VMs and volumes. The dry run asks the

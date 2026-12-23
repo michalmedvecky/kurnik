@@ -29,12 +29,14 @@ import {
   snapshotsOfDeleted,
 } from './backups';
 import {
+  classesTaking,
   compareReleases,
   newestReleases,
   offeredClass,
   offeredClasses,
   sizeSchema,
 } from './classes';
+import { classMove } from './classMove';
 import { buildCluster, ClusterForm, formProblems, parseReservation } from './clusterSpec';
 import {
   clusterState,
@@ -309,6 +311,7 @@ describe('classes', () => {
   it('reads family, release and versions', () => {
     expect(offeredClass(cc('standard-v0.1.0', 'standard', 'v0.1.0', 'v1.36.7, v1.36.8'))).toEqual({
       hosted: false,
+      movesFrom: [],
       nodeOS: [],
       name: 'standard-v0.1.0',
       family: 'standard',
@@ -681,5 +684,58 @@ describe('backups', () => {
       '10.0 GiB',
       '150 MiB',
     ]);
+  });
+});
+
+describe('class moves', () => {
+  const cls = (release: string, from?: string): ClusterClassObject => ({
+    metadata: {
+      name: `standard-${release}`,
+      labels: { 'kurnik.run/class-family': 'standard', 'kurnik.run/release': release },
+      annotations: from ? { 'kurnik.run/moves-from': from } : {},
+    },
+    spec: {},
+  });
+  const moving = (state: string): ClusterObject => ({
+    metadata: {
+      name: 'web',
+      annotations: { 'kurnik.run/granted': 'true', 'kurnik.run/class-move': state },
+    },
+    spec: {},
+    status: {
+      conditions: [
+        { type: 'Available', status: 'True' },
+        { type: 'ClassMove', status: 'False', reason: 'Preparing', message: 'takes a backup' },
+      ],
+    },
+  });
+  it('offers the classes that take the cluster, newest first', () => {
+    const all = [
+      cls('v0.4.0'),
+      cls('v0.5.0', 'standard-v0.4.0'),
+      cls('v0.6.0', 'standard-v0.4.0, standard-v0.5.0'),
+    ];
+    const names = (c: string) => classesTaking(c, all).map(o => o.name);
+    expect(names('standard-v0.4.0')).toEqual(['standard-v0.6.0', 'standard-v0.5.0']);
+    expect(names('standard-v0.5.0')).toEqual(['standard-v0.6.0']);
+    expect(names('standard-v0.6.0')).toEqual([]);
+    expect(names('')).toEqual([]);
+  });
+  it('reads a move and whether it can be cancelled', () => {
+    const c = moving('{"from":["a"],"to":"b","phase":"Preparing"}');
+    expect(clusterState(c).phase).toBe('moving');
+    expect(classMove(c)).toEqual({
+      from: ['a'],
+      to: 'b',
+      phase: 'Preparing',
+      message: 'takes a backup',
+      cancelTo: 'a',
+    });
+    const cancelTo = (s: string) => classMove(moving(s))?.cancelTo;
+    expect(cancelTo('{"from":["a"],"to":"b","phase":"UpdatingAddons"}')).toBeNull();
+    // Sent on to a newer release: its add-ons have begun to change.
+    expect(cancelTo('{"from":["a","b"],"to":"c","phase":"Preparing"}')).toBeNull();
+    expect(classMove(moving('not JSON'))).toMatchObject({ to: '', cancelTo: null });
+    expect(classMove({ metadata: { name: 'web' }, spec: {} })).toBeNull();
   });
 });

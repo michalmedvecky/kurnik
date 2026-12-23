@@ -52,6 +52,10 @@ export function reasonTitle(t: T, reason: string): string | null {
       return t('Invalid cluster shape');
     case 'ManagedTopologyOnly':
       return t('Only clusters with a cluster class are allowed');
+    case 'ClassChange':
+      return t('The cluster cannot move to this class now');
+    case 'ChangePending':
+      return t('An earlier change is still being made');
     case 'ReservedName':
       return t('This cluster name cannot be used');
     case 'HostedNotInstalled':
@@ -97,6 +101,8 @@ export function phaseText(t: T, phase: ClusterPhase): string {
       return t('Waiting for quota');
     case 'provisioning':
       return t('Creating');
+    case 'moving':
+      return t('Moving to a newer class');
     case 'ready':
       return t('Ready');
     case 'unavailable':

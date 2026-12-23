@@ -31,6 +31,8 @@ import {
 import { Alert, Box, Button, Typography } from '@mui/material';
 import { ReactNode, useState } from 'react';
 import { useParams } from 'react-router-dom';
+import { classesTaking, OfferedClass, systemNamespace } from '../lib/classes';
+import { classMove } from '../lib/classMove';
 import {
   clusterState,
   controlPlaneNodes,
@@ -49,6 +51,7 @@ import {
 import { clusterReserved } from '../lib/quota';
 import {
   CapiCluster,
+  ClusterClass,
   EtcdSnapshot,
   labelClusterName,
   Machine,
@@ -64,6 +67,7 @@ import { BackupsSection } from './Backups';
 import { nodeOSText, PhaseLabel, ReasonAlert } from './common';
 import { DeleteClusterDialog, DeletionSection } from './DeleteCluster';
 import { routeHome } from './Landing';
+import { MoveClusterDialog, MoveSection } from './MoveCluster';
 
 type T = (key: string, opts?: Record<string, unknown>) => string;
 
@@ -206,6 +210,8 @@ export function ClusterDetailView({
   access,
   accessError,
   backups,
+  newerClasses = [],
+  onMove,
   onDelete,
 }: {
   cluster: ClusterObject;
@@ -215,6 +221,10 @@ export function ClusterDetailView({
   accessError?: boolean;
   /** The section with the cluster's backups. */
   backups?: ReactNode;
+  /** Classes that take this cluster, newest first. */
+  newerClasses?: OfferedClass[];
+  /** Opens the dialog that moves the cluster to a newer class. */
+  onMove?: () => void;
   /** Opens the deletion dialog; no button when absent. */
   onDelete?: () => void;
 }) {
@@ -222,6 +232,11 @@ export function ClusterDetailView({
   const state = clusterState(cluster);
   const deletion = deletionProgress(cluster, machines);
   const topo = cluster.spec.topology;
+  const move = classMove(cluster);
+  // Once its add-ons have begun to change, a moving cluster can be sent on to
+  // a newer release, the way out when the one it goes to is at fault.
+  const movable = !move || !['Preparing', 'Cancelling'].includes(move.phase);
+  const canMove = onMove && movable && newerClasses.length > 0 && state.granted;
   const reserved = clusterReserved(cluster);
   const controlPlanes = controlPlaneNodes(cluster);
   return (
@@ -232,6 +247,13 @@ export function ClusterDetailView({
           actions:
             onDelete && !deletion
               ? [
+                  ...(canMove
+                    ? [
+                        <Button key="move" variant="outlined" onClick={onMove} sx={{ mr: 1 }}>
+                          {t('Move to a newer class')}
+                        </Button>,
+                      ]
+                    : []),
                   <Button key="delete" color="error" variant="outlined" onClick={onDelete}>
                     {t('Delete cluster')}
                   </Button>,
@@ -246,7 +268,10 @@ export function ClusterDetailView({
           </Alert>
         )}
         {state.problem && state.phase !== 'waiting' && state.problem.message && (
-          <Alert severity={state.phase === 'provisioning' ? 'info' : 'warning'} sx={{ my: 1 }}>
+          <Alert
+            severity={['provisioning', 'moving'].includes(state.phase) ? 'info' : 'warning'}
+            sx={{ my: 1 }}
+          >
             {state.problem.message}
           </Alert>
         )}
@@ -254,7 +279,15 @@ export function ClusterDetailView({
           rows={[
             { name: t('State'), value: <PhaseLabel phase={state.phase} /> },
             { name: t('Kubernetes version'), value: topo?.version ?? '' },
-            { name: t('Class'), value: topo?.classRef.name ?? '' },
+            {
+              name: t('Class'),
+              value: canMove
+                ? t('{{name}} (newer: {{newest}})', {
+                    name: topo?.classRef.name,
+                    newest: newerClasses[0].name,
+                  })
+                : topo?.classRef.name ?? '',
+            },
             {
               name: controlPlanes === null ? t('Control plane') : t('Control plane nodes'),
               value:
@@ -283,6 +316,7 @@ export function ClusterDetailView({
         />
       </SectionBox>
       {deletion && <DeletionSection progress={deletion} />}
+      {move && !deletion && <MoveSection cluster={cluster} move={move} />}
       <SectionBox title={t('Node pools')}>
         <SimpleTable
           columns={[
@@ -372,7 +406,9 @@ export function ClusterDetail() {
   const [machines] = Machine.useList(selector);
   const [access, accessErr] = K8s.ResourceClasses.ConfigMap.useGet(`${name}-access`, namespace);
   const [snapshots, snapshotsError] = EtcdSnapshot.useList({ namespace });
+  const [classes] = ClusterClass.useList({ namespace: systemNamespace });
   const [deleting, setDeleting] = useState(false);
+  const [moving, setMoving] = useState(false);
   if (found && !cluster) {
     return (
       <SectionBox title={name}>
@@ -393,9 +429,15 @@ export function ClusterDetail() {
   if (!cluster) {
     return <Loader title={t('Reading cluster {{name}}', { name })} />;
   }
+  const newerClasses = classesTaking(
+    cluster.jsonData.spec.topology?.classRef.name ?? '',
+    classes?.map(c => c.jsonData) ?? []
+  );
   return (
     <>
       <ClusterDetailView
+        newerClasses={newerClasses}
+        onMove={() => setMoving(true)}
         cluster={cluster.jsonData}
         deployments={deployments?.map(d => d.jsonData) ?? []}
         machines={machines?.map(m => m.jsonData) ?? null}
@@ -410,6 +452,13 @@ export function ClusterDetail() {
         }
         onDelete={() => setDeleting(true)}
       />
+      {moving && (
+        <MoveClusterDialog
+          cluster={cluster.jsonData}
+          targets={newerClasses}
+          onClose={() => setMoving(false)}
+        />
+      )}
       <DeleteClusterDialog
         namespace={namespace}
         name={name}

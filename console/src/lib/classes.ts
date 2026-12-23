@@ -23,6 +23,7 @@ import { ClusterClassObject, SizeVariableSchema } from '../resources/types';
 export const systemNamespace = 'kurnik-system';
 export const labelFamily = 'kurnik.run/class-family';
 export const labelRelease = 'kurnik.run/release';
+export const annotationMovesFrom = 'kurnik.run/moves-from';
 export const variableNodeOS = 'nodeOS';
 export const annotationVersions = 'kurnik.run/kubernetes-versions';
 
@@ -47,6 +48,8 @@ export interface OfferedClass {
   workerClasses: string[];
   /** The platform runs the control plane: it has no nodes, replicas or size to choose. */
   hosted: boolean;
+  /** The classes from which a running cluster may move to this one. */
+  movesFrom: string[];
   /** Operating systems for the nodes, the default first. Empty: there is no choice. */
   nodeOS: string[];
 }
@@ -58,19 +61,24 @@ function nodeOSChoices(cc: ClusterClassObject): string[] {
   return all.sort((a, b) => Number(b === s?.default) - Number(a === s?.default));
 }
 
-export function offeredClass(cc: ClusterClassObject): OfferedClass {
-  const labels = cc.metadata.labels ?? {};
-  const versions = (cc.metadata.annotations?.[annotationVersions] ?? '')
+/** A comma-separated annotation of a class. */
+function listed(cc: ClusterClassObject, annotation: string): string[] {
+  return (cc.metadata.annotations?.[annotation] ?? '')
     .split(',')
     .map(v => v.trim())
     .filter(Boolean);
+}
+
+export function offeredClass(cc: ClusterClassObject): OfferedClass {
+  const labels = cc.metadata.labels ?? {};
   return {
     name: cc.metadata.name,
     family: labels[labelFamily] ?? '',
     release: labels[labelRelease] ?? '',
-    versions,
+    versions: listed(cc, annotationVersions),
     workerClasses: (cc.spec.workers?.machineDeployments ?? []).map(md => md.class),
     hosted: isHosted(cc.metadata.name),
+    movesFrom: listed(cc, annotationMovesFrom),
     nodeOS: nodeOSChoices(cc),
   };
 }
@@ -126,6 +134,14 @@ export function offeredClasses(classes: ClusterClassObject[]): OfferedClass[] {
  */
 export function newestReleases(offered: OfferedClass[]): OfferedClass[] {
   return offered.filter((o, i) => !o.family || offered.findIndex(x => x.family === o.family) === i);
+}
+
+/**
+ * The classes that say they take a running cluster of the class, newest
+ * first (decision 0038). Whether this cluster may move now, the webhook says.
+ */
+export function classesTaking(className: string, classes: ClusterClassObject[]): OfferedClass[] {
+  return offeredClasses(classes).filter(o => o.movesFrom.includes(className));
 }
 
 export interface SizeField {

@@ -25,6 +25,7 @@ import {
   MachineDeploymentTopology,
 } from '../resources/types';
 import { isHosted, variableNodeOS } from './classes';
+import { annotationClassMove } from './classMove';
 import { parseRefusedAnnotation, ReasonedMessage } from './reasons';
 
 export const annotationGranted = 'kurnik.run/granted';
@@ -40,6 +41,8 @@ export type ClusterPhase =
   | 'waiting'
   /** Granted, the control plane is not initialised yet. */
   | 'provisioning'
+  /** Going to a newer class release. */
+  | 'moving'
   /** Available. */
   | 'ready'
   /**
@@ -89,6 +92,8 @@ export function clusterState(c: ClusterObject): ClusterState {
     phase = 'deleting';
   } else if (!granted) {
     phase = 'waiting';
+  } else if (ann[annotationClassMove]) {
+    phase = 'moving';
   } else if (findCondition(conds, 'Available')?.status === 'True') {
     phase = 'ready';
   } else if (findCondition(conds, 'ControlPlaneInitialized')?.status === 'True') {
