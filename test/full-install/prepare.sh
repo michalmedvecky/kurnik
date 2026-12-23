@@ -8,7 +8,10 @@ sudo mkdir -p "$WORK/logs" && sudo chown -R "$USER" "$WORK" /mnt
 df -h / /mnt; free -m
 test/nested/enable-kvm.sh
 sudo apt-get install -yq lvm2 thin-provisioning-tools >/dev/null
-if ! test/nested/pve-up.sh > "$WORK/logs/40-pve.log" 2>&1; then
+# The pool's file grows to its full size, for the space of deleted disks is
+# used again only then, and a restore replaces every node: 60 GiB hold the five
+# nodes and leave the runner room.
+if ! PVE_DATA_GIB=60 test/nested/pve-up.sh > "$WORK/logs/40-pve.log" 2>&1; then
   test/nested/annotate.sh "$WORK/logs/40-pve.log" 60; exit 1
 fi
 # The machines ask for 32 GiB and this runner has 16. Proxmox here says it has
@@ -16,10 +19,10 @@ fi
 # touch must fit into the runner's memory and swap.
 docker exec pve sh -c 'sed -e "s/^MemTotal:.*/MemTotal:       67108864 kB/" -e "s/^MemFree:.*/MemFree:        62914560 kB/" \
   -e "s/^MemAvailable:.*/MemAvailable:   62914560 kB/" /proc/meminfo > /run/meminfo && mount --bind /run/meminfo /proc/meminfo'
-sudo fallocate -l 24G /mnt/full.swap && sudo chmod 600 /mnt/full.swap
+sudo fallocate -l 16G /mnt/full.swap && sudo chmod 600 /mnt/full.swap
 sudo mkswap /mnt/full.swap >/dev/null && sudo swapon /mnt/full.swap
 echo 1 | sudo tee /sys/kernel/mm/ksm/run >/dev/null
-docker update --memory 10g --memory-swap 34g --cpu-shares 512 pve
+docker update --memory 10g --memory-swap 26g --cpu-shares 512 pve
 # Guests give back their page cache when memory is short (Proxmox's balloon
 # device reports free pages to the host).
 cat > /tmp/reclaim.sh <<'R'

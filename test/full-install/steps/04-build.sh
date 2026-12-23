@@ -24,4 +24,6 @@ expect "kurnik console -h" ok "$(kurnik console -h >/dev/null 2>&1 && echo ok)"
 ids=$(docker image inspect --format '{{.Id}}' kurnik-operator:dev kurnik-console:dev "$CAPMOX_IMAGE")
 [ "$(grep -c '^sha256:' <<<"$ids")" = 3 ] || die "images, expected three IDs, got '$ids'"
 ok "three image IDs:"; echo "$ids"
+# DEVIATION: the runner's disk is small.
+docker builder prune -af | tail -n 1
 exit 0
