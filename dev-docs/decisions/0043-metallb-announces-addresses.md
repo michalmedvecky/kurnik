@@ -45,9 +45,11 @@ goes silent although the application runs (issue 197).
 - **MetalLB is installed from our own manifest, not from its chart.** The chart always registers a webhook that
   only MetalLB's controller answers, and has no value to leave it out. When the API server's call
   to it hangs instead of being refused, which we take to happen while the cluster's network is still starting,
-  the requests for the address pool and its announcement time out. Helm records the release as installed all
-  the same, and the cluster never announces an address. In CI some new clusters stayed like that; dropping the
+  the requests for the address pool and its announcement time out. A bug in the
+  Helm client of the add-on provider v0.6.6 loses that error (client-go before v0.37.0), so the release counts
+  as installed, nothing tries again, and the cluster never announces an address. In CI some new clusters stayed like that; dropping the
   calls to the webhook on a local API server does the same every time. The manifest is what the chart makes for the
-  speakers, with the CRDs' schemas left out. A new version of MetalLB means comparing it with the chart again.
+  speakers, without the CRDs' schemas and the conversion webhook of `BGPPeer`; the speakers do not start unless
+  both versions of it are served. A new version of MetalLB means comparing it with the chart again.
 - Nothing checks MetalLB's objects. A cluster's administrator who makes some by hand gets no early warning of
-  mistakes.
+  mistakes, and no defaults.

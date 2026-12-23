@@ -89,8 +89,9 @@ spec:
       metadata:
         name: metallb-system
         labels: { pod-security.kubernetes.io/enforce: privileged }
-    # The speakers watch all of these. Only this file makes such objects, so the
-    # schemas are left out.
+    # The speakers want all of these, BGPPeer in both versions, or do not start.
+    # Only the pool and its announcement are used, so the schemas are left out,
+    # and with them the defaults.
     {{- range list "BFDProfile bfdprofiles v1beta1" "BGPAdvertisement bgpadvertisements v1beta1" "BGPPeer bgppeers v1beta2" "Community communities v1beta1" "ConfigurationState configurationstates v1beta1" "IPAddressPool ipaddresspools v1beta1" "L2Advertisement l2advertisements v1beta1" "ServiceBGPStatus servicebgpstatuses v1beta1" "ServiceL2Status servicel2statuses v1beta1" }}
     {{- $crd := splitList " " . }}
     - apiVersion: apiextensions.k8s.io/v1
@@ -106,6 +107,12 @@ spec:
           storage: true
           subresources: { status: {} }
           schema: { openAPIV3Schema: { type: object, x-kubernetes-preserve-unknown-fields: true } }
+        {{- if eq . "BGPPeer bgppeers v1beta2" }}
+        - name: v1beta1
+          served: true
+          storage: false
+          schema: { openAPIV3Schema: { type: object, x-kubernetes-preserve-unknown-fields: true } }
+        {{- end }}
     {{- end }}
     - apiVersion: v1
       kind: ServiceAccount
