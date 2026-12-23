@@ -24,7 +24,8 @@ kubectl apply -f cluster.yaml      # a new Kubernetes cluster exists a few minut
   quota that the platform enforces before anything is created.
 - **Storage included:** persistent volumes are Proxmox disks on whatever storage the Proxmox cluster has, including shared
   LVM on an iSCSI or Fibre Channel SAN, Ceph, NFS and local disks.
-- **Works without internet:** one bundle carries every image, chart and binary.
+- **Works without internet** (from 0.3, decision 0041): one bundle carries every image, chart and binary;
+  the user brings the node images.
 
 ### Principles
 
@@ -53,7 +54,7 @@ kubectl apply -f cluster.yaml      # a new Kubernetes cluster exists a few minut
 ## 2. Architecture
 
 ```
-                        management cluster (itself created and managed by the platform)
+                        management cluster (in kind in 0.1, section 11)
  ┌────────────────────────────────────────────────────────────────────────────────────────────────┐
  │  Cluster API core ── kubeadm bootstrap + control plane providers ── CAPMOX (Proxmox provider)  │
  │  in-cluster IPAM ── Helm add-on provider (CAAPH)                                               │
@@ -107,8 +108,8 @@ Only five things are written by this project.
 |---|---|---|
 | **Tenant operator** | Go, kubebuilder. CRDs `ProxmoxEnvironment`, `Tenant`; quota and policy admission webhooks; runs the cloud controller and the CSI controller of every workload cluster in the management cluster | the main new code |
 | **Volume guard** | a small CSI proxy in front of each CSI controller: refuses a volume beyond the tenant's disk quota and any volume that is not the tenant's (section 6) | small |
-| **ClusterClasses and add-on set** | YAML: tested classes (`standard`, `standard-ha`, `hosted`), CAAPH `HelmChartProxy` objects, default values | small, but most of the testing |
-| **Installer CLI** | `kurnik init`: creates the management cluster on Proxmox and moves Cluster API into it; `kurnik bundle` / `load` for offline use; `kurnik image` to build and upload node images | thin wrapper over `clusterctl`, image-builder, Hauler |
+| **ClusterClasses and add-on set** | YAML: tested classes (`standard`, `hosted`; `standard-ha` after 0.1), CAAPH `HelmChartProxy` objects, default values | small, but most of the testing |
+| **Installer CLI** | `kurnik init`: installs the management cluster, in kind in 0.1, later on Proxmox (section 11); `kurnik bundle` / `load` for offline use, from 0.3; `kurnik image` to build and upload node images | thin wrapper over `clusterctl`, image-builder, Hauler |
 | **End-to-end suite** | creates, scales, upgrades, breaks and deletes clusters on a real Proxmox, per release | large, and the real product |
 
 Plus **upstream contributions**, which are part of the plan, not a side effort:
@@ -136,11 +137,12 @@ spec:
   environmentName: main                 # a ProxmoxEnvironment
   quota: { vcpus: 64, memoryGiB: 256, diskGiB: 2000, clusters: 3, etcdBackups: { storageGiB: 10 } }
   network:                              # one network per tenant (decided 2026-12-09)
-    cidr: 10.20.30.0/24                 # the operator creates an SDN vnet for it in the environment's zone
-    gateway: 10.20.30.1                 # the site's router; kurnik does not route
-    addresses: [10.20.30.100-10.20.30.199]             # nodes and API server addresses of all the tenant's clusters
-    loadBalancerAddresses: [10.20.30.200-10.20.30.249] # Services of type LoadBalancer
-    # existingVnet: tenant-a            # instead of cidr: use a vnet or bridge the Proxmox administrator prepared
+    subnets:                            # exactly one, IPv4, in 0.1 (decision 0042)
+      - cidr: 10.20.30.0/24             # the operator creates an SDN vnet for it in the environment's zone
+        gateway: 10.20.30.1             # the site's router; kurnik does not route
+        addresses: [10.20.30.100-10.20.30.199]             # nodes and API server addresses of all the tenant's clusters
+        loadBalancerAddresses: [10.20.30.200-10.20.30.249] # Services of type LoadBalancer
+    # existingVnet: tenant-a            # use a vnet or bridge the Proxmox administrator prepared
   storage: [san, local-lvm]             # Proxmox storage IDs this tenant may use
   owners: [group:team-a-admins]         # subjects that may manage clusters in the tenant namespace
 ```
@@ -158,8 +160,8 @@ The operator reconciles a tenant into:
 Addresses are never sliced per cluster in advance: every node, API server and load balancer address is claimed from
 the tenant's pools when it is needed and returned when it is freed.
 
-The management cluster itself belongs to a built-in system tenant with its own pool, tokens, quota and network
-(section 11).
+Once the management cluster runs on Proxmox, it belongs to a built-in system tenant with its own pool, tokens, quota
+and network (section 11).
 
 Deleting a tenant is refused while it owns clusters or volumes.
 
@@ -175,7 +177,7 @@ metadata:
   namespace: tenant-team-a
 spec:
   topology:
-    classRef: { name: standard-ha, namespace: kurnik-system }
+    classRef: { name: standard-v0.6.0, namespace: kurnik-system }
     version: v1.36.8
     controlPlane: { replicas: 3 }
     variables:
@@ -193,6 +195,9 @@ spec:
             overrides:
               - { name: workerSize, value: { vcpus: 8, memoryGiB: 16, diskGiB: 80 } }
 ```
+
+The name of a class carries a release number, and a released class never changes: a cluster gets a newer one when its
+owner or an administrator changes `classRef` (decisions 0018, 0033 and 0038).
 
 The class fills in everything else: image template, pool, VMID range and addresses from the tenant, kube-vip, hardening
 settings, the add-on set and a `MachineHealthCheck`. The tenant operator adds the capacity annotations the autoscaler
@@ -233,10 +238,10 @@ Tenant status shows used and reserved amounts; the same numbers are Prometheus m
 | Autoscale | set min/max annotations | section 5 |
 | Upgrade Kubernetes | change `topology.version` | rolling replacement: new machine from the new image joins, old one is drained and deleted; control plane first, then pools; one minor version per step |
 | Upgrade the node OS or add-ons | move the cluster to a new release of the class | add-ons first, by Helm upgrade in place, then the same rolling replacement; only to a newer release, started by the cluster's owner or an administrator, never by itself (decided 2026-12-22, decision 0038). Moving to another class family, such as the management cluster to `standard-ha` (section 11), is not covered yet |
-| Repair | automatic | `MachineHealthCheck` replaces a node that stays unhealthy; Proxmox HA restarts VMs of a failed host first |
+| Repair | automatic | `MachineHealthCheck` replaces a node that stays unhealthy; after 0.1, Proxmox HA restarts VMs of a failed host first |
 | Back up etcd | automatic for every cluster with control-plane machines, if the installation has a store; every 6 hours, kept for a week; the owner can change both | the operator takes the snapshot from the management cluster, encrypts it and writes it to the store the installation uses for metrics; it is listed as a read-only `EtcdSnapshot`; a tenant's snapshots are bounded by its quota (decided 2026-12-22, decision 0039) |
 | Restore etcd | `kurnik cluster restore`, by the cluster's owner or an administrator | the control plane is made again from a snapshot of the same cluster; address, certificates, workers and volumes stay, objects go back in time. kurnik first shows what will be lost and asks for a confirmation. Needs a class release with the restore hook (decision 0039) |
-| Delete | delete the `Cluster` | volumes are deleted or retained according to their reclaim policy; the webhook refuses while retained volumes exist unless an explicit annotation is set |
+| Delete | delete the `Cluster` | volumes are deleted or retained according to their reclaim policy; the webhook refuses while retained volumes exist unless an explicit annotation is set. Keeping them is not built yet: with the annotation all volumes of the cluster are deleted ([#235](https://github.com/michalmedvecky/kurnik/issues/235)) |
 
 Nodes are immutable: nothing is patched in place, nobody logs in. Cluster API's in-place update feature (added in 1.12) is
 watched but not used until it is stable.
@@ -257,7 +262,8 @@ the management cluster. Only the workers are VMs in the tenant's pool.
 **What it costs**
 - The management cluster becomes a data plane: it carries every hosted API server. Its failure now stops the API of all
   hosted clusters (their workloads keep running). It needs real sizing, three control-plane nodes, dedicated worker nodes
-  for tenant control planes, persistent storage for the datastores, and tested backup and restore (section 11).
+  for tenant control planes, persistent storage for the datastores, and tested backup and restore (section 11). In 0.1
+  all of it runs on the one machine of the management cluster.
 - One reachable address per hosted cluster, taken from the range `hostedControlPlaneAddresses` of the
   `ProxmoxEnvironment` and served from the management cluster (LoadBalancer through Cilium LB IPAM). While the
   management cluster runs in kind, two ports per cluster on the management host's address instead (decided
@@ -299,8 +305,8 @@ control planes, its kubeadm workers are unverified and Proxmox is not documented
   provider's Proxmox example is old (v1beta1 objects, Kubernetes 1.29), so the pairing is documented but stale.
 - Datastore: one dedicated etcd per cluster by default, shared etcd as an option for small clusters.
 
-`standard` and `standard-ha` (dedicated control-plane VMs) stay: for clusters that must not share anything, and for the
-management cluster itself. The quota charges a hosted cluster a fixed amount for its control plane:
+`standard` and, after 0.1, `standard-ha` (dedicated control-plane VMs) stay: for clusters that must not share
+anything, and for the management cluster itself. The quota charges a hosted cluster a fixed amount for its control plane:
 1 vCPU, 2 GiB of memory and 10 GiB of disk (decided 2026-12-22, decision 0037).
 
 ## 5. Autoscaling
@@ -403,9 +409,11 @@ management cluster itself. The quota charges a hosted cluster a fixed amount for
 
 ## 10. Running without internet
 
-The offline path is tested in every release, not a special mode.
+Planned for 0.3 (decided 2026-12-23, decision 0041); before that an installation needs internet access. From then on
+the offline path is tested in every release, not a special mode.
 
-1. `kurnik bundle --release X` builds one archive: provider manifests, all images by digest, charts, node image(s), the CLI.
+1. `kurnik bundle --release X` builds one archive: provider manifests, all images by digest, charts, the CLI. Node images are
+   not handed out for now (decision 0041): the user builds them with internet access and carries them over.
 2. `kurnik load` verifies signatures and pushes images and charts to any OCI registry the user names, and writes the
    `clusterctl` local repository.
 3. Node images contain the Kubernetes images for their version, so a node needs the registry only for add-ons. Classes
@@ -413,13 +421,18 @@ The offline path is tested in every release, not a special mode.
 
 ## 11. The management cluster
 
+**In 0.1** it runs in kind, on one Linux machine or in the appliance VM, with backups off that machine (decided
+2026-12-23, decision 0041). Losing the machine means a restore from the backup. The rest of this section is the design
+of the management cluster on Proxmox, which comes in a later release.
+
 - Created by `kurnik init`: a temporary local cluster (kind) installs Cluster API, creates the management cluster on
   Proxmox from an ordinary class, then moves all objects into it (`clusterctl move`). From then on it manages itself
   and upgrades like any other cluster.
-- It grows with the phases (decided 2026-12-09, decision 0012). P1: class `standard` with three control-plane nodes,
+- It grows in steps (decided 2026-12-09, decision 0012; all of them after 0.1, decision 0041).
+  First: class `standard` with three control-plane nodes,
   without HA registration and anti-affinity; the installer creates its pool and scoped tokens itself and says what is
-  missing. P2: that pool and those tokens are adopted as the built-in **system tenant**, so the management cluster has
-  a quota and a network like everyone else and the platform token stays with the tenant operator alone. P3: the
+  missing. Second: that pool and those tokens are adopted as the built-in **system tenant**, so the management cluster has
+  a quota and a network like everyone else and the platform token stays with the tenant operator alone. Third: the
   cluster is moved to `standard-ha`; that move is an end-to-end test.
 - It needs a backup: etcd snapshots off the cluster, plus the objects in git when GitOps is used. Losing it does not stop
   workloads, but it stops changes, autoscaling and repair, **and the API servers of all hosted clusters**, until it is
@@ -440,22 +453,27 @@ template (or permission to upload one); time synchronised. Each failed check nam
 
 ## 13. Phases
 
-Each phase ends with the end-to-end suite green on a real Proxmox and a second reconcile that changes nothing.
+Each phase ends with the end-to-end suite green on a real Proxmox and a second reconcile that changes nothing. What
+needs several Proxmox nodes with shared LVM does not hold back 0.1: it is tested before 1.0, and until then the user docs
+call it untested (decided 2026-12-23, decision 0041).
 
 | Phase | Result | Exit criteria |
 |---|---|---|
 | **P0 spikes** | the unknowns answered | S1 CAPMOX 0.9 creates a kubeadm cluster on Proxmox VE 9 with a supported Cluster API core: 1.15, 1.14 and 1.13 are tried newest first, the first that passes is pinned; S2 proxmox-csi on shared LVM: provision, attach, pod moves to another Proxmox node, expand, delete, and the same across a live migration and an HA restart; S3a, run first: CAPMOX keeps tenants' credentials apart (two clusters in two namespaces with their own tokens are created, scaled and deleted at the same time and each token's log shows only its own pool; `credentialsRef` set by the class without a namespace resolves to the cluster's namespace; a rotated token is picked up without recreating the cluster; a missing or wrong Secret fails with a clear condition and never falls back to the controller's own credentials); S3 tenant-scoped tokens can do everything CAPMOX, the cloud controller and the CSI controller need, and nothing outside the tenant's pool; both controllers work from the management cluster against a remote workload cluster; whether one tenant's token can touch another's volumes on a shared storage ID; whether tenants may share the bootstrap storage; S4 autoscaler from zero with capacity annotations; S5 kube-vip and Cilium L2 on a bridge and on an SDN vnet; S6 Kamaji runs a hosted control plane with CAPMOX kubeadm workers: a pinned edge release, the Kubernetes versions it supports, on the Cluster API core that S1 pinned or the next one down (both providers implement the v1beta2 contract; the Kamaji provider v0.22.0 is built against CAPI 1.13, CAPMOX v0.9.2 against 1.12); if it fails, the order of section 4a applies; S7 Flatcar as the node OS: image-builder builds it for Proxmox, CAPMOX boots it with Ignition bootstrap data, iSCSI and the guest agent work, it needs no SSH key, and it joins a Kamaji control plane; not on the critical path, P1 starts on Ubuntu LTS; S8 a vnet per tenant: created, firewalled and deleted through the Proxmox API with the privileges of section 8, two tenants cannot reach each other |
-| **P1 cluster by apply** | ClusterClass `standard` (one or three control-plane nodes) on Ubuntu LTS, add-on set, `kurnik init` with a management cluster of three control-plane nodes in its own pool, node image build; Flatcar track starts | `kubectl apply` of one file gives a conformant cluster (sonobuoy); upgrade one minor version under load; delete leaves nothing on Proxmox |
-| **P2 tenants and quota** | tenant operator, webhooks, per-tenant tokens, a network per tenant with firewall, cloud controller and CSI controller in the management cluster for every class, volume guard, the management cluster adopted as system tenant | two tenants cannot see, reach or exhaust each other; no Proxmox credential exists inside any workload cluster; a claim beyond the disk quota and a hand-written volume of another tenant are refused; every over-quota request is refused with a clear message; fuzzed admission tests |
-| **P3 elastic and resilient** | autoscaling, MachineHealthCheck, HA registration and anti-affinity (in CAPMOX upstream or as a carried patch), shared-LVM storage as a supported class, the management cluster moved to `standard-ha` | a load test scales 0→N→0 inside quota; the management cluster changes class without an API outage; a Proxmox host is powered off and every cluster recovers without a person |
+| **P1 cluster by apply** | ClusterClass `standard` (one or three control-plane nodes) on Ubuntu LTS, add-on set, `kurnik init` with a management cluster in kind, node image build; Flatcar track starts | `kubectl apply` of one file gives a conformant cluster (sonobuoy); upgrade one minor version under load; delete leaves nothing on Proxmox |
+| **P2 tenants and quota** | tenant operator, webhooks, per-tenant tokens, a network per tenant with firewall, cloud controller and CSI controller in the management cluster for every class, volume guard | two tenants cannot see, reach or exhaust each other; no Proxmox credential exists inside any workload cluster; a claim beyond the disk quota and a hand-written volume of another tenant are refused; every over-quota request is refused with a clear message; fuzzed admission tests |
+| **P3 elastic and resilient** | autoscaling, MachineHealthCheck | a load test scales 0→N→0 inside quota; a node VM is lost and its cluster recovers without a person |
 | **P4 hosted control planes** | class `hosted`, per-cluster datastore with backup and restore, an address per cluster (ports while the management cluster runs in kind, decision 0037), the controllers of P2 reused, tenant isolation in the management cluster; Flatcar becomes the default node OS if its track is green | a hosted cluster is ready in under 5 minutes; no Proxmox credential exists inside it; the management cluster is destroyed and restored with every hosted cluster's API back; one tenant's control plane cannot reach another's |
-| **P5 releases** | offline bundle, signed releases, upgrade tests release-to-release, docs site | install and upgrade with egress blocked; release N-1 → N upgrade job in CI |
+| **P5 releases** | signed releases, upgrade tests release-to-release, docs site | release N-1 → N upgrade job in CI |
 | **P6 public 0.1** | governance files, contribution guide, security policy, example GitOps repository, dashboards | an outsider installs it from the docs on their own Proxmox |
 | **0.2** | customer-oriented web console, managed monitoring per tenant (section 13a) | a tenant user who has never used `kubectl` creates a cluster, sees its health and gets an alert |
-| **0.3 to 1.0** | Day-2 features, a stable API and the criteria for 1.0, as planned in `dev-docs/roadmap.md` (decided 2026-12-21); Rancher Turtles import moves there from "Later" | see the roadmap |
+| **0.3 to 1.0** | Offline bundle (0.3, decision 0041); Day-2 features, a stable API and the criteria for 1.0, as planned in `dev-docs/roadmap.md` (decided 2026-12-21); Rancher Turtles import moves there from "Later" | install and upgrade with egress blocked (0.3); the suite passes on several Proxmox nodes with shared LVM, which makes that a supported storage (before 1.0); see the roadmap |
+| **After 0.1, release not chosen** | the management cluster on Proxmox as system tenant; `standard-ha` with HA registration and anti-affinity (in CAPMOX upstream or as a carried patch) (decision 0041) | the management cluster changes class without an API outage; a Proxmox host is powered off and every cluster recovers without a person |
 | **Later** | volume snapshots, one shared address for hosted API servers, RKE2 flavour (CAPRKE2; names of classes and add-on sets leave room for it), k0rdent integration | on demand |
 
 ### Effort (rough estimate)
+
+Made on 2026-12-09; the parts of P1 to P5 that decision 0041 moved behind 0.1 are still counted here.
 
 | Phase | Person-months |
 |---|---|
@@ -474,7 +492,8 @@ Each phase ends with the end-to-end suite green on a real Proxmox and a second r
 The project needs a real Proxmox VE 9 cluster to test against: at least two nodes (three to test control-plane spreading
 properly), shared storage of the kinds it claims to support (at least shared LVM over iSCSI and one of Ceph or NFS), an API
 token, a routable address range, and a CI runner that reaches the Proxmox API. A nested Proxmox in CI covers API-level
-tests on every pull request; the hardware run covers storage, HA and performance per release.
+tests on every pull request; the hardware run covers storage, HA and performance per release. Its part that
+needs several nodes with shared LVM starts before 1.0; 0.1 does not wait for it (decision 0041).
 
 ## 13a. Release 0.2: console and managed monitoring
 
@@ -518,7 +537,8 @@ when the two spikes are done.
 ## 14. How the project is run
 
 Apache-2.0. Go, kubebuilder, controller-runtime. APIs start at `v1alpha1` with conversion webhooks planned before `v1beta1`.
-Architecture decision records in the repository. DCO sign-off, a code of conduct, a security policy with private reporting.
+Architecture decision records in the repository. DCO sign-off, a security policy with private
+reporting, and a code of conduct before the first public release (decision 0041).
 A new Kubernetes minor is supported within about four weeks **after the last pinned component supports it** (Cluster API
 core, Kamaji for the class `hosted`, the add-ons), per class, so `standard` does not wait for Kamaji; a target, not a
 guarantee. A published compatibility matrix (Kubernetes × Cluster API × CAPMOX × Proxmox VE × add-ons) names exact versions.

@@ -25,13 +25,13 @@ right-hand column.
 | tenant owner | A person or group listed in `Tenant.spec.owners` | tenant admin |
 | platform administrator | Whoever operates the installation and writes `ProxmoxEnvironment` and `Tenant` | operator (see below), admin |
 | Proxmox administrator | Whoever administers the Proxmox cluster. May be the same person | |
-| system tenant | The tenant `system`, which owns the management cluster | |
+| system tenant | The tenant `system`, which will own the management cluster once that runs on Proxmox (after 0.1) | |
 | release | A version of kurnik as a whole, for example `v0.1.0` | |
 | installation ID | Five characters that mark what an installation owns on Proxmox | |
 | storage ID | The name of a storage in Proxmox | datastore (that word is for the database of a hosted control plane) |
 | VMID | The number of a VM on Proxmox. Upper case in prose | VM ID, vmid |
 | tenant operator | The kurnik controller. Always with "tenant" in prose, because "operator" alone also reads as a person | kurnik controller, manager |
-| class | A `ClusterClass` shipped by kurnik: `standard`, `standard-ha`, `hosted` | flavour, template, profile |
+| class | A `ClusterClass` shipped by kurnik: `standard`, `hosted`, and after 0.1 `standard-ha` | flavour, template, profile |
 | class release | A class under its full name, for example `standard-v0.1.0` | class version |
 | node pool | A machine deployment in a cluster's topology | worker group, node group |
 | node | A Kubernetes node | |
@@ -58,7 +58,7 @@ with it. Code font only when it means the command.
 ## 2. The API
 
 - Group `kurnik.run`. Kinds are singular nouns in PascalCase
-  (`ProxmoxEnvironment`, `Tenant`, `Volume`). kurnik adds no kind for
+  (`ProxmoxEnvironment`, `Tenant`; `Volume` is planned, #235). kurnik adds no kind for
   something Cluster API already has.
 - Fields are camelCase. An acronym keeps one case, as in Kubernetes: lower
   at the start of a name, upper inside it (`vmidRange`, `dnsServers`,
@@ -112,8 +112,8 @@ with it. Code font only when it means the command.
 | RBAC objects | `kurnik:<role>[:<object>]`, for example `kurnik:tenant-owner`, `kurnik:kubeconfig:<cluster>` |
 | Secrets with a Proxmox token | `proxmox-<component>`: `proxmox-capmox`, `proxmox-csi`, `proxmox-ccm` |
 | Other objects kurnik creates in a tenant namespace | start with `kurnik-`, or are named after their cluster as Cluster API does (`<cluster>-kubeconfig`) |
-| `Volume` objects | the name of the disk on Proxmox, `vm-<controllerVMID>-pvc-<uid>` |
-| Classes | `<class>-v<release>`, see decision 0018 (in the pull request of the cluster class contract) |
+| `Volume` objects (not built yet, #235) | the name of the disk on Proxmox, `vm-<controllerVMID>-pvc-<uid>` |
+| Classes | `<class>-v<release>`, see decisions [0018](decisions/0018-class-names-carry-the-release.md) and 0033 |
 | Field manager for server-side apply | `kurnik-<component>` |
 
 A user's `Cluster` may not have a name that starts with `kurnik-` or
@@ -309,7 +309,7 @@ A contract may depart from these conventions only when it is listed here.
 | Where | Departure | Reason |
 | --- | --- | --- |
 | Address pools in a tenant namespace | named `nodes` and `load-balancers`, without `kurnik-` | short names that users see in address claims; no user-written object is of that kind, so nothing can collide |
-| `Volume` | has a `phase` next to its conditions | owners read it in `kubectl get`; nothing acts on it |
+| `Volume` (not built yet, #235) | has a `phase` next to its conditions | owners read it in `kubectl get`; nothing acts on it |
 
 ## 10. Applied to the drafts
 
