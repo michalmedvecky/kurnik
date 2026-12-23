@@ -75,6 +75,8 @@ export interface TenantSpec {
 
 export interface TenantClusterStatus {
   name: string;
+  class?: string;
+  newerClass?: string;
   controllerVMID?: number;
   granted: boolean;
   reserved?: Quota;

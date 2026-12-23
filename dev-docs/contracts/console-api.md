@@ -86,6 +86,8 @@ written today. Each entry gets:
 
 ```yaml
 - name: prod
+  class: standard-v0.5.0
+  newerClass: standard-v0.6.0           # the newest installed release of the class; absent when the cluster has it, or the class has no releases
   granted: false                        # reserved is absent until the grant
   reason: OverQuota                     # why the cluster still waits for its grant; empty once granted
   message: Cluster "prod" needs ...     # conventions section 7
