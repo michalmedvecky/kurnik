@@ -86,6 +86,8 @@ written today. Each entry gets:
 
 ```yaml
 - name: prod
+  class: standard-v0.5.0
+  newerClass: standard-v0.6.0           # the newest installed release of the class; absent when the cluster has it, or the class has no releases
   granted: false                        # reserved is absent until the grant
   reason: OverQuota                     # why the cluster still waits for its grant; empty once granted
   message: Cluster "prod" needs ...     # conventions section 7
@@ -165,8 +167,11 @@ group gets `cluster-admin` in the workload cluster. The classes carry the
 variable `oidc`.
 
 Implemented ([decision 0025](../decisions/0025-oidc-for-workload-clusters.md)):
-the keys of `<cluster>-access` are `server`, `ca.crt`, `oidcIssuerURL` and
-`oidcClientID`; the last two only when the cluster trusts a provider. User
+the keys of `<cluster>-access` are `server`, `ca.crt`, `oidcIssuerURL`,
+`oidcClientID`, `oidcCA` and `oidcScopes`. The `oidc*` keys are there only when
+the cluster trusts a provider: `oidcCA` when the provider's certificate is not
+from a public authority, `oidcScopes` (separated by spaces) when the platform
+set the provider. Without `oidcScopes`, ask for `email groups`. User
 and group names in a workload cluster are prefixed with `oidc:`. Owners read
 every ConfigMap in their namespace, so no ConfigMap there may hold a secret.
 A cluster can set its own `oidc`; the console marks an issuer in

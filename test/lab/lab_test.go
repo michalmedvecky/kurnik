@@ -51,6 +51,7 @@ limitations under the License.
 // KURNIK_LAB_OIDC_OWNER and KURNIK_LAB_OIDC_OTHER (user:password; both, or
 // neither) sign in to the workload cluster. KURNIK_LAB_OWNER_GROUP is then
 // the group of the first user only.
+// It also needs kurnik and kubelogin (as kubectl-oidc_login) on PATH.
 //
 // Run: go test -tags=lab ./test/lab/ -timeout 100m -v
 package lab
@@ -67,6 +68,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -919,6 +921,8 @@ func atVersion(f string) string {
 // gitOpsApply applies a file as a GitOps tool does (docs/gitops.md).
 var gitOpsApply = []string{"apply", "--server-side", "--force-conflicts", "--field-manager=gitops", "-f", "-"}
 
+var changedMeanwhile = regexp.MustCompile(`(?m)^\+  resourceVersion: `)
+
 // gitOpsCheck applies an object's file again: it must see no difference and change nothing, whatever
 // kurnik and Cluster API have written into the object since.
 func (l *lab) gitOpsCheck(file string, object ...string) {
@@ -928,7 +932,15 @@ func (l *lab) gitOpsCheck(file string, object ...string) {
 	}
 	before := generation()
 	for range 2 {
-		out, err := l.kubectl(file, "diff", "--server-side", "--force-conflicts", "--field-manager=gitops", "-f", "-")
+		diff := func() (string, error) {
+			return l.kubectl(file, "diff", "--server-side", "--force-conflicts", "--field-manager=gitops", "-f", "-")
+		}
+		out, err := diff()
+		// kubectl reads the object, then asks for a dry run. That leaves the resourceVersion as it is, so
+		// another one means that a controller wrote in between, and says nothing about the file.
+		for i := 0; i < 5 && err != nil && changedMeanwhile.MatchString(out); i++ {
+			out, err = diff()
+		}
 		if err != nil {
 			l.t.Errorf("a GitOps tool would change %v: %v\n%s", object, err, out)
 		}

@@ -122,6 +122,8 @@ var (
 	// errStore marks an error of the store, whose address and answers are the
 	// platform's business and not the tenant's.
 	errStore = errors.New("the platform's store for backups does not take the snapshot")
+	// errSlow ends a snapshot that has to be taken in the place for slow ones.
+	errSlow  = errors.New("the cluster sends its etcd slowly")
 	errQuota = errors.New("the tenant's quota for backups is used up")
 	errKey   = errors.New("the key to this tenant's stored backups is missing; the platform's administrator has to bring it back " +
 		"(docs/cluster-backup.md, \"When the key is missing\")")
@@ -137,8 +139,10 @@ type BackupStore interface {
 }
 
 // EtcdBackupReconciler takes and deletes the snapshots of one tenant's
-// clusters. It works by tenant, since the quota is the tenant's, and so that
-// a tenant whose clusters answer slowly holds up only one worker.
+// clusters. It works by tenant, since the quota is the tenant's. A cluster
+// answers as slowly as its tenant likes, so one that takes longer than
+// quickTime is slow: of those, one at a time is served, whoever's it is, and
+// the other workers stay with the rest.
 type EtcdBackupReconciler struct {
 	client.Client
 	Recorder record.EventRecorder
@@ -152,6 +156,17 @@ type EtcdBackupReconciler struct {
 
 	mu       sync.Mutex
 	failures map[types.UID]backupFailure
+	// slow are the clusters whose last snapshot took longer than quickTime.
+	slow map[types.UID]bool
+	// slowBusy is true while a snapshot of one is taken, and slowLine are the
+	// tenants that wait for this place, the first one first.
+	slowBusy bool
+	slowLine []slowWaiter
+}
+
+type slowWaiter struct {
+	tenant types.UID
+	asked  time.Time
 }
 
 // backupFailure is a cluster's failed snapshot and when it is tried again.
@@ -261,7 +276,10 @@ func (r *EtcdBackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	c, reason, next := r.nextDue(b)
 	if c != nil {
 		s, err := r.snapshot(ctx, b, *c, reason)
-		r.remember(ctx, *c, reason, err)
+		// One that proved slow has not failed: its turn comes with more time.
+		if !errors.Is(err, errSlow) {
+			r.remember(ctx, *c, reason, err)
+		}
 		if err == nil {
 			b.stored = append(b.stored, s)
 		}
@@ -447,6 +465,7 @@ func (r *EtcdBackupReconciler) nextDue(b *tenantBackups) (*backedUpCluster, stri
 	var first *backedUpCluster
 	var firstReason string
 	var since time.Time
+	slowDue := false
 	for i := range b.clusters {
 		c := &b.clusters[i]
 		if reason, _ := notBackedUp(b.tenant, c.Unstructured); reason != "" || !c.GetDeletionTimestamp().IsZero() || !initialised(c.Unstructured) {
@@ -466,9 +485,21 @@ func (r *EtcdBackupReconciler) nextDue(b *tenantBackups) (*backedUpCluster, stri
 		}
 		if at.After(now) {
 			wait = min(wait, at.Sub(now))
-		} else if first == nil || at.Before(since) {
+			continue
+		}
+		if r.isSlow(*c) {
+			slowDue = true
+			if !r.askTurn(b.tenant.UID) {
+				wait = min(wait, slowPoll)
+				continue
+			}
+		}
+		if first == nil || at.Before(since) {
 			first, firstReason, since = c, reason, at
 		}
+	}
+	if !slowDue {
+		r.leaveLine(b.tenant.UID)
 	}
 	return first, firstReason, wait
 }
@@ -510,6 +541,89 @@ func changeAhead(c backedUpCluster) (string, time.Time) {
 func initialised(c *unstructured.Unstructured) bool {
 	done, _, _ := unstructured.NestedBool(c.Object, "status", "initialization", "controlPlaneInitialized")
 	return done
+}
+
+// slowTurn puts the tenant in the line for the place for slow clusters, unless
+// it is there, and tells whether the place is free and the tenant the first.
+// The caller holds r.mu, as for useTurn.
+func (r *EtcdBackupReconciler) slowTurn(tenant types.UID) bool {
+	now := r.now()
+	r.slowLine = slices.DeleteFunc(r.slowLine, func(w slowWaiter) bool {
+		return w.tenant != tenant && now.Sub(w.asked) > slowTurnKept
+	})
+	i := slices.IndexFunc(r.slowLine, func(w slowWaiter) bool { return w.tenant == tenant })
+	if i < 0 {
+		i = len(r.slowLine)
+		r.slowLine = append(r.slowLine, slowWaiter{tenant: tenant})
+	}
+	r.slowLine[i].asked = now
+	return i == 0 && !r.slowBusy
+}
+
+func (r *EtcdBackupReconciler) askTurn(tenant types.UID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.slowTurn(tenant)
+}
+
+// useTurn ends the tenant's turn, if it has it now. One used for a quick
+// cluster, or for a snapshot that did not begin, is used too: otherwise the
+// line would stand.
+func (r *EtcdBackupReconciler) useTurn(tenant types.UID) {
+	if !r.slowBusy && len(r.slowLine) > 0 && r.slowLine[0].tenant == tenant {
+		r.slowLine = r.slowLine[1:]
+	}
+}
+
+func (r *EtcdBackupReconciler) passTurn(tenant types.UID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.useTurn(tenant)
+}
+
+// leaveLine is for a tenant none of whose slow clusters is due.
+func (r *EtcdBackupReconciler) leaveLine(tenant types.UID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.slowLine = slices.DeleteFunc(r.slowLine, func(w slowWaiter) bool { return w.tenant == tenant })
+}
+
+func (r *EtcdBackupReconciler) isSlow(c backedUpCluster) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.slow[c.GetUID()]
+}
+
+// beginTake says how long the cluster has to send its etcd, or errSlow when it
+// is slow and it is not the tenant's turn. done has to be told whether the
+// cluster was slow this time.
+func (r *EtcdBackupReconciler) beginTake(tenant types.UID, c backedUpCluster) (limit time.Duration, done func(slow bool), err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := c.GetUID()
+	limit, had := quickTime, r.slow[id]
+	if had && !r.slowTurn(tenant) {
+		return 0, nil, errSlow
+	}
+	r.useTurn(tenant)
+	if had {
+		limit, r.slowBusy = snapshotTime, true
+	}
+	return limit, func(slow bool) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if had {
+			r.slowBusy = false
+		}
+		if !slow {
+			delete(r.slow, id)
+			return
+		}
+		if r.slow == nil {
+			r.slow = map[types.UID]bool{}
+		}
+		r.slow[id] = true
+	}, nil
 }
 
 func (r *EtcdBackupReconciler) failure(c backedUpCluster) (backupFailure, bool) {
@@ -688,7 +802,7 @@ func (r *EtcdBackupReconciler) state(b *tenantBackups, c backedUpCluster) (reaso
 		return f.reason, strings.TrimSuffix(f.message, ".") + ". " + last
 	}
 	if last == "" {
-		return ReasonBackupPending, "The first snapshot is taken when the control plane runs."
+		return ReasonBackupPending, "The first snapshot is taken soon after the control plane runs."
 	}
 	every, keep, err := BackupSchedule(c.Unstructured)
 	message = fmt.Sprintf("%s One is taken every %d h and %d are kept.", last, int(every.Hours()), keep)
@@ -830,7 +944,9 @@ func (r *EtcdBackupReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, started))).
 		Watches(&kurnikv1.EtcdSnapshot{}, toTenant, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.Secret{}, all, builder.WithPredicates(settings)).
-		WithOptions(controller.Options{MaxConcurrentReconciles: backupWorkers}).
+		// Tenants take turns in a plain queue. One with priorities serves those
+		// whose objects change before those that wait since the start.
+		WithOptions(controller.Options{MaxConcurrentReconciles: backupWorkers, UsePriorityQueue: new(false)}).
 		Named("etcd-backup").
 		Complete(r)
 }

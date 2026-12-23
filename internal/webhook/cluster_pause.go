@@ -145,7 +145,7 @@ func (p ClusterPause) checkUpdate(ctx context.Context, req admission.Request) ad
 	// roll without sign-in, and the owners could not reach their cluster.
 	var oldOIDC any
 	ownOIDC := false
-	if oldU.GetAnnotations()[controller.AnnotationOIDC] == "platform" {
+	if oldU.GetAnnotations()[controller.AnnotationOIDC] == controller.OIDCFromPlatform {
 		switch n := topologyVariable(newU, "oidc"); {
 		case n == nil:
 			oldOIDC = topologyVariable(oldU, "oidc")

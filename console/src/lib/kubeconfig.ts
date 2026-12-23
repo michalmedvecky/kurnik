@@ -24,6 +24,44 @@ export interface AccessData {
   'ca.crt'?: string;
   oidcIssuerURL?: string;
   oidcClientID?: string;
+  /** PEM certificate of a provider without a public one. */
+  oidcCA?: string;
+  /** Scopes to ask for, separated by spaces; only for the platform's provider. */
+  oidcScopes?: string;
+}
+
+/** What matters here of a Cluster, and of a ConfigMap. */
+interface AccessedCluster {
+  metadata: { uid?: string };
+  spec: { topology?: { variables?: { name: string; value: unknown }[] } };
+}
+interface AccessConfigMap {
+  metadata: { ownerReferences?: { uid: string }[] };
+  data?: AccessData;
+}
+
+/**
+ * The access data of this very cluster, or null. A ConfigMap of an earlier
+ * cluster of the same name, or with a provider the Cluster no longer has, is
+ * about to be replaced by the operator.
+ */
+export function accessOf(
+  cluster: AccessedCluster,
+  configMap: AccessConfigMap | null | undefined
+): AccessData | null {
+  const uid = cluster.metadata.uid;
+  if (!uid || !configMap?.metadata.ownerReferences?.some(o => o.uid === uid)) {
+    return null;
+  }
+  const oidc = cluster.spec.topology?.variables?.find(v => v.name === 'oidc')?.value as
+    | { issuerURL?: string; clientID?: string; ca?: string }
+    | undefined;
+  const d = configMap.data ?? {};
+  const same =
+    (d.oidcIssuerURL ?? '') === (oidc?.issuerURL ?? '') &&
+    (d.oidcClientID ?? '') === (oidc?.clientID ?? '') &&
+    (d.oidcCA ?? '') === (oidc?.ca ?? '');
+  return same ? d : null;
 }
 
 /** True when the ConfigMap has everything a kubeconfig needs. */
@@ -51,6 +89,11 @@ export function buildKubeconfig(cluster: string, d: AccessData): string | null {
   if (ca === null) {
     return null;
   }
+  const providerCA = d.oidcCA ? base64(d.oidcCA) : '';
+  if (providerCA === null) {
+    return null;
+  }
+  const scopes = (d.oidcScopes || 'email groups').split(/\s+/).filter(Boolean);
   const user = `${cluster}-oidc`;
   return [
     'apiVersion: v1',
@@ -72,8 +115,8 @@ export function buildKubeconfig(cluster: string, d: AccessData): string | null {
     '      - get-token',
     `      - ${q('--oidc-issuer-url=' + d.oidcIssuerURL)}`,
     `      - ${q('--oidc-client-id=' + d.oidcClientID)}`,
-    '      - --oidc-extra-scope=email',
-    '      - --oidc-extra-scope=groups',
+    ...scopes.map(scope => `      - ${q('--oidc-extra-scope=' + scope)}`),
+    ...(providerCA ? [`      - ${q('--certificate-authority-data=' + providerCA)}`] : []),
     'contexts:',
     `- name: ${q(cluster)}`,
     '  context:',
@@ -100,7 +143,7 @@ export function accessProblem(d: AccessData | null | undefined): AccessProblem {
   if (!d.oidcIssuerURL) {
     return 'noProvider';
   }
-  return canBuildKubeconfig(d) && base64(d['ca.crt']!) !== null ? null : 'incomplete';
+  return buildKubeconfig('c', d) !== null ? null : 'incomplete';
 }
 
 /**
