@@ -70,6 +70,9 @@ Neither class keeps it for long, or sends it anywhere:
   kubectl logs -n tenant-team-a -l component.kamaji.clastix.io/datastore=tenant-team-a.web -c kube-apiserver --tail=-1 --prefix
   ```
 
+  That shows only the newest file, at most 10 MiB. The older ones are on the
+  management cluster's node, in the pod's directory under `/var/log/pods`.
+
 If you have to keep it, or it has to survive someone who broke into a
 control-plane node, collect it with a log agent and store it elsewhere.
 
