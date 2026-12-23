@@ -118,7 +118,8 @@ tenant's metrics, which their cluster does anyway.
   restore of etcd (decision 0039). The operator writes Secret
   `etcd-restore-<UID of the Cluster>` with label
   `kurnik.run/etcd-restore-download` in `kurnik-monitoring-credentials`: the
-  hash of a token made for this restore and a presigned URL of one object. The gateway
+  hash of a token made for this restore and a presigned URL of one object,
+  with the CA of the store's certificate (`ca.crt`) if it has one of its own. The gateway
   passes on that object and nothing else, and learns no key of the store. The
   object is encrypted with a key only the node has. The operator deletes the
   Secret and the object when the API answers again. A token of section 3 is
@@ -140,8 +141,9 @@ tenant's metrics, which their cluster does anyway.
   one access key allowed only on bucket `mimir`, which `kurnik init`
   creates. Left out when the installation names its own S3 store, which
   `kurnik init` checks by listing, writing and deleting a test object.
-- `kurnik init` writes Secret `mimir-s3` (the store's endpoint, bucket and
-  key, as Mimir's environment) and, for the bundled store, `seaweedfs-s3`;
+- `kurnik init` writes Secret `mimir-s3` (the store's endpoint, bucket,
+  key and, for a site's store that needs it, CA, as Mimir's environment; the
+  CA is also mounted as a file) and, for the bundled store, `seaweedfs-s3`;
   it keeps the bundled store's key on a second run, and a run without the
   `--monitoring-*` options keeps the address and the site store of the
   run before. A change of the store's settings restarts Mimir (a hash in

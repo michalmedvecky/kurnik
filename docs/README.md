@@ -14,6 +14,8 @@ this folder: if they have to read code, the page is wrong.
   each feature in depth.
 - [Autoscaling node pools](autoscaling.md): nodes that come and go with the
   load, from zero.
+- [Tenants and clusters from Git](gitops.md): an example repository for Flux
+  and Argo CD.
 - [Hosted control planes](hosted.md): clusters whose control plane runs in the
   management cluster instead of in VMs.
 - [Upgrade a cluster to a newer Kubernetes](upgrade-kubernetes.md): one change

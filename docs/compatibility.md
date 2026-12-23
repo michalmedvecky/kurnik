@@ -23,6 +23,9 @@ together on a Proxmox VE in CI, except where a row says otherwise.
 | Cluster autoscaler | v1.37.0 |
 | Prometheus agent | v3.17.0 |
 
+Clusters of both newest classes pass the conformance tests of Kubernetes
+v1.37.4: all 462 tests on 2026-12-22, repeated weekly in CI.
+
 Older classes stay installed for the clusters that use them, with their own
 versions; [move a cluster](class-moves.md) to get newer ones.
 
