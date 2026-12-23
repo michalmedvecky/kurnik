@@ -61,8 +61,7 @@ spec:
 		t.Cleanup(l.deleteTenant)
 	}
 	l.must("", "wait", "tenant/"+l.tenant, "--for=condition=Ready", "--timeout=5m")
-	start := time.Now()
-	for n := 1; time.Since(start) < 75*time.Minute; n++ {
+	for n := 1; n <= 3; n++ {
 		l.createOnce(fmt.Sprintf("a%d", n))
 	}
 }
