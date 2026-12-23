@@ -29,7 +29,7 @@ import {
   StatusLabel,
 } from '@kinvolk/headlamp-plugin/lib/CommonComponents';
 import { Alert, Box, Button, Typography } from '@mui/material';
-import { useState } from 'react';
+import { ReactNode, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import {
   clusterState,
@@ -49,6 +49,7 @@ import {
 import { clusterReserved } from '../lib/quota';
 import {
   CapiCluster,
+  EtcdSnapshot,
   labelClusterName,
   Machine,
   MachineDeployment,
@@ -59,6 +60,7 @@ import {
   MachineDeploymentObject,
   MachineObject,
 } from '../resources/types';
+import { BackupsSection } from './Backups';
 import { nodeOSText, PhaseLabel, ReasonAlert } from './common';
 import { DeleteClusterDialog, DeletionSection } from './DeleteCluster';
 import { routeHome } from './Landing';
@@ -203,6 +205,7 @@ export function ClusterDetailView({
   machines,
   access,
   accessError,
+  backups,
   onDelete,
 }: {
   cluster: ClusterObject;
@@ -210,6 +213,8 @@ export function ClusterDetailView({
   machines: MachineObject[] | null;
   access: AccessData | null;
   accessError?: boolean;
+  /** The section with the cluster's backups. */
+  backups?: ReactNode;
   /** Opens the deletion dialog; no button when absent. */
   onDelete?: () => void;
 }) {
@@ -337,6 +342,7 @@ export function ClusterDetailView({
           emptyMessage={t('No nodes yet.')}
         />
       </SectionBox>
+      {backups}
       <AccessSection
         cluster={cluster.metadata.name}
         access={access}
@@ -365,6 +371,7 @@ export function ClusterDetail() {
   const [deployments] = MachineDeployment.useList(selector);
   const [machines] = Machine.useList(selector);
   const [access, accessErr] = K8s.ResourceClasses.ConfigMap.useGet(`${name}-access`, namespace);
+  const [snapshots, snapshotsError] = EtcdSnapshot.useList({ namespace });
   const [deleting, setDeleting] = useState(false);
   if (found && !cluster) {
     return (
@@ -394,6 +401,13 @@ export function ClusterDetail() {
         machines={machines?.map(m => m.jsonData) ?? null}
         access={(access?.jsonData?.data as AccessData | undefined) ?? null}
         accessError={!!accessErr && accessErr.status !== 404}
+        backups={
+          <BackupsSection
+            cluster={cluster.jsonData}
+            snapshots={snapshots?.map(s => s.jsonData) ?? null}
+            error={snapshotsError ? t('Could not read the backups.') : null}
+          />
+        }
         onDelete={() => setDeleting(true)}
       />
       <DeleteClusterDialog

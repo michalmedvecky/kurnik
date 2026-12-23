@@ -35,9 +35,9 @@ console never shows what the user could not read with `kubectl`.
 | --- | --- | --- |
 | `/` (cluster overview) | everyone | tenant owners are sent to `/kurnik`, so the management cluster opens on their tenant (Headlamp's overview lists nodes and events they cannot read); everyone else, and any view of several clusters, gets Headlamp's own overview. Headlamp's **Cluster** sidebar item therefore also leads owners to the console. |
 | `/kurnik` | everyone | owners: their tenant's quota and clusters; administrators: tenants, Proxmox environments, all clusters |
-| `/kurnik/tenants/:tenant` | owners of it, administrators | one tenant's quota and clusters |
+| `/kurnik/tenants/:tenant` | owners of it, administrators | one tenant's quota, clusters and what their backups take |
 | `/kurnik/tenants/:tenant/new-cluster` | owners, administrators | the create-cluster form with the platform's dry-run answer |
-| `/kurnik/clusters/:namespace/:name` | owners, administrators | one cluster: state, node pools, nodes, access and kubeconfig, conditions, events; **Delete cluster** (dry run first, confirmed by typing the name) and, while Cluster API removes it, the deletion's progress (nodes left, the `Deleting` condition). The page watches the cluster, so it says when the deletion has finished. |
+| `/kurnik/clusters/:namespace/:name` | owners, administrators | one cluster: state, node pools, nodes, backups of its etcd, access and kubeconfig, conditions, events; **Delete cluster** (dry run first, confirmed by typing the name) and, while Cluster API removes it, the deletion's progress (nodes left, the `Deleting` condition). The page watches the cluster, so it says when the deletion has finished. |
 
 Administrators change a tenant's quota from the tenants table. Every
 write is sent as a dry run first, and the console shows what the API
@@ -83,8 +83,8 @@ applied. The fixtures hold:
 | --- | --- |
 | `ProxmoxEnvironment` `main` | three nodes, one offline, with capacity (C3) |
 | `Tenant` `team-a` | near its quota; owners: group `team-a-owners` |
-| `Cluster` `web` | granted and available |
-| `Cluster` `shop` | granted, autoscaled pool growing, one worker still provisioning |
+| `Cluster` `web` | granted and available, with backups |
+| `Cluster` `shop` | granted, autoscaled pool growing, one worker still provisioning; its last backup did not fit in the quota |
 | `Cluster` `batch` | waiting for quota, with the refusal and its event |
 | `Tenant` `team-b` | empty |
 | `Tenant` `team-c`, `Cluster` `api` | the newest classes: hosted control plane, Flatcar nodes, a pool that scales from 0 |
