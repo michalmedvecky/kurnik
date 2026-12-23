@@ -405,6 +405,16 @@ describe('kubeconfig', () => {
     expect(k).toContain('current-context: "web"');
     expect(k).not.toMatch(/secret|token:/i);
   });
+  it("asks for the platform's scopes and trusts the provider's own CA", () => {
+    const plain = buildKubeconfig('web', access)!;
+    expect(plain).toContain('- "--oidc-extra-scope=email"\n      - "--oidc-extra-scope=groups"\n');
+    expect(plain).not.toContain('--certificate-authority-data');
+    const k = buildKubeconfig('web', { ...access, oidcCA: 'PEM', oidcScopes: 'email roles' })!;
+    expect(k).toContain('- "--oidc-extra-scope=email"\n      - "--oidc-extra-scope=roles"\n');
+    expect(k).toContain(`- "--certificate-authority-data=${btoa('PEM')}"`);
+    expect(buildKubeconfig('web', { ...access, oidcCA: 'ü—' })).toBeNull();
+    expect(accessProblem({ ...access, oidcCA: 'ü—' })).toBe('incomplete');
+  });
   it('names what keeps it from being built', () => {
     expect(accessProblem(access)).toBeNull();
     expect(accessProblem(null)).toBe('notYet');

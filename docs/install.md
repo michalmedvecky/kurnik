@@ -617,14 +617,14 @@ smaller; the cluster starts within about a minute once it fits.
 
 ## 10. Get into the cluster
 
-The admin kubeconfig is for the platform administrator and break-glass
-use. Tenant owners sign in with your identity provider when `kurnik init`
+As the platform's administrator, make yourself a kubeconfig that ends by
+itself, here after 8 hours (at most `24h`). When a later step says
+`Unauthorized`, it has ended: run the command again. Tenant owners sign in with your identity provider when `kurnik init`
 got `--oidc-*` options ([quick start](poc-quickstart.md#a-tenant-and-a-cluster)).
 
 ```shell
 cd ~/kurnik-install
-kubectl -n tenant-team-a get secret web-kubeconfig -o jsonpath='{.data.value}' | (umask 077; base64 -d > web.kubeconfig)
-chmod 600 web.kubeconfig        # also when the file was there before
+kurnik kubeconfig web --tenant team-a --admin --lifetime 8h --output web.kubeconfig
 KUBECONFIG=web.kubeconfig kubectl get nodes
 ```
 
@@ -734,8 +734,7 @@ kubectl apply -f tenant-b.yaml
 kubectl wait tenant/team-b --for=condition=Ready --timeout=5m
 kubectl apply -f cluster-b.yaml
 kubectl -n tenant-team-b wait cluster/shop --for=condition=Available --timeout=30m
-kubectl -n tenant-team-b get secret shop-kubeconfig -o jsonpath='{.data.value}' | (umask 077; base64 -d > shop.kubeconfig)
-chmod 600 shop.kubeconfig
+kurnik kubeconfig shop --tenant team-b --admin --lifetime 8h --output shop.kubeconfig
 KUBECONFIG=shop.kubeconfig kubectl get nodes                  # 2 nodes Ready
 ```
 

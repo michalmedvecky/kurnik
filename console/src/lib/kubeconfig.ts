@@ -24,6 +24,10 @@ export interface AccessData {
   'ca.crt'?: string;
   oidcIssuerURL?: string;
   oidcClientID?: string;
+  /** PEM certificate of a provider without a public one. */
+  oidcCA?: string;
+  /** Scopes to ask for, separated by spaces; only for the platform's provider. */
+  oidcScopes?: string;
 }
 
 /** True when the ConfigMap has everything a kubeconfig needs. */
@@ -51,6 +55,11 @@ export function buildKubeconfig(cluster: string, d: AccessData): string | null {
   if (ca === null) {
     return null;
   }
+  const providerCA = d.oidcCA ? base64(d.oidcCA) : '';
+  if (providerCA === null) {
+    return null;
+  }
+  const scopes = (d.oidcScopes || 'email groups').split(/\s+/).filter(Boolean);
   const user = `${cluster}-oidc`;
   return [
     'apiVersion: v1',
@@ -72,8 +81,8 @@ export function buildKubeconfig(cluster: string, d: AccessData): string | null {
     '      - get-token',
     `      - ${q('--oidc-issuer-url=' + d.oidcIssuerURL)}`,
     `      - ${q('--oidc-client-id=' + d.oidcClientID)}`,
-    '      - --oidc-extra-scope=email',
-    '      - --oidc-extra-scope=groups',
+    ...scopes.map(scope => `      - ${q('--oidc-extra-scope=' + scope)}`),
+    ...(providerCA ? [`      - ${q('--certificate-authority-data=' + providerCA)}`] : []),
     'contexts:',
     `- name: ${q(cluster)}`,
     '  context:',
@@ -100,7 +109,7 @@ export function accessProblem(d: AccessData | null | undefined): AccessProblem {
   if (!d.oidcIssuerURL) {
     return 'noProvider';
   }
-  return canBuildKubeconfig(d) && base64(d['ca.crt']!) !== null ? null : 'incomplete';
+  return buildKubeconfig('c', d) !== null ? null : 'incomplete';
 }
 
 /**
