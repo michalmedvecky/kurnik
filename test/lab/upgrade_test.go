@@ -314,7 +314,11 @@ func (l *lab) logAddressState(cluster string, wl func(args ...string) (string, e
 	inCluster(3, 100, "get", "nodes", "-l", "!node-role.kubernetes.io/control-plane", "--no-headers", "-o", columns)
 	inCluster(6, 110, "-n", "metallb-system", "get", "pods,l2advertisements,servicel2statuses", "--no-headers")
 	inCluster(3, 130, "get", "pods,endpointslices", "-l", "app=smoke", "--no-headers", "-o", "wide")
-	inCluster(4, 280, "get", "events", "--field-selector", "type=Warning", "--sort-by=.lastTimestamp", "--no-headers",
+	out, _ := wl("-n", "metallb-system", "logs", "-l", "app.kubernetes.io/component=speaker", "--prefix", "--tail=300", "--request-timeout=20s")
+	show(4, 280, strings.Join(slices.DeleteFunc(strings.Split(out, "\n"), func(line string) bool {
+		return !strings.Contains(line, `"level":"error"`) && !strings.Contains(line, `"level":"warn"`)
+	}), "\n"))
+	inCluster(3, 280, "get", "events", "--field-selector", "type=Warning", "--sort-by=.lastTimestamp", "--no-headers",
 		"-o", "custom-columns=O:.involvedObject.name,R:.reason,M:.message")
 }
 

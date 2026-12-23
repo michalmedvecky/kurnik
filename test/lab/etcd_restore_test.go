@@ -175,7 +175,13 @@ func (l *lab) freshSnapshot(cluster string) string {
 		t.Fatalf("emptying the store: %v", err)
 	}
 	emptied := time.Now()
-	l.must("", "-n", l.ns, "annotate", "cluster", cluster, "--overwrite", "kurnik.run/etcd-backup-every-hours=24")
+	// A change of the interval makes the operator look at the store at once; it
+	// looks again only every hour.
+	every := "24"
+	if l.jsonpath("-n", l.ns, "get", "cluster", cluster, "-o", `jsonpath={.metadata.annotations.kurnik\.run/etcd-backup-every-hours}`) == every {
+		every = "23"
+	}
+	l.must("", "-n", l.ns, "annotate", "cluster", cluster, "--overwrite", "kurnik.run/etcd-backup-every-hours="+every)
 	snapshot := ""
 	l.eventually("a new snapshot", 5*time.Minute, func() string {
 		var list kurnikv1.EtcdSnapshotList
