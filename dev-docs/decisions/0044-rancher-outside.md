@@ -1,4 +1,4 @@
-# 0043 Rancher stays outside the management cluster
+# 0044 Rancher stays outside the management cluster
 
 Status: accepted. Decided by the product owner on 2026-12-23.
 
