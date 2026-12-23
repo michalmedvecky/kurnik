@@ -244,7 +244,10 @@ with it.
   s3.example.com --monitoring-s3-bucket kurnik
   --monitoring-s3-credentials-file s3-key` (one line `access-key:secret-key`,
   a key for that bucket only), `--monitoring-s3-region` if the store needs
-  one and `--monitoring-s3-insecure` for plain HTTP. `kurnik init` lists,
+  one, `--monitoring-s3-ca-file site-ca.pem` if a CA of your own signed its
+  certificate and `--monitoring-s3-insecure` for plain HTTP. Give the whole
+  set on each run that names the store. With a CA file, kurnik trusts only
+  the CAs in it for the store. `kurnik init` lists,
   writes and deletes a test object in the bucket first and stops if it
   cannot. Moving from the bundled store to your own stops the bundled one
   and starts Mimir on the empty bucket; the metrics so far stay on the
