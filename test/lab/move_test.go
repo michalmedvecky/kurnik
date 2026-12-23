@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -90,7 +91,7 @@ kind: Tenant
 metadata: {name: %[1]s}
 spec:
   environmentName: %[2]s
-  quota: {vcpus: 24, memoryGiB: 48, diskGiB: 400, clusters: 1}
+  quota: {vcpus: 24, memoryGiB: 48, diskGiB: 400, clusters: 2}
   owners: ["group:%[5]s"]
   network:
     subnets:
@@ -134,6 +135,7 @@ spec:
 			return errText(err)
 		})
 	}
+	marker := markVolume(t, wl)
 	l.eventually("add-ons and machines settled", 15*time.Minute, func() string {
 		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != controlPlanes(t)+1 {
 			return fmt.Sprintf("machines %v (%v)", m, err)
@@ -236,17 +238,55 @@ spec:
 		t.Errorf("Cilium's DaemonSet was made anew: %q, was %q", after, ciliumBefore)
 	}
 	l.eventually("the workload with a volume is back", 10*time.Minute, func() string {
-		body, err := httpGet("http://" + address["smoke"])
-		if err != nil || !strings.Contains(body, "kurnik-e2e") {
-			return strings.TrimSpace(body) + " " + errText(err)
-		}
-		return ""
+		return volumeKept(address["smoke"], marker)
 	})
 	close(stop)
 	appSilent, apiSilent := <-app, <-api
 	t.Logf("longest silence: application %s, API %s", appSilent.Round(100*time.Millisecond), apiSilent.Round(100*time.Millisecond))
 	if appSilent > maxSilence {
 		t.Errorf("the application did not answer for %s; want at most %s", appSilent.Round(time.Second), maxSilence)
+	}
+	l.classPruneCheck(from)
+
+	// 5. Not about the move: this is the cluster that can lose any one node.
+	if controlPlanes(t) == 3 {
+		l.nodeFailureCheck(moveName, address["roll"], address["smoke"], marker, wl)
+	}
+}
+
+// classPruneCheck removes the old releases once the cluster has left its own
+// (issue #101): the cluster goes on, and nobody can use a removed one.
+func (l *lab) classPruneCheck(old string) {
+	t := l.t
+	prune := func(args ...string) string {
+		out, err := exec.CommandContext(t.Context(), "kurnik",
+			append([]string{"class", "prune", "--context", l.context}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("kurnik class prune %v: %v %s", args, err, out)
+		}
+		return string(out)
+	}
+	left := func() string {
+		return l.jsonpath("get", "clusterclasses,kubeadmcontrolplanetemplates,kubeadmconfigtemplates,"+
+			"proxmoxclustertemplates,proxmoxmachinetemplates", "-n", "kurnik-system", "-o", "jsonpath={.items[*].metadata.name}") +
+			" " + l.jsonpath("get", "helmchartproxies", "-A", "-o", "jsonpath={.items[*].metadata.name}")
+	}
+	if out := prune(); !strings.Contains(out, old+" can go") || !strings.Contains(left(), old) {
+		t.Errorf("without --yes: %s", out)
+	}
+	out := prune("--yes")
+	if now := left(); strings.Contains(now, old) || !strings.Contains(now, newestClass) || !strings.Contains(now, moveFixed) {
+		t.Errorf("left after the removal: %s\n%s", now, out)
+	}
+	file := strings.Replace(l.clusterFile("late", 1), newestClass, old, 1)
+	if out, err := l.kubectl(file, "apply", "--dry-run=server", "-f", "-"); err == nil || !strings.Contains(out, "[ClassNotFound]") {
+		t.Errorf("a cluster of the removed release: %v %s", err, out)
+	}
+	if out := l.chartsNotReady(moveFixed, 6); out != "" {
+		t.Errorf("add-ons after the removal: %s", out)
+	}
+	if state := l.moveState(); state != moveFixed+" " {
+		t.Errorf("the cluster after the removal: %s", state)
 	}
 }
 

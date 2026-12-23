@@ -17,9 +17,12 @@ limitations under the License.
 package objectstore
 
 import (
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -202,5 +205,41 @@ func TestMissingBucket(t *testing.T) {
 	b := &Bucket{Endpoint: strings.TrimPrefix(srv.URL, "http://"), Name: "b", Insecure: true}
 	if err := b.Delete(t.Context(), "k"); err == nil || errors.Is(err, ErrNotFound) {
 		t.Errorf("deleting in a missing bucket: %v", err)
+	}
+}
+
+// A store whose certificate no public authority signed needs its CA, and only
+// that CA counts then.
+func TestCA(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "content")
+	}))
+	defer srv.Close()
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	b := &Bucket{Endpoint: strings.TrimPrefix(srv.URL, "https://"), Name: "b"}
+	var unknown x509.UnknownAuthorityError
+	if _, err := b.Get(t.Context(), "a"); !errors.As(err, &unknown) {
+		t.Errorf("without the CA: %v", err)
+	}
+	b.CA = ca
+	r, err := b.Get(t.Context(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+	b.CA = []byte("junk")
+	if _, err := b.Get(t.Context(), "a"); err == nil || !strings.Contains(err.Error(), "no PEM certificate") {
+		t.Errorf("with junk for a CA: %v", err)
+	}
+}
+
+// A key is encoded as the signature wants it, also where Go would leave a
+// character as it is: some stores check their own encoding.
+func TestObjectAddress(t *testing.T) {
+	b := &Bucket{Endpoint: "s3.example.org", Name: "b", AccessKey: "ak", Secret: "sk"}
+	address, err := b.Presign("etcd/a+b c:d=e.age", time.Hour)
+	if want := "https://s3.example.org/b/etcd/a%2Bb%20c%3Ad%3De.age?"; err != nil || !strings.HasPrefix(address, want) {
+		t.Errorf("%s, %v, want %s", address, err, want)
 	}
 }

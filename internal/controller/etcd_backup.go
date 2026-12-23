@@ -82,6 +82,8 @@ const (
 	KeyStoreSecretKey  = "secretAccessKey"
 	KeyStoreInsecure   = "insecure"
 	KeyStoreRecipients = "recipients"
+	// KeyStoreCA is the CA of the store's certificate, if it has one of its own.
+	KeyStoreCA = "ca.crt"
 
 	// ConditionEtcdBackup is on every granted Cluster; its reasons follow.
 	ConditionEtcdBackup     = "EtcdBackup"
@@ -290,7 +292,8 @@ func (r *EtcdBackupReconciler) openStore(s *corev1.Secret) (BackupStore, error) 
 	}
 	b := &objectstore.Bucket{Endpoint: string(s.Data[KeyStoreEndpoint]), Name: string(s.Data[KeyStoreBucket]),
 		Region: string(s.Data[KeyStoreRegion]), AccessKey: string(s.Data[KeyStoreAccessKey]),
-		Secret: string(s.Data[KeyStoreSecretKey]), Insecure: string(s.Data[KeyStoreInsecure]) == valueTrue, Timeout: snapshotTime}
+		Secret: string(s.Data[KeyStoreSecretKey]), Insecure: string(s.Data[KeyStoreInsecure]) == valueTrue,
+		CA: s.Data[KeyStoreCA], Timeout: snapshotTime}
 	if b.Endpoint == "" || b.Name == "" {
 		return nil, fmt.Errorf("the Secret %s/%s needs %s and %s", SystemNamespace, EtcdStoreSecret, KeyStoreEndpoint, KeyStoreBucket)
 	}

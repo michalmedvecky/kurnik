@@ -23,7 +23,20 @@ import { ClusterClassObject, SizeVariableSchema } from '../resources/types';
 export const systemNamespace = 'kurnik-system';
 export const labelFamily = 'kurnik.run/class-family';
 export const labelRelease = 'kurnik.run/release';
+export const annotationMovesFrom = 'kurnik.run/moves-from';
+export const variableNodeOS = 'nodeOS';
 export const annotationVersions = 'kurnik.run/kubernetes-versions';
+
+/** The family whose control plane the platform runs. */
+export const familyHosted = 'hosted';
+
+/**
+ * Whether a class runs its control plane as pods in the management cluster.
+ * The operator decides by the same prefix (internal/controller/hosted.go).
+ */
+export function isHosted(className: string | undefined): boolean {
+  return (className ?? '').startsWith('hosted-');
+}
 
 export interface OfferedClass {
   name: string;
@@ -33,20 +46,40 @@ export interface OfferedClass {
   versions: string[];
   /** The worker classes a node pool can use. */
   workerClasses: string[];
+  /** The platform runs the control plane: it has no nodes, replicas or size to choose. */
+  hosted: boolean;
+  /** The classes from which a running cluster may move to this one. */
+  movesFrom: string[];
+  /** Operating systems for the nodes, the default first. Empty: there is no choice. */
+  nodeOS: string[];
+}
+
+/** The values of the class variable nodeOS (decision 0036), its default first. */
+function nodeOSChoices(cc: ClusterClassObject): string[] {
+  const s = cc.spec.variables?.find(v => v.name === variableNodeOS)?.schema.openAPIV3Schema;
+  const all = (s?.enum ?? []).filter((x): x is string => typeof x === 'string');
+  return all.sort((a, b) => Number(b === s?.default) - Number(a === s?.default));
+}
+
+/** A comma-separated annotation of a class. */
+function listed(cc: ClusterClassObject, annotation: string): string[] {
+  return (cc.metadata.annotations?.[annotation] ?? '')
+    .split(',')
+    .map(v => v.trim())
+    .filter(Boolean);
 }
 
 export function offeredClass(cc: ClusterClassObject): OfferedClass {
   const labels = cc.metadata.labels ?? {};
-  const versions = (cc.metadata.annotations?.[annotationVersions] ?? '')
-    .split(',')
-    .map(v => v.trim())
-    .filter(Boolean);
   return {
     name: cc.metadata.name,
     family: labels[labelFamily] ?? '',
     release: labels[labelRelease] ?? '',
-    versions,
+    versions: listed(cc, annotationVersions),
     workerClasses: (cc.spec.workers?.machineDeployments ?? []).map(md => md.class),
+    hosted: isHosted(cc.metadata.name),
+    movesFrom: listed(cc, annotationMovesFrom),
+    nodeOS: nodeOSChoices(cc),
   };
 }
 
@@ -76,7 +109,7 @@ export function compareReleases(a: string, b: string): number {
  * accepts any class in kurnik-system.
  */
 export function offeredClasses(classes: ClusterClassObject[]): OfferedClass[] {
-  const order = ['standard', 'standard-ha', 'hosted'];
+  const order = ['standard', 'standard-ha', familyHosted];
   const rank = (o: OfferedClass) => {
     if (!o.family) {
       return order.length + 1;
@@ -93,6 +126,22 @@ export function offeredClasses(classes: ClusterClassObject[]): OfferedClass[] {
         compareReleases(b.release, a.release) ||
         a.name.localeCompare(b.name)
     );
+}
+
+/**
+ * The newest release of each family, and every class without a family: what
+ * a form shows first. The input is in the order of offeredClasses.
+ */
+export function newestReleases(offered: OfferedClass[]): OfferedClass[] {
+  return offered.filter((o, i) => !o.family || offered.findIndex(x => x.family === o.family) === i);
+}
+
+/**
+ * The classes that say they take a running cluster of the class, newest
+ * first (decision 0038). Whether this cluster may move now, the webhook says.
+ */
+export function classesTaking(className: string, classes: ClusterClassObject[]): OfferedClass[] {
+  return offeredClasses(classes).filter(o => o.movesFrom.includes(className));
 }
 
 export interface SizeField {

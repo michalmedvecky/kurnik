@@ -52,6 +52,15 @@ func TestSplitImage(t *testing.T) {
 	}
 }
 
+func TestSameImage(t *testing.T) {
+	if !sameImage("docker.io/library/capmox:v1", "capmox:v1") {
+		t.Error("a local image and the name kind gives it differ")
+	}
+	if sameImage("capmox:v1", "capmox:v2") || sameImage("", "capmox:v1") {
+		t.Error("different images are the same")
+	}
+}
+
 func TestOIDCOptions(t *testing.T) {
 	if d, err := (oidcOptions{}).data(); err != nil || len(d) != 0 {
 		t.Fatalf("no provider: %v %v", d, err)
@@ -151,13 +160,16 @@ func TestApplyClassesOrderAndFailures(t *testing.T) {
 	var applied []string
 	kubectl := func(args ...string) error {
 		f := args[len(args)-1]
+		if strings.Contains(f, "standard-v0.1.0") {
+			t.Errorf("%s is put back", f)
+		}
 		applied = append(applied, f)
 		if strings.Contains(f, "/classes/") {
 			return errors.New("field is immutable")
 		}
 		return nil
 	}
-	err := applyClasses(kubectl, "/bundle", false)
+	err := applyClasses(kubectl, "/bundle", false, []string{"standard-v0.1.0"})
 	firstClass := slices.IndexFunc(applied, func(f string) bool { return strings.Contains(f, "/classes/") })
 	lastAddon := -1
 	for i, f := range applied {

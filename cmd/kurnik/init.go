@@ -30,6 +30,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,8 +72,10 @@ type initOptions struct {
 	oidc             oidcOptions
 	monitoring       monitoringOptions
 	// hosted installs Kamaji for hosted control planes.
-	hosted        bool
-	hostedAddress string
+	hosted bool
+	// allClassReleases puts back what kurnik class prune removed.
+	allClassReleases bool
+	hostedAddress    string
 }
 
 // oidcOptions is the identity provider workload clusters trust (console
@@ -136,8 +139,8 @@ func parseInit(args []string) (initOptions, bool, error) {
 			"the appliance sets it to the image it ships")
 	flags.StringVar(&o.operatorImage, "operator-image", "ghcr.io/michalmedvecky/kurnik-operator:"+version,
 		"image of the tenant operator")
-	flags.StringVar(&o.capmoxImage, "capmox-image", "",
-		"image of the Proxmox provider, if kurnik carries patches (see PATCHES.md)")
+	flags.StringVar(&o.capmoxImage, "capmox-image", capmoxImage,
+		"image of the Proxmox provider with the patches kurnik carries (see PATCHES.md)")
 	flags.IntVar(&o.bootstrap, "bootstrap-storages", proxmox.DefaultBootstrapStorages,
 		"bootstrap storages to make on Proxmox, one per tenant; a later run with a larger number adds more")
 	flags.StringVar(&o.platformToken, "platform-token", platformNarrow,
@@ -147,7 +150,7 @@ func parseInit(args []string) (initOptions, bool, error) {
 		"make the platform user a new token even when its current one works, for example after a leak; "+
 			"the old token stops working at once")
 	flags.BoolVar(&o.loadImages, "load-images", false,
-		"load the operator and provider images from the local Docker into kind (development)")
+		"load --operator-image and --capmox-image from the local Docker into kind (development)")
 	flags.StringVar(&o.oidc.issuerURL, "oidc-issuer-url", "",
 		"OpenID Connect issuer that workload clusters trust for sign-in (optional)")
 	flags.StringVar(&o.oidc.clientID, "oidc-client-id", "", "client ID of the clusters at the issuer")
@@ -155,6 +158,8 @@ func parseInit(args []string) (initOptions, bool, error) {
 	flags.StringVar(&o.oidc.groupsClaim, "oidc-groups-claim", "", "token claim with the groups (default groups)")
 	flags.StringVar(&o.oidc.caFile, "oidc-ca-file", "",
 		"PEM file with the CA of the issuer's TLS certificate, if it is not a public one")
+	flags.BoolVar(&o.allClassReleases, "all-class-releases", false,
+		"put back the class releases that kurnik class prune removed")
 	flags.BoolVar(&o.hosted, "hosted", false,
 		"install Kamaji and the class hosted-*, whose control planes run in the management cluster, and publish "+
 			"their ports; a later run without it keeps them")
@@ -228,8 +233,9 @@ func (o initOptions) run() error {
 	}
 
 	step("Cluster API and the Proxmox provider")
-	if _, err := output("kubectl", flagContext, ctx,
-		"get", "deploy", "-n", "capmox-system", "capmox-controller-manager"); err == nil {
+	if installed, err := output("kubectl", flagContext, ctx,
+		"get", "deploy", "-n", "capmox-system", "capmox-controller-manager",
+		"-o", "jsonpath={.spec.template.spec.containers[?(@.name=='manager')].image}"); err == nil {
 		fmt.Println("  already installed")
 		// After a restart of the management cluster (an appliance reboot or
 		// upgrade) the webhooks of cert-manager and the providers answer
@@ -237,11 +243,7 @@ func (o initOptions) run() error {
 		if err := waitProviders(kubectl); err != nil {
 			return err
 		}
-		if o.capmoxImage != "" {
-			fmt.Printf("  --capmox-image is not applied to an installed provider; to change it: "+
-				"kubectl --context %s -n capmox-system set image deploy/capmox-controller-manager manager=%s\n",
-				ctx, o.capmoxImage)
-		}
+		o.reportCapmoxImage(ctx, installed)
 	} else {
 		cfg, err := clusterctlConfig(o.capmoxImage)
 		if err != nil {
@@ -324,8 +326,7 @@ func (o initOptions) run() error {
 	}
 
 	step("Cluster classes and add-on sets")
-	applyFile := func(args ...string) error { return kubectlUntilWebhooksAnswer(ctx, args...) }
-	if err := applyClasses(applyFile, dir, o.hosted); err != nil {
+	if err := o.installClasses(ctx, dir); err != nil {
 		return err
 	}
 
@@ -496,14 +497,31 @@ func kindCreateArgs(name, image, config string) []string {
 	return args
 }
 
+// installClasses applies the class releases but those that kurnik class prune
+// removed.
+func (o initOptions) installClasses(ctx, dir string) error {
+	installation, err := installationData(ctx)
+	if err != nil {
+		return err
+	}
+	removed := strings.Fields(installation[removedReleases])
+	if len(removed) > 0 {
+		fmt.Printf("  Left out, removed by kurnik class prune: %s (--all-class-releases puts them back)\n",
+			strings.Join(removed, ", "))
+	}
+	kubectl := func(args ...string) error { return kubectlUntilWebhooksAnswer(ctx, args...) }
+	return applyClasses(kubectl, dir, o.hosted, removed)
+}
+
 // applyClasses applies the add-on sets, then the cluster classes, unpacked
 // in dir. Add-on sets go first: a class release whose add-ons are missing
 // would give new clusters nodes that wait for them. A file that fails does
 // not stop the others; every failure is reported at the end. A class
 // release is never changed once released (decision 0033): Cluster API
 // refuses changes to its templates, so a failure here usually means a
-// released file was edited.
-func applyClasses(kubectl func(...string) error, dir string, hosted bool) error {
+// released file was edited. The releases that kurnik class prune removed are
+// left out.
+func applyClasses(kubectl func(...string) error, dir string, hosted bool, removed []string) error {
 	var failed []error
 	for _, root := range []string{"addons", "classes"} {
 		err := fs.WalkDir(kurnik.Manifests, root, func(p string, d fs.DirEntry, err error) error {
@@ -512,6 +530,13 @@ func applyClasses(kubectl func(...string) error, dir string, hosted bool) error 
 			}
 			if !hosted && strings.Contains(p, "/hosted") {
 				return nil // its templates need Kamaji's CRDs
+			}
+			release := strings.TrimSuffix(filepath.Base(p), ".yaml")
+			if root == "addons" {
+				release = filepath.Base(filepath.Dir(p))
+			}
+			if slices.Contains(removed, release) {
+				return nil
 			}
 			if err := kubectl("apply", "-n", "kurnik-system", "-f", filepath.Join(dir, p)); err != nil {
 				failed = append(failed, fmt.Errorf("%s: %w", p, err))
@@ -634,11 +659,14 @@ func (o initOptions) installationObjects(id string, prev map[string]string) ([]b
 		fmt.Printf("  Keeping the OpenID Connect provider %s\n", prev["oidcIssuerURL"])
 	}
 	data["id"] = id
+	if removed := prev[removedReleases]; removed != "" {
+		data[removedReleases] = removed
+	}
 	if err := o.hostedAddressData(data, prev); err != nil {
 		return nil, err
 	}
 	installation, err := yaml.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata": map[string]any{"name": "kurnik-installation", "namespace": "kurnik-system"}, "data": data})
+		"metadata": map[string]any{"name": "kurnik-installation", "namespace": "kurnik-system"}, keyData: data})
 	if err != nil {
 		return nil, err
 	}
@@ -651,6 +679,15 @@ func (o initOptions) applyInstallation(ctx, id string) error {
 	prev, err := installationData(ctx)
 	if err != nil {
 		return err
+	}
+	if o.allClassReleases && prev[removedReleases] != "" {
+		// Not with the apply below: kurnik class prune owns the key too, and an
+		// apply that changes it is a conflict.
+		if err := run("kubectl", flagContext, ctx, "-n", "kurnik-system", "patch", "configmap", "kurnik-installation",
+			"--type=merge", "-p", `{"data":{"`+removedReleases+`":null}}`); err != nil {
+			return err
+		}
+		delete(prev, removedReleases)
 	}
 	objs, err := o.installationObjects(id, prev)
 	if err != nil {
@@ -866,6 +903,24 @@ func clusterctlConfig(capmoxImage string) (string, error) {
 		}
 	}
 	return f.Name(), nil
+}
+
+// reportCapmoxImage says when the installed provider runs another image than
+// --capmox-image: kurnik init does not change it.
+func (o initOptions) reportCapmoxImage(ctx, installed string) {
+	if o.capmoxImage == "" || sameImage(installed, o.capmoxImage) {
+		return
+	}
+	fmt.Printf("  its image stays %s; to change it: "+
+		"kubectl --context %s -n capmox-system set image deploy/capmox-controller-manager manager=%s\n",
+		installed, ctx, o.capmoxImage)
+}
+
+// sameImage compares two references of --capmox-image's form.
+func sameImage(a, b string) bool {
+	ra, na, ta, erra := splitImage(a)
+	rb, nb, tb, errb := splitImage(b)
+	return erra == nil && errb == nil && ra == rb && na == nb && ta == tb
 }
 
 // splitImage splits an image reference into what clusterctl's image override

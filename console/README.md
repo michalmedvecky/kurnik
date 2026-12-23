@@ -35,9 +35,9 @@ console never shows what the user could not read with `kubectl`.
 | --- | --- | --- |
 | `/` (cluster overview) | everyone | tenant owners are sent to `/kurnik`, so the management cluster opens on their tenant (Headlamp's overview lists nodes and events they cannot read); everyone else, and any view of several clusters, gets Headlamp's own overview. Headlamp's **Cluster** sidebar item therefore also leads owners to the console. |
 | `/kurnik` | everyone | owners: their tenant's quota and clusters; administrators: tenants, Proxmox environments, all clusters |
-| `/kurnik/tenants/:tenant` | owners of it, administrators | one tenant's quota and clusters |
+| `/kurnik/tenants/:tenant` | owners of it, administrators | one tenant's quota, clusters and what their backups take |
 | `/kurnik/tenants/:tenant/new-cluster` | owners, administrators | the create-cluster form with the platform's dry-run answer |
-| `/kurnik/clusters/:namespace/:name` | owners, administrators | one cluster: state, node pools, nodes, access and kubeconfig, conditions, events; **Delete cluster** (dry run first, confirmed by typing the name) and, while Cluster API removes it, the deletion's progress (nodes left, the `Deleting` condition). The page watches the cluster, so it says when the deletion has finished. |
+| `/kurnik/clusters/:namespace/:name` | owners, administrators | one cluster: state, node pools, nodes, backups of its etcd, access and kubeconfig, conditions, events; **Upgrade Kubernetes** (dry run first) with how many nodes are done; **Change the schedule** of the backups; **Move to a newer class** (dry run first, can be cancelled while it is prepared) with the move's progress; **Restore** from a backup (the platform says what would be lost, confirmed by typing the name) with its progress; **Delete cluster** (dry run first, confirmed by typing the name) and, while Cluster API removes it, the deletion's progress (nodes left, the `Deleting` condition). The page watches the cluster, so it says when the deletion has finished. |
 
 Administrators change a tenant's quota from the tenants table. Every
 write is sent as a dry run first, and the console shows what the API
@@ -83,10 +83,13 @@ applied. The fixtures hold:
 | --- | --- |
 | `ProxmoxEnvironment` `main` | three nodes, one offline, with capacity (C3) |
 | `Tenant` `team-a` | near its quota; owners: group `team-a-owners` |
-| `Cluster` `web` | granted and available |
-| `Cluster` `shop` | granted, autoscaled pool growing, one worker still provisioning |
+| `Cluster` `web` | granted and available, with backups |
+| `Cluster` `shop` | granted, autoscaled pool growing, one worker still provisioning; its last backup did not fit in the quota |
 | `Cluster` `batch` | waiting for quota, with the refusal and its event |
 | `Tenant` `team-b` | empty |
+| `Tenant` `team-c`, `Cluster` `api` | the newest classes: hosted control plane, Flatcar nodes, a pool that scales from 0 |
+| `Cluster` `moving` in `team-c` | on its way to a newer class release, can still be cancelled |
+| `Cluster` `restoring` in `team-c` | being restored from a backup, too late to cancel |
 
 `fixtures/rbac.yaml` copies (by hand, so keep it in step) what the operator grants the owners of team-a,
 so the owner's view can be tried with impersonation
@@ -129,7 +132,9 @@ otherwise (contract, section 6).
 `kurnik console` ([cmd/kurnik/console.go](../cmd/kurnik/console.go)) runs
 the image built from [Dockerfile](Dockerfile), Headlamp with this plugin
 in `/headlamp/plugins/kurnik`, on the user's machine with a copy of the
-contexts they choose from their kubeconfig, listening on 127.0.0.1 only.
+contexts they choose from their kubeconfig, listening on 127.0.0.1 only and
+below a random path (Headlamp's base URL), which is what keeps the machine's
+other users out.
 The [quick start](../docs/poc-quickstart.md#web-console) says how to use
 it; CI runs it against the fixtures with an admin and an owner context
 (`scripts/check-console-command`). The image pins the Headlamp release the

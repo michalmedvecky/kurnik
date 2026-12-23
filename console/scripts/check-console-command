@@ -2,7 +2,8 @@
 # Checks `kurnik console` end to end against the fixtures: it starts the
 # console image with two contexts of the kubeconfig (the cluster admin and a
 # tenant owner signed in with a client certificate), Headlamp serves the
-# plugin, and each context reaches the API with its own rights only.
+# plugin, and each context reaches the API with its own rights only. Without
+# the random path of the printed address, nothing answers.
 #
 #   scripts/check-console-command IMAGE
 #
@@ -12,7 +13,7 @@ set -euo pipefail
 image="$1"
 admin="$(kubectl config current-context)"
 port=4466
-url="http://127.0.0.1:$port"
+root="http://127.0.0.1:$port"
 work="$(mktemp -d)"
 kurnik() { (cd .. && go run ./cmd/kurnik "$@"); }
 cleanup() {
@@ -51,7 +52,9 @@ kubectl config set-credentials console-alice \
   --client-certificate="$work/alice.crt" --client-key="$work/alice.key" >/dev/null
 kubectl config set-context team-a-owner --cluster="$cluster" --user=console-alice >/dev/null
 
-kurnik console --image "$image" --port "$port" --context "$admin" --context team-a-owner
+out="$(kurnik console --image "$image" --port "$port" --context "$admin" --context team-a-owner)"
+url="$(sed -n "s|^The console is at \($root/[0-9a-f]\{32\}\)/ .*|\1|p" <<<"$out")"
+[ -n "$url" ] || { echo "no address with a random path in: $out" >&2; exit 1; }
 
 status() { curl -s -o /dev/null -w '%{http_code}' "$url$1"; }
 expect() {
@@ -62,6 +65,7 @@ expect() {
 
 plugins="$(curl -sf "$url/plugins")"
 grep -q '"name":"kurnik"' <<<"$plugins" || { echo "Headlamp does not list the kurnik plugin: $plugins" >&2; exit 1; }
+expect / 200
 expect /plugins/kurnik/main.js 200
 expect /plugins/kurnik/locales/cs/translation.json 200
 tenants=/apis/kurnik.run/v1alpha1/tenants
@@ -69,9 +73,21 @@ list="$(curl -sf "$url/clusters/$admin$tenants")"
 grep -q '"name":"team-b"' <<<"$list" || { echo "the admin context does not list every tenant" >&2; exit 1; }
 expect "/clusters/team-a-owner$tenants?fieldSelector=metadata.name%3Dteam-a" 200
 expect "/clusters/team-a-owner$tenants" 403
+# Another user of this machine does not know the path: nothing answers
+# without it, and the list of processes does not show it.
+secret_url="$url"
+url="$root"
+for path in / /config /plugins "/clusters/$admin$tenants" /wsMultiplexer /externalproxy; do
+  expect "$path" 404
+done
+url="$secret_url"
+if ps -eo args | grep -v grep | grep -qF "${url##*/}"; then
+  echo "the list of processes shows the console's path" >&2
+  exit 1
+fi
 # Only the loopback address answers.
 addr="$(hostname -I | awk '{print $1}')"
-if [ -n "$addr" ] && curl -s -o /dev/null --max-time 3 "http://$addr:$port/plugins"; then
+if [ -n "$addr" ] && curl -s -o /dev/null --max-time 3 "http://$addr:$port/"; then
   echo "the console answers on $addr, not only on 127.0.0.1" >&2
   exit 1
 fi
