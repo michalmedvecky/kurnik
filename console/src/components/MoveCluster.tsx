@@ -56,11 +56,14 @@ export function MoveClusterDialog({
 }) {
   const { t } = useTranslation();
   const { name, namespace = '' } = cluster.metadata;
-  const [chosen, setChosen] = useState('');
-  const target = (targets.find(o => o.name === chosen) ?? targets[0])?.name;
+  const [chosen, setChosen] = useState(targets[0]?.name ?? '');
+  // A class that takes the cluster no more is chosen anew by the user.
+  const target = targets.some(o => o.name === chosen) ? chosen : '';
   // Someone else may change the class and the move meanwhile.
   const question = target
     ? JSON.stringify([
+        namespace,
+        name,
         target,
         cluster.spec.topology?.classRef.name,
         cluster.metadata.annotations?.[annotationClassMove],
@@ -68,20 +71,20 @@ export function MoveClusterDialog({
     : null;
   const change = useChange(
     question,
-    dryRun => setClusterClass(namespace, name, target!, dryRun),
+    dryRun => setClusterClass(namespace, name, target, dryRun),
     onClose
   );
   const move = classMove(cluster);
 
   useEffect(() => {
-    if (!target) {
+    if (!targets.length) {
       onClose(); // no class takes the cluster any more: it has moved
     }
     // onClose is another function in each render of the page.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target]);
+  }, [targets.length]);
 
-  if (!target) {
+  if (!targets.length) {
     return null;
   }
   return (
@@ -123,7 +126,13 @@ export function MoveClusterDialog({
               'This cluster has one control-plane node, so its API does not answer for a few minutes while that node is replaced.'
             )}
         </Alert>
-        <ChangeAnswer change={change} accepted={t('The platform accepts this move.')} />
+        {target && (
+          <ChangeAnswer
+            change={change}
+            accepted={t('The platform accepts this move.')}
+            refused={t('The cluster cannot move to this class now')}
+          />
+        )}
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose} disabled={change.busy}>

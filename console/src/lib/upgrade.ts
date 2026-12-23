@@ -52,9 +52,10 @@ export function upgradeVersions(current: string, offered: string[]): string[] {
 
 export interface Upgrade {
   to: string;
-  /** Nodes that run the new version already, of all there are now. */
+  /** Nodes that run the new version already. */
   done: number;
-  all: number;
+  /** Nodes of another version that have yet to go. */
+  old: number;
   /** What Cluster API waits for. */
   message: string | null;
 }
@@ -65,16 +66,17 @@ export function upgradeOf(c: ClusterObject, machines: MachineObject[] | null): U
   if (!to || !machines?.length) {
     return null;
   }
-  const done = machines.filter(m => plain(m.spec.version ?? '') === plain(to)).length;
+  const current = machines.filter(m => plain(m.spec.version ?? '') === plain(to));
+  const old = machines.length - current.length;
   // A new cluster and one that only scales have no node of another version.
-  if (done === machines.length) {
+  if (!old) {
     return null;
   }
   const topology = findCondition(c.status?.conditions, 'TopologyReconciled');
   return {
     to,
-    done,
-    all: machines.length,
+    done: current.filter(m => m.status?.phase === 'Running').length,
+    old,
     message: (topology?.status !== 'True' && topology?.message) || null,
   };
 }

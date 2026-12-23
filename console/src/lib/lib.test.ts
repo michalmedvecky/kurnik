@@ -745,13 +745,14 @@ describe('upgrades', () => {
       versions.map((version, i) => ({
         metadata: { name: `m${i}` },
         spec: { clusterName: 'web', version },
+        status: { phase: 'Running' },
       }));
-    expect(upgradeOf(cluster('False'), at('v1.37.4', 'v1.36.7', 'v1.36.7'))).toEqual({
-      to: 'v1.37.4',
-      done: 1,
-      all: 3,
-      message: 'waits',
-    });
+    const some = at('v1.37.4', 'v1.36.7', 'v1.36.7');
+    const progress = { to: 'v1.37.4', done: 1, old: 2, message: 'waits' };
+    expect(upgradeOf(cluster('False'), some)).toEqual(progress);
+    // A node that only starts has not done it.
+    some[0].status.phase = 'Provisioning';
+    expect(upgradeOf(cluster('False'), some)).toEqual({ ...progress, done: 0 });
     expect(upgradeOf(cluster('True'), at('v1.36.7'))?.message).toBeNull();
     expect(upgradeOf(cluster('False'), at('v1.37.4', '1.37.4'))).toBeNull();
     expect(upgradeOf(cluster('False'), [])).toBeNull();
