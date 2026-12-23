@@ -54,6 +54,8 @@ export function reasonTitle(t: T, reason: string): string | null {
       return t('Only clusters with a cluster class are allowed');
     case 'ClassChange':
       return t('The cluster cannot move to this class now');
+    case 'EtcdRestore':
+      return t('The cluster cannot be restored from this backup now');
     case 'ChangePending':
       return t('An earlier change is still being made');
     case 'ReservedName':
@@ -101,6 +103,8 @@ export function phaseText(t: T, phase: ClusterPhase): string {
       return t('Waiting for quota');
     case 'provisioning':
       return t('Creating');
+    case 'restoring':
+      return t('Being restored');
     case 'moving':
       return t('Moving to a newer class');
     case 'ready':

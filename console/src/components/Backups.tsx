@@ -19,7 +19,7 @@
 
 import { useTranslation } from '@kinvolk/headlamp-plugin/lib';
 import { SectionBox, SimpleTable } from '@kinvolk/headlamp-plugin/lib/CommonComponents';
-import { Alert, AlertTitle, Box, LinearProgress, Typography } from '@mui/material';
+import { Alert, AlertTitle, Box, Button, LinearProgress, Typography } from '@mui/material';
 import {
   backupCondition,
   backupSchedule,
@@ -28,8 +28,10 @@ import {
   snapshotsOf,
   snapshotsOfDeleted,
 } from '../lib/backups';
+import { lastRestore } from '../lib/etcdRestore';
 import { usageLevel } from '../lib/quota';
 import { ClusterObject, Condition, EtcdSnapshotObject, TenantObject } from '../resources/types';
+import { LastRestore } from './RestoreCluster';
 
 type T = (key: string, opts?: Record<string, unknown>) => string;
 
@@ -88,13 +90,17 @@ export function BackupsSection({
   cluster,
   snapshots,
   error,
+  onRestore,
 }: {
   cluster: ClusterObject;
   /** Every snapshot of the tenant; null while they are read. */
   snapshots: EtcdSnapshotObject[] | null;
   error?: string | null;
+  /** Opens the dialog that restores the cluster; no buttons when absent. */
+  onRestore?: (s: EtcdSnapshotObject) => void;
 }) {
   const { t } = useTranslation();
+  const last = lastRestore(cluster);
   const condition = backupCondition(cluster);
   const schedule = backupSchedule(cluster);
   const off =
@@ -102,6 +108,7 @@ export function BackupsSection({
     ['TurnedOff', 'NoStore', 'Unsupported'].includes(condition?.reason ?? '');
   return (
     <SectionBox title={t('Backups')}>
+      {last && <LastRestore condition={last} />}
       <BackupAlert condition={condition} />
       {condition?.reason !== 'Unsupported' && (
         <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
@@ -129,6 +136,18 @@ export function BackupsSection({
           { label: t('Class'), getter: (s: EtcdSnapshotObject) => s.spec.class },
           { label: t('Size'), getter: (s: EtcdSnapshotObject) => formatBytes(s.spec.sizeBytes) },
           { label: t('Name'), getter: (s: EtcdSnapshotObject) => s.metadata.name },
+          ...(onRestore
+            ? [
+                {
+                  label: '',
+                  getter: (s: EtcdSnapshotObject) => (
+                    <Button size="small" onClick={() => onRestore(s)}>
+                      {t('Restore')}
+                    </Button>
+                  ),
+                },
+              ]
+            : []),
         ]}
         data={snapshots && snapshotsOf(cluster, snapshots)}
         errorMessage={error ?? null}

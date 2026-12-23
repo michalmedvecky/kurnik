@@ -19,6 +19,7 @@
 
 import { ApiProxy, Utils } from '@kinvolk/headlamp-plugin/lib';
 import { useEffect, useState } from 'react';
+import { annotationRestoreConfirm, annotationRestoreSnapshot } from './lib/etcdRestore';
 import { apiErrorMessage, parseWarningHeader } from './lib/reasons';
 import {
   adminReviewRequest,
@@ -205,6 +206,38 @@ export function setClusterClass(
 ): Promise<AdmissionAnswer> {
   const patch = { spec: { topology: { classRef: { name: className } } } };
   return patchCluster(namespace, name, patch, dryRun);
+}
+
+/**
+ * Asks for a restore of a cluster's etcd from one of its snapshots (decision
+ * 0039). Without the confirmation the webhook refuses and says what would be
+ * lost, so ask that as a dry run first.
+ */
+export function restoreCluster(
+  namespace: string,
+  name: string,
+  snapshot: string,
+  confirmed: boolean
+): Promise<AdmissionAnswer> {
+  const annotations: Record<string, string> = { [annotationRestoreSnapshot]: snapshot };
+  if (confirmed) {
+    annotations[annotationRestoreConfirm] = snapshot;
+  }
+  return patchCluster(namespace, name, { metadata: { annotations } }, !confirmed);
+}
+
+/**
+ * Takes the annotations of a restore off a cluster. While a restore can still
+ * be cancelled this cancels it. With a resourceVersion the API server refuses
+ * when the cluster has changed since.
+ */
+export function clearRestore(
+  namespace: string,
+  name: string,
+  resourceVersion?: string
+): Promise<AdmissionAnswer> {
+  const annotations = { [annotationRestoreSnapshot]: null, [annotationRestoreConfirm]: null };
+  return patchCluster(namespace, name, { metadata: { resourceVersion, annotations } }, false);
 }
 
 /**

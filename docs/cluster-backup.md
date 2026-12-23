@@ -86,6 +86,9 @@ It needs:
 kurnik cluster restore web --tenant team-a --snapshot web-20261222-000011
 ```
 
+In the [web console](poc-quickstart.md#web-console), the cluster's page lists
+the backups, each with **Restore**. Both ways ask the same question.
+
 The command says what is lost, asks you to type the cluster's name and then
 follows the restore. Stopping the command does not stop the restore.
 
