@@ -493,6 +493,7 @@ spec:
 | `network.existingVnet` | Optional: a vnet the Proxmox administrator made, instead of a new one ([quick start](poc-quickstart.md#a-tenant-and-a-cluster)). |
 | `storage` | Storages of the environment the tenant may use. |
 | `owners` | `group:<name>` or `user:<name>`: who may read the tenant, manage its clusters and read its metrics. |
+| `oidcClientID` | Optional: the tenant's own client ID at your identity provider ([quick start](poc-quickstart.md#one-client-id-per-tenant)). |
 | `tokenMaxAgeDays` | Optional: age at which kurnik replaces the tenant's Proxmox tokens (default 90). |
 
 ```shell

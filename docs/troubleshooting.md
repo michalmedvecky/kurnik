@@ -160,6 +160,9 @@ see [above](#a-tenant-stays-not-ready).
 - `[ClassChange]`: a running cluster cannot move to that class release; the
   message says why, and which releases take the cluster, if any do. Until one
   does, create a new cluster.
+- `[IdentityProvider]`: the cluster uses the platform's identity provider
+  with another client ID, or another limit on a token's life, than the
+  platform set. Remove the variable `oidc`; the platform sets it.
 - `[EtcdBackup]`: a [backup annotation](cluster-backup.md#change-the-schedule)
   is not a whole number within its limits.
 - `[EtcdRestore]`: a [restore](cluster-backup.md#restore-a-cluster) cannot
@@ -178,6 +181,21 @@ DNS not reachable from the tenant network, or a slow host. A node that
 never comes up is replaced after 15 minutes. The first configure attempt
 of a new VM failing with `Permission check failed (/vms/<id>,
 VM.Config.Network)` is expected and retried.
+
+### Sign-in works, but the cluster answers `Unauthorized`
+
+`You must be logged in to the server` is all that the API server says. Ask
+for the reason:
+
+```shell
+kurnik kubeconfig web --tenant team-a --output web.kubeconfig --check
+```
+
+Usual cause: the provider's ID tokens live longer than the cluster accepts
+(`--oidc-max-token-lifetime` of `kurnik init`, 24 hours by default). The
+command names both times; lower the one at the provider. After a change of
+the tenant's `oidcClientID`, a file written before has the old client ID:
+write a new one. The administrator gets in meanwhile with `--admin`.
 
 ### The workload cluster cannot be reached
 

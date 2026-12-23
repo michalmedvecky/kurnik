@@ -23,9 +23,12 @@ import (
 	"encoding/pem"
 	"maps"
 	"os"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"text/template"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -207,6 +210,51 @@ func TestAuthenticationConfiguration(t *testing.T) {
 		j.ClaimMappings.Username.Claim != "email" || *j.ClaimMappings.Username.Prefix != "oidc:" ||
 		j.ClaimMappings.Groups.Claim != "groups" || *j.ClaimMappings.Groups.Prefix != "oidc:" {
 		t.Errorf("%s", b)
+	}
+}
+
+// Class standard has the same file as a template; only the way to the provider
+// differs. Do not point this test at a newer class: see below.
+func TestAuthenticationIsTheSameInBothClasses(t *testing.T) {
+	b, err := os.ReadFile("../../classes/standard/standard-v0.7.0.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, text, found := strings.Cut(string(b), "path: /etc/kubernetes/kurnik/authentication.yaml\n")
+	_, text, found2 := strings.Cut(text, "content: |\n")
+	text, _, found3 := strings.Cut(text, "      - op: add\n")
+	if !found || !found2 || !found3 {
+		t.Fatal("the class has no authentication file")
+	}
+	tmpl := template.Must(template.New("").Funcs(template.FuncMap{"quote": strconv.Quote}).Parse(text))
+	for _, o := range []hostedOIDC{
+		{IssuerURL: "https://id.example.org", ClientID: "k", MaxTokenLifetimeMinutes: 60},
+		{IssuerURL: "https://id.example.org", ClientID: "k", CA: "-----BEGIN\nX\n", MaxTokenLifetimeMinutes: MaxTokenLifetimeMinutes},
+	} {
+		v := OIDC{IssuerURL: o.IssuerURL, ClientID: o.ClientID, UsernameClaim: "email", GroupsClaim: "groups", CA: o.CA,
+			MaxTokenLifetimeMinutes: o.MaxTokenLifetimeMinutes}.Variable(o.MaxTokenLifetimeMinutes != MaxTokenLifetimeMinutes)
+		if v["ca"] == nil {
+			v["ca"] = ""
+		}
+		var out strings.Builder
+		if err := tmpl.Execute(&out, map[string]any{"oidc": v}); err != nil {
+			t.Fatal(err)
+		}
+		var standard, hosted apiserverv1.AuthenticationConfiguration
+		if err := yaml.UnmarshalStrict([]byte(out.String()), &standard); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		b, err := authenticationConfiguration(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := yaml.UnmarshalStrict(b, &hosted); err != nil {
+			t.Fatal(err)
+		}
+		hosted.JWT[0].Issuer.EgressSelectorType = ""
+		if !reflect.DeepEqual(standard, hosted) {
+			t.Errorf("standard:\n%s\nhosted:\n%s", out.String(), b)
+		}
 	}
 }
 

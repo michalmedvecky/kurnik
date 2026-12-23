@@ -1,5 +1,6 @@
 # ClusterClass `hosted`, release v0.3.0. Owner: team 1. Change from v0.2.0: the
-# hardening of docs/cis-benchmark.md, as in standard-v0.7.0. v0.2.0 changed from v0.1.0:
+# hardening of docs/cis-benchmark.md and a limit on the life of sign-in tokens
+# (decision 0040), as in standard-v0.7.0. v0.2.0 changed from v0.1.0:
 # it offers Kubernetes 1.37. The control plane runs
 # as pods in the management cluster (Kamaji, decisions 0003 and 0037, proposal
 # 0003); the nodes are those of standard-v0.4.0. The operator makes the etcd,
@@ -110,6 +111,10 @@ spec:
             pattern: '^[a-z0-9.-]+:$'
             x-kubernetes-validations: [{ rule: "!self.startsWith('system')", message: "a prefix starting with system is reserved" }]
           ca: { type: string, description: "PEM certificate the issuer's TLS certificate chains to, if not a public one" }
+          # No default here: one would change the variable of clusters that move
+          # to this release, and the platform tells its own setting from an
+          # owner's by the value. Without it, 1440 counts.
+          maxTokenLifetimeMinutes: { type: integer, minimum: 5, maximum: 1440, description: "longest life of a token the cluster accepts, from its issue to its end" }
   - name: nativeRouting
     # Pod traffic routed natively instead of in a VXLAN tunnel. Faster, but
     # pod addresses then leave the node, so Proxmox cannot filter a node's

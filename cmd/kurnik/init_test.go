@@ -113,7 +113,15 @@ func TestOIDCOptions(t *testing.T) {
 		d["oidcUsernameClaim"] != "" {
 		t.Fatalf("data = %v, %v", d, err)
 	}
+	d, err = oidcOptions{issuerURL: "https://idp.example", clientID: "k", maxTokenLifetime: time.Hour}.data()
+	if err != nil || d["oidcMaxTokenLifetimeMinutes"] != "60" {
+		t.Errorf("a limit of an hour: %v %v", d, err)
+	}
 	for _, bad := range []oidcOptions{
+		{maxTokenLifetime: time.Hour},
+		{issuerURL: "https://idp.example", clientID: "k", maxTokenLifetime: 25 * time.Hour},
+		{issuerURL: "https://idp.example", clientID: "k", maxTokenLifetime: 4 * time.Minute},
+		{issuerURL: "https://idp.example", clientID: "k", maxTokenLifetime: 90 * time.Second},
 		{issuerURL: "http://idp.example", clientID: "k"},
 		{issuerURL: "https://idp.example"},
 		{groupsClaim: "roles"},

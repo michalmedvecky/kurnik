@@ -54,7 +54,10 @@ func quotaPause(t *testing.T, quota kurnikv1.Quota, conds []metav1.Condition, ob
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a", Labels: map[string]string{"kurnik.run/tenant": "a"}}}
 	tenant := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "a"},
 		Spec: kurnikv1.TenantSpec{Quota: kurnikv1.TenantQuota{Quota: quota}}, Status: kurnikv1.TenantStatus{Conditions: conds}}
-	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(append([]client.Object{ns, tenant}, objs...)...).Build()
+	inst := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kurnik-system", Name: "kurnik-installation"},
+		Data: map[string]string{"id": "abcde", "oidcIssuerURL": "https://platform.example", "oidcClientID": "all",
+			"oidcMaxTokenLifetimeMinutes": "60"}}
+	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(append([]client.Object{ns, tenant, inst}, objs...)...).Build()
 	return ClusterPause{Reader: cl}
 }
 

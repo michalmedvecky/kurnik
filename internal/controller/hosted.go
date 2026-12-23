@@ -418,6 +418,14 @@ func (r *HostedReconciler) ensureAuthentication(ctx context.Context, c *unstruct
 	if o == nil {
 		return nil // the class mounts nothing
 	}
+	// A cluster of a class without the limit has none, as before.
+	if limit, err := classTakesTokenLimit(ctx, r.Client, c); err != nil {
+		return err
+	} else if !limit {
+		o.MaxTokenLifetimeMinutes = 0
+	} else if o.MaxTokenLifetimeMinutes == 0 {
+		o.MaxTokenLifetimeMinutes = MaxTokenLifetimeMinutes
+	}
 	b, err := authenticationConfiguration(*o)
 	if err != nil {
 		return err
@@ -461,6 +469,8 @@ type hostedOIDC struct {
 	UsernamePrefix string `json:"usernamePrefix"`
 	GroupsPrefix   string `json:"groupsPrefix"`
 	CA             string `json:"ca"`
+	// 0 is no limit.
+	MaxTokenLifetimeMinutes int64 `json:"maxTokenLifetimeMinutes"`
 }
 
 func authenticationConfiguration(o hostedOIDC) ([]byte, error) {
@@ -469,11 +479,19 @@ func authenticationConfiguration(o hostedOIDC) ([]byte, error) {
 	claim := func(name, prefix, otherwise string) apiserverv1.PrefixedClaimOrExpression {
 		return apiserverv1.PrefixedClaimOrExpression{Claim: cmp.Or(name, otherwise), Prefix: new(cmp.Or(prefix, OIDCPrefix))}
 	}
+	var rules []apiserverv1.ClaimValidationRule
+	if o.MaxTokenLifetimeMinutes > 0 {
+		// The same as in class standard.
+		rules = []apiserverv1.ClaimValidationRule{{
+			Expression: fmt.Sprintf("claims.exp - claims.iat <= %d * 60", o.MaxTokenLifetimeMinutes),
+			Message:    "the token lives longer than this cluster accepts (variable oidc, maxTokenLifetimeMinutes)"}}
+	}
 	return yaml.Marshal(apiserverv1.AuthenticationConfiguration{
 		TypeMeta: metav1.TypeMeta{APIVersion: apiserverv1.SchemeGroupVersion.String(), Kind: "AuthenticationConfiguration"},
 		JWT: []apiserverv1.JWTAuthenticator{{
 			Issuer: apiserverv1.Issuer{URL: o.IssuerURL, Audiences: []string{o.ClientID}, CertificateAuthority: o.CA,
 				EgressSelectorType: apiserverv1.EgressSelectorCluster},
+			ClaimValidationRules: rules,
 			ClaimMappings: apiserverv1.ClaimMappings{
 				Username: claim(o.UsernameClaim, o.UsernamePrefix, "email"),
 				Groups:   claim(o.GroupsClaim, o.GroupsPrefix, "groups")},

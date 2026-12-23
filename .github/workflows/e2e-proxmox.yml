@@ -289,6 +289,7 @@ jobs:
           # Users of test/nested/idp.sh: sign in to the workload cluster.
           KURNIK_LAB_OWNER_GROUP: ci-owners
           KURNIK_LAB_OIDC_CLIENT: kubernetes:kubernetes
+          KURNIK_LAB_OIDC_TENANT_CLIENT: kubernetes-tenant:tenant
           KURNIK_LAB_OIDC_OWNER: owner@example.com:password
           KURNIK_LAB_OIDC_OTHER: other@example.com:password
           # Destroy and restore the management cluster mid-test (decision 0034).

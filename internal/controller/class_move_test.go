@@ -129,6 +129,8 @@ func newMoveWorld(t *testing.T, extra ...client.Object) *moveWorld {
 	worker := obj(gvkMachine, moveNS, "web-worker", map[string]string{LabelClusterName: "web"}, nil)
 	master := obj(gvkMachine, moveNS, "web-cp", map[string]string{LabelClusterName: "web", labelCAPIControlPlane: ""}, nil)
 	objs := append(extra,
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: InstallationConfigMap},
+			Data: map[string]string{"id": "abcde"}},
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: moveNS, Labels: map[string]string{LabelTenant: "a"}}},
 		&kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: kurnikv1.TenantSpec{Network: kurnikv1.TenantNetwork{
 			Subnets: []kurnikv1.Subnet{{CIDR: "192.0.2.0/24", Addresses: []string{"192.0.2.10-192.0.2.20"}}}}}},
@@ -443,6 +445,59 @@ func TestClassMoveWaitsBeforeTheSwitch(t *testing.T) {
 		w := newMoveWorld(t, chartProxy(SystemNamespace, newRel, "late"))
 		checkWaits(t, w, newRel+"-late")
 	})
+}
+
+// A move writes the present settings of the installation's provider, where the
+// new class knows them, and leaves an owner's own provider alone.
+func TestRefreshOIDC(t *testing.T) {
+	inst := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: InstallationConfigMap},
+		Data: map[string]string{"id": "abcde", KeyOIDCIssuerURL: "https://idp.example", KeyOIDCClientID: "all",
+			KeyOIDCMaxLifetime: "60"}}
+	tenant := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: kurnikv1.TenantSpec{OIDCClientID: "only-a"}}
+	class := func(name string, fields map[string]any) *unstructured.Unstructured {
+		return obj(gvkCluster.GroupVersion().WithKind("ClusterClass"), SystemNamespace, name, nil, map[string]any{
+			"spec": map[string]any{"variables": []any{map[string]any{"name": VariableOIDC, "schema": map[string]any{
+				"openAPIV3Schema": map[string]any{"properties": fields}}}}}})
+	}
+	s := runtime.NewScheme()
+	if err := errors.Join(clientgoscheme.AddToScheme(s), kurnikv1.AddToScheme(s)); err != nil {
+		t.Fatal(err)
+	}
+	r := &ClusterReconciler{Client: fake.NewClientBuilder().WithScheme(s).WithObjects(inst, tenant,
+		class("old", map[string]any{}), class("new", map[string]any{FieldTokenLifetime: map[string]any{"type": "integer"}})).Build()}
+	for _, tc := range []struct {
+		name, class, mark, issuer string
+		limit, wantLimit          any
+		wantIssuer, wantClient    string
+	}{
+		{"the platform's", "new", OIDCFromPlatform, "https://idp.example", nil, int64(60), "https://idp.example", "only-a"},
+		{"a limit set by hand", "new", OIDCFromPlatform, "https://idp.example", int64(30), int64(30), "https://idp.example", "only-a"},
+		{"a class without the limit", "old", OIDCFromPlatform, "https://idp.example", nil, nil, "https://idp.example", "only-a"},
+		{"the platform's former provider", "new", OIDCFromPlatform, "https://old.example", nil, int64(60), "https://idp.example", "only-a"},
+		{"the same one, named by an owner", "new", "", "https://idp.example", nil, int64(60), "https://idp.example", "only-a"},
+		{"an owner's own", "new", "", "https://own.example", nil, nil, "https://own.example", "all"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := map[string]any{"issuerURL": tc.issuer, "clientID": "all"}
+			if tc.limit != nil {
+				value[FieldTokenLifetime] = tc.limit
+			}
+			c := obj(gvkCluster, moveNS, "web", nil, map[string]any{"spec": map[string]any{"topology": map[string]any{
+				"classRef":  map[string]any{"name": tc.class, "namespace": SystemNamespace},
+				"variables": []any{map[string]any{"name": VariableOIDC, "value": value}}}}})
+			if tc.mark != "" {
+				c.SetAnnotations(map[string]string{AnnotationOIDC: tc.mark})
+			}
+			if err := r.refreshOIDC(t.Context(), c, "a"); err != nil {
+				t.Fatal(err)
+			}
+			vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+			got := vars[0].(map[string]any)["value"].(map[string]any)
+			if got["issuerURL"] != tc.wantIssuer || got["clientID"] != tc.wantClient || got[FieldTokenLifetime] != tc.wantLimit {
+				t.Errorf("got %v", got)
+			}
+		})
+	}
 }
 
 func checkWaits(t *testing.T, w *moveWorld, message string) {

@@ -59,6 +59,9 @@ gives ends with the provider's token.
 A cluster whose owner chose an identity provider of their own is refused,
 because the sign-in would go there; --own-provider accepts it.
 
+With --check it then signs you in with that file and says who you are in the
+cluster, how long your token lives and how long a token may live there.
+
 With --admin it is the platform administrator's way in when the provider is
 down or there is none: a client certificate that ends after --lifetime. It
 needs the right to read Secrets in the tenant's namespace.
@@ -77,13 +80,17 @@ type clusterKubeconfig struct {
 	name, namespace string
 	admin           bool
 	ownProvider     bool
+	check           bool
 	scopes          string
 	lifetime        time.Duration
 
 	// kubectl returns what kubectl prints on standard output.
 	kubectl func(args ...string) (string, error)
-	now     func() time.Time
-	log     io.Writer
+	// clusterKubectl does the same with the kubeconfig in a file, if any, and may ask
+	// the person at the terminal.
+	clusterKubectl func(file string, args ...string) (string, error)
+	now            func() time.Time
+	log            io.Writer
 }
 
 func runKubeconfig(args []string) error {
@@ -95,6 +102,7 @@ func runKubeconfig(args []string) error {
 	flags.BoolVar(&k.admin, "admin", false, "a short-lived administrator's certificate instead of sign-in")
 	flags.DurationVar(&k.lifetime, "lifetime", adminLifetime, "how long an --admin certificate is valid, at most 24h")
 	flags.BoolVar(&k.ownProvider, "own-provider", false, "accept an identity provider the cluster's owner chose")
+	flags.BoolVar(&k.check, "check", false, "sign in with the new file and say what the cluster makes of it")
 	flags.StringVar(&k.scopes, "scopes", "",
 		"scopes to ask an --own-provider for next to openid, separated by commas (default \"email,groups\")")
 	flags.StringVar(&context, "context", "",
@@ -123,18 +131,8 @@ func runKubeconfig(args []string) error {
 	}
 	given := false
 	flags.Visit(func(f *flag.Flag) { given = given || f.Name == "lifetime" })
-	if given && !k.admin {
-		return errors.New("--lifetime goes with --admin; how long a sign-in lasts is the identity provider's setting")
-	}
-	if k.lifetime < adminLifetimeMin || k.lifetime > adminLifetimeMax {
-		return fmt.Errorf("--lifetime %s: it must be between %s and %s", k.lifetime, adminLifetimeMin, adminLifetimeMax)
-	}
-	if k.admin && (k.ownProvider || k.scopes != "") {
-		return errors.New("--own-provider and --scopes are for a sign-in, not for --admin")
-	}
-	if k.scopes != "" && !k.ownProvider {
-		return errors.New("--scopes goes with --own-provider; for the platform's provider, " +
-			"kurnik init --oidc-scopes sets them")
+	if err := k.validate(given); err != nil {
+		return err
 	}
 	k.namespace = controller.TenantNamespace(tenant)
 	if err := needTools("kubectl"); err != nil {
@@ -154,15 +152,51 @@ func runKubeconfig(args []string) error {
 		}
 		return string(out), err
 	}
+	k.clusterKubectl = func(file string, args ...string) (string, error) {
+		if file != "" {
+			args = append([]string{"--kubeconfig", file}, args...)
+		}
+		cmd := exec.Command("kubectl", args...)
+		var stderr strings.Builder
+		cmd.Stdin, cmd.Stderr = os.Stdin, io.MultiWriter(&stderr, os.Stderr)
+		out, err := cmd.Output()
+		if err != nil {
+			err = errors.New(cmp.Or(strings.TrimSpace(stderr.String()), err.Error()))
+		}
+		return string(out), err
+	}
 	b, err := k.build()
 	if err != nil {
 		return err
 	}
 	if output == "-" {
 		_, err = os.Stdout.Write(b)
+	} else {
+		err = writeClusterFile(output, k.name, b)
+	}
+	if err != nil || !k.check {
 		return err
 	}
-	return writeClusterFile(output, k.name, b)
+	return k.checkSignIn(b)
+}
+
+// validate refuses options that do not go together; lifetimeGiven tells
+// whether --lifetime was among them.
+func (k clusterKubeconfig) validate(lifetimeGiven bool) error {
+	if lifetimeGiven && !k.admin {
+		return errors.New("--lifetime goes with --admin; how long a sign-in lasts is the identity provider's setting")
+	}
+	if k.lifetime < adminLifetimeMin || k.lifetime > adminLifetimeMax {
+		return fmt.Errorf("--lifetime %s: it must be between %s and %s", k.lifetime, adminLifetimeMin, adminLifetimeMax)
+	}
+	if k.admin && (k.ownProvider || k.check || k.scopes != "") {
+		return errors.New("--own-provider, --check and --scopes are for a sign-in, not for --admin")
+	}
+	if k.scopes != "" && !k.ownProvider {
+		return errors.New("--scopes goes with --own-provider; for the platform's provider, " +
+			"kurnik init --oidc-scopes sets them")
+	}
+	return nil
 }
 
 // writeClusterFile writes the file of one cluster. It replaces an older file of
@@ -212,12 +246,19 @@ type clusterObject struct {
 	Metadata metav1.ObjectMeta `json:"metadata"`
 	Spec     struct {
 		Topology struct {
-			Variables []struct {
-				Name  string          `json:"name"`
-				Value json.RawMessage `json:"value"`
-			} `json:"variables"`
+			Variables    []classVariable `json:"variables"`
+			ControlPlane struct {
+				Variables struct {
+					Overrides []classVariable `json:"overrides"`
+				} `json:"variables"`
+			} `json:"controlPlane"`
 		} `json:"topology"`
 	} `json:"spec"`
+}
+
+type classVariable struct {
+	Name  string          `json:"name"`
+	Value json.RawMessage `json:"value"`
 }
 
 // provider is the class variable oidc.
@@ -225,10 +266,18 @@ type provider struct {
 	IssuerURL string `json:"issuerURL"`
 	ClientID  string `json:"clientID"`
 	CA        string `json:"ca"`
+	// Limit is the longest life of a token in minutes, 0 when not set.
+	Limit int64 `json:"maxTokenLifetimeMinutes"`
 }
 
 // provider returns the identity provider set in the Cluster, empty for none.
 func (c clusterObject) provider() (p provider, err error) {
+	for _, v := range c.Spec.Topology.ControlPlane.Variables.Overrides {
+		if v.Name == "oidc" {
+			return p, errors.New("the control plane has another one of its own, an override, " +
+				"so it is unclear where people sign in")
+		}
+	}
 	for _, v := range c.Spec.Topology.Variables {
 		if v.Name == "oidc" {
 			err = json.Unmarshal(v.Value, &p)
@@ -304,7 +353,7 @@ func (k clusterKubeconfig) signIn(cluster clusterObject, access map[string]strin
 			"Set its variable oidc, or use --admin as a platform administrator", k.name)
 	}
 	if p != (provider{access[controller.KeyAccessOIDCIssuerURL], access[controller.KeyAccessOIDCClientID],
-		access[controller.KeyAccessOIDCCA]}) {
+		access[controller.KeyAccessOIDCCA], p.Limit}) {
 		return nil, fmt.Errorf("the identity provider of cluster %q has just changed; try again in a minute", k.name)
 	}
 	if cluster.Metadata.Annotations[controller.AnnotationOIDC] != controller.OIDCFromPlatform && !k.ownProvider {

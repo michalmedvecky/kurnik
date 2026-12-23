@@ -40,14 +40,17 @@ func TestReadOIDC(t *testing.T) {
 	if err != nil || o.UsernameClaim != "email" || o.GroupsClaim != "groups" {
 		t.Fatalf("defaults: %+v %v", o, err)
 	}
-	v := o.Variable()
-	if v["usernamePrefix"] != OIDCPrefix || v["groupsPrefix"] != OIDCPrefix || v["ca"] != nil {
+	v := o.Variable(false)
+	if v["usernamePrefix"] != OIDCPrefix || v["groupsPrefix"] != OIDCPrefix || v["ca"] != nil ||
+		v[FieldTokenLifetime] != nil || o.Variable(true)[FieldTokenLifetime] != int64(1440) {
 		t.Fatalf("variable = %v", v)
 	}
 	for _, bad := range []map[string]string{
 		{KeyOIDCIssuerURL: "http://idp.example", KeyOIDCClientID: "k"},
 		{KeyOIDCIssuerURL: "https://idp.example"},
 		{KeyOIDCClientID: "k"},
+		{KeyOIDCIssuerURL: "https://idp.example", KeyOIDCClientID: "k", KeyOIDCMaxLifetime: "1441"},
+		{KeyOIDCIssuerURL: "https://idp.example", KeyOIDCClientID: "k", KeyOIDCMaxLifetime: "1h"},
 	} {
 		if _, err := readOIDC(bad); err == nil {
 			t.Errorf("%v was accepted", bad)

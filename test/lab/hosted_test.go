@@ -163,7 +163,8 @@ spec:
 	// Sign-in: the API server asks the provider from the tenant's network.
 	if issuer := l.jsonpath("-n", "kurnik-system", "get", "configmap", "kurnik-installation",
 		"-o", "jsonpath={.data.oidcIssuerURL}"); issuer != "" {
-		l.signInChecks(issuer, wl)
+		l.signInChecks("app", issuer, wl)
+		l.hostedTokenLimitCheck(issuer)
 	}
 	l.isolationChecks(ctx, px, installPrefix(pool, l.tenant), pool, lb, wl)
 	l.hostedOther(wl)

@@ -198,8 +198,10 @@ To let tenant owners sign in to their clusters with your OpenID Connect
 provider, add `--oidc-issuer-url https://idp.example.com --oidc-client-id
 kubernetes`. Options: `--oidc-username-claim` (default `email`),
 `--oidc-groups-claim` (default `groups`), `--oidc-scopes` (default
-`email,groups`: what a sign-in asks for next to `openid`) and
-`--oidc-ca-file` when the issuer's certificate is not from a public
+`email,groups`: what a sign-in asks for next to `openid`),
+`--oidc-max-token-lifetime` (default and most `24h`: clusters refuse a token
+that lives longer; `1h` is a good choice when your provider gives such tokens)
+and `--oidc-ca-file` when the issuer's certificate is not from a public
 authority. Every cluster created
 afterwards trusts the provider; clusters created before keep the admin
 kubeconfig only. The clusters' API servers must reach the issuer. To add or
@@ -447,7 +449,9 @@ KUBECONFIG=web.kubeconfig kubectl get nodes
   their own copy of the file.
 - **How long it lasts** is the provider's setting: an ID token works until it
   expires, also after the person has left the group. Set it to an hour or
-  less there. When it ends, the plugin opens the browser again; with
+  less there. Clusters of class `standard-v0.7.0`, `hosted-v0.3.0` and newer
+  refuse a token that lives longer than `--oidc-max-token-lifetime`. With
+  `--check`, the command signs you in and compares the two. When it ends, the plugin opens the browser again; with
   `offline_access` in `--oidc-scopes`, where the provider gives refresh tokens
   for it, it gets a new one without asking. The plugin keeps tokens in
   `~/.kube/cache/oidc-login`; `kubectl oidc-login clean` removes them.
@@ -548,6 +552,26 @@ kubectl patch tenant <tenant> --type=json -p '[
   {"op":"test","path":"/metadata/finalizers/<index>","value":"kurnik.run/monitoring-data"},
   {"op":"remove","path":"/metadata/finalizers/<index>"}]'
 ```
+
+### One client ID per tenant
+
+Without more, all clusters of the installation expect tokens for the client ID
+of `kurnik init`. Where tenants do not trust each other, register a client for
+each tenant at the provider and name it in the Tenant; its tokens are then
+good in the tenant's own clusters only:
+
+```yaml
+spec:
+  oidcClientID: kubernetes-team-a
+```
+
+New clusters get it. A running one gets the present settings of the provider,
+this ID and the limit included, when it [moves to a newer class](class-moves.md),
+or when an administrator changes its variable `oidc`, which on class
+`standard` replaces the control-plane nodes. Then write the owners a new
+kubeconfig. Owners cannot change the client ID or the limit while the
+cluster uses the platform's provider (`[IdentityProvider]`); they may use a
+provider of their own instead.
 
 ## Tenant isolation
 

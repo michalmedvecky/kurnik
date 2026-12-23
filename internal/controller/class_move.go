@@ -236,6 +236,9 @@ func (r *ClusterReconciler) prepareMove(ctx context.Context, c *unstructured.Uns
 	if _, err := r.syncNodePrefixes(ctx, c, tenantName); err != nil {
 		return "", err
 	}
+	if err := r.refreshOIDC(ctx, c, tenantName); err != nil {
+		return "", err
+	}
 	setGrantLabels(c, tenantName)
 	_ = unstructured.SetNestedField(c.Object, false, "spec", "paused")
 	return "", r.enterPhase(ctx, c, m, MoveUpdatingAddons, "The nodes are held; the add-ons are being updated")
