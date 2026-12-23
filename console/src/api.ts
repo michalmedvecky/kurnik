@@ -208,6 +208,26 @@ export function setClusterClass(
   return patchCluster(namespace, name, patch, dryRun);
 }
 
+/** Upgrades a cluster to another Kubernetes version: every node is replaced. */
+export function setClusterVersion(
+  namespace: string,
+  name: string,
+  version: string,
+  dryRun: boolean
+): Promise<AdmissionAnswer> {
+  return patchCluster(namespace, name, { spec: { topology: { version } } }, dryRun);
+}
+
+/** Changes how often a cluster is backed up; see scheduleChange in lib/backups. */
+export function setBackupSchedule(
+  namespace: string,
+  name: string,
+  annotations: Record<string, string | null>,
+  dryRun: boolean
+): Promise<AdmissionAnswer> {
+  return patchCluster(namespace, name, { metadata: { annotations } }, dryRun);
+}
+
 /**
  * Asks for a restore of a cluster's etcd from one of its snapshots (decision
  * 0039). Without the confirmation the webhook refuses and says what would be

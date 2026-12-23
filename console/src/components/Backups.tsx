@@ -91,6 +91,7 @@ export function BackupsSection({
   snapshots,
   error,
   onRestore,
+  onSchedule,
 }: {
   cluster: ClusterObject;
   /** Every snapshot of the tenant; null while they are read. */
@@ -98,6 +99,8 @@ export function BackupsSection({
   error?: string | null;
   /** Opens the dialog that restores the cluster; no buttons when absent. */
   onRestore?: (s: EtcdSnapshotObject) => void;
+  /** Opens the dialog that changes the schedule; no button when absent. */
+  onSchedule?: () => void;
 }) {
   const { t } = useTranslation();
   const last = lastRestore(cluster);
@@ -106,8 +109,25 @@ export function BackupsSection({
   const off =
     schedule.keep === 0 ||
     ['TurnedOff', 'NoStore', 'Unsupported'].includes(condition?.reason ?? '');
+  // Turned off by the administrator, or not possible: the owner's schedule
+  // would change nothing.
+  const schedulable =
+    !['NoStore', 'Unsupported'].includes(condition?.reason ?? '') &&
+    (condition?.reason !== 'TurnedOff' || schedule.keep === 0);
   return (
-    <SectionBox title={t('Backups')}>
+    <SectionBox
+      title={t('Backups')}
+      headerProps={{
+        actions:
+          onSchedule && schedulable
+            ? [
+                <Button key="schedule" variant="outlined" onClick={onSchedule}>
+                  {t('Change the schedule')}
+                </Button>,
+              ]
+            : null,
+      }}
+    >
       {last && <LastRestore condition={last} />}
       <BackupAlert condition={condition} />
       {condition?.reason !== 'Unsupported' && (

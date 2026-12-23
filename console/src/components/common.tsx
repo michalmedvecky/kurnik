@@ -56,6 +56,8 @@ export function reasonTitle(t: T, reason: string): string | null {
       return t('The cluster cannot move to this class now');
     case 'EtcdRestore':
       return t('The cluster cannot be restored from this backup now');
+    case 'EtcdBackup':
+      return t('This backup schedule cannot be used');
     case 'ChangePending':
       return t('An earlier change is still being made');
     case 'ReservedName':

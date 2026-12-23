@@ -33,13 +33,14 @@ import {
   Typography,
 } from '@mui/material';
 import { useEffect, useState } from 'react';
-import { AdmissionAnswer, setClusterClass } from '../api';
+import { setClusterClass } from '../api';
 import { OfferedClass } from '../lib/classes';
 import { annotationClassMove, ClassMove, classMove } from '../lib/classMove';
 import { controlPlaneNodes } from '../lib/clusterState';
 import { parseReason } from '../lib/reasons';
 import { ClusterObject } from '../resources/types';
 import { ReasonAlert } from './common';
+import { ChangeAnswer, useChange } from './dryRun';
 
 type T = (key: string, opts?: Record<string, unknown>) => string;
 
@@ -57,52 +58,34 @@ export function MoveClusterDialog({
   const { name, namespace = '' } = cluster.metadata;
   const [chosen, setChosen] = useState('');
   const target = (targets.find(o => o.name === chosen) ?? targets[0])?.name;
-  // The answer belongs to the class it was asked about, and to the class and
-  // move the cluster was on: someone else may change those meanwhile.
-  const current = cluster.spec.topology?.classRef.name;
-  const question = JSON.stringify([
-    target,
-    current,
-    cluster.metadata.annotations?.[annotationClassMove],
-  ]);
-  const [asked, setAsked] = useState<{ question: string; answer: AdmissionAnswer } | null>(null);
-  const [result, setResult] = useState<AdmissionAnswer | null>(null);
-  const [busy, setBusy] = useState(false);
-  const check = asked?.question === question ? asked.answer : null;
+  // Someone else may change the class and the move meanwhile.
+  const question = target
+    ? JSON.stringify([
+        target,
+        cluster.spec.topology?.classRef.name,
+        cluster.metadata.annotations?.[annotationClassMove],
+      ])
+    : null;
+  const change = useChange(
+    question,
+    dryRun => setClusterClass(namespace, name, target!, dryRun),
+    onClose
+  );
   const move = classMove(cluster);
 
   useEffect(() => {
     if (!target) {
       onClose(); // no class takes the cluster any more: it has moved
-      return;
     }
-    let live = true;
-    setResult(null);
-    setClusterClass(namespace, name, target, true).then(
-      answer => live && setAsked({ question, answer })
-    );
-    return () => {
-      live = false;
-    };
     // onClose is another function in each render of the page.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [namespace, name, question]);
-
-  async function start(target: string) {
-    setBusy(true);
-    const answer = await setClusterClass(namespace, name, target, false);
-    setBusy(false);
-    setResult(answer);
-    if (!answer.error) {
-      onClose();
-    }
-  }
+  }, [target]);
 
   if (!target) {
     return null;
   }
   return (
-    <Dialog open onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth>
+    <Dialog open onClose={change.busy ? undefined : onClose} maxWidth="sm" fullWidth>
       <DialogTitle>{t('Move cluster {{name}} to a newer class', { name })}</DialogTitle>
       <DialogContent>
         <TextField
@@ -111,7 +94,7 @@ export function MoveClusterDialog({
           label={t('New class')}
           value={target}
           onChange={e => setChosen(e.target.value)}
-          disabled={busy}
+          disabled={change.busy}
           fullWidth
           sx={{ mt: 1, mb: 2 }}
         >
@@ -140,39 +123,16 @@ export function MoveClusterDialog({
               'This cluster has one control-plane node, so its API does not answer for a few minutes while that node is replaced.'
             )}
         </Alert>
-        {!check && <LinearProgress sx={{ mb: 2 }} />}
-        {check?.unreachable && (
-          <Alert severity="warning" sx={{ mb: 2 }}>
-            {t('Could not ask the platform whether the cluster may move: {{error}}', {
-              error: check.error,
-            })}
-          </Alert>
-        )}
-        {check?.error && !check.unreachable && (
-          <ReasonAlert message={parseReason(check.error)} severity="error" />
-        )}
-        {check?.warnings.map(w => (
-          <ReasonAlert key={w} message={parseReason(w)} />
-        ))}
-        {check && !check.error && (
-          <Alert severity="success">{t('The platform accepts this move.')}</Alert>
-        )}
-        {result?.error && (
-          <Alert severity="error" sx={{ mt: 2 }}>
-            {t('The platform refused or did not answer: {{error}}', {
-              error: parseReason(result.error).text,
-            })}
-          </Alert>
-        )}
+        <ChangeAnswer change={change} accepted={t('The platform accepts this move.')} />
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} disabled={busy}>
+        <Button onClick={onClose} disabled={change.busy}>
           {t('Cancel')}
         </Button>
         <Button
           variant="contained"
-          onClick={() => start(target)}
-          disabled={!check || !!check.error || busy}
+          onClick={change.start}
+          disabled={!change.accepted || change.busy}
         >
           {t('Move the cluster')}
         </Button>
