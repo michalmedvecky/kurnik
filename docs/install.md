@@ -434,6 +434,7 @@ keeps the installation ID and what exists.
 | `--oidc-issuer-url`, `--oidc-client-id`, ... | Let tenant owners sign in to their clusters with your identity provider ([quick start](poc-quickstart.md#install)). |
 | `--bootstrap-storages N` | Bootstrap storages to make, one per tenant (default 16). |
 | `--new-platform-token` | Replace the platform user's token, for example after a leak. |
+| `--all-class-releases` | Put back the class releases that [`kurnik class prune`](class-moves.md#for-the-administrator-remove-old-releases) removed. |
 | `--kind-cluster NAME` | Name of the kind cluster (default `kurnik`). |
 
 **Check:**

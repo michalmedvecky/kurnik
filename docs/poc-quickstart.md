@@ -173,6 +173,7 @@ The environment shows `READY True` and the Proxmox version; the classes
 the newest for new clusters. A cluster keeps the class release it was
 created with until its owner [moves it](class-moves.md): running `kurnik init`
 of a newer kurnik adds new releases and never changes a cluster's.
+[Old ones nobody uses](class-moves.md#for-the-administrator-remove-old-releases) can be removed.
 
 `kurnik init` creates the kind cluster `kurnik`, installs Cluster API, the
 Proxmox provider (without credentials of its own: every cluster uses its

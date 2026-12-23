@@ -39,8 +39,9 @@ cluster would lose its add-ons, Cilium among them, before the new set installs t
 
 ## Consequences
 
-- An installation carries every class release it ever had; clusters stay on theirs. Removing an
-  old release once no cluster uses it is future work.
+- An installation carries every class release it ever had; clusters stay on theirs. The
+  administrator removes old releases that no cluster uses with `kurnik class prune` (issue 101).
+  The installation ConfigMap lists them (`removedClassReleases`), so `kurnik init` leaves them out.
 - Moving a running cluster to a new release (spec section 4, "move the cluster to a new release
   of the class") is not possible yet. It needs a hand-over of the add-on set that upgrades the
   charts in place instead of uninstalling them, and its own end-to-end test. Until then a tenant
