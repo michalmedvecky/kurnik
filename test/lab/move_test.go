@@ -252,7 +252,7 @@ spec:
 			t.Errorf("machine %s was not replaced", m)
 		}
 	}
-	if out := l.chartsNotReady(moveFixed, 9); out != "" {
+	if out := l.chartsNotReady(moveFixed, 8); out != "" {
 		t.Errorf("add-ons after the move: %s", out)
 	}
 	// The platform's sign-in settings came along, and the limit with them.
@@ -330,7 +330,7 @@ func (l *lab) classPruneCheck(old string) {
 	if out, err := l.kubectl(file, "apply", "--dry-run=server", "-f", "-"); err == nil || !strings.Contains(out, "[ClassNotFound]") {
 		t.Errorf("a cluster of the removed release: %v %s", err, out)
 	}
-	if out := l.chartsNotReady(moveFixed, 9); out != "" {
+	if out := l.chartsNotReady(moveFixed, 8); out != "" {
 		t.Errorf("add-ons after the removal: %s", out)
 	}
 	if state := l.moveState(); state != moveFixed+" " {

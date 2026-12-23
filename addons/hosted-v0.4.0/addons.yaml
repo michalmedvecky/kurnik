@@ -56,14 +56,23 @@ spec:
     hubble:
       enabled: false
 ---
-# What MetalLB needs first. Its speakers use the node's network, so their
-# namespace is exempt from Pod Security `baseline`. They have one of their own
-# because MetalLB may read every Secret beside it. The key, with which the
-# speakers know each other, is made once in the cluster and kept.
+# MetalLB's speakers announce the LoadBalancer addresses to the network (layer
+# 2). One node answers for each address; the nodes agree on it among themselves,
+# so it goes on without the cluster's API (decision 0043). Cilium gives the
+# addresses to services, so MetalLB's controller is not installed.
+#
+# This is what MetalLB's chart 0.16.2 makes for the speakers, and not the chart
+# itself: that always registers a webhook which the controller would serve. With
+# nobody to answer, a request for the settings below can hang until it times out;
+# Helm then takes the release for installed without them, for good.
+#
+# The speakers use the node's network, so their namespace is exempt from Pod
+# Security `baseline`. They have one of their own because they may read every
+# Secret beside them.
 apiVersion: addons.cluster.x-k8s.io/v1alpha1
 kind: HelmChartProxy
 metadata:
-  name: hosted-v0.4.0-metallb-base
+  name: hosted-v0.4.0-metallb
   labels: { kurnik.run/addon-set: hosted-v0.4.0 }
 spec:
   clusterSelector:
@@ -73,10 +82,6 @@ spec:
   version: 2.0.2
   releaseName: kurnik-metallb
   namespace: kube-system
-  options:
-    # The namespace is there already when the next chart was faster; its
-    # speakers cannot start without the label and the Secret from here.
-    takeOwnership: true
   valuesTemplate: |
     resources:
     - apiVersion: v1
@@ -84,7 +89,108 @@ spec:
       metadata:
         name: metallb-system
         labels: { pod-security.kubernetes.io/enforce: privileged }
+    # The speakers watch all of these. Only this file makes such objects, so the
+    # schemas are left out.
+    {{- range list "BFDProfile bfdprofiles v1beta1" "BGPAdvertisement bgpadvertisements v1beta1" "BGPPeer bgppeers v1beta2" "Community communities v1beta1" "ConfigurationState configurationstates v1beta1" "IPAddressPool ipaddresspools v1beta1" "L2Advertisement l2advertisements v1beta1" "ServiceBGPStatus servicebgpstatuses v1beta1" "ServiceL2Status servicel2statuses v1beta1" }}
+    {{- $crd := splitList " " . }}
+    - apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      metadata: { name: {{ index $crd 1 }}.metallb.io }
+      spec:
+        group: metallb.io
+        scope: Namespaced
+        names: { kind: {{ index $crd 0 }}, listKind: {{ index $crd 0 }}List, plural: {{ index $crd 1 }}, singular: {{ lower (index $crd 0) }} }
+        versions:
+        - name: {{ index $crd 2 }}
+          served: true
+          storage: true
+          subresources: { status: {} }
+          schema: { openAPIV3Schema: { type: object, x-kubernetes-preserve-unknown-fields: true } }
+    {{- end }}
+    - apiVersion: v1
+      kind: ServiceAccount
+      metadata: { name: metallb-speaker, namespace: metallb-system }
+    - apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata: { name: "metallb:speaker" }
+      rules:
+      - { apiGroups: [""], resources: [services, endpoints, nodes, namespaces], verbs: [get, list, watch] }
+      - { apiGroups: [discovery.k8s.io], resources: [endpointslices], verbs: [get, list, watch] }
+      - { apiGroups: [""], resources: [events], verbs: [create, patch] }
+      - { apiGroups: [metallb.io], resources: [servicel2statuses, servicel2statuses/status, configurationstates, configurationstates/status], verbs: ["*"] }
+      - { apiGroups: [authentication.k8s.io], resources: [tokenreviews], verbs: [create] }
+      - { apiGroups: [authorization.k8s.io], resources: [subjectaccessreviews], verbs: [create] }
+    - apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata: { name: "metallb:speaker" }
+      roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "metallb:speaker" }
+      subjects:
+      - { kind: ServiceAccount, name: metallb-speaker, namespace: metallb-system }
+    - apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata: { name: metallb-speaker, namespace: metallb-system }
+      rules:
+      - { apiGroups: [""], resources: [pods], verbs: [get, list] }
+      - { apiGroups: [""], resources: [secrets, configmaps], verbs: [get, list, watch] }
+      - { apiGroups: [metallb.io], resources: [bfdprofiles, bgppeers, l2advertisements, bgpadvertisements, ipaddresspools, communities], verbs: [get, list, watch] }
+      - { apiGroups: [metallb.io], resources: [servicebgpstatuses, servicebgpstatuses/status], verbs: ["*"] }
+    - apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata: { name: metallb-speaker, namespace: metallb-system }
+      roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: metallb-speaker }
+      subjects:
+      - { kind: ServiceAccount, name: metallb-speaker, namespace: metallb-system }
+    - apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: metallb-excludel2, namespace: metallb-system }
+      data:
+        excludel2.yaml: |
+          announcedInterfacesToExclude: ["^docker.*", "^cbr.*", "^dummy.*", "^virbr.*", "^lxcbr.*", "^veth.*", "^lo$", "^cali.*", "^tunl.*", "^flannel.*", "^kube-ipvs.*", "^cni.*", "^nodelocaldns.*", "^lxc.*"]
+    - apiVersion: apps/v1
+      kind: DaemonSet
+      metadata: { name: metallb-speaker, namespace: metallb-system }
+      spec:
+        selector: { matchLabels: { app.kubernetes.io/name: metallb, app.kubernetes.io/component: speaker } }
+        template:
+          metadata:
+            labels: { app.kubernetes.io/name: metallb, app.kubernetes.io/component: speaker }
+          spec:
+            serviceAccountName: metallb-speaker
+            terminationGracePeriodSeconds: 0
+            hostNetwork: true
+            nodeSelector: { kubernetes.io/os: linux }
+            # On every node, whatever its taints. Those on control-plane nodes
+            # announce nothing: the nodes are never marked as settled.
+            tolerations: [{ operator: Exists }]
+            priorityClassName: system-node-critical
+            containers:
+            - name: speaker
+              image: quay.io/metallb/speaker:v0.16.2@sha256:01666518b091a6651d68891c802db84b2219495d7e0e41c2e61c46f9976be231
+              args: [--port=9120, --health-probe-port=17472, --log-level=info]
+              env:
+              - { name: METALLB_NODE_NAME, valueFrom: { fieldRef: { fieldPath: spec.nodeName } } }
+              - { name: METALLB_HOST, valueFrom: { fieldRef: { fieldPath: status.hostIP } } }
+              - { name: METALLB_ML_BIND_ADDR, valueFrom: { fieldRef: { fieldPath: status.podIP } } }
+              - { name: METALLB_ML_LABELS, value: "app.kubernetes.io/name=metallb,app.kubernetes.io/component=speaker" }
+              - { name: METALLB_ML_BIND_PORT, value: "7946" }
+              - { name: METALLB_ML_SECRET_KEY_PATH, value: /etc/ml_secret_key }
+              - { name: METALLB_POD_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+              ports:
+              - { name: metricshttps, containerPort: 9120 }
+              - { name: memberlist-tcp, containerPort: 7946, protocol: TCP }
+              - { name: memberlist-udp, containerPort: 7946, protocol: UDP }
+              livenessProbe: { httpGet: { path: /healthz, port: 17472, host: 127.0.0.1 }, initialDelaySeconds: 10 }
+              readinessProbe: { httpGet: { path: /readyz, port: 17472, host: 127.0.0.1 }, initialDelaySeconds: 10 }
+              resources: { requests: { cpu: 10m, memory: 64Mi } }
+              securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL], add: [NET_RAW] } }
+              volumeMounts:
+              - { name: memberlist, mountPath: /etc/ml_secret_key }
+              - { name: excludel2, mountPath: /etc/metallb }
+            volumes:
+            - { name: memberlist, secret: { secretName: metallb-memberlist } }
+            - { name: excludel2, configMap: { name: metallb-excludel2 } }
     templates:
+    # The key with which the speakers know each other, made once and kept.
     - |
       apiVersion: v1
       kind: Secret
@@ -92,45 +198,6 @@ spec:
       data:
         {{`{{- $old := lookup "v1" "Secret" "metallb-system" "metallb-memberlist" }}
         secretkey: {{ dig "data" "secretkey" (randAlphaNum 32 | b64enc) $old }}`}}
----
-# Announces the LoadBalancer addresses to the network (layer 2). One node
-# answers for each address; the nodes agree on it among themselves, so it goes
-# on without the cluster's API (decision 0043). Cilium gives the addresses to
-# services, so MetalLB's controller is not installed, nor what it is needed
-# for: its webhook only checks objects that nobody but this file makes.
-apiVersion: addons.cluster.x-k8s.io/v1alpha1
-kind: HelmChartProxy
-metadata:
-  name: hosted-v0.4.0-metallb
-  labels: { kurnik.run/addon-set: hosted-v0.4.0 }
-spec:
-  clusterSelector:
-    matchLabels: { kurnik.run/addon-set: hosted-v0.4.0 }
-  repoURL: https://metallb.github.io/metallb
-  chartName: metallb
-  version: 0.16.2
-  releaseName: metallb
-  namespace: metallb-system
-  valuesTemplate: |
-    controller:
-      enabled: false
-    crds:
-      validationFailurePolicy: Ignore
-    frrk8s:
-      enabled: false
-    speaker:
-      image: { tag: "v0.16.2@sha256:01666518b091a6651d68891c802db84b2219495d7e0e41c2e61c46f9976be231" }
-      frr:
-        enabled: false
-      # Control-plane nodes run one too, but announce nothing: they are
-      # never marked as settled.
-      tolerateMaster: false
-      # On every node, whatever its taints.
-      tolerations:
-      - { operator: Exists }
-      priorityClassName: system-node-critical
-      resources:
-        requests: { cpu: 10m, memory: 64Mi }
 ---
 apiVersion: addons.cluster.x-k8s.io/v1alpha1
 kind: HelmChartProxy
