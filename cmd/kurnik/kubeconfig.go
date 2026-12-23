@@ -49,7 +49,8 @@ import (
 
 const kubeconfigUsage = `Usage: kurnik kubeconfig NAME --tenant TENANT [options]
 
-Writes a kubeconfig for a tenant cluster to standard output, or to --output.
+Writes a kubeconfig for a tenant cluster to standard output, or to --output,
+which may hold an older kubeconfig of a cluster of that name.
 
 By default people sign in with it at the cluster's identity provider, through
 the kubectl plugin oidc-login (kubelogin). The file holds no secret; what it

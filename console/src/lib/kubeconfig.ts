@@ -30,6 +30,40 @@ export interface AccessData {
   oidcScopes?: string;
 }
 
+/** What matters here of a Cluster, and of a ConfigMap. */
+interface AccessedCluster {
+  metadata: { uid?: string };
+  spec: { topology?: { variables?: { name: string; value: unknown }[] } };
+}
+interface AccessConfigMap {
+  metadata: { ownerReferences?: { uid: string }[] };
+  data?: AccessData;
+}
+
+/**
+ * The access data of this very cluster, or null. A ConfigMap of an earlier
+ * cluster of the same name, or with a provider the Cluster no longer has, is
+ * about to be replaced by the operator.
+ */
+export function accessOf(
+  cluster: AccessedCluster,
+  configMap: AccessConfigMap | null | undefined
+): AccessData | null {
+  const uid = cluster.metadata.uid;
+  if (!uid || !configMap?.metadata.ownerReferences?.some(o => o.uid === uid)) {
+    return null;
+  }
+  const oidc = cluster.spec.topology?.variables?.find(v => v.name === 'oidc')?.value as
+    | { issuerURL?: string; clientID?: string; ca?: string }
+    | undefined;
+  const d = configMap.data ?? {};
+  const same =
+    (d.oidcIssuerURL ?? '') === (oidc?.issuerURL ?? '') &&
+    (d.oidcClientID ?? '') === (oidc?.clientID ?? '') &&
+    (d.oidcCA ?? '') === (oidc?.ca ?? '');
+  return same ? d : null;
+}
+
 /** True when the ConfigMap has everything a kubeconfig needs. */
 export function canBuildKubeconfig(d: AccessData | undefined | null): boolean {
   return !!d?.server && !!d['ca.crt'] && !!d.oidcIssuerURL && !!d.oidcClientID;

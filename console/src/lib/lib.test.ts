@@ -58,6 +58,7 @@ import {
   sameLoss,
 } from './etcdRestore';
 import {
+  accessOf,
   accessProblem,
   buildKubeconfig,
   canBuildKubeconfig,
@@ -414,6 +415,26 @@ describe('kubeconfig', () => {
     expect(k).toContain(`- "--certificate-authority-data=${btoa('PEM')}"`);
     expect(buildKubeconfig('web', { ...access, oidcCA: 'ü—' })).toBeNull();
     expect(accessProblem({ ...access, oidcCA: 'ü—' })).toBe('incomplete');
+  });
+  it('is only of the cluster it was written for', () => {
+    const cluster = (uid: string, issuerURL: string) => ({
+      metadata: { uid },
+      spec: {
+        topology: {
+          variables: [{ name: 'oidc', value: { issuerURL, clientID: access.oidcClientID } }],
+        },
+      },
+    });
+    const cm = { metadata: { ownerReferences: [{ uid: '1' }] }, data: access };
+    expect(accessOf(cluster('1', access.oidcIssuerURL), cm)).toEqual(access);
+    expect(accessOf(cluster('2', access.oidcIssuerURL), cm)).toBeNull();
+    expect(accessOf(cluster('1', 'https://other.example.com'), cm)).toBeNull();
+    expect(accessOf(cluster('1', access.oidcIssuerURL), { metadata: {}, data: access })).toBeNull();
+    expect(accessOf(cluster('1', access.oidcIssuerURL), null)).toBeNull();
+    const none = { metadata: { uid: '1' }, spec: {} };
+    const plain = { server: access.server, 'ca.crt': 'PEM' };
+    expect(accessOf(none, { ...cm, data: plain })).toEqual(plain);
+    expect(accessOf(none, cm)).toBeNull();
   });
   it('names what keeps it from being built', () => {
     expect(accessProblem(access)).toBeNull();

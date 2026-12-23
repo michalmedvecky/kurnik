@@ -423,8 +423,9 @@ do not copy it out.
 With an identity provider (`--oidc-*` options of `kurnik init`), the tenant's
 owners are `cluster-admin` in the cluster under their provider names with the
 prefix `oidc:`: the owner `group:team-a-admins` is the group
-`oidc:team-a-admins`. Write them a kubeconfig and hand it over; an owner who can reach the management cluster
-runs the same command, or downloads the file in the console:
+`oidc:team-a-admins`. Write them a kubeconfig and hand it over; an owner who
+can reach the management cluster runs the same command, or downloads the file
+in the console:
 
 ```shell
 kurnik kubeconfig web --tenant team-a --output web.kubeconfig
