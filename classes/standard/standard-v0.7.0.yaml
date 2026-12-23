@@ -33,8 +33,11 @@ metadata:
     # operator's webhook refuses any other when a cluster is created or its
     # version or class changes (console contract C5).
     kurnik.run/kubernetes-versions: v1.36.7,v1.36.8,v1.37.4
-    # The releases whose running clusters can move to this one.
-    kurnik.run/moves-from: standard-v0.1.0,standard-v0.2.0,standard-v0.3.0,standard-v0.3.1,standard-v0.4.0,standard-v0.5.0,standard-v0.6.0
+    # The releases whose running clusters can move to this one. Not v0.1.0: its
+    # kubelets sign their serving certificates themselves, which this release's
+    # API server does not trust, so Cluster API could not reach etcd on the old
+    # nodes. Such a cluster moves to v0.6.0 first.
+    kurnik.run/moves-from: standard-v0.2.0,standard-v0.3.0,standard-v0.3.1,standard-v0.4.0,standard-v0.5.0,standard-v0.6.0
     # The operator restores the etcd of clusters whose class has this.
     kurnik.run/etcd-restore: "true"
 spec:

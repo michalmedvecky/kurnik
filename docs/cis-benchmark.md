@@ -34,7 +34,7 @@ Every check that is not in this table passes. The verdicts:
 | 1.2.1 | standard, hosted | accepted | Health checks and joining nodes ask the API server before they have an identity. Without a sign-in one gets health, the version and the public cluster information, nothing else. |
 | 1.2.9 | standard, hosted | accepted | Kubernetes limits requests by priority and fairness instead, which is on by default. |
 | 1.2.11 | standard, hosted | accepted | It would make every pod start depend on the registry. In a cluster shared by people who must not use each other's private images, set `imagePullPolicy: Always`. |
-| 1.2.17, 1.2.18, 1.2.19 | hosted | accepted | The audit log is the output of the API server's container in the management cluster, where the tenant cannot change it. The node there rotates it, not the API server. |
+| 1.2.17, 1.2.18, 1.2.19 | hosted | accepted | The audit log is the output of the API server's container in the management cluster, where the tenant cannot change it. The node there rotates it, not the API server. See [the audit log](#the-audit-log). |
 | 1.2.20 | standard, hosted | accepted | The default of 60 seconds is what the benchmark recommends for most clusters. |
 | 1.2.27, 1.2.28 | standard, hosted | gap | Secrets are not encrypted in etcd's own files. The backups kurnik takes are. |
 | 1.2.30 | standard, hosted | accepted | Kubernetes lets a pod's token live on after its hour for programs that do not read the renewed one. Without this they would lose the API after an hour. |
@@ -52,6 +52,26 @@ Every check that is not in this table passes. The verdicts:
 | 5.3.1 | standard, hosted | accepted | A question for a person; the answer is yes, Cilium enforces NetworkPolicies. |
 | 5.3.2 | standard, hosted | yours | kurnik sets none in your namespaces. |
 | 5.4.1, 5.4.2, 5.5.1, 5.6.1, 5.6.2, 5.6.3, 5.6.4 | standard, hosted | yours | How you run your applications. |
+
+## The audit log
+
+It says who did what to which object, and never holds the content of an object.
+Neither class keeps it for long, or sends it anywhere:
+
+- `standard`: `/var/log/kubernetes/audit/audit.log` on each control-plane node,
+  at most 30 days, 10 old files of 100 MB each. It goes when the node is
+  replaced, so also with every upgrade and move to a newer class.
+- `hosted`: the output of the API server's container in the management cluster.
+  The node there keeps only the newest part, 50 MiB with the kubelet's defaults,
+  so a busy tenant pushes older entries out, and it goes with the pod. The
+  platform's administrator reads it, for cluster `web` of tenant `team-a`, with:
+
+  ```shell
+  kubectl logs -n tenant-team-a -l component.kamaji.clastix.io/datastore=tenant-team-a.web -c kube-apiserver --tail=-1 --prefix
+  ```
+
+If you have to keep it, or it has to survive someone who broke into a
+control-plane node, collect it with a log agent and store it elsewhere.
 
 ## What was not looked at
 

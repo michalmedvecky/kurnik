@@ -9,10 +9,13 @@ installer and an offline bundle.
 
 "Kurník" is Czech for henhouse: the place where clusters hatch.
 
-Status: phase P0 of the [plan](dev-docs/plan.md). The repository holds the
-design and the scaffold of the tenant operator; nothing is usable yet. Start
-with the [specification](dev-docs/spec/spec.md); to build and check the code
-see [CONTRIBUTING.md](CONTRIBUTING.md).
+Status: a working proof of concept, before its first release. You build it from
+source; everything may still change. To try it on your own Proxmox VE, follow
+[Install kurnik, step by step](docs/install.md); the rest of the user
+documentation is in [docs/](docs/README.md). What comes next is in the
+[roadmap](dev-docs/roadmap.md), the design in the
+[specification](dev-docs/spec/spec.md). To build and check the code see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 Built by people and AI agents together; see [AGENTS.md](AGENTS.md).
 

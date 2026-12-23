@@ -3,7 +3,7 @@
 A cluster keeps the release of its class, for example `standard-v0.3.0`, until
 its owner moves it. kurnik never moves a cluster by itself. A newer release
 brings newer add-ons and node settings; its Kubernetes version stays yours to
-choose.
+choose. Clusters of a class `hosted-*` cannot move yet: make a new one.
 
 A move happens in place. The API address, certificates, kubeconfigs, volumes
 and applications stay. Every node is replaced once: first the add-ons are
@@ -23,26 +23,35 @@ one worker, and more for each further node.
 - The move needs room for one more node in the tenant's quota of addresses and
   on Proxmox, as an upgrade does.
 
-kurnik takes a [backup](cluster-backup.md) by itself before the move. A
+kurnik first takes a [backup](cluster-backup.md) by itself. If backups are off,
+or none succeeds within five minutes, the move goes on without one: look for a
+recent one with `kubectl get etcdsnapshots -n tenant-team-a` before you start. A
 cluster can be restored from its backups once it runs class `standard-v0.5.0`
 or newer.
 
 ### Moving to `standard-v0.7.0`
 
+A cluster of `standard-v0.1.0` cannot go there directly: move it to
+`standard-v0.6.0` first, and on from there when that move is over.
+
 This release is stricter, and pods that ran before can be refused after the move,
 because the move makes every pod again:
 
 - A pod that is `privileged`, uses the node's network, process or IPC
-  namespace, a `hostPath` volume or a host port is refused in namespaces without
-  a Pod Security label of their own. Find the namespaces before you move:
+  namespace, a `hostPath` volume or a host port, adds capabilities such as
+  `NET_ADMIN`, sets unsafe sysctls or turns off seccomp or AppArmor is refused in
+  namespaces without a Pod Security label of their own
+  ([the whole list](https://kubernetes.io/docs/concepts/security/pod-security-standards/#baseline)).
+  Find the namespaces before you move:
 
   ```shell
-  kubectl label --dry-run=server --overwrite ns --all \
+  kubectl label --dry-run=server ns -l '!pod-security.kubernetes.io/enforce' \
     pod-security.kubernetes.io/enforce=baseline
   ```
 
   Each warning names a pod that would be refused; those in `kube-system` and
-  `kurnik-monitoring` are kurnik's own and exempt. Allow the others in their
+  `kurnik-monitoring` are kurnik's own and exempt. It sees only pods that exist
+  now, so look yourself at CronJobs and at what is scaled to zero. Allow the others in their
   namespace, now or later:
   `kubectl label ns <namespace> pod-security.kubernetes.io/enforce=privileged`.
 - Containers run with the runtime's default seccomp profile. One that needs more

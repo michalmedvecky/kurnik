@@ -61,7 +61,11 @@ func openStore(loc string, s siteS3) (backupStore, error) {
 			prefix += "/"
 		}
 		s.bucket = bucket
-		return &s3Store{bucket: s.open(access, secret), prefix: prefix}, nil
+		b, err := s.open(access, secret)
+		if err != nil {
+			return nil, err
+		}
+		return &s3Store{bucket: b, prefix: prefix, site: s}, nil
 	}
 	if strings.Contains(loc, "://") {
 		return nil, fmt.Errorf("%q: only s3:// or a directory is supported", loc)
@@ -107,18 +111,27 @@ func (d dirStore) remove(name string) error { return os.Remove(filepath.Join(str
 type s3Store struct {
 	bucket *objectstore.Bucket
 	prefix string
+	site   siteS3
+}
+
+// explain adds what to do about a certificate of an unknown CA.
+func (s *s3Store) explain(err error) error {
+	if hint := s.site.caHint(err, "--s3-ca-file"); hint != "" {
+		return fmt.Errorf("%w\n%s", err, hint)
+	}
+	return err
 }
 
 func (s *s3Store) String() string { return "s3://" + s.bucket.Name + "/" + s.prefix }
 
 func (s *s3Store) put(name string, b []byte) error {
-	return s.bucket.Put(context.Background(), s.prefix+name, bytes.NewReader(b), int64(len(b)))
+	return s.explain(s.bucket.Put(context.Background(), s.prefix+name, bytes.NewReader(b), int64(len(b))))
 }
 
 func (s *s3Store) get(name string) ([]byte, error) {
 	r, err := s.bucket.Get(context.Background(), s.prefix+name)
 	if err != nil {
-		return nil, err
+		return nil, s.explain(err)
 	}
 	defer func() { _ = r.Close() }()
 	return io.ReadAll(r)
@@ -132,7 +145,7 @@ func (s *s3Store) remove(name string) error {
 func (s *s3Store) list() ([]string, error) {
 	objects, err := s.bucket.List(context.Background(), s.prefix, true)
 	if err != nil {
-		return nil, err
+		return nil, s.explain(err)
 	}
 	out := make([]string, 0, len(objects))
 	for _, o := range objects {

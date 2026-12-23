@@ -211,8 +211,12 @@ func TestAuthenticationConfiguration(t *testing.T) {
 }
 
 // TestHardeningIsTheSameInBothClasses compares the operator's admission and
-// audit settings, for hosted control planes, with the files of the newest
-// class standard, and reads them strictly, as the API server does.
+// audit settings, for hosted control planes, with the files of the class release
+// they came with, and reads them strictly, as the API server does.
+//
+// The operator's files reach every hosted cluster, also those already running,
+// so they are released as the class is and never change. Do not point this test
+// at a newer class: other settings go into new files for a new class hosted.
 func TestHardeningIsTheSameInBothClasses(t *testing.T) {
 	class, err := os.ReadFile("../../classes/standard/standard-v0.7.0.yaml")
 	if err != nil {
@@ -224,7 +228,7 @@ func TestHardeningIsTheSameInBothClasses(t *testing.T) {
 			want.WriteString("            " + line)
 		}
 		if !strings.Contains(string(class), "/etc/kubernetes/kurnik/"+name+"\n") || !strings.Contains(string(class), want.String()) {
-			t.Errorf("%s differs between the class and the operator", name)
+			t.Errorf("%s differs from the released class; it must not change, add a new file for a new class hosted", name)
 		}
 	}
 	var admission apiserverv1.AdmissionConfiguration

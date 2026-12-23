@@ -155,7 +155,8 @@ func (l *lab) etcdStore() (b *objectstore.Bucket, bundled bool, stop func()) {
 	l.t.Helper()
 	s := l.secret("kurnik-system", "kurnik-etcd-store")
 	b = &objectstore.Bucket{Endpoint: s["endpoint"], Name: s["bucket"], Region: s["region"],
-		AccessKey: s["accessKeyID"], Secret: s["secretAccessKey"], Insecure: s["insecure"] == "true", Timeout: time.Minute}
+		AccessKey: s["accessKeyID"], Secret: s["secretAccessKey"], Insecure: s["insecure"] == "true",
+		CA: []byte(s["ca.crt"]), Timeout: time.Minute}
 	if b.Endpoint != "seaweedfs.kurnik-monitoring.svc:8333" {
 		return b, false, func() {}
 	}
