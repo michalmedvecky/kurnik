@@ -259,12 +259,18 @@ browser. No nodes.
 | `--admin --lifetime 1m` | `system:masters` for a minute, then refused |
 | The class patch, rendered by Cluster API 1.15's own code | the API server started with it and kept the limit |
 
-**Nested Proxmox in CI:** the run is still waiting for a free machine. It moves
-a `standard` cluster from the flags to the file, signs in with the written
-kubeconfig, lets a one-minute administrator certificate end, and then sets a
-limit of an hour.
+**Nested Proxmox VE 9 in CI**, Kubernetes 1.36.7, one control-plane node and one
+worker, Dex, [run](https://github.com/michalmedvecky/kurnik/actions/runs/51208694571).
+The sign-in used a password instead of a browser.
 
-Not tested: a provider other than Dex, a real browser, the class `hosted`,
+| Case | Result |
+| --- | --- |
+| A cluster moved from `standard-v0.1.0` (flags) to a test release with the file | 8 min 12 s; the API silent for 20.5 s at most, a web application for 0.8 s; the cluster stayed marked as using the platform's provider |
+| The owner signs in with the file from `kurnik kubeconfig` | `cluster-admin` |
+| `--admin --lifetime 1m` | works, refused after its end |
+| The limit set to one hour, Dex gives tokens of a day | the token refused; the control-plane node replaced, the worker kept; 2 min 47 s in all |
+
+Not tested: a provider other than Dex, a browser (`curl` stood in for it), the class `hosted`,
 several control-plane nodes, an owner's attempt to use another client ID, and
 everything that is not built: `--check`, `--own-provider`, the new rules of the
 webhook and the operator's part in a move.
