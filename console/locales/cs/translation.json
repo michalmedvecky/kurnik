@@ -15,6 +15,7 @@
   "Change quota": "Změnit kvótu",
   "No tenants yet.": "Zatím žádní tenanti.",
   "Proxmox environment {{name}}": "Prostředí Proxmox {{name}}",
+  "Proxmox VE {{version}}, one node without a cluster": "Proxmox VE {{version}}, jeden uzel bez clusteru",
   "Proxmox VE {{version}}, cluster {{cluster}}": "Proxmox VE {{version}}, cluster {{cluster}}",
   "Node": "Uzel",
   "Online": "Online",
