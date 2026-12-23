@@ -32,5 +32,7 @@ this folder: if they have to read code, the page is wrong.
   takes of every tenant cluster, where they go, and how to restore a cluster.
 - [CIS Kubernetes Benchmark](cis-benchmark.md): what an auditor's checks find in
   a new cluster, and why.
+- [Import a cluster into Rancher](rancher.md): see and manage a cluster in a
+  Rancher you already have.
 - [Install with the appliance](appliance.md): import the kurnik VM into
   Proxmox and install from a web wizard.

@@ -48,6 +48,30 @@ func (l *lab) signInChecks(issuer string, wl func(string, ...string) (string, er
 	if owner == "" || other == "" {
 		t.Fatal("set both KURNIK_LAB_OIDC_OWNER and KURNIK_LAB_OIDC_OTHER, or neither")
 	}
+	asOwner := l.signedIn(issuer, owner, wl)
+	l.eventually("an owner signs in to the cluster as its administrator", 3*time.Minute, func() string {
+		out, err := asOwner("auth", "can-i", "*", "*", "--all-namespaces")
+		if err != nil || !strings.HasSuffix(out, "yes") {
+			return fmt.Sprintf("can-i: %v %.300s", err, out)
+		}
+		return ""
+	})
+	asOther := l.signedIn(issuer, other, wl)
+	name, _, _ := strings.Cut(other, ":")
+	if out, err := asOther("auth", "whoami", "-o", "jsonpath={.status.userInfo.username}"); err != nil || out != "oidc:"+name {
+		t.Errorf("the stranger is %q in the cluster, want %q (%v)", out, "oidc:"+name, err)
+	}
+	// Forbidden, not only an error: the token is accepted, the request is not.
+	if out, err := asOther("get", "nodes"); err == nil || !strings.Contains(out, "Forbidden") {
+		t.Errorf("a user outside the owners' group lists nodes: %v %.300s", err, out)
+	}
+}
+
+// signedIn signs a user in at the identity provider and returns a kubectl
+// that acts on the workload cluster as this user.
+func (l *lab) signedIn(issuer, user string, wl func(string, ...string) (string, error)) func(...string) (string, error) {
+	t := l.t
+	t.Helper()
 	ca := l.jsonpath("-n", "kurnik-system", "get", "configmap", "kurnik-installation", "-o", "jsonpath={.data.oidcCA}")
 	field := func(path string) string {
 		out, err := wl("", "config", "view", "--raw", "-o", "jsonpath="+path)
@@ -58,40 +82,20 @@ func (l *lab) signInChecks(issuer string, wl func(string, ...string) (string, er
 	}
 	// A kubeconfig with the token only: a client certificate in the same
 	// kubeconfig would win over the token.
-	as := func(user string) func(...string) (string, error) {
-		kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
-		if msg := writeFile(kubeconfig, fmt.Sprintf(`apiVersion: v1
+	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+	if msg := writeFile(kubeconfig, fmt.Sprintf(`apiVersion: v1
 kind: Config
 clusters: [{name: c, cluster: {server: %q, certificate-authority-data: %s}}]
 users: [{name: u, user: {token: %q}}]
 contexts: [{name: x, context: {cluster: c, user: u}}]
 current-context: x
 `, field("{.clusters[0].cluster.server}"), field("{.clusters[0].cluster.certificate-authority-data}"),
-			l.idToken(issuer, ca, user))); msg != "" {
-			t.Fatal(msg)
-		}
-		return func(args ...string) (string, error) {
-			out, err := exec.Command("kubectl", append([]string{"--kubeconfig", kubeconfig}, args...)...).CombinedOutput()
-			return strings.TrimSpace(string(out)), err
-		}
+		l.idToken(issuer, ca, user))); msg != "" {
+		t.Fatal(msg)
 	}
-
-	asOwner := as(owner)
-	l.eventually("an owner signs in to the cluster as its administrator", 3*time.Minute, func() string {
-		out, err := asOwner("auth", "can-i", "*", "*", "--all-namespaces")
-		if err != nil || !strings.HasSuffix(out, "yes") {
-			return fmt.Sprintf("can-i: %v %.300s", err, out)
-		}
-		return ""
-	})
-	asOther := as(other)
-	name, _, _ := strings.Cut(other, ":")
-	if out, err := asOther("auth", "whoami", "-o", "jsonpath={.status.userInfo.username}"); err != nil || out != "oidc:"+name {
-		t.Errorf("the stranger is %q in the cluster, want %q (%v)", out, "oidc:"+name, err)
-	}
-	// Forbidden, not only an error: the token is accepted, the request is not.
-	if out, err := asOther("get", "nodes"); err == nil || !strings.Contains(out, "Forbidden") {
-		t.Errorf("a user outside the owners' group lists nodes: %v %.300s", err, out)
+	return func(args ...string) (string, error) {
+		out, err := exec.Command("kubectl", append([]string{"--kubeconfig", kubeconfig}, args...)...).CombinedOutput()
+		return strings.TrimSpace(string(out)), err
 	}
 }
 

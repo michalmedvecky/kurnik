@@ -69,6 +69,10 @@ tests of Kubernetes with
 cluster with two workers. `.github/workflows/conformance.yml` runs it weekly
 for the classes `standard` and `hosted`.
 
+`lab/rancher_test.go` (`KURNIK_LAB_RANCHER=<kubectl context>`) follows
+`docs/rancher.md` with a Rancher outside the management cluster.
+`.github/workflows/rancher.yml` runs it weekly.
+
 `lab/sizing_test.go` (`KURNIK_LAB_SIZING=1`) measures what managed monitoring
 costs on an installation, for `docs/monitoring-sizing.md`: series and
 collector memory per cluster, and memory, CPU and volume use of Mimir, the
