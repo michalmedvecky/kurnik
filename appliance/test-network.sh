@@ -63,8 +63,24 @@ grep -qxF "$key" "$root/home/kurnik/.ssh/authorized_keys" || fail "boot did not 
 KURNIK_APPLIANCE_TEST_ADDRESS=192.0.2.10 net --boot --wait 0 </dev/null
 [ ! -s "$root/home/kurnik/.ssh/authorized_keys" ] || fail "a removed key came back"
 
-# The dialog: wrong answers are asked again.
+# No settings at all: DHCP on every device, and only until the next boot.
 rm -r "$np" "$root/var/lib/kurnik-data/network"
+KURNIK_APPLIANCE_TEST_ADDRESS=192.0.2.10 net --boot --wait 0 </dev/null
+dhcp="$root/run/netplan/60-kurnik-appliance-dhcp.yaml"
+[ "$(grep -c 'dhcp4: true' "$dhcp")" = 2 ] || fail "no DHCP on both devices: $(cat "$dhcp")"
+[ ! -e "$np" ] && [ ! -e "$root/var/lib/kurnik-data/network" ] || fail "DHCP was saved as settings"
+if python3 -c 'import yaml' 2>/dev/null; then
+  python3 -c 'import sys, yaml; assert len(yaml.safe_load(open(sys.argv[1]))["network"]["ethernets"]) == 2' "$dhcp"
+fi
+# Not next to other settings, such as cloud-init's.
+rm "$dhcp"
+echo 'network: {version: 2}' >"$root/etc/netplan/50-cloud-init.yaml"
+KURNIK_APPLIANCE_TEST_ADDRESS=192.0.2.10 net --boot --wait 0 </dev/null
+[ ! -e "$dhcp" ] || fail "DHCP although cloud-init set the network"
+rm "$root/etc/netplan/50-cloud-init.yaml"
+KURNIK_APPLIANCE_TEST_ADDRESS=192.0.2.10 net --boot --wait 0 </dev/null
+
+# The dialog: wrong answers are asked again.
 printf '%s\n' 2 198.51.100.300/24 198.51.100.10/24 203.0.113.1 198.51.100.1 '198.51.100.53 198.51.100.54' '' maybe yes |
   KURNIK_APPLIANCE_TEST_ADDRESS=198.51.100.10 net >"$root/dialog.out"
 grep -q 'is not an address with prefix length' "$root/dialog.out" || fail "bad address was not refused"
@@ -72,6 +88,7 @@ grep -q 'is not in 198.51.100.0/24' "$root/dialog.out" || fail "bad gateway was 
 grep -q 'answer yes or no' "$root/dialog.out" || fail "bad yes/no was not refused"
 grep -q 'macaddress: "bc:24:11:00:00:02"' "$np" || fail "dialog: wrong device"
 grep -q 'addresses: \["198.51.100.10/24"\]' "$np" || fail "dialog: address missing"
+[ ! -e "$dhcp" ] || fail "DHCP stayed next to the settings"
 
 net --reset >/dev/null
 [ ! -e "$np" ] && [ ! -e "$root/var/lib/kurnik-data/network/60-kurnik-appliance.yaml" ] || fail "reset left settings"

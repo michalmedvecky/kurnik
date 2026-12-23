@@ -70,6 +70,10 @@ and saves them and the key under `/var/lib/kurnik-data/network`, so a
 replaced OS disk gets them back. IPv4 only; anything else through cloud-init.
 Ctrl-C skips it; the console banner then says how to get it back.
 
+With neither saved settings nor a cloud-init drive, it first tries DHCP on
+every device (Ubuntu turns cloud-init off then, and nothing else would). That
+file is under `/run/netplan`, so a drive added later wins at the next boot.
+
 ```sh
 sudo kurnik-appliance-network                       # ask
 sudo kurnik-appliance-network --address 192.0.2.10/24 --gateway 192.0.2.1 \
