@@ -36,7 +36,8 @@ goes silent although the application runs (issue 197).
 - A worker that restarts keeps its label, so it can take its addresses back before its network works. In CI the
   address was silent for 10 seconds, and 4 more when the worker was back.
 - An address without a ready pod behind it is not announced. Clients time out instead of being refused.
-- One more component in each cluster: about 20 to 70 MiB of memory on each worker.
+- One more component in each cluster: about 20 to 70 MiB of memory on each node, also on
+  control-plane nodes, which announce nothing.
 - When the workers of a cluster cannot reach each other, more than one may answer for the same address.
 - A Service with the load balancer class `io.cilium/l2-announcer` is not announced any more.
 - Cilium's setting `l2announcements` stays on without a policy, because a change of it restarts the agents in

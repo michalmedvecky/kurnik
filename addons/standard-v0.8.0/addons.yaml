@@ -122,9 +122,10 @@ spec:
       image: { tag: "v0.16.2@sha256:01666518b091a6651d68891c802db84b2219495d7e0e41c2e61c46f9976be231" }
       frr:
         enabled: false
-      # Control-plane nodes announce nothing.
+      # Control-plane nodes run one too, but announce nothing: they are
+      # never marked as settled.
       tolerateMaster: false
-      # They announce on every worker, whatever its taints.
+      # On every node, whatever its taints.
       tolerations:
       - { operator: Exists }
       priorityClassName: system-node-critical
