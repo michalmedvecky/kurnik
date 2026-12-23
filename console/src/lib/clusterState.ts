@@ -19,10 +19,14 @@
 
 import {
   ClusterObject,
+  ClusterVariable,
   Condition,
   MachineDeploymentObject,
   MachineDeploymentTopology,
 } from '../resources/types';
+import { isHosted, variableNodeOS } from './classes';
+import { annotationClassMove } from './classMove';
+import { annotationRestoreState } from './etcdRestore';
 import { parseRefusedAnnotation, ReasonedMessage } from './reasons';
 
 export const annotationGranted = 'kurnik.run/granted';
@@ -38,6 +42,10 @@ export type ClusterPhase =
   | 'waiting'
   /** Granted, the control plane is not initialised yet. */
   | 'provisioning'
+  /** Going back to a backup of its etcd. */
+  | 'restoring'
+  /** Going to a newer class release. */
+  | 'moving'
   /** Available. */
   | 'ready'
   /**
@@ -87,6 +95,10 @@ export function clusterState(c: ClusterObject): ClusterState {
     phase = 'deleting';
   } else if (!granted) {
     phase = 'waiting';
+  } else if (ann[annotationRestoreState]) {
+    phase = 'restoring';
+  } else if (ann[annotationClassMove]) {
+    phase = 'moving';
   } else if (findCondition(conds, 'Available')?.status === 'True') {
     phase = 'ready';
   } else if (findCondition(conds, 'ControlPlaneInitialized')?.status === 'True') {
@@ -102,7 +114,7 @@ export interface PoolSize {
   class: string;
   /** Fixed size, when the pool is not autoscaled. */
   replicas?: number;
-  /** Autoscaler bounds, when both annotations are set. */
+  /** Autoscaler bounds, when both annotations are set and replicas is not. */
   min?: number;
   max?: number;
 }
@@ -111,7 +123,9 @@ export function poolSize(md: MachineDeploymentTopology): PoolSize {
   const a = md.metadata?.annotations ?? {};
   const min = a[annotationMinSize];
   const max = a[annotationMaxSize];
-  if (min !== undefined && max !== undefined) {
+  // A pool with replicas as well is from before kurnik scaled pools; Cluster
+  // API keeps it at its replicas (docs/autoscaling.md).
+  if (min !== undefined && max !== undefined && md.replicas === undefined) {
     return { name: md.name, class: md.class, min: Number(min), max: Number(max) };
   }
   return { name: md.name, class: md.class, replicas: md.replicas ?? 1 };
@@ -135,7 +149,30 @@ export function workerCountLabel(c: ClusterObject): string {
 
 const labelDeploymentName = 'topology.cluster.x-k8s.io/deployment-name';
 
+/** Control-plane machines, or null when the platform runs the control plane. */
+export function controlPlaneNodes(c: ClusterObject): number | null {
+  const topo = c.spec.topology;
+  return isHosted(topo?.classRef.name) ? null : topo?.controlPlane?.replicas ?? 1;
+}
+
+const nodeOSOf = (vars: ClusterVariable[] | undefined): string | undefined => {
+  const v = vars?.find(x => x.name === variableNodeOS)?.value;
+  return typeof v === 'string' ? v : undefined;
+};
+
+/**
+ * The operating system of the cluster's nodes, or of one pool, which may
+ * have its own. Classes before the variable nodeOS have only Ubuntu, which
+ * is also its default (decision 0036).
+ */
+export function nodeOS(c: ClusterObject, pool?: string): string {
+  const topo = c.spec.topology;
+  const md = topo?.workers?.machineDeployments?.find(m => m.name === pool);
+  return nodeOSOf(md?.variables?.overrides) ?? nodeOSOf(topo?.variables) ?? 'ubuntu';
+}
+
 export interface PoolRow extends PoolSize {
+  nodeOS: string;
   /** Ready and current replicas of the pool's MachineDeployment, once it exists. */
   ready?: number;
   current?: number;
@@ -145,7 +182,12 @@ export interface PoolRow extends PoolSize {
 export function poolRows(c: ClusterObject, mds: MachineDeploymentObject[]): PoolRow[] {
   return poolSizes(c).map(p => {
     const md = mds.find(m => m.metadata.labels?.[labelDeploymentName] === p.name);
-    return { ...p, ready: md?.status?.readyReplicas, current: md?.status?.replicas };
+    return {
+      ...p,
+      nodeOS: nodeOS(c, p.name),
+      ready: md?.status?.readyReplicas,
+      current: md?.status?.replicas,
+    };
   });
 }
 

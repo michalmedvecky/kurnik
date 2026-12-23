@@ -434,6 +434,7 @@ keeps the installation ID and what exists.
 | `--oidc-issuer-url`, `--oidc-client-id`, ... | Let tenant owners sign in to their clusters with your identity provider ([quick start](poc-quickstart.md#install)). |
 | `--bootstrap-storages N` | Bootstrap storages to make, one per tenant (default 16). |
 | `--new-platform-token` | Replace the platform user's token, for example after a leak. |
+| `--all-class-releases` | Put back the class releases that [`kurnik class prune`](class-moves.md#for-the-administrator-remove-old-releases) removed. |
 | `--kind-cluster NAME` | Name of the kind cluster (default `kurnik`). |
 
 **Check:**
@@ -666,17 +667,20 @@ that kubeconfig.
 kurnik console --image kurnik-console:dev
 ```
 
-**Check:** `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4466/` prints
-`200`. Open <http://127.0.0.1:4466> (from another machine:
+It prints the console's address, `http://127.0.0.1:4466/<random path>/`.
+
+**Check:** the command ends without an error; it prints the address only
+once the console answers there. Open the address (from another machine:
 `ssh -L 4466:127.0.0.1:4466 <management host>`, then open it there), open
 the cluster and choose **kurnik** in the sidebar: the tenant `team-a` with
 its quota and the cluster `web`.
 
-It listens on 127.0.0.1 only and asks nobody to sign in: anyone with an
-account on this machine acts as your kubeconfig, here the administrator,
-through it, and Docker starts it again after a reboot. On a machine others
-use, stop it when done: `kurnik console --stop`. After the management
-cluster is installed again, run `kurnik console` again. More: [quick start,
+It listens on 127.0.0.1 only and answers only at that address. Whoever has
+the address acts as your kubeconfig, here the administrator: do not share
+it, and do not put it on a command line, which other users of the host can
+read. When you no longer need the console, stop it: `kurnik console
+--stop`. After a reboot, or after the management cluster is installed
+again, run `kurnik console` again. More: [quick start,
 Web console](poc-quickstart.md#web-console).
 
 ## 13. Read the tenant's metrics

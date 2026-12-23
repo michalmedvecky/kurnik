@@ -17,6 +17,8 @@ limitations under the License.
 package kurnik
 
 import (
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -76,5 +78,45 @@ func TestManagerKeepsItsVolumes(t *testing.T) {
 	args := strings.Join(d.Spec.Template.Spec.Containers[0].Args, " ")
 	if certs == "" || spool == "" || !strings.Contains(args, "--spool-dir="+spool) {
 		t.Errorf("mounted %v, args %s", mounted, args)
+	}
+}
+
+// The example repository of docs/gitops.md holds the objects of
+// docs/install.md, steps 8 and 9.
+func TestGitOpsExample(t *testing.T) {
+	install, err := os.ReadFile("docs/install.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, step := range map[string]string{
+		"tenants/team-a.yaml":      "`tenant-a.yaml`:",
+		"clusters/team-a/web.yaml": "`cluster-a.yaml`:",
+	} {
+		b, err := os.ReadFile("docs/examples/gitops/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var example, page struct {
+			Kind     string
+			Metadata struct{ Name, Namespace string }
+			Spec     map[string]any
+		}
+		if err := yaml.UnmarshalStrict(b, &struct {
+			APIVersion string         `json:"apiVersion"`
+			Kind       string         `json:"kind"`
+			Metadata   map[string]any `json:"metadata"`
+			Spec       map[string]any `json:"spec"`
+		}{}); err != nil {
+			t.Errorf("%s: %v", file, err)
+		}
+		_, rest, _ := strings.Cut(string(install), step)
+		_, rest, _ = strings.Cut(rest, "```yaml\n")
+		block, _, ok := strings.Cut(rest, "```")
+		if !ok || yaml.Unmarshal([]byte(block), &page) != nil || yaml.Unmarshal(b, &example) != nil {
+			t.Fatalf("no YAML after %s in docs/install.md, or in %s", step, file)
+		}
+		if !reflect.DeepEqual(example, page) {
+			t.Errorf("%s differs from docs/install.md:\n%v\n%v", file, example, page)
+		}
 	}
 }

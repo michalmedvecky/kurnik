@@ -46,6 +46,10 @@ kubectl -n tenant-<tenant> patch cluster <cluster> --type=merge \
   -p '{"spec":{"topology":{"version":"v1.37.4"}}}'
 ```
 
+In the [web console](poc-quickstart.md#web-console), the cluster's page has
+**Upgrade Kubernetes** when the class offers a newer version. It asks the
+platform before it changes anything and then shows how many nodes are done.
+
 No extra quota is needed: the spare machine of the control plane and of each
 pool is already reserved.
 

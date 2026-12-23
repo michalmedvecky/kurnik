@@ -16,12 +16,12 @@
 
 // The Cluster the create-cluster form writes. Only the fields of console
 // contract section 2: name, class, version, control-plane replicas and
-// size, and node pools with their size or autoscaler range and worker size.
+// size, node operating system, and node pools with their size or autoscaler range and worker size.
 // A value equal to the class's default is left out, so the object is the
 // short file a GitOps repository would hold.
 
-import { ClusterObject, MachineDeploymentTopology } from '../resources/types';
-import { SizeSchema, systemNamespace } from './classes';
+import { ClusterObject, ClusterVariable, MachineDeploymentTopology } from '../resources/types';
+import { isHosted, SizeSchema, systemNamespace, variableNodeOS } from './classes';
 import { annotationMaxSize, annotationMinSize } from './clusterState';
 
 export interface Size {
@@ -47,6 +47,8 @@ export interface ClusterForm {
   version: string;
   controlPlaneReplicas: number;
   controlPlaneSize: Size;
+  /** Operating system of the nodes; empty for the class's default. */
+  nodeOS: string;
   pools: PoolForm[];
 }
 
@@ -80,14 +82,23 @@ export function buildCluster(
     }
     return md;
   });
+  const hosted = isHosted(f.className);
   const topology: NonNullable<ClusterObject['spec']['topology']> = {
     classRef: { name: f.className, namespace: systemNamespace },
     version: f.version,
-    controlPlane: { replicas: f.controlPlaneReplicas },
+    // The platform runs a hosted control plane: no replicas and no size.
+    ...(hosted ? {} : { controlPlane: { replicas: f.controlPlaneReplicas } }),
     workers: { machineDeployments },
   };
-  if (!sameSize(f.controlPlaneSize, defaults.controlPlaneSize)) {
-    topology.variables = [{ name: 'controlPlaneSize', value: { ...f.controlPlaneSize } }];
+  const variables: ClusterVariable[] = [];
+  if (!hosted && !sameSize(f.controlPlaneSize, defaults.controlPlaneSize)) {
+    variables.push({ name: 'controlPlaneSize', value: { ...f.controlPlaneSize } });
+  }
+  if (f.nodeOS) {
+    variables.push({ name: variableNodeOS, value: f.nodeOS });
+  }
+  if (variables.length > 0) {
+    topology.variables = variables;
   }
   return {
     apiVersion: 'cluster.x-k8s.io/v1beta2',
@@ -109,7 +120,7 @@ export function formProblems(f: ClusterForm): Record<string, FormProblem> {
   const out: Record<string, FormProblem> = {};
   const whole = (n: number) => Number.isInteger(n) && n >= 0;
   const sizeOk = (s: Size) => whole(s.vcpus) && whole(s.memoryGiB) && whole(s.diskGiB);
-  if (!sizeOk(f.controlPlaneSize)) {
+  if (!isHosted(f.className) && !sizeOk(f.controlPlaneSize)) {
     out.controlPlaneSize = 'number';
   }
   const dns = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;

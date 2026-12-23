@@ -5,11 +5,12 @@ name: End-to-end on nested Proxmox
 
 # Of the documentation, only what the suite reads starts it.
 on:
+  # The console has its own workflow, and nothing of it runs in the suite.
   push:
     branches: [main]
-    paths: ['**', '!docs/**', '!dev-docs/**', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
+    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
   pull_request:
-    paths: ['**', '!docs/**', '!dev-docs/**', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
+    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
   workflow_dispatch:
 
 permissions: {}
@@ -80,9 +81,9 @@ jobs:
           # The same with three control-plane nodes, which are smaller to fit.
           - { suite: move-ha, node_os: ubuntu, control_planes: 3, memory: 2 }
           # Restores of such a cluster's etcd (decision 0039), also after most
-          # of it is lost, from an S3 store outside the installation. On Flatcar:
-          # three control-plane nodes on Ubuntu are in move-ha.
-          - { suite: restore-ha, node_os: flatcar, control_planes: 3, memory: 2, site_s3: true }
+          # of it is lost, from an S3 store outside the installation. On
+          # Flatcar in pull requests, on Ubuntu on main.
+          - { suite: restore-ha, node_os: "${{ github.event_name == 'push' && 'ubuntu' || 'flatcar' }}", control_planes: 3, memory: 2, site_s3: true }
           # A hosted control plane (class hosted), on its own runner.
           - { suite: hosted, node_os: ubuntu, next: ubuntu }
           # A running cluster goes to the next Kubernetes version.

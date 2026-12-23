@@ -15,16 +15,48 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { ClusterClassObject, ClusterObject, TenantObject } from '../resources/types';
-import { compareReleases, offeredClass, offeredClasses, sizeSchema } from './classes';
+import {
+  ClusterClassObject,
+  ClusterObject,
+  EtcdSnapshotObject,
+  TenantObject,
+} from '../resources/types';
+import {
+  backupSchedule,
+  backupUsage,
+  droppedBy,
+  formatBytes,
+  scheduleChange,
+  snapshotsOf,
+  snapshotsOfDeleted,
+} from './backups';
+import {
+  classesTaking,
+  compareReleases,
+  newestReleases,
+  offeredClass,
+  offeredClasses,
+  sizeSchema,
+} from './classes';
+import { classMove } from './classMove';
 import { buildCluster, ClusterForm, formProblems, parseReservation } from './clusterSpec';
 import {
   clusterState,
+  controlPlaneNodes,
   deletionProgress,
+  nodeOS,
   poolRows,
   poolSizes,
   workerCountLabel,
 } from './clusterState';
+import {
+  etcdRestore,
+  lastRestore,
+  restoreMarked,
+  restoreQuestion,
+  restoreSituation,
+  sameLoss,
+} from './etcdRestore';
 import {
   accessProblem,
   buildKubeconfig,
@@ -38,6 +70,7 @@ import {
   parseRefusedAnnotation,
   parseWarningHeader,
 } from './reasons';
+import { upgradeOf, upgradeVersions } from './upgrade';
 import { clusterLanding, ownedTenants } from './whoami';
 
 describe('reasons', () => {
@@ -288,6 +321,9 @@ describe('deletion progress', () => {
 describe('classes', () => {
   it('reads family, release and versions', () => {
     expect(offeredClass(cc('standard-v0.1.0', 'standard', 'v0.1.0', 'v1.36.7, v1.36.8'))).toEqual({
+      hosted: false,
+      movesFrom: [],
+      nodeOS: [],
       name: 'standard-v0.1.0',
       family: 'standard',
       release: 'v0.1.0',
@@ -399,6 +435,7 @@ describe('cluster spec', () => {
     namespace: 'tenant-team-a',
     className: 'standard-v0.1.0',
     version: 'v1.36.7',
+    nodeOS: '',
     controlPlaneReplicas: 1,
     controlPlaneSize: { vcpus: 2, memoryGiB: 4, diskGiB: 40 },
     pools: [
@@ -505,5 +542,356 @@ describe('cluster spec', () => {
       left: { vcpus: 8, memoryGiB: 16, diskGiB: 440 },
     });
     expect(parseReservation('Cluster "shop" reserves something')).toBeNull();
+  });
+});
+
+describe('hosted classes and node operating systems', () => {
+  const cls = (name: string, family: string, release: string, os?: unknown) =>
+    ({
+      metadata: {
+        name,
+        labels: { 'kurnik.run/class-family': family, 'kurnik.run/release': release },
+      },
+      spec: {
+        variables: os ? [{ name: 'nodeOS', schema: { openAPIV3Schema: os } }] : [],
+      },
+    } as ClusterClassObject);
+  const size = { vcpus: 2, memoryGiB: 4, diskGiB: 40 };
+  const form: ClusterForm = {
+    name: 'api',
+    namespace: 'tenant-team-a',
+    className: 'hosted-v0.2.0',
+    version: 'v1.36.7',
+    controlPlaneReplicas: 3,
+    controlPlaneSize: { vcpus: NaN, memoryGiB: 4, diskGiB: 40 },
+    nodeOS: 'flatcar',
+    pools: [],
+  };
+  const defaults = { controlPlaneSize: size, workerSize: size };
+
+  it('offers the operating systems a class declares, its default first', () => {
+    const os = { type: 'string', default: 'ubuntu', enum: ['flatcar', 'ubuntu'] };
+    expect(offeredClass(cls('standard-v0.6.0', 'standard', 'v0.6.0', os)).nodeOS).toEqual([
+      'ubuntu',
+      'flatcar',
+    ]);
+    expect(offeredClass(cls('standard-v0.1.0', 'standard', 'v0.1.0')).nodeOS).toEqual([]);
+  });
+  it('shows the newest release of each family first', () => {
+    const offered = offeredClasses([
+      cls('hosted-v0.1.0', 'hosted', 'v0.1.0'),
+      cls('standard-v0.3.1', 'standard', 'v0.3.1'),
+      cls('standard-v0.6.0', 'standard', 'v0.6.0'),
+      cls('own-a', '', ''),
+      cls('own-b', '', ''),
+      cls('hosted-v0.2.0', 'hosted', 'v0.2.0'),
+    ]);
+    expect(newestReleases(offered).map(o => o.name)).toEqual([
+      'standard-v0.6.0',
+      'hosted-v0.2.0',
+      'own-a',
+      'own-b',
+    ]);
+  });
+  it('writes a hosted cluster without a control plane of its own', () => {
+    expect(formProblems(form)).toEqual({});
+    const topo = buildCluster(form, defaults).spec.topology;
+    expect(topo).not.toHaveProperty('controlPlane');
+    expect(topo?.variables).toEqual([{ name: 'nodeOS', value: 'flatcar' }]);
+  });
+  it('writes the operating system only when it is not the default', () => {
+    const standard = { ...form, className: 'standard-v0.6.0', controlPlaneSize: size };
+    expect(buildCluster({ ...standard, nodeOS: '' }, defaults).spec.topology).not.toHaveProperty(
+      'variables'
+    );
+    const topo = buildCluster({ ...standard, controlPlaneSize: { ...size, vcpus: 4 } }, defaults)
+      .spec.topology;
+    expect(topo?.controlPlane).toEqual({ replicas: 3 });
+    expect(topo?.variables?.map(v => v.name)).toEqual(['controlPlaneSize', 'nodeOS']);
+  });
+  it('reads them back from a cluster and its pools', () => {
+    const c = buildCluster(form, defaults);
+    c.spec.topology!.workers!.machineDeployments = [
+      { class: 'worker', name: 'a' },
+      {
+        class: 'worker',
+        name: 'b',
+        variables: { overrides: [{ name: 'nodeOS', value: 'ubuntu' }] },
+      },
+    ];
+    expect(controlPlaneNodes(c)).toBeNull();
+    expect([nodeOS(c), nodeOS(c, 'a'), nodeOS(c, 'b')]).toEqual(['flatcar', 'flatcar', 'ubuntu']);
+    c.spec.topology!.classRef.name = 'standard-v0.1.0';
+    delete c.spec.topology!.variables;
+    expect(controlPlaneNodes(c)).toBe(1);
+    expect(nodeOS(c)).toBe('ubuntu');
+  });
+  it('does not call a pool with replicas and bounds autoscaled', () => {
+    const annotations = {
+      'cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size': '0',
+      'cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size': '3',
+    };
+    const c = buildCluster(form, defaults);
+    c.spec.topology!.workers!.machineDeployments = [
+      { class: 'worker', name: 'a', metadata: { annotations } },
+      { class: 'worker', name: 'b', replicas: 2, metadata: { annotations } },
+    ];
+    expect(poolSizes(c)).toEqual([
+      { name: 'a', class: 'worker', min: 0, max: 3 },
+      { name: 'b', class: 'worker', replicas: 2 },
+    ]);
+  });
+});
+
+describe('backups', () => {
+  const snap = (name: string, uid: string, time: string, expires?: string): EtcdSnapshotObject => ({
+    metadata: { name },
+    spec: {
+      clusterName: 'web',
+      clusterUID: uid,
+      time,
+      reason: 'scheduled',
+      kubernetesVersion: 'v1.36.7',
+      class: 'standard-v0.5.0',
+      sizeBytes: 1024 ** 3,
+      expires,
+    },
+  });
+  const all = [
+    snap('web-1', 'new', '2026-12-21T18:00:05Z'),
+    snap('web-2', 'new', '2026-12-22T00:00:11Z'),
+    snap('web-0', 'old', '2026-12-20T00:00:00Z', '2026-12-28T00:00:00Z'),
+  ];
+  const cluster = (annotations?: Record<string, string>): ClusterObject => ({
+    metadata: { name: 'web', uid: 'new', annotations },
+    spec: {},
+  });
+  it('lists the snapshots of this very cluster, newest first', () => {
+    expect(snapshotsOf(cluster(), all).map(s => s.metadata.name)).toEqual(['web-2', 'web-1']);
+    expect(snapshotsOfDeleted(all).map(s => s.metadata.name)).toEqual(['web-0']);
+  });
+  it('counts all of them, those of deleted clusters too, in the quota', () => {
+    expect(backupUsage(tenant, all)).toMatchObject({ quotaGiB: 10, count: 3, percent: 30 });
+    const off = { ...tenant.spec.quota, etcdBackups: { storageGiB: 0 } };
+    const t = { ...tenant, spec: { ...tenant.spec, quota: off } };
+    expect(backupUsage(t, all)).toMatchObject({ quotaGiB: 0, percent: 0 });
+  });
+  it('reads the schedule, with the defaults of the operator', () => {
+    expect(backupSchedule(cluster())).toEqual({ hours: 6, keep: 28 });
+    expect(
+      backupSchedule(
+        cluster({
+          'kurnik.run/etcd-backup-every-hours': '12',
+          'kurnik.run/etcd-backup-keep': '0',
+        })
+      )
+    ).toEqual({ hours: 12, keep: 0 });
+  });
+  it('writes sizes for people', () => {
+    expect([0, 900, 2811904, 10 * 1024 ** 3, 150 * 1024 ** 2].map(formatBytes)).toEqual([
+      '0 B',
+      '900 B',
+      '2.7 MiB',
+      '10.0 GiB',
+      '150 MiB',
+    ]);
+  });
+});
+
+describe('backup schedule', () => {
+  const cluster = (annotations: Record<string, string>): ClusterObject => ({
+    metadata: { name: 'web', annotations },
+    spec: {},
+  });
+  const hours = 'kurnik.run/etcd-backup-every-hours';
+  const keep = 'kurnik.run/etcd-backup-keep';
+  it('writes only what changes', () => {
+    expect(scheduleChange(cluster({}), { hours: '6', keep: '28' })).toEqual({});
+    expect(scheduleChange(cluster({}), { hours: '12', keep: '28' })).toEqual({ [hours]: '12' });
+    const own = cluster({ [hours]: '12', [keep]: '14' });
+    expect(scheduleChange(own, { hours: '12', keep: '14' })).toEqual({});
+    // Back to the platform's schedule: the annotation goes.
+    expect(scheduleChange(own, { hours: '6', keep: '14' })).toEqual({ [hours]: null });
+    expect(scheduleChange(own, { hours: '12', keep: '0' })).toEqual({ [keep]: '0' });
+    expect(scheduleChange(cluster({ [keep]: '0' }), { hours: '6', keep: '28' })).toEqual({
+      [keep]: null,
+    });
+  });
+  it('counts the backups that a smaller number deletes', () => {
+    const taken = (reason: string) => ({ spec: { reason } } as EtcdSnapshotObject);
+    const own = [taken('scheduled'), taken('before-v1.36.8'), taken('scheduled')];
+    expect(droppedBy(1, own)).toBe(1);
+    expect(droppedBy(2, own)).toBe(0);
+    expect(droppedBy(0, own)).toBe(0);
+  });
+});
+
+describe('upgrades', () => {
+  const offered = ['v1.36.7', 'v1.36.8', 'v1.36.10', 'v1.37.4', 'v1.38.0'];
+  it('offers newer versions, by one minor at most', () => {
+    expect(upgradeVersions('v1.36.7', offered)).toEqual(['v1.36.8', 'v1.36.10', 'v1.37.4']);
+    expect(upgradeVersions('1.36.10', offered)).toEqual(['v1.37.4']);
+    expect(upgradeVersions('v1.35.2', offered)).toEqual(['v1.36.7', 'v1.36.8', 'v1.36.10']);
+    expect(upgradeVersions('v1.38.0', offered)).toEqual([]);
+    expect(upgradeVersions('', offered)).toEqual([]);
+  });
+  it('reads how far an upgrade is from the nodes', () => {
+    const cluster = (status: 'True' | 'False'): ClusterObject => ({
+      metadata: { name: 'web' },
+      spec: { topology: { classRef: { name: 'standard-v0.6.0' }, version: 'v1.37.4' } },
+      status: { conditions: [{ type: 'TopologyReconciled', status, message: 'waits' }] },
+    });
+    const at = (...versions: string[]) =>
+      versions.map((version, i) => ({
+        metadata: { name: `m${i}` },
+        spec: { clusterName: 'web', version },
+        status: { phase: 'Running' },
+      }));
+    const some = at('v1.37.4', 'v1.36.7', 'v1.36.7');
+    const progress = { to: 'v1.37.4', done: 1, old: 2, message: 'waits' };
+    expect(upgradeOf(cluster('False'), some)).toEqual(progress);
+    // A node that only starts has not done it.
+    some[0].status.phase = 'Provisioning';
+    expect(upgradeOf(cluster('False'), some)).toEqual({ ...progress, done: 0 });
+    expect(upgradeOf(cluster('True'), at('v1.36.7'))?.message).toBeNull();
+    expect(upgradeOf(cluster('False'), at('v1.37.4', '1.37.4'))).toBeNull();
+    expect(upgradeOf(cluster('False'), [])).toBeNull();
+    expect(upgradeOf(cluster('False'), null)).toBeNull();
+  });
+});
+
+describe('class moves', () => {
+  const cls = (release: string, from?: string): ClusterClassObject => ({
+    metadata: {
+      name: `standard-${release}`,
+      labels: { 'kurnik.run/class-family': 'standard', 'kurnik.run/release': release },
+      annotations: from ? { 'kurnik.run/moves-from': from } : {},
+    },
+    spec: {},
+  });
+  const moving = (state: string): ClusterObject => ({
+    metadata: {
+      name: 'web',
+      annotations: { 'kurnik.run/granted': 'true', 'kurnik.run/class-move': state },
+    },
+    spec: {},
+    status: {
+      conditions: [
+        { type: 'Available', status: 'True' },
+        { type: 'ClassMove', status: 'False', reason: 'Preparing', message: 'takes a backup' },
+      ],
+    },
+  });
+  it('offers the classes that take the cluster, newest first', () => {
+    const all = [
+      cls('v0.4.0'),
+      cls('v0.5.0', 'standard-v0.4.0'),
+      cls('v0.6.0', 'standard-v0.4.0, standard-v0.5.0'),
+    ];
+    const names = (c: string) => classesTaking(c, all).map(o => o.name);
+    expect(names('standard-v0.4.0')).toEqual(['standard-v0.6.0', 'standard-v0.5.0']);
+    expect(names('standard-v0.5.0')).toEqual(['standard-v0.6.0']);
+    expect(names('standard-v0.6.0')).toEqual([]);
+    expect(names('')).toEqual([]);
+  });
+  it('reads a move and whether it can be cancelled', () => {
+    const c = moving('{"from":["a"],"to":"b","phase":"Preparing"}');
+    expect(clusterState(c).phase).toBe('moving');
+    expect(classMove(c)).toEqual({
+      from: ['a'],
+      to: 'b',
+      phase: 'Preparing',
+      message: 'takes a backup',
+      cancelTo: 'a',
+    });
+    const cancelTo = (s: string) => classMove(moving(s))?.cancelTo;
+    expect(cancelTo('{"from":["a"],"to":"b","phase":"UpdatingAddons"}')).toBeNull();
+    // Sent on to a newer release: its add-ons have begun to change.
+    expect(cancelTo('{"from":["a","b"],"to":"c","phase":"Preparing"}')).toBeNull();
+    expect(classMove(moving('not JSON'))).toMatchObject({ to: '', cancelTo: null });
+    expect(classMove({ metadata: { name: 'web' }, spec: {} })).toBeNull();
+  });
+});
+
+describe('restores', () => {
+  const denied = 'admission webhook "cluster-pause.kurnik.run" denied the request: ';
+  it("tells the webhook's question from a refusal", () => {
+    expect(
+      restoreQuestion(
+        denied +
+          '[EtcdRestore] Cluster "web" would go back to its state of 2026-12-22 00:00 UTC, 9 h 5 min ago (snapshot web-1). ' +
+          'Volumes keep their present data. To confirm, set annotation kurnik.run/etcd-restore-confirm to web-1 together with x.'
+      )
+    ).toEqual([
+      'Cluster "web" would go back to its state of 2026-12-22 00:00 UTC, 9 h 5 min ago (snapshot web-1).',
+      'Volumes keep their present data.',
+    ]);
+    expect(restoreQuestion(`${denied}[EtcdRestore] Cluster "web" is paused.`)).toBeNull();
+    expect(restoreQuestion('Forbidden. To confirm, set annotation x')).toBeNull();
+    expect(restoreQuestion(null)).toBeNull();
+  });
+  const cluster = (annotations: Record<string, string>, status = 'Unknown'): ClusterObject => ({
+    metadata: { name: 'web', annotations: { 'kurnik.run/granted': 'true', ...annotations } },
+    spec: {},
+    status: {
+      conditions: [
+        { type: 'Available', status: 'False' },
+        { type: 'EtcdRestore', status: status as 'True', message: 'told' },
+      ],
+    },
+  });
+  const state = (s: string) => cluster({ 'kurnik.run/etcd-restore-state': s });
+  it('reads a restore and whether it can be cancelled', () => {
+    const c = cluster({
+      'kurnik.run/etcd-restore-snapshot': 'web-1',
+      'kurnik.run/etcd-restore-state': '{"snapshot":"web-1","phase":"PreparingSnapshot"}',
+    });
+    expect(clusterState(c).phase).toBe('restoring');
+    expect(etcdRestore(c)).toEqual({
+      snapshot: 'web-1',
+      phase: 'PreparingSnapshot',
+      message: 'told',
+      cancellable: true,
+      cancelling: false,
+    });
+    delete c.metadata.annotations!['kurnik.run/etcd-restore-snapshot'];
+    expect(etcdRestore(c)?.cancelling).toBe(true);
+    const cancellable = (s: string) => etcdRestore(state(s))?.cancellable;
+    expect(cancellable('{"phase":"RemovingControlPlane"}')).toBe(false);
+    expect(cancellable('{"phase":"PreparingSnapshot","again":true}')).toBe(false);
+    expect(cancellable('not JSON')).toBe(false);
+  });
+  it('shows the last result only when no restore is under way', () => {
+    expect(lastRestore(cluster({}, 'True'))?.message).toBe('told');
+    expect(lastRestore(cluster({}))).toBeNull();
+    expect(lastRestore(cluster({ 'kurnik.run/etcd-restore-state': '{}' }, 'True'))).toBeNull();
+  });
+  it('finds what an earlier restore from the same snapshot left', () => {
+    const c = cluster({ 'kurnik.run/etcd-restore-snapshot': 'web-1' });
+    expect(restoreMarked(c, 'web-1')).toBe(true);
+    expect(restoreMarked(c, 'web-2')).toBe(false);
+    expect(restoreMarked(cluster({}), 'web-1')).toBe(false);
+  });
+  it('compares answers without the age of the snapshot', () => {
+    const at = (age: string, rest = 'Volumes stay.') => [
+      `Cluster "web" would go back to its state of 2026-12-22 00:00 UTC, ${age} ago (snapshot web-1).`,
+      rest,
+    ];
+    expect(sameLoss(at('59 min'), at('1 h 0 min'))).toBe(true);
+    expect(sameLoss(at('59 min'), at('2 d 3 h'))).toBe(true);
+    expect(sameLoss(at('59 min'), at('59 min', 'The present state is NOT saved first.'))).toBe(
+      false
+    );
+    expect(sameLoss(at('59 min'), null)).toBe(false);
+  });
+  it('notices what changes the answer', () => {
+    const before = restoreSituation(cluster({}));
+    expect(restoreSituation(cluster({ other: 'x' }))).toBe(before);
+    expect(restoreSituation(state('{"snapshot":"web-1","phase":"SavingPresentState"}'))).not.toBe(
+      before
+    );
+    const full = cluster({});
+    full.status!.conditions!.push({ type: 'EtcdBackup', status: 'False', reason: 'QuotaUsedUp' });
+    expect(restoreSituation(full)).not.toBe(before);
   });
 });
