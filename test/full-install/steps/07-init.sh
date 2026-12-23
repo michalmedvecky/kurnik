@@ -29,7 +29,9 @@ else bad "output of init, expected the platform user kurnik-$ID-platform@pve, go
 
 expect "current context" kind-kurnik "$(kubectl config current-context)"
 kubectl get proxmoxenvironment,clusterclass -A
-for c in $(cd ~/src/kurnik/classes/standard && basename -s .yaml -- *.yaml); do
+classes=$(cd ~/src/kurnik/classes/standard && basename -s .yaml -- standard-v*.yaml | sort -V)
+[ "$(tail -n 1 <<<"$classes")" = "$CLASS" ] || bad "the page's class, expected the newest, $(tail -n 1 <<<"$classes"), got $CLASS"
+for c in $classes; do
   if kubectl -n kurnik-system get clusterclass $c >/dev/null; then ok "class $c"; else bad "class $c, expected it listed, got none"; fi
 done
 conds=$(kubectl get proxmoxenvironment lab -o jsonpath='{range .status.conditions[*]}{.type}={.status} {end}{"\n"}')

@@ -41,7 +41,8 @@ restore() { # restore <snapshot>
   cut -c1-400 "$LOGS/restore-$1.log" | tail -n 40
   expect "exit code of kurnik cluster restore $1" 0 "$rc"
   echo "it took $(((SECONDS - t) / 60)) min"
-  kubectl -n tenant-team-a wait cluster/web --for=condition=Available --timeout=15m
+  if kubectl -n tenant-team-a wait cluster/web --for=condition=Available --timeout=15m; then ok "cluster web Available after the restore"
+  else bad "cluster web, expected Available within 15 minutes of the restore"; fi
 }
 restore "$first"
 gone() { local o; o=$($K get deploy hello --ignore-not-found -o name 2>&1) && [ -z "$o" ]; }

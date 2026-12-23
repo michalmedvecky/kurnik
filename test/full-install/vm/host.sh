@@ -3,7 +3,6 @@
 # from their own sites, then a console; and what is left of it after a reboot.
 # Usage: host.sh before | tools REPOSITORY COMMIT | after
 set -u
-KUBE=$(grep -oE '^KUBERNETES_VERSION=v[0-9.]+' ~/install.md | head -n 1 | cut -d= -f2)
 CAPMOX_IMAGE=$(grep -oE 'capmox:v[0-9.]+-kurnik\.[0-9]+' ~/install.md | head -n 1)
 tag=${CAPMOX_IMAGE#*:} tag=${tag%-kurnik*}
 F=0; ok() { echo "CHECK OK: $*"; }; bad() { echo "CHECK FAILED: $*"; F=$((F+1)); }
@@ -26,17 +25,13 @@ tools) # a new login, as the page asks
   export PATH=$HOME/.local/bin:$PATH:/usr/local/go/bin
   set -e
   sudo apt-get update -q >/dev/null && sudo apt-get install -yq git make curl jq qemu-utils >/dev/null
-  curl -fsSLo /tmp/kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-  curl -fsSLo /tmp/clusterctl https://github.com/kubernetes-sigs/cluster-api/releases/download/v1.15.0/clusterctl-linux-amd64
-  curl -fsSLo /tmp/kubectl https://dl.k8s.io/release/$KUBE/bin/linux/amd64/kubectl
-  # The page's line, as it is.
-  if sudo install /tmp/kind /tmp/clusterctl /tmp/kubectl /usr/local/bin/; then ok "tools installed"; fi
+  # The page's own lines.
+  sed -nE '/^curl -fsSLo \/tmp\/kind /,/^sudo install /p' ~/install.md > /tmp/tools.sh
+  [ "$(grep -c . /tmp/tools.sh)" = 4 ] && bash -e /tmp/tools.sh && ok "tools installed by the page's block" || { bad "the page's block of tools"; exit 1; }
   mkdir -p ~/.local/bin
   echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
-  for kv in max_user_instances=512 max_user_watches=524288; do
-    k=fs.inotify.${kv%=*}; want=${kv#*=}; now=$(sysctl -n "$k")
-    echo "$k = $(( now > want ? now : want ))"
-  done | sudo tee /etc/sysctl.d/90-kurnik.conf && sudo sysctl --system >/dev/null
+  sed -n '/^for kv in max_user_instances/,/^done/p' ~/install.md > /tmp/sysctl.sh
+  bash -e /tmp/sysctl.sh >/dev/null && ok "inotify limits set by the page's block" || bad "the page's block of inotify limits"
   set +e
   docker info --format '{{.ServerVersion}}'; kind version; clusterctl version; kubectl version --client; go version; jq --version
   sysctl fs.inotify.max_user_instances; docker buildx version

@@ -24,5 +24,7 @@ b=$(ssh $o ubuntu@127.0.0.1 cat /proc/sys/kernel/random/boot_id)
 ssh $o ubuntu@127.0.0.1 sudo systemctl reboot || true
 for _ in $(seq 60); do n=$(ssh $o ubuntu@127.0.0.1 cat /proc/sys/kernel/random/boot_id 2>/dev/null || true); [ -n "$n" ] && [ "$n" != "$b" ] && break; sleep 3; done
 up
+n=$(ssh $o ubuntu@127.0.0.1 cat /proc/sys/kernel/random/boot_id)
+if [ "$n" = "$b" ]; then echo "CHECK FAILED: the VM did not restart"; exit 1; fi
 ssh $o ubuntu@127.0.0.1 bash host.sh after || rc=1
 exit $rc

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Fails if a check failed in any step, or if a step did not run.
+# Fails if a check failed in any step, or if a step did not run; with
+# `so-far`, only the uninstall may be missing.
 set -uo pipefail
 cd "$(dirname "$0")/steps" || exit 1
 rc=0
 for s in *.sh; do
+  [ "${1:-}" = so-far ] && [ "$s" = 15-uninstall.sh ] && continue
   log=$HOME/transcripts/${s%.sh}.log
   if [ ! -s "$log" ]; then echo "::error::step ${s%.sh} did not run"; rc=1; continue; fi
   while IFS= read -r l; do echo "::error title=${s%.sh}::$l"; rc=1; done < <(grep '^CHECK FAILED' "$log")

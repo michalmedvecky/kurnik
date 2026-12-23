@@ -22,7 +22,7 @@ spec:
 EOF
 out=$(kubectl apply -f cluster-a.yaml 2>&1); rc=$?; echo "$out"
 [ $rc = 0 ] || skip "kubectl apply of cluster-a.yaml"
-if grep -qi '^warning' <<<"$out"; then ok "apply warns what the cluster reserves"
+if grep -q '^Warning: .*Cluster "web" reserves ' <<<"$out"; then ok "apply warns what the cluster reserves"
 else bad "kubectl apply, expected a warning with what the cluster reserves, got none"; fi
 logged describe-web clusterctl describe cluster web -n tenant-team-a
 

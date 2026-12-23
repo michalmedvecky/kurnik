@@ -19,7 +19,7 @@ The same run now repeats every Saturday, and by hand: [`test/full-install`](../t
 | [Restore of a cluster](../docs/cluster-backup.md#restore-a-cluster) from the bundled store | `web` restored to its first snapshot, which is older than the app, then to the one kurnik took before that restore: the app was back with its volume |
 | [Opening an archive by hand](../docs/cluster-backup.md#open-an-archive-by-hand) from the bundled store | The page's commands with age 1.4.0; the snapshot's checksum is the one in the manifest |
 | The management host from an empty Ubuntu 24.04, and after a restart (a VM of its own, without Proxmox) | Steps 2 to 4 with Docker and Go from their own sites; after the restart the routes, the inotify limits and a kind cluster are back, and the console starts again |
-| Uninstall | No pool, user, group, role, storage, vnet, VM, disk or firewall group of the installation is left on Proxmox. The template, its pool and the bootstrap storages' empty directories stay |
+| Uninstall | No pool, user, group, role, storage, vnet, VM or disk of the installation is left on Proxmox. The template, its pool and the bootstrap storages' empty directories stay |
 
 ## Not proven by this run
 

@@ -47,7 +47,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
 
 i=$(sysctl -n fs.inotify.max_user_instances); w=$(sysctl -n fs.inotify.max_user_watches)
 if [ "$i" -lt 512 ] || [ "$w" -lt 524288 ]; then
-  # DEVIATION: a value that is already higher than the page's is kept, not lowered.
+  # DEVIATION: writes the file only when a value is too low.
   [ "$i" -lt 512 ] && i=512
   [ "$w" -lt 524288 ] && w=524288
   printf 'fs.inotify.max_user_instances = %s\nfs.inotify.max_user_watches = %s\n' "$i" "$w" |

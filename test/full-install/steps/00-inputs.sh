@@ -3,7 +3,7 @@
 set -u
 umask 022
 mkdir -p ~/kurnik-install ~/logs
-# The versions are the page's own, so a new release needs no change here.
+# The versions are the page's own.
 page=$(cd "$(dirname "$0")/../../../docs" && pwd)/install.md
 first() { grep -oE "$1" "$page" | head -n 1; }
 cat > ~/kurnik-install/versions.sh <<EOF
