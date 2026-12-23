@@ -245,7 +245,10 @@ with it.
   s3.example.com --monitoring-s3-bucket kurnik
   --monitoring-s3-credentials-file s3-key` (one line `access-key:secret-key`,
   a key for that bucket only), `--monitoring-s3-region` if the store needs
-  one and `--monitoring-s3-insecure` for plain HTTP. `kurnik init` lists,
+  one, `--monitoring-s3-ca-file site-ca.pem` if a CA of your own signed its
+  certificate and `--monitoring-s3-insecure` for plain HTTP. Give the whole
+  set on each run that names the store. With a CA file, kurnik trusts only
+  the CAs in it for the store. `kurnik init` lists,
   writes and deletes a test object in the bucket first and stops if it
   cannot. Moving from the bundled store to your own stops the bundled one
   and starts Mimir on the empty bucket; the metrics so far stay on the
@@ -713,9 +716,10 @@ A cluster on a version its class does not offer is refused with
 `[UnsupportedVersion]` when it is created or upgraded. A cluster on a
 version its class no longer offers can still be scaled; moving it to
 another version needs an offered version. A running cluster keeps its
-class: no release takes running clusters yet, so moving one to another class is
-refused with `[ClassChange]`; create a cluster of the new class and move the
-workloads to it.
+class until its owner [moves it to a newer release](class-moves.md);
+`standard-v0.5.0` and newer take running clusters. Any other change of the
+class, such as to an older release, between `standard-*` and `hosted-*`, or of a
+`hosted-*` cluster at all, is refused with `[ClassChange]`.
 Each version needs its node image on Proxmox: this guide builds v1.36.7.
 [Upgrade a cluster](upgrade-kubernetes.md) says how to move to a newer one.
 

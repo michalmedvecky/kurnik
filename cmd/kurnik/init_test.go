@@ -52,6 +52,15 @@ func TestSplitImage(t *testing.T) {
 	}
 }
 
+func TestSameImage(t *testing.T) {
+	if !sameImage("docker.io/library/capmox:v1", "capmox:v1") {
+		t.Error("a local image and the name kind gives it differ")
+	}
+	if sameImage("capmox:v1", "capmox:v2") || sameImage("", "capmox:v1") {
+		t.Error("different images are the same")
+	}
+}
+
 func TestOIDCOptions(t *testing.T) {
 	if d, err := (oidcOptions{}).data(); err != nil || len(d) != 0 {
 		t.Fatalf("no provider: %v %v", d, err)

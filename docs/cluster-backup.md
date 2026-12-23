@@ -240,7 +240,9 @@ uid=$(kubectl get tenant team-a -o jsonpath='{.metadata.uid}')
   -o jsonpath='{.data.identity}' | base64 -d > team-a.key)
 ```
 
-With the key and [age](https://age-encryption.org) 1.4 or newer:
+With the key and [age](https://github.com/FiloSottile/age/releases) 1.4 or
+newer (`age --version`). Distribution packages are often older, such as 1.2.1 on
+Ubuntu 26.04; they fail with `unknown identity type`:
 
 ```shell
 mkdir web && age -d -i team-a.key 20261221T180005Z_scheduled_*.tar.gz.age | tar -xz -C web
