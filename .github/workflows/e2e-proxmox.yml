@@ -107,7 +107,7 @@ jobs:
             "https://github.com/kubernetes-sigs/cluster-api/releases/download/${CLUSTERCTL_VERSION}/clusterctl-linux-amd64"
           echo "${CLUSTERCTL_SHA256}  /tmp/clusterctl" | sha256sum -c -
           sudo install /tmp/clusterctl /usr/local/bin/clusterctl
-          GOBIN=/tmp/kubelogin go install github.com/int128/kubelogin@v1.36.5
+          GOTOOLCHAIN=auto GOBIN=/tmp/kubelogin go install github.com/int128/kubelogin@v1.36.5
           sudo install /tmp/kubelogin/kubelogin /usr/local/bin/kubectl-oidc_login
           kind version; clusterctl version; kubectl version --client
 
