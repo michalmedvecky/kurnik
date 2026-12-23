@@ -1,7 +1,8 @@
 # Proposal 0007: kubeconfigs that sign in and end
 
-Status: **draft**, waiting for the product owner's decisions in section 9.
-Nothing is built. It changes how people get access to clusters.
+Status: **accepted** by the product owner on 2026-12-23, all points of section 9
+as recommended ([decision 0040](../decisions/0040-sign-in-that-ends.md)).
+Nothing is built yet.
 
 Date: 2026-12-22. Issue #117, release 0.3.
 
@@ -215,6 +216,8 @@ lives too long and a token of another tenant are refused, and the
 administrator's certificate stops working on time.
 
 ## 9. Decisions for the product owner
+
+Decided on 2026-12-23: yes to all five, as recommended.
 
 1. **Sign-in only through the provider, with a limit that the cluster
    enforces?** Recommended: yes. No kurnik tokens and no proxy.
