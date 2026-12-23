@@ -20,6 +20,8 @@ useful without them.
 - **Tests on a Proxmox cluster of several nodes with shared LVM come before 1.0.** 0.1 does not wait for them.
   Until they have run, the user docs say that these functions are untested. Everything else is still tested on
   hardware for a release.
+- **The upgrade test from release N-1 to N and Flatcar as the default node OS move to 0.4.** There is no
+  earlier release to upgrade from before 0.1 is out. In 0.1 Ubuntu LTS is the default and Flatcar a choice.
 - **No release for now,** not a release candidate either.
 - **No code of conduct for now.** It comes back before the first public release, because it needs a contact.
 - **kurnik does not hand out node images for now,** because they contain a modified Ubuntu. Everyone builds
@@ -38,4 +40,6 @@ useful without them.
 - The gate of 0.1 stays: an outsider installs kurnik from the docs on their own Proxmox.
 - The appliance VM is built from an Ubuntu image too. Whether kurnik may publish it is open and has to be
   settled before the first release.
+- Decision [0014](0014-ubuntu-first-flatcar-track.md) wanted Flatcar as the default before 0.1; 0.4 replaces that
+  ([#246](https://github.com/michalmedvecky/kurnik/issues/246), [#119](https://github.com/michalmedvecky/kurnik/issues/119)).
 - Offline use in 0.3 still needs node images: the user builds them on a machine with internet access.

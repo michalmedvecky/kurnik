@@ -1,6 +1,7 @@
 # 0014 Build on Ubuntu LTS first; Flatcar as a parallel track
 
-Status: accepted. Decided by the product owner on 2026-12-09. Amends [0004](0004-flatcar-node-os.md).
+Status: accepted. Decided by the product owner on 2026-12-09. Amends [0004](0004-flatcar-node-os.md). Amended by
+[0041](0041-scope-of-0.1.md): Flatcar becomes the default in 0.4, not before 0.1.
 
 ## Context
 
