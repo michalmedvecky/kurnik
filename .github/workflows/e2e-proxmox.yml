@@ -4,11 +4,12 @@ name: End-to-end on nested Proxmox
 # privileged container on the runner; see test/nested/README.md.
 
 on:
+  # The console has its own workflow, and nothing of it runs in the suite.
   push:
     branches: [main]
-    paths-ignore: ['docs/**', 'dev-docs/**', '**.md']
+    paths-ignore: ['docs/**', 'dev-docs/**', 'console/**', '**.md']
   pull_request:
-    paths-ignore: ['docs/**', 'dev-docs/**', '**.md']
+    paths-ignore: ['docs/**', 'dev-docs/**', 'console/**', '**.md']
   workflow_dispatch:
 
 permissions: {}

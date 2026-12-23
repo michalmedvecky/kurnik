@@ -27,7 +27,12 @@ import {
 } from '@kinvolk/headlamp-plugin/lib/CommonComponents';
 import { Alert, Box, Grid, Typography } from '@mui/material';
 import { useParams } from 'react-router-dom';
-import { clusterState, findCondition, workerCountLabel } from '../lib/clusterState';
+import {
+  clusterState,
+  controlPlaneNodes,
+  findCondition,
+  workerCountLabel,
+} from '../lib/clusterState';
 import { clusterReserved, usageRows } from '../lib/quota';
 import { CapiCluster, Tenant } from '../resources/kubeObjects';
 import { ClusterObject, TenantObject } from '../resources/types';
@@ -99,7 +104,7 @@ export function ClusterTable({
     { label: t('Class'), getter: (c: ClusterObject) => c.spec.topology?.classRef.name ?? '' },
     {
       label: t('Control plane'),
-      getter: (c: ClusterObject) => c.spec.topology?.controlPlane?.replicas ?? 1,
+      getter: (c: ClusterObject) => controlPlaneNodes(c) ?? t('hosted'),
     },
     { label: t('Workers'), getter: (c: ClusterObject) => workerCountLabel(c) },
     {
