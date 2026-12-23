@@ -451,7 +451,8 @@ func (r *EtcdRestoreReconciler) layOut(ctx context.Context, c *unstructured.Unst
 		download.Labels = map[string]string{monitoring.LabelDownload: valueTrue, LabelTenant: c.GetLabels()[LabelTenant],
 			LabelClusterNamespace: c.GetNamespace(), LabelClusterName: c.GetName()}
 		download.Annotations = map[string]string{annotationSigned: time.Now().UTC().Format(time.RFC3339)}
-		download.Data = map[string][]byte{monitoring.KeySHA256: []byte(sum), monitoring.KeyURL: []byte(address)}
+		download.Data = map[string][]byte{monitoring.KeySHA256: []byte(sum), monitoring.KeyURL: []byte(address),
+			monitoring.KeyCA: from.ca}
 		return nil
 	}); err != nil {
 		return err
@@ -489,6 +490,7 @@ func (r *EtcdRestoreReconciler) signAgain(ctx context.Context, c *unstructured.U
 	base := client.MergeFrom(download.DeepCopy())
 	metav1.SetMetaDataAnnotation(&download.ObjectMeta, annotationSigned, time.Now().UTC().Format(time.RFC3339))
 	download.Data[monitoring.KeyURL] = []byte(address)
+	download.Data[monitoring.KeyCA] = settings.Data[KeyStoreCA]
 	return r.Patch(ctx, download, base)
 }
 
@@ -497,6 +499,7 @@ type archive struct {
 	installation string
 	tenant       *kurnikv1.Tenant
 	store        BackupStore
+	ca           []byte // of the store's certificate
 	snapshot     etcdarchive.Snapshot
 }
 
@@ -510,7 +513,7 @@ func (r *EtcdRestoreReconciler) find(ctx context.Context, c *unstructured.Unstru
 	if err != nil {
 		return nil, err
 	}
-	a := &archive{}
+	a := &archive{ca: settings.Data[KeyStoreCA]}
 	if a.store, err = r.Backups.openStore(&settings); err != nil {
 		return nil, err
 	}

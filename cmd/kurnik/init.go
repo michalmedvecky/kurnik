@@ -157,8 +157,8 @@ func parseInit(args []string) (initOptions, bool, error) {
 			"the appliance sets it to the image it ships")
 	flags.StringVar(&o.operatorImage, "operator-image", "ghcr.io/michalmedvecky/kurnik-operator:"+version,
 		"image of the tenant operator")
-	flags.StringVar(&o.capmoxImage, "capmox-image", "",
-		"image of the Proxmox provider, if kurnik carries patches (see PATCHES.md)")
+	flags.StringVar(&o.capmoxImage, "capmox-image", capmoxImage,
+		"image of the Proxmox provider with the patches kurnik carries (see PATCHES.md)")
 	flags.IntVar(&o.bootstrap, "bootstrap-storages", proxmox.DefaultBootstrapStorages,
 		"bootstrap storages to make on Proxmox, one per tenant; a later run with a larger number adds more")
 	flags.StringVar(&o.platformToken, "platform-token", platformNarrow,
@@ -168,7 +168,7 @@ func parseInit(args []string) (initOptions, bool, error) {
 		"make the platform user a new token even when its current one works, for example after a leak; "+
 			"the old token stops working at once")
 	flags.BoolVar(&o.loadImages, "load-images", false,
-		"load the operator and provider images from the local Docker into kind (development)")
+		"load --operator-image and --capmox-image from the local Docker into kind (development)")
 	flags.StringVar(&o.oidc.issuerURL, "oidc-issuer-url", "",
 		"OpenID Connect issuer that workload clusters trust for sign-in (optional)")
 	flags.StringVar(&o.oidc.clientID, "oidc-client-id", "", "client ID of the clusters at the issuer")
@@ -249,8 +249,9 @@ func (o initOptions) run() error {
 	}
 
 	step("Cluster API and the Proxmox provider")
-	if _, err := output("kubectl", flagContext, ctx,
-		"get", "deploy", "-n", "capmox-system", "capmox-controller-manager"); err == nil {
+	if installed, err := output("kubectl", flagContext, ctx,
+		"get", "deploy", "-n", "capmox-system", "capmox-controller-manager",
+		"-o", "jsonpath={.spec.template.spec.containers[?(@.name=='manager')].image}"); err == nil {
 		fmt.Println("  already installed")
 		// After a restart of the management cluster (an appliance reboot or
 		// upgrade) the webhooks of cert-manager and the providers answer
@@ -258,11 +259,7 @@ func (o initOptions) run() error {
 		if err := waitProviders(kubectl); err != nil {
 			return err
 		}
-		if o.capmoxImage != "" {
-			fmt.Printf("  --capmox-image is not applied to an installed provider; to change it: "+
-				"kubectl --context %s -n capmox-system set image deploy/capmox-controller-manager manager=%s\n",
-				ctx, o.capmoxImage)
-		}
+		o.reportCapmoxImage(ctx, installed)
 	} else {
 		cfg, err := clusterctlConfig(o.capmoxImage)
 		if err != nil {
@@ -903,6 +900,24 @@ func clusterctlConfig(capmoxImage string) (string, error) {
 		return "", err
 	}
 	return f.Name(), nil
+}
+
+// reportCapmoxImage says when the installed provider runs another image than
+// --capmox-image: kurnik init does not change it.
+func (o initOptions) reportCapmoxImage(ctx, installed string) {
+	if o.capmoxImage == "" || sameImage(installed, o.capmoxImage) {
+		return
+	}
+	fmt.Printf("  its image stays %s; to change it: "+
+		"kubectl --context %s -n capmox-system set image deploy/capmox-controller-manager manager=%s\n",
+		installed, ctx, o.capmoxImage)
+}
+
+// sameImage compares two references of --capmox-image's form.
+func sameImage(a, b string) bool {
+	ra, na, ta, erra := splitImage(a)
+	rb, nb, tb, errb := splitImage(b)
+	return erra == nil && errb == nil && ra == rb && na == nb && ta == tb
 }
 
 // splitImage splits an image reference into what clusterctl's image override

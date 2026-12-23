@@ -85,7 +85,9 @@ kurnik backup --to /mnt/backups/kurnik --recipients-file /etc/kurnik/backup.pub 
 ```
 
 `--keep N` deletes the oldest archives of this installation there beyond N.
-`kurnik backup -h` lists every option.
+If a CA of your own signed the store's certificate, add
+`--s3-ca-file site-ca.pem`, here and to `kurnik restore`. `kurnik backup -h`
+lists every option.
 
 Back up **often**, at least hourly: a restore brings the management cluster
 back to the moment of the backup, and Proxmox moves on in the meantime (see
@@ -139,6 +141,9 @@ OS disk), each mode 0600:
 
 - `recipients.txt`: the public keys, one per line;
 - `s3-credentials` for an S3 location: one line `access-key:secret-key`;
+- `s3-ca.crt`, only if a CA of your own signed the store's certificate: that CA
+  in PEM. Name it in the `"s3"` block: `"caFile":
+  "/var/lib/kurnik-appliance/backup/s3-ca.crt"`;
 - `config.json`:
 
   ```json
@@ -244,8 +249,10 @@ without those ports cannot get them later, so make it again:
 - **Proxmox may have moved on since the backup.** VMs created after it are not
   known to the restored cluster; look for `kurnik-*` VMs without a `Machine`
   and delete them. A tenant whose Proxmox token was rotated after the backup
-  has a token that Proxmox already deleted; until the operator re-makes it on
-  its own (planned), the tenant's clusters cannot change.
+  has a token that Proxmox already deleted; the operator notices and makes a
+  new one by itself. If you replaced the platform's own token after the backup
+  (`kurnik init --new-platform-token`), run `kurnik init` again with your usual
+  options first.
 - **Backups of clusters made after the backup** look like those of deleted
   clusters: kurnik deletes them a week after the restore, and those of a
   tenant it does not know a week after they were taken. If you need one, copy

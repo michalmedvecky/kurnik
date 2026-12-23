@@ -23,6 +23,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
@@ -34,6 +36,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -50,6 +53,9 @@ type Bucket struct {
 	AccessKey, Secret string
 	// Insecure talks to the store over plain HTTP.
 	Insecure bool
+	// CA is what signed the store's certificate, in PEM; empty means the
+	// authorities the system trusts.
+	CA []byte
 	// Timeout bounds one request, its body included; 0 means none but the
 	// context's.
 	Timeout time.Duration
@@ -71,7 +77,7 @@ func (b *Bucket) url() string {
 }
 
 func (b *Bucket) object(key string) string {
-	return b.url() + "/" + (&url.URL{Path: key}).EscapedPath()
+	return b.url() + "/" + strings.ReplaceAll(awsEscape(key), "%2F", "/")
 }
 
 // do sends one request, with the first size bytes of body, and returns the
@@ -96,7 +102,11 @@ func (b *Bucket) do(ctx context.Context, method, rawURL string, body io.ReaderAt
 		req.ContentLength = size
 	}
 	signV4(req, hex.EncodeToString(sum.Sum(nil)), b.AccessKey, b.Secret, b.region(), time.Now())
-	resp, err := (&http.Client{Timeout: b.Timeout, CheckRedirect: sameMethod}).Do(req)
+	transport, err := transportFor(b.CA)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := (&http.Client{Transport: transport, Timeout: b.Timeout, CheckRedirect: sameMethod}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("the S3 store at %s does not answer: %w", b.Endpoint, err)
 	}
@@ -112,6 +122,40 @@ func (b *Bucket) do(ctx context.Context, method, rawURL string, body io.ReaderAt
 		err = fmt.Errorf("%w: %w", ErrNotFound, err)
 	}
 	return nil, err
+}
+
+// Roots is the pool for a store's CA in PEM, or nil, the system's, for none.
+// With a CA the system's authorities do not count: Mimir takes it the same way.
+func Roots(ca []byte) (*x509.CertPool, error) {
+	if len(ca) == 0 {
+		return nil, nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(ca) {
+		return nil, errors.New("the CA of the S3 store holds no PEM certificate")
+	}
+	return pool, nil
+}
+
+// transports holds a transport for each CA, so that requests share
+// connections. An installation has one store, so there are few.
+var transports sync.Map
+
+func transportFor(ca []byte) (http.RoundTripper, error) {
+	if len(ca) == 0 {
+		return http.DefaultTransport, nil
+	}
+	if t, ok := transports.Load(string(ca)); ok {
+		return t.(*http.Transport), nil
+	}
+	roots, err := Roots(ca)
+	if err != nil {
+		return nil, err
+	}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	shared, _ := transports.LoadOrStore(string(ca), t)
+	return shared.(*http.Transport), nil
 }
 
 // sameMethod refuses a redirect that turns an upload or a deletion into a
