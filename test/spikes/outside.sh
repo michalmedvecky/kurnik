@@ -45,10 +45,13 @@ k -n $NS get secret web-kubeconfig -o jsonpath='{.data.value}' | base64 -d > "$W
 note "== Rancher $RANCHER in a kind cluster of its own, turtles=false"
 kind create cluster --name rancher --wait 3m 2>&1 | tail -3
 KIND_IP="$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' rancher-control-plane)"
+r apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.19.1/cert-manager.yaml >/dev/null
+r -n cert-manager wait deploy --all --for=condition=Available --timeout=5m || fail "no cert-manager"
 helm repo add rancher-latest https://releases.rancher.com/server-charts/latest >/dev/null
 helm --kube-context kind-rancher install rancher rancher-latest/rancher --version $RANCHER -n cattle-system --create-namespace \
   --set hostname=rancher.invalid --set replicas=1 --set ingress.enabled=false --set service.type=LoadBalancer \
   --set features=turtles=false --set bootstrapPassword="$PASS" 2>&1 | grep -v -i password | head -5
+r -n cattle-system get deploy rancher >/dev/null || fail "Rancher not installed"
 until_ok 900 "Rancher runs" r -n cattle-system rollout status deploy/rancher --timeout=5s || fail "no Rancher"
 np="$(r -n cattle-system get svc rancher -o jsonpath='{.spec.ports[?(@.port==443)].nodePort}')"
 sudo ip addr replace "$LB/32" dev kurnikbr0

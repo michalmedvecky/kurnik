@@ -36,7 +36,7 @@ jobs:
     needs: node-image
     strategy:
       fail-fast: false
-      matrix: {part: [c]}
+      matrix: {part: [a, a2, c]}
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -113,7 +113,7 @@ jobs:
 
       - name: Spike
         timeout-minutes: 125
-        run: test/spikes/outside.sh 2>&1 | tee "$WORK/logs/80-spike.log"
+        run: test/spikes/$([ "$PART" = c ] && echo outside || echo ready).sh 2>&1 | tee "$WORK/logs/80-spike.log"
 
       - name: Results 1
         if: always()
