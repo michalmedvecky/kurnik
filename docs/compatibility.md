@@ -11,6 +11,17 @@ together on a Proxmox VE in CI, except where a row says otherwise.
 | Proxmox VE | 9.2 or later, with `libpve-access-control` 9.2.3 or later. CI runs one node with the newest packages of Proxmox VE 9; several nodes are not tested there. |
 | Management host | Linux on amd64 with Docker, [kind](https://kind.sigs.k8s.io) v0.33.0, `clusterctl` v1.15.0 |
 
+## Not tested yet
+
+The tests in CI run on one Proxmox node with local storage. These should work,
+but are not proven:
+
+- several Proxmox nodes: spreading of node VMs, live migration, restart by
+  Proxmox HA after a host fails;
+- volumes on shared LVM (iSCSI or Fibre Channel) that move to another Proxmox
+  node. Creating, attaching and expanding them worked in a trial on one node;
+- other shared storage, such as Ceph or NFS.
+
 ## Clusters
 
 | | Newest classes `standard-v0.6.0`, `hosted-v0.2.0` |

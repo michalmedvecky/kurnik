@@ -113,7 +113,7 @@ with it. Code font only when it means the command.
 | Secrets with a Proxmox token | `proxmox-<component>`: `proxmox-capmox`, `proxmox-csi`, `proxmox-ccm` |
 | Other objects kurnik creates in a tenant namespace | start with `kurnik-`, or are named after their cluster as Cluster API does (`<cluster>-kubeconfig`) |
 | `Volume` objects | the name of the disk on Proxmox, `vm-<controllerVMID>-pvc-<uid>` |
-| Classes | `<class>-v<release>`, see decision 0018 (in the pull request of the cluster class contract) |
+| Classes | `<class>-v<release>`, see decisions [0018](decisions/0018-class-names-carry-the-release.md) and 0033 |
 | Field manager for server-side apply | `kurnik-<component>` |
 
 A user's `Cluster` may not have a name that starts with `kurnik-` or
