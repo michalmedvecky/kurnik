@@ -205,7 +205,13 @@ func (l *lab) etcdLossCheck(cluster string, wl func(stdin string, args ...string
 		return l.nodesAndMachines(cluster, len(names)+1, wl)
 	})
 	close(stop)
-	measured(t, "silent from the loss to the end of the restore: API %s; application %s", silences(<-api), silences(<-app))
+	appSilent := <-app
+	measured(t, "silent from the loss to the end of the restore: API %s; application %s", silences(<-api), silences(appSilent))
+	for _, s := range appSilent {
+		if s.lasted() > maxSilence {
+			t.Errorf("the application did not answer for %s although its node was not touched", s.lasted().Round(time.Second))
+		}
+	}
 	l.eventually("a pod starts with the data of its volume", 10*time.Minute, func() string {
 		if out, err := wl("", "rollout", "restart", "deploy/smoke"); err != nil {
 			return out

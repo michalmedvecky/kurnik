@@ -381,6 +381,9 @@ func autoscalerPod(namespace, cluster string) corev1.PodSpec {
 				// A raised minimum takes effect without a pending pod.
 				"--enforce-node-group-min-size=true",
 				"--leader-elect=false",
+				// A node has it until Cilium runs there. It says nothing about
+				// the nodes to come, so do not add more for it.
+				"--startup-taint=node.cilium.io/agent-not-ready",
 			},
 			Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: port}},
 			LivenessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{

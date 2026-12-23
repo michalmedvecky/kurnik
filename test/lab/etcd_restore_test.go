@@ -141,7 +141,13 @@ func (l *lab) etcdRestoreCheck(cluster string, wl func(stdin string, args ...str
 		return ""
 	})
 	close(done)
-	measured(t, "silent during the restore: API %s; application %s", silences(<-api), silences(<-app))
+	appSilent := <-app
+	measured(t, "silent during the restore: API %s; application %s", silences(<-api), silences(appSilent))
+	for _, s := range appSilent {
+		if s.lasted() > maxSilence {
+			t.Errorf("the application did not answer for %s although its node was not touched", s.lasted().Round(time.Second))
+		}
+	}
 
 	saved := slices.IndexFunc(snapshots(), func(s kurnikv1.EtcdSnapshot) bool { return s.Spec.Reason == etcdarchive.ReasonRestore })
 	if saved < 0 {

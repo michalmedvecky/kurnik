@@ -16,7 +16,7 @@ kind: Cluster
 metadata: { name: web, namespace: tenant-team-a }
 spec:
   topology:
-    classRef: { name: standard-v0.7.0, namespace: kurnik-system }
+    classRef: { name: standard-v0.8.0, namespace: kurnik-system }
     version: v1.36.7
     controlPlane: { replicas: 1 }
     workers:

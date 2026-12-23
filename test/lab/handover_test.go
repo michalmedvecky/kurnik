@@ -99,7 +99,7 @@ func (l *lab) addressHandoverCheck(cluster, smoke string, wl func(string, ...str
 		}
 		return ""
 	})
-	// The old lease would have run out by then.
+	// What comes late, comes by then.
 	time.Sleep(time.Minute)
 	close(stop)
 	silent := <-done

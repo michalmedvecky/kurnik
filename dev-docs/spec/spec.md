@@ -86,7 +86,7 @@ kubectl apply -f cluster.yaml      # a new Kubernetes cluster exists a few minut
 | Autoscaling | `cluster-autoscaler`, Cluster API provider | min/max and capacity annotations on node pools |
 | Node ↔ VM integration | `proxmox-cloud-controller-manager` | provider ID, region and zone labels, node cleanup; runs in the management cluster (section 6) |
 | Persistent volumes | `proxmox-csi-plugin` | shared storage is region-scoped; expansion supported; snapshots need `root@pam` and are not in 0.1; shared LVM not documented, see section 6. Controller in the management cluster, node plugin in the workload cluster |
-| Pod network, LoadBalancer | Cilium (CNI, LB IPAM, L2 announcements) | MetalLB as a documented alternative |
+| Pod network, LoadBalancer | Cilium (CNI, LB IPAM), MetalLB (L2 announcements) | MetalLB announces because it goes on without the cluster's API (decision 0043) |
 | API server address | kube-vip | static pod on control-plane nodes |
 | Offline bundle | Hauler; `clusterctl` with a local provider repository | |
 
@@ -353,9 +353,9 @@ management cluster itself. The quota charges a hosted cluster a fixed amount for
 
 - Node addresses come from the tenant's `InClusterIPPool`. One more address per cluster with its own control-plane
   VMs is the API server's (kube-vip); the operator claims it from the same pool when the cluster is admitted.
-- Services of type LoadBalancer get addresses through Cilium LB IPAM with L2 announcements. A cluster asks for a number
+- Services of type LoadBalancer get addresses through Cilium LB IPAM; MetalLB announces them (layer 2). A cluster asks for a number
   of them (a class variable with a small default); the operator claims that many from the tenant's
-  `loadBalancerAddresses` and renders the Cilium pool from the claimed addresses. Nothing is sliced in advance.
+  `loadBalancerAddresses` and renders the pools of both from the claimed addresses. Nothing is sliced in advance.
 - The API server of a hosted cluster has an address from the environment's `hostedControlPlaneAddresses`, in the
   management network, or two ports on the management host's address while the management cluster runs in kind
   (section 4a, decision 0037).
