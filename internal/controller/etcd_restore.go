@@ -99,8 +99,8 @@ const (
 	// slow cluster is begun twice and may wait for two other slow ones.
 	saveFor = quickTime + 3*snapshotTime + 2*time.Minute
 	// askAfter is when a restore stops waiting for a cluster that is dead. It
-	// asks for askFor only: a cluster that answered then and is silent for a
-	// moment later is not to be restored without its snapshot.
+	// asks for askFor only, not all the time until saveFor: that would be many
+	// more chances to take a short silence for death.
 	askAfter = snapshotTime + time.Minute
 	askFor   = time.Minute
 	// downloadFor is the longest S3 allows. The object is deleted long before.
