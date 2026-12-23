@@ -29,7 +29,7 @@ Every check that is not in this table passes. The verdicts:
 
 | Checks | Class | Verdict | Why |
 | --- | --- | --- | --- |
-| 1.1.9, 1.1.10 | standard | not applicable | The check looks for files of a network plugin that Cilium does not write. |
+| 1.1.9, 1.1.10 | standard | accepted | The check does not look where the network's file is. Cilium writes it, `/etc/cni/net.d/05-cilium.conflist`, as root with mode 600, which is what the benchmark asks for. |
 | 1.1.12 | standard | accepted | kubeadm runs etcd as root, so root owns its data. Nobody else can read the directory (1.1.11 passes). |
 | 1.2.1 | standard, hosted | accepted | Health checks and joining nodes ask the API server before they have an identity. Without a sign-in one gets health, the version and the public cluster information, nothing else. |
 | 1.2.9 | standard, hosted | accepted | Kubernetes limits requests by priority and fairness instead, which is on by default. |
