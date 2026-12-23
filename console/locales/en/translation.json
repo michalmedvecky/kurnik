@@ -15,6 +15,7 @@
   "Change quota": "Change quota",
   "No tenants yet.": "No tenants yet.",
   "Proxmox environment {{name}}": "Proxmox environment {{name}}",
+  "Proxmox VE {{version}}, one node without a cluster": "Proxmox VE {{version}}, one node without a cluster",
   "Proxmox VE {{version}}, cluster {{cluster}}": "Proxmox VE {{version}}, cluster {{cluster}}",
   "Node": "Node",
   "Online": "Online",

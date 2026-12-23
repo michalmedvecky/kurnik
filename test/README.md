@@ -58,6 +58,12 @@ restores the snapshot from before the upgrade or, with
 `KURNIK_LAB_MIXED_OS=1`, adds a pool of the other operating system. The
 hosted cluster's test upgrades its workers with the same variable.
 
+`lab/conformance_test.go` (`KURNIK_LAB_CONFORMANCE=1`) runs the conformance
+tests of Kubernetes with
+[hydrophone](https://github.com/kubernetes-sigs/hydrophone) against a new
+cluster with two workers. `.github/workflows/conformance.yml` runs it weekly
+for the classes `standard` and `hosted`.
+
 `lab/sizing_test.go` (`KURNIK_LAB_SIZING=1`) measures what managed monitoring
 costs on an installation, for `docs/monitoring-sizing.md`: series and
 collector memory per cluster, and memory, CPU and volume use of Mimir, the

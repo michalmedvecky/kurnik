@@ -441,7 +441,8 @@ export function ClusterDetail() {
   const [upgrading, setUpgrading] = useState(false);
   const [scheduling, setScheduling] = useState(false);
   const [restoring, setRestoring] = useState<EtcdSnapshotObject | null>(null);
-  if (found && !cluster) {
+  // A refused read gives an empty list and the error.
+  if (found && !cluster && !error) {
     return (
       <SectionBox title={name}>
         <Alert severity="info">

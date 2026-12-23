@@ -42,11 +42,11 @@ func (l *lab) inConsole(cluster, action string, args ...string) (finished func()
 	t := l.t
 	t.Helper()
 	context := os.Getenv("KURNIK_LAB_CONSOLE_CONTEXT")
-	cmd := exec.CommandContext(t.Context(), "node", append([]string{"scripts/drive.mjs", console(), context, l.ns, cluster, action},
+	cmd := exec.CommandContext(t.Context(), "node", append([]string{"scripts/drive.mjs", context, l.ns, cluster, action},
 		args...)...)
 	cmd.Dir = "../../console"
 	// The browser gives up well before go test does.
-	cmd.Env = append(os.Environ(), "FOLLOW_MINUTES=45")
+	cmd.Env = append(os.Environ(), "FOLLOW_MINUTES=45", "CONSOLE_URL="+console())
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()

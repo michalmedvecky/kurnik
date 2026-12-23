@@ -18,10 +18,11 @@
 // buttons, and follows on the page what comes of it. For the end-to-end suite
 // (test/lab) and for trying a change against any API server.
 //
-//   node scripts/drive.mjs URL CONTEXT NAMESPACE CLUSTER ACTION
+//   CONSOLE_URL=... node scripts/drive.mjs CONTEXT NAMESPACE CLUSTER ACTION
 //
-// URL is where Headlamp serves the console and CONTEXT the kubeconfig context
-// it signs in with. ACTION is one of
+// CONSOLE_URL is what `kurnik console` prints, without the last slash. It is not
+// an argument, because every user of the machine sees those. CONTEXT is the
+// kubeconfig context to work as. ACTION is one of
 //   schedule HOURS KEEP   changes the backup schedule
 //   upgrade VERSION       upgrades Kubernetes and follows until all nodes are done
 //   move CLASS            moves to the class and follows until the move is over
@@ -33,7 +34,8 @@
 // screenshots, FOLLOW_MINUTES how long to follow (60).
 import puppeteer from 'puppeteer-core';
 
-const [url, context, namespace, cluster, action, ...args] = process.argv.slice(2);
+const url = process.env.CONSOLE_URL;
+const [context, namespace, cluster, action, ...args] = process.argv.slice(2);
 const actions = {
   schedule: {
     open: 'Change the schedule',
@@ -65,8 +67,10 @@ const actions = {
   },
 };
 const act = actions[action];
-if (!act || !args[0] || (action === 'schedule' && !args[1])) {
-  console.error('usage: drive.mjs URL CONTEXT NAMESPACE CLUSTER schedule|upgrade|move|restore ...');
+if (!url || !act || !args[0] || (action === 'schedule' && !args[1])) {
+  console.error(
+    'usage: CONSOLE_URL=... drive.mjs CONTEXT NAMESPACE CLUSTER schedule|upgrade|move|restore ...'
+  );
   process.exit(2);
 }
 

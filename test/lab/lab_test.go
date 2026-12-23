@@ -38,8 +38,8 @@ limitations under the License.
 // (KURNIK_LAB_MOVE=1) and TestEtcdRestore (KURNIK_LAB_ETCD_RESTORE=1) three
 // control-plane nodes; run those tests alone (-run) then.
 //
-// Optional: KURNIK_LAB_CONSOLE=http://127.0.0.1:4466 is where the web console is
-// served. TestClassMove and TestKubernetesUpgrade then work in it with a
+// Optional: KURNIK_LAB_CONSOLE is the address that kurnik console prints, without
+// the last slash. TestClassMove and TestKubernetesUpgrade then work in it with a
 // browser, signed in with the kubeconfig context KURNIK_LAB_CONSOLE_CONTEXT, a
 // user in KURNIK_LAB_OWNER_GROUP. Needs Node.js, Chrome and npm ci in console/.
 //
@@ -900,8 +900,13 @@ func (l *lab) clusterFile(name string, workers int) string {
     - {name: workerSize, value: {vcpus: 4, memoryGiB: %[1]s, diskGiB: 60}}
 `, m)
 	}
+	return atVersion(f)
+}
+
+// atVersion sets KURNIK_LAB_KUBERNETES_VERSION, if given, in a cluster's file.
+func atVersion(f string) string {
 	if v := os.Getenv("KURNIK_LAB_KUBERNETES_VERSION"); v != "" {
-		f = strings.Replace(f, "version: v1.36.7", "version: "+v, 1)
+		return strings.Replace(f, "version: v1.36.7", "version: "+v, 1)
 	}
 	return f
 }
