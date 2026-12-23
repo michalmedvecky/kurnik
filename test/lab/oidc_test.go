@@ -65,6 +65,7 @@ func (l *lab) signInChecks(issuer string, wl func(string, ...string) (string, er
 	if out, err := asOther("get", "nodes"); err == nil || !strings.Contains(out, "Forbidden") {
 		t.Errorf("a user outside the owners' group lists nodes: %v %.300s", err, out)
 	}
+	l.kubeconfigChecks(owner)
 }
 
 // signedIn signs a user in at the identity provider and returns a kubectl
@@ -97,7 +98,6 @@ current-context: x
 		out, err := exec.Command("kubectl", append([]string{"--kubeconfig", kubeconfig}, args...)...).CombinedOutput()
 		return strings.TrimSpace(string(out)), err
 	}
-	l.kubeconfigChecks(owner)
 }
 
 // kubeconfigChecks uses the files that kurnik kubeconfig writes for cluster
