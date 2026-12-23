@@ -37,14 +37,15 @@ fail() { note "STOP  $*"; diag; exit 1; }
 cond() { k -n $NS get cluster "$1" -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason} {.message}{"\n"}{end}'; }
 
 # An address for the Service $1 of namespace $2, as an administrator's load
-# balancer would give it; kind has none. Also for calls from kind itself.
+# balancer would give it; kind has none.
 expose() {
   local np; np="$(k -n "$2" get svc "$1" -o jsonpath='{.spec.ports[?(@.port==443)].nodePort}')"
   sudo ip addr replace "$LB/32" dev kurnikbr0
   for chain in PREROUTING OUTPUT; do
     sudo iptables -t nat -I $chain -d "$LB" -p tcp --dport 443 -j DNAT --to-destination "$KIND_IP:$np"
   done
-  sudo iptables -t nat -I POSTROUTING -s "$KIND_IP" -d "$KIND_IP" -j MASQUERADE
+  # Inside kind, kube-proxy answers for the address, as with a real load balancer.
+  k -n "$2" patch svc "$1" --subresource=status --type=merge -p "{\"status\":{\"loadBalancer\":{\"ingress\":[{\"ip\":\"$LB\"}]}}}"
 }
 cluster() { # name workers
   cat <<EOT
@@ -104,7 +105,7 @@ data:
 EOT
 T0=$SECONDS
 helm --kube-context kind-kurnik install rancher rancher-latest/rancher --version $RANCHER -n cattle-system \
-  --set hostname=rancher.invalid --set replicas=1 --set ingress.enabled=false --set service.type=NodePort \
+  --set hostname=rancher.invalid --set replicas=1 --set ingress.enabled=false --set service.type=LoadBalancer \
   --set bootstrapPassword="$PASS" 2>&1 | grep -v -i password | head -5
 until_ok 900 "Rancher runs" k -n cattle-system rollout status deploy/rancher --timeout=5s || fail "no Rancher"
 expose rancher cattle-system
@@ -122,8 +123,11 @@ if [ "$PART" = b ]; then
   capi_state
   show k -n $NS get clusters,machines
   show cond web
+  show k get clusterrolebinding capi-manager-rolebinding -o jsonpath='{.roleRef.name} {.subjects}'
+  show k get clusterrole capi-aggregated-manager-role -o jsonpath='{.aggregationRule} rules {.rules}'
 fi
 until_ok 120 "the address answers from the runner" curl -skf "https://$LB/ping"
+until_ok 120 "and from the management cluster" docker exec kurnik-control-plane curl -skf -m 5 "https://$LB/ping" || fail "the rig is broken"
 
 note "== what Rancher does to the tenant's namespace, without any import"
 show k get namespace $NS -o jsonpath='labels {.metadata.labels} annotations {.metadata.annotations} finalizers {.metadata.finalizers}'
@@ -239,6 +243,18 @@ if kurnik init --environment "$WORK/environment.yaml" --token-file "$WORK/token"
   note "FAIL  kurnik init"; show tail -8 "$WORK/logs/70-init-again.log"; fi
 capi_state
 show k -n $NS get clusters,machines
+show k get clusterrolebinding capi-manager-rolebinding -o jsonpath='{.roleRef.name} {.subjects}'
+
+note "== repair: kurnik's Cluster API core applied over what is left"
+clusterctl generate provider --core cluster-api:v1.15.0 --target-namespace capi-system > /tmp/core.yaml || note "FAIL  clusterctl generate"
+k apply --server-side --force-conflicts -f /tmp/core.yaml > /tmp/apply.log 2>&1 && note "ok    applied" || { note "FAIL  apply"; show tail -5 /tmp/apply.log; }
+k -n capi-system rollout restart deploy/capi-controller-manager
+until_ok 180 "Cluster API runs" k -n capi-system rollout status deploy/capi-controller-manager --timeout=5s
+sleep 60
+capi_state
+show errs capi-system deploy/capi-controller-manager
+cluster web 1 > /tmp/web.yaml; owner apply -f /tmp/web.yaml || note "FAIL  scaling refused"
+until_ok 300 "scaled down after the repair" sh -c "[ \$(kubectl --kubeconfig $WORK/web.kubeconfig get nodes --no-headers | grep -c .) = 2 ]"
 
 fi
 note "== deletion of an imported cluster"
@@ -246,4 +262,20 @@ t=$SECONDS; owner -n $NS delete cluster web --timeout=10m && note "ok    cluster
   { show k -n $NS get clusters,machines; show k -n $NS get cluster web -o jsonpath='{.metadata.finalizers}'; show errs capi-system deploy/capi-controller-manager; }
 show k get clusters.management.cattle.io
 show sh -c "ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i $WORK/id_ed25519 root@192.0.2.10 qm list 2>/dev/null | awk '{print \$1, \$2, \$3}'"
+if [ "$PART" = a ]; then
+note "== a cluster labelled from the start, deleted when its control plane is dead"
+cluster dead 1 | sed 's/namespace: tenant-rk}/namespace: tenant-rk, labels: {cluster-api.cattle.io\/rancher-auto-import: "true"}}/' > /tmp/dead.yaml
+owner apply -f /tmp/dead.yaml || note "FAIL  refused"
+sel="cluster-api.cattle.io/capi-cluster-owner=dead,cluster-api.cattle.io/capi-cluster-owner-ns=$NS"
+until_ok 1500 "imported by itself" sh -c "kubectl --context kind-kurnik wait clusters.management.cattle.io -l '$sel' --for=condition=Ready --timeout=5s | grep -q met"
+show k -n $NS get machines
+for id in $(pve qm list 2>/dev/null | awk '$2 ~ /^dead-cp/ {print $1}'); do pve qm stop "$id" --skiplock; note "stopped VM $id"; done
+until_ok 900 "control plane not available" k -n $NS wait cluster/dead --for=condition=ControlPlaneAvailable=False --timeout=5s || show cond dead
+t=$SECONDS; owner -n $NS delete cluster dead --timeout=12m && note "ok    cluster dead deleted in $((SECONDS - t))s" || {
+  show k -n $NS get clusters,machines; show k -n $NS get cluster dead -o jsonpath='{.metadata.finalizers}'
+  show cond dead; show errs cattle-turtles-system deploy/rancher-turtles-controller-manager
+  owner -n $NS patch cluster dead --type=merge -p '{"metadata":{"finalizers":null}}' && note "ok    the owner removed the finalizer by hand" || note "FAIL  the owner may not remove it"
+  until_ok 60 "cluster dead gone" sh -c "! kubectl --context kind-kurnik -n $NS get cluster dead"; }
+show k get clusters.management.cattle.io
+fi
 note done
