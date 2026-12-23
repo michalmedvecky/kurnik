@@ -7,6 +7,8 @@ this folder: if they have to read code, the page is wrong.
 - [Install kurnik, step by step](install.md): from an empty Proxmox VE to
   two isolated tenants with clusters, an app, monitoring and the console,
   with a check after every step. Start here.
+- [Tested versions](compatibility.md): Proxmox VE, Kubernetes and the main
+  parts kurnik installs.
 - [Troubleshooting](troubleshooting.md): known failures and their fixes.
 - [Quick start](poc-quickstart.md): the reference behind the install page,
   each feature in depth.
@@ -28,5 +30,7 @@ this folder: if they have to read code, the page is wrong.
   settings for a running cluster, in place.
 - [Backups of your clusters](cluster-backup.md): the etcd snapshots kurnik
   takes of every tenant cluster, where they go, and how to restore a cluster.
+- [CIS Kubernetes Benchmark](cis-benchmark.md): what an auditor's checks find in
+  a new cluster, and why.
 - [Install with the appliance](appliance.md): import the kurnik VM into
   Proxmox and install from a web wizard.

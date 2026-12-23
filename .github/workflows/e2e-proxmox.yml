@@ -3,14 +3,16 @@ name: End-to-end on nested Proxmox
 # The lab suite (test/lab) against a throwaway Proxmox VE 9 that runs in a
 # privileged container on the runner; see test/nested/README.md.
 
+# Of the documentation, only what the suite reads starts it.
 on:
-  # The console and the full install have their own workflows, and nothing of
-  # them runs in the suite.
+  # The console has its own workflow. Two legs work in it, but a change of the
+  # console alone does not take the whole suite. The full install has its own
+  # workflow too, and the suite uses nothing of it.
   push:
     branches: [main]
-    paths-ignore: ['docs/**', 'dev-docs/**', 'console/**', 'test/full-install/**', '.github/workflows/full-install.yml', '**.md']
+    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!test/full-install/**', '!.github/workflows/full-install.yml', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
   pull_request:
-    paths-ignore: ['docs/**', 'dev-docs/**', 'console/**', 'test/full-install/**', '.github/workflows/full-install.yml', '**.md']
+    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!test/full-install/**', '!.github/workflows/full-install.yml', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
   workflow_dispatch:
 
 permissions: {}
@@ -77,17 +79,19 @@ jobs:
           - { suite: ubuntu, node_os: ubuntu }
           - { suite: flatcar, node_os: flatcar, image: flatcar-next }
           # A running cluster moves to a newer class release (decision 0038).
-          - { suite: move, node_os: ubuntu }
+          # Its owner works in the web console, with a browser.
+          - { suite: move, node_os: ubuntu, console: true }
           # The same with three control-plane nodes, which are smaller to fit.
           - { suite: move-ha, node_os: ubuntu, control_planes: 3, memory: 2 }
           # Restores of such a cluster's etcd (decision 0039), also after most
-          # of it is lost, from an S3 store outside the installation. On Flatcar:
-          # three control-plane nodes on Ubuntu are in move-ha.
-          - { suite: restore-ha, node_os: flatcar, control_planes: 3, memory: 2, site_s3: true }
+          # of it is lost, from an S3 store outside the installation. On
+          # Flatcar in pull requests, on Ubuntu on main.
+          - { suite: restore-ha, node_os: "${{ github.event_name == 'push' && 'ubuntu' || 'flatcar' }}", control_planes: 3, memory: 2, site_s3: true }
           # A hosted control plane (class hosted), on its own runner.
           - { suite: hosted, node_os: ubuntu, next: ubuntu }
           # A running cluster goes to the next Kubernetes version.
-          - { suite: upgrade-ubuntu, node_os: ubuntu, next: ubuntu }
+          # In the web console too, as is the restore after it.
+          - { suite: upgrade-ubuntu, node_os: ubuntu, next: ubuntu, console: true }
           # Then it gets a pool of Ubuntu nodes too.
           - { suite: upgrade-flatcar, node_os: flatcar, next: flatcar ubuntu }
     permissions:
@@ -226,6 +230,32 @@ jobs:
           user="$(kubectl -n kurnik-system get secret "$secret" -o go-template='{{.data.token | base64decode}}')"
           echo "The operator's token: $user"
           [[ "$user" =~ ^kurnik-[a-z0-9]+-platform@pve! ]]
+
+      - name: Setup Node
+        if: matrix.console
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+
+      - name: Start the web console for an owner
+        if: matrix.console
+        run: |
+          {
+            docker build -q -t kurnik-console:dev console
+            docker builder prune -af >/dev/null
+            (cd console && npm ci --no-audit --no-fund)
+            mkdir -p "$WORK/owner"
+            (cd console && scripts/owner-context ci-owner e2e-owner ci-owners "$WORK/owner")
+            kurnik console --image kurnik-console:dev --context ci-owner
+          } 2>&1 | tee "$WORK/logs/75-console.log"
+          url="$(sed -n 's|^The console is at \(http://127.0.0.1:4466/[0-9a-f]*\)/ .*|\1|p' "$WORK/logs/75-console.log")"
+          [ -n "$url" ]
+          mkdir -p "$WORK/logs/console"
+          {
+            echo "KURNIK_LAB_CONSOLE=$url"
+            echo "KURNIK_LAB_CONSOLE_CONTEXT=ci-owner"
+            echo "SHOTS=$WORK/logs/console"
+          } >> "$GITHUB_ENV"
 
       - name: A service in another tenant
         # Its VM takes memory, and only the lifecycle test asks for it.

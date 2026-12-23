@@ -24,7 +24,9 @@ import {
 import {
   backupSchedule,
   backupUsage,
+  droppedBy,
   formatBytes,
+  scheduleChange,
   snapshotsOf,
   snapshotsOfDeleted,
 } from './backups';
@@ -68,6 +70,7 @@ import {
   parseRefusedAnnotation,
   parseWarningHeader,
 } from './reasons';
+import { upgradeOf, upgradeVersions } from './upgrade';
 import { clusterLanding, ownedTenants } from './whoami';
 
 describe('reasons', () => {
@@ -692,6 +695,68 @@ describe('backups', () => {
       '10.0 GiB',
       '150 MiB',
     ]);
+  });
+});
+
+describe('backup schedule', () => {
+  const cluster = (annotations: Record<string, string>): ClusterObject => ({
+    metadata: { name: 'web', annotations },
+    spec: {},
+  });
+  const hours = 'kurnik.run/etcd-backup-every-hours';
+  const keep = 'kurnik.run/etcd-backup-keep';
+  it('writes only what changes', () => {
+    expect(scheduleChange(cluster({}), { hours: '6', keep: '28' })).toEqual({});
+    expect(scheduleChange(cluster({}), { hours: '12', keep: '28' })).toEqual({ [hours]: '12' });
+    const own = cluster({ [hours]: '12', [keep]: '14' });
+    expect(scheduleChange(own, { hours: '12', keep: '14' })).toEqual({});
+    // Back to the platform's schedule: the annotation goes.
+    expect(scheduleChange(own, { hours: '6', keep: '14' })).toEqual({ [hours]: null });
+    expect(scheduleChange(own, { hours: '12', keep: '0' })).toEqual({ [keep]: '0' });
+    expect(scheduleChange(cluster({ [keep]: '0' }), { hours: '6', keep: '28' })).toEqual({
+      [keep]: null,
+    });
+  });
+  it('counts the backups that a smaller number deletes', () => {
+    const taken = (reason: string) => ({ spec: { reason } } as EtcdSnapshotObject);
+    const own = [taken('scheduled'), taken('before-v1.36.8'), taken('scheduled')];
+    expect(droppedBy(1, own)).toBe(1);
+    expect(droppedBy(2, own)).toBe(0);
+    expect(droppedBy(0, own)).toBe(0);
+  });
+});
+
+describe('upgrades', () => {
+  const offered = ['v1.36.7', 'v1.36.8', 'v1.36.10', 'v1.37.4', 'v1.38.0'];
+  it('offers newer versions, by one minor at most', () => {
+    expect(upgradeVersions('v1.36.7', offered)).toEqual(['v1.36.8', 'v1.36.10', 'v1.37.4']);
+    expect(upgradeVersions('1.36.10', offered)).toEqual(['v1.37.4']);
+    expect(upgradeVersions('v1.35.2', offered)).toEqual(['v1.36.7', 'v1.36.8', 'v1.36.10']);
+    expect(upgradeVersions('v1.38.0', offered)).toEqual([]);
+    expect(upgradeVersions('', offered)).toEqual([]);
+  });
+  it('reads how far an upgrade is from the nodes', () => {
+    const cluster = (status: 'True' | 'False'): ClusterObject => ({
+      metadata: { name: 'web' },
+      spec: { topology: { classRef: { name: 'standard-v0.6.0' }, version: 'v1.37.4' } },
+      status: { conditions: [{ type: 'TopologyReconciled', status, message: 'waits' }] },
+    });
+    const at = (...versions: string[]) =>
+      versions.map((version, i) => ({
+        metadata: { name: `m${i}` },
+        spec: { clusterName: 'web', version },
+        status: { phase: 'Running' },
+      }));
+    const some = at('v1.37.4', 'v1.36.7', 'v1.36.7');
+    const progress = { to: 'v1.37.4', done: 1, old: 2, message: 'waits' };
+    expect(upgradeOf(cluster('False'), some)).toEqual(progress);
+    // A node that only starts has not done it.
+    some[0].status.phase = 'Provisioning';
+    expect(upgradeOf(cluster('False'), some)).toEqual({ ...progress, done: 0 });
+    expect(upgradeOf(cluster('True'), at('v1.36.7'))?.message).toBeNull();
+    expect(upgradeOf(cluster('False'), at('v1.37.4', '1.37.4'))).toBeNull();
+    expect(upgradeOf(cluster('False'), [])).toBeNull();
+    expect(upgradeOf(cluster('False'), null)).toBeNull();
   });
 });
 

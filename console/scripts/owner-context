@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Adds a context to the current kubeconfig that signs in to the present
+# context's cluster as a user in a group, with a client certificate of the
+# cluster's CA, as an owner gets one from the platform.
+#
+#   scripts/owner-context CONTEXT USER GROUP DIRECTORY
+#
+# DIRECTORY keeps the key and the certificate, which the context names; kurnik
+# console reads them into its copy. Needs a cluster admin and openssl.
+set -euo pipefail
+context="$1" user="$2" group="$3" dir="$4"
+csr="$context"
+
+openssl req -new -newkey rsa:2048 -nodes -keyout "$dir/$context.key" -out "$dir/$context.csr" \
+  -subj "/O=$group/CN=$user" 2>/dev/null
+kubectl delete csr "$csr" --ignore-not-found >/dev/null
+kubectl create -f - >/dev/null <<YAML
+apiVersion: certificates.k8s.io/v1
+kind: CertificateSigningRequest
+metadata: {name: $csr}
+spec:
+  request: $(base64 -w0 <"$dir/$context.csr")
+  signerName: kubernetes.io/kube-apiserver-client
+  usages: [client auth]
+YAML
+kubectl certificate approve "$csr" >/dev/null
+for _ in $(seq 30); do
+  kubectl get csr "$csr" -o jsonpath='{.status.certificate}' | base64 -d >"$dir/$context.crt"
+  [ -s "$dir/$context.crt" ] && break
+  sleep 1
+done
+[ -s "$dir/$context.crt" ] || { echo "the certificate for $user was not signed" >&2; exit 1; }
+kubectl delete csr "$csr" >/dev/null
+cluster="$(kubectl config view --minify -o jsonpath='{.contexts[0].context.cluster}')"
+kubectl config set-credentials "$context" \
+  --client-certificate="$dir/$context.crt" --client-key="$dir/$context.key" >/dev/null
+kubectl config set-context "$context" --cluster="$cluster" --user="$context" >/dev/null

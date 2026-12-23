@@ -37,7 +37,7 @@ tools) # a new login, as the page asks
   sysctl fs.inotify.max_user_instances; docker buildx version
   sed -n '/^sudo tee .*kurnik-routes.service/,/^sudo systemctl daemon-reload/p' ~/install.md > /tmp/routes.sh
   bash -e /tmp/routes.sh && ok "routes unit installed from the page's block"
-  git clone -q "https://github.com/$2" ~/src/kurnik && cd ~/src/kurnik && git checkout -q "$3" || exit 1
+  git clone -q "https://github.com/$2" ~/src/kurnik && cd ~/src/kurnik && git fetch -q origin "$3" && git checkout -q FETCH_HEAD || exit 1
   go build -o ~/.local/bin/kurnik ./cmd/kurnik && ok "CLI built" || bad "go build"
   make docker-build IMG=kurnik-operator:dev >/tmp/op.log 2>&1 && ok "operator image" || { bad "operator image"; tail /tmp/op.log; }
   docker build -t kurnik-console:dev console/ >/tmp/con.log 2>&1 && ok "console image" || { bad "console image"; tail /tmp/con.log; }

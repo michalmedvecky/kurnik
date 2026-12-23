@@ -4,7 +4,9 @@ set -u
 . ~/kurnik-install/lib.sh
 # DEVIATION: the commit under test, not the newest one.
 logged clone-kurnik git clone "https://github.com/${GITHUB_REPOSITORY:-michalmedvecky/kurnik}" ~/src/kurnik || die "git clone of kurnik"
-[ -z "${GITHUB_SHA:-}" ] || logged checkout git -C ~/src/kurnik checkout "$GITHUB_SHA" || die "git checkout of $GITHUB_SHA"
+if [ -n "${GITHUB_SHA:-}" ]; then
+  logged fetch git -C ~/src/kurnik fetch origin "$GITHUB_SHA" && logged checkout git -C ~/src/kurnik checkout FETCH_HEAD || die "git checkout of $GITHUB_SHA"
+fi
 cd ~/src/kurnik || exit 1
 git log -1 --format='kurnik at %h, %cs'
 logged go-build go build -o ~/.local/bin/kurnik ./cmd/kurnik || die "go build of the CLI"

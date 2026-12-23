@@ -50,7 +50,9 @@ the last scheduled snapshot is older than twice the interval, and
 ## Change the schedule
 
 A snapshot is taken every 6 hours and 28 are kept, which is a week. The
-cluster's owner can change both with annotations on the `Cluster`:
+cluster's owner can change both, in the [web
+console](poc-quickstart.md#web-console) with **Change the schedule** on the
+cluster's page, or with annotations on the `Cluster`:
 
 ```yaml
 metadata:

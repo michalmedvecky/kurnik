@@ -26,8 +26,8 @@ export const annotationBackupHours = 'kurnik.run/etcd-backup-every-hours';
 export const annotationBackupKeep = 'kurnik.run/etcd-backup-keep';
 
 // What the operator uses when nothing else is set (etcd_backup.go).
-const defaultHours = 6;
-const defaultKeep = 28;
+export const defaultHours = 6;
+export const defaultKeep = 28;
 
 const gib = 1024 ** 3;
 
@@ -45,6 +45,32 @@ export function backupSchedule(c: ClusterObject): { hours: number; keep: number 
     hours: read(annotationBackupHours, defaultHours),
     keep: read(annotationBackupKeep, defaultKeep),
   };
+}
+
+/**
+ * The annotations that give a cluster another schedule; null takes one off.
+ * Only what changes is in it: an owner's value stays as it is written, and
+ * one that equals the platform's needs no annotation. keep 0 turns backups off.
+ */
+export function scheduleChange(
+  c: ClusterObject,
+  want: { hours: string; keep: string }
+): Record<string, string | null> {
+  const now = backupSchedule(c);
+  const change: Record<string, string | null> = {};
+  if (want.hours !== String(now.hours)) {
+    change[annotationBackupHours] = want.hours === String(defaultHours) ? null : want.hours;
+  }
+  if (want.keep !== String(now.keep)) {
+    change[annotationBackupKeep] = want.keep === String(defaultKeep) ? null : want.keep;
+  }
+  return change;
+}
+
+/** How many scheduled snapshots a cluster loses when it keeps only so many. */
+export function droppedBy(keep: number, own: EtcdSnapshotObject[]): number {
+  // 0 turns backups off, and then the platform deletes none.
+  return keep > 0 ? Math.max(0, own.filter(s => s.spec.reason === 'scheduled').length - keep) : 0;
 }
 
 const newestFirst = (a: EtcdSnapshotObject, b: EtcdSnapshotObject) =>

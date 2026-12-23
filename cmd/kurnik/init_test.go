@@ -26,6 +26,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"sigs.k8s.io/yaml"
 )
 
 func TestSplitImage(t *testing.T) {
@@ -49,6 +51,47 @@ func TestSplitImage(t *testing.T) {
 		if _, _, _, err := splitImage(ref); err == nil {
 			t.Errorf("splitImage(%q) succeeded, want an error", ref)
 		}
+	}
+}
+
+func TestClusterctlConfig(t *testing.T) {
+	read := func(capmox string) map[string]map[string]string {
+		t.Helper()
+		f, err := clusterctlConfig(capmox)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Remove(f) }()
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c struct{ Images map[string]map[string]string }
+		if err := yaml.Unmarshal(b, &c); err != nil {
+			t.Fatal(err)
+		}
+		return c.Images
+	}
+	versions := strings.Join(providers, " ")
+	images := read("")
+	if len(images) != len(providers)/2 {
+		t.Errorf("%d images for the providers %s", len(images), versions)
+	}
+	for component, i := range images {
+		// The image is that of the version clusterctl installs: the
+		// component's name without the provider's type, and its version.
+		version, digest, _ := strings.Cut(i["tag"], "@")
+		provider := component
+		for _, kind := range []string{"bootstrap-", "control-plane-", "infrastructure-", "ipam-", "addon-"} {
+			provider = strings.TrimPrefix(provider, kind)
+		}
+		if len(digest) != len("sha256:")+64 || !strings.Contains(versions, " "+provider+":"+version) {
+			t.Errorf("%s: %v", component, i)
+		}
+	}
+	i := read("localhost/capmox:v1")[imageCAPMOX]
+	if i["repository"] != "localhost" || i["name"] != "capmox" || i["tag"] != "v1" {
+		t.Errorf("--capmox-image became %v", i)
 	}
 }
 
@@ -160,13 +203,16 @@ func TestApplyClassesOrderAndFailures(t *testing.T) {
 	var applied []string
 	kubectl := func(args ...string) error {
 		f := args[len(args)-1]
+		if strings.Contains(f, "standard-v0.1.0") {
+			t.Errorf("%s is put back", f)
+		}
 		applied = append(applied, f)
 		if strings.Contains(f, "/classes/") {
 			return errors.New("field is immutable")
 		}
 		return nil
 	}
-	err := applyClasses(kubectl, "/bundle", false)
+	err := applyClasses(kubectl, "/bundle", false, []string{"standard-v0.1.0"})
 	firstClass := slices.IndexFunc(applied, func(f string) bool { return strings.Contains(f, "/classes/") })
 	lastAddon := -1
 	for i, f := range applied {

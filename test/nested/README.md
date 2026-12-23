@@ -21,11 +21,17 @@ join in time.
 The suite runs in several legs, side by side: with Ubuntu nodes and with
 Flatcar nodes (`KURNIK_LAB_NODE_OS`), with the class move test alone
 (`TestClassMove`; `move-ha` with three control-plane nodes), with restores of
-such a cluster's etcd, on Flatcar, from a site's own S3 store (`restore-ha`,
-`TestEtcdRestore`), with a hosted control plane, and one that upgrades
+such a cluster's etcd from a site's own S3 store (`restore-ha`, `TestEtcdRestore`; on Flatcar
+in pull requests, on Ubuntu on `main`), with a hosted control plane, and one that upgrades
 Kubernetes for each operating system. The last three also import the node
 templates of the next version (VMIDs 7003 and 7004) and set
 `KURNIK_LAB_UPGRADE_TO`.
+
+In the legs `move` and `upgrade-ubuntu` the tenant's owner works in the web
+console (`KURNIK_LAB_CONSOLE`): a browser starts the moves, the upgrade, a new
+backup schedule and the restore, and follows them on the cluster's page
+(`console/scripts/drive.mjs`). The other legs do the same with `kubectl` and
+`kurnik`. A change of the console alone does not start this workflow.
 
 CI installs what a real installation has: managed monitoring at 192.0.2.1,
 sized for 20000 series; an identity provider (Dex, `idp.sh`), at which the
@@ -33,10 +39,11 @@ suite signs in to the workload cluster as an owner and as a stranger; and
 the narrow platform token, which `kurnik init` makes with the setup token.
 Pinned here: the Debian, Dex, Garage and nginx images by digest, `clusterctl` and the
 Proxmox keyring by checksum, image-builder and CAPMOX by release tag. The
-images kurnik installs and the suite's own are pinned by tag. Proxmox's
-packages are not pinned: each run gets the current ones, on purpose.
+images kurnik installs are pinned by digest, except those of cert-manager and
+of released add-on sets; the suite's own are pinned by tag. Proxmox's packages are not pinned: each run gets the current ones, on purpose.
 
-The workflow skips pull requests that change only documentation, so do not
+The workflow skips pull requests that change only documentation, except the two
+files the suite reads (the CIS benchmark), so do not
 make its check required as it is.
 
 | Script | Does |

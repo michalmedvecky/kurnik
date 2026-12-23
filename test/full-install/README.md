@@ -2,8 +2,8 @@
 
 Runs [Install kurnik, step by step](../../docs/install.md) as its reader would: every step in one
 installation, five node VMs of the class's default sizes, the console in a browser, a cluster's backup and
-restore, the uninstall. Workflow: `.github/workflows/full-install.yml`, every Saturday and by hand (**Actions**,
-**Full install**, **Run workflow**). Owned by team 5. What a run proves, and what it cannot, is in
+restore, the uninstall. Workflow: `.github/workflows/full-install.yml`, every Saturday, by hand (**Actions**,
+**Full install**, **Run workflow**) and for pull requests that change it. Owned by team 5. What a run proves, and what it cannot, is in
 [install-proof.md](../../dev-docs/install-proof.md).
 
 Two jobs run side by side, on the Proxmox of [`test/nested`](../nested/README.md) and without one:
@@ -20,8 +20,8 @@ Two jobs run side by side, on the Proxmox of [`test/nested`](../nested/README.md
 **When you change `docs/install.md`, change the step's script too.** The scripts read the Kubernetes version,
 the class and the CAPMOX image from the page, and `vm/` runs the page's own blocks for the tools, the inotify limits
 and the routes; the other commands are copies. A new Kubernetes version on the page also needs the default of
-`.github/workflows/node-image.yml`, which builds the image. A run by hand on your branch
-tests the branch's own commit.
+`.github/workflows/node-image.yml`, which builds the image. A run
+tests the commit that started it.
 
 **When a run fails,** GitHub writes to whoever last changed the schedule. The run's annotations name the failed
 checks; its artifacts `transcripts-install` and `transcripts-host` hold every step's output and the console's

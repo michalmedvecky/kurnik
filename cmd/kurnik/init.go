@@ -30,6 +30,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +48,27 @@ var providers = []string{
 	"--infrastructure", "proxmox:v0.9.2",
 	"--ipam", "in-cluster:v1.1.1",
 	"--addon", "helm:v0.6.6",
+}
+
+// imageCAPMOX is clusterctl's name for the Proxmox provider.
+const imageCAPMOX = "infrastructure-proxmox"
+
+// providerImages are the images of the providers above, by clusterctl's name
+// for the component. clusterctl installs them by tag alone; the digest pins
+// them. Upstream's CAPMOX is used without --capmox-image only.
+var providerImages = map[string]string{
+	"cluster-api": "registry.k8s.io/cluster-api/cluster-api-controller:v1.15.0" +
+		"@sha256:7cc145bbe00821bee6a710e29289bedf8f0dc567d2a2f4b57cc292bd81f181db",
+	"bootstrap-kubeadm": "registry.k8s.io/cluster-api/kubeadm-bootstrap-controller:v1.15.0" +
+		"@sha256:e8c30db6bb4d097a6be3fe22020205ff6d57b96576ce16038a6eb1a4c20675a3",
+	"control-plane-kubeadm": "registry.k8s.io/cluster-api/kubeadm-control-plane-controller:v1.15.0" +
+		"@sha256:3d3626bbe5c23949638bb5698bf391e39a014057441e0421ee8102dc9f3b2349",
+	imageCAPMOX: "ghcr.io/ionos-cloud/cluster-api-provider-proxmox:v0.9.2" +
+		"@sha256:682df819bb9a3b42eb12b784e47a29044555cc4d98178c71e220d97a84183252",
+	"ipam-in-cluster": "registry.k8s.io/capi-ipam-ic/cluster-api-ipam-in-cluster-controller:v1.1.1" +
+		"@sha256:49a4cc0c5d7cd8deef20105e71ce168407ddcaab612f5819947163bd4b66ff0b",
+	"addon-helm": "registry.k8s.io/cluster-api-helm/cluster-api-helm-controller:v0.6.6" +
+		"@sha256:7723bae58324592304fea89fd6f46e4252dd9fe3b91a03ea9392819e87fe4164",
 }
 
 const (
@@ -71,8 +93,10 @@ type initOptions struct {
 	oidc             oidcOptions
 	monitoring       monitoringOptions
 	// hosted installs Kamaji for hosted control planes.
-	hosted        bool
-	hostedAddress string
+	hosted bool
+	// allClassReleases puts back what kurnik class prune removed.
+	allClassReleases bool
+	hostedAddress    string
 }
 
 // oidcOptions is the identity provider workload clusters trust (console
@@ -155,6 +179,8 @@ func parseInit(args []string) (initOptions, bool, error) {
 	flags.StringVar(&o.oidc.groupsClaim, "oidc-groups-claim", "", "token claim with the groups (default groups)")
 	flags.StringVar(&o.oidc.caFile, "oidc-ca-file", "",
 		"PEM file with the CA of the issuer's TLS certificate, if it is not a public one")
+	flags.BoolVar(&o.allClassReleases, "all-class-releases", false,
+		"put back the class releases that kurnik class prune removed")
 	flags.BoolVar(&o.hosted, "hosted", false,
 		"install Kamaji and the class hosted-*, whose control planes run in the management cluster, and publish "+
 			"their ports; a later run without it keeps them")
@@ -321,8 +347,7 @@ func (o initOptions) run() error {
 	}
 
 	step("Cluster classes and add-on sets")
-	applyFile := func(args ...string) error { return kubectlUntilWebhooksAnswer(ctx, args...) }
-	if err := applyClasses(applyFile, dir, o.hosted); err != nil {
+	if err := o.installClasses(ctx, dir); err != nil {
 		return err
 	}
 
@@ -493,14 +518,31 @@ func kindCreateArgs(name, image, config string) []string {
 	return args
 }
 
+// installClasses applies the class releases but those that kurnik class prune
+// removed.
+func (o initOptions) installClasses(ctx, dir string) error {
+	installation, err := installationData(ctx)
+	if err != nil {
+		return err
+	}
+	removed := strings.Fields(installation[removedReleases])
+	if len(removed) > 0 {
+		fmt.Printf("  Left out, removed by kurnik class prune: %s (--all-class-releases puts them back)\n",
+			strings.Join(removed, ", "))
+	}
+	kubectl := func(args ...string) error { return kubectlUntilWebhooksAnswer(ctx, args...) }
+	return applyClasses(kubectl, dir, o.hosted, removed)
+}
+
 // applyClasses applies the add-on sets, then the cluster classes, unpacked
 // in dir. Add-on sets go first: a class release whose add-ons are missing
 // would give new clusters nodes that wait for them. A file that fails does
 // not stop the others; every failure is reported at the end. A class
 // release is never changed once released (decision 0033): Cluster API
 // refuses changes to its templates, so a failure here usually means a
-// released file was edited.
-func applyClasses(kubectl func(...string) error, dir string, hosted bool) error {
+// released file was edited. The releases that kurnik class prune removed are
+// left out.
+func applyClasses(kubectl func(...string) error, dir string, hosted bool, removed []string) error {
 	var failed []error
 	for _, root := range []string{"addons", "classes"} {
 		err := fs.WalkDir(kurnik.Manifests, root, func(p string, d fs.DirEntry, err error) error {
@@ -509,6 +551,13 @@ func applyClasses(kubectl func(...string) error, dir string, hosted bool) error 
 			}
 			if !hosted && strings.Contains(p, "/hosted") {
 				return nil // its templates need Kamaji's CRDs
+			}
+			release := strings.TrimSuffix(filepath.Base(p), ".yaml")
+			if root == "addons" {
+				release = filepath.Base(filepath.Dir(p))
+			}
+			if slices.Contains(removed, release) {
+				return nil
 			}
 			if err := kubectl("apply", "-n", "kurnik-system", "-f", filepath.Join(dir, p)); err != nil {
 				failed = append(failed, fmt.Errorf("%s: %w", p, err))
@@ -631,11 +680,14 @@ func (o initOptions) installationObjects(id string, prev map[string]string) ([]b
 		fmt.Printf("  Keeping the OpenID Connect provider %s\n", prev["oidcIssuerURL"])
 	}
 	data["id"] = id
+	if removed := prev[removedReleases]; removed != "" {
+		data[removedReleases] = removed
+	}
 	if err := o.hostedAddressData(data, prev); err != nil {
 		return nil, err
 	}
 	installation, err := yaml.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata": map[string]any{"name": "kurnik-installation", "namespace": "kurnik-system"}, "data": data})
+		"metadata": map[string]any{"name": "kurnik-installation", "namespace": "kurnik-system"}, keyData: data})
 	if err != nil {
 		return nil, err
 	}
@@ -648,6 +700,15 @@ func (o initOptions) applyInstallation(ctx, id string) error {
 	prev, err := installationData(ctx)
 	if err != nil {
 		return err
+	}
+	if o.allClassReleases && prev[removedReleases] != "" {
+		// Not with the apply below: kurnik class prune owns the key too, and an
+		// apply that changes it is a conflict.
+		if err := run("kubectl", flagContext, ctx, "-n", "kurnik-system", "patch", "configmap", "kurnik-installation",
+			"--type=merge", "-p", `{"data":{"`+removedReleases+`":null}}`); err != nil {
+			return err
+		}
+		delete(prev, removedReleases)
 	}
 	objs, err := o.installationObjects(id, prev)
 	if err != nil {
@@ -845,22 +906,38 @@ func installationID(ctx string) (string, error) {
 	}
 }
 
+// clusterctlConfig writes the clusterctl configuration that has the providers
+// run providerImages, and capmoxImage in the place of upstream's if given.
 func clusterctlConfig(capmoxImage string) (string, error) {
 	f, err := os.CreateTemp("", "clusterctl-*.yaml")
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
-	if capmoxImage != "" {
-		repo, name, tag, err := splitImage(capmoxImage)
+	images := map[string]map[string]string{}
+	for component, ref := range providerImages {
+		digest := ""
+		if component == imageCAPMOX && capmoxImage != "" {
+			ref = capmoxImage
+		} else {
+			ref, digest, _ = strings.Cut(ref, "@")
+		}
+		repo, name, tag, err := splitImage(ref)
 		if err != nil {
 			return "", err
 		}
-		_, err = fmt.Fprintf(f, "images:\n  infrastructure-proxmox:\n"+
-			"    repository: %q\n    name: %q\n    tag: %q\n", repo, name, tag)
-		if err != nil {
-			return "", err
+		if digest != "" {
+			// clusterctl puts the tag behind the name as it is.
+			tag += "@" + digest
 		}
+		images[component] = map[string]string{"repository": repo, keyName: name, "tag": tag}
+	}
+	b, err := yaml.Marshal(map[string]any{"images": images})
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.Write(b); err != nil {
+		return "", err
 	}
 	return f.Name(), nil
 }

@@ -173,6 +173,7 @@ The environment shows `READY True` and the Proxmox version; the classes
 the newest for new clusters. A cluster keeps the class release it was
 created with until its owner [moves it](class-moves.md): running `kurnik init`
 of a newer kurnik adds new releases and never changes a cluster's.
+[Old ones nobody uses](class-moves.md#for-the-administrator-remove-old-releases) can be removed.
 
 `kurnik init` creates the kind cluster `kurnik`, installs Cluster API, the
 Proxmox provider (without credentials of its own: every cluster uses its
@@ -724,11 +725,12 @@ Each version needs its node image on Proxmox: this guide builds v1.36.7.
 
 ## Web console
 
-The web console shows tenants, their quota and clusters, creates and
-deletes clusters, and lets administrators change quotas. It is
-[Headlamp](https://headlamp.dev) with the kurnik plugin, and it acts with
-the rights of the kubeconfig you give it: the console never shows or does
-more than `kubectl` with the same context. Start it on this machine:
+The web console shows tenants, their quota and clusters. It creates, upgrades
+and deletes clusters, moves them to a newer class, changes their backup
+schedule and restores them from their backups, and lets administrators change
+quotas. It is [Headlamp](https://headlamp.dev) with the kurnik plugin, and it
+acts with the rights of the kubeconfig you give it: the console never shows or
+does more than `kubectl` with the same context. Start it on this machine:
 
 ```shell
 kurnik console --image kurnik-console:dev
