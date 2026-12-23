@@ -519,6 +519,9 @@ Set the annotation only when you delete the cluster, not in its file in Git:
 while it is there, nothing protects the volumes. If you change your mind,
 remove it (`kurnik.run/allow-delete-with-retained-volumes-`).
 
+In the web console, **Delete cluster** names the volumes and asks for the same
+agreement. If the deletion then fails, it removes the annotation again.
+
 kurnik looks at the PersistentVolumes of the cluster. It does not warn of a
 disk whose PersistentVolume you deleted, nor of volumes that only a
 StatefulSet or a claim keeps: their policy is `Delete`.
