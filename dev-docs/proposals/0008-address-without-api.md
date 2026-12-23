@@ -86,13 +86,19 @@ have it.
 ## 5. What option D means
 
 - A new class release, `standard` and `hosted`; released classes do not
-  change. Clusters get it by a class move, started by their owner as today.
+  change. Clusters of class `standard` get it by a class move, started by their owner
+  as today. Hosted clusters cannot move and get it when they are made anew.
 - One more chart in the add-on set, pinned and mirrored like the others.
 - The same addresses. The pool still comes from
   `kurnik.loadBalancerAddresses`, and what a tenant can use is still enforced
   on Proxmox. No new rights for the operator or for tenants.
 - The speakers run in the host's network with the right to send raw packets,
   in their own namespace. Cilium's agent has more than that already.
+- Found while building it: MetalLB picks the node of an address by a hash, so a
+  worker that joins can take some addresses over, and connections open through
+  them break. With Cilium an address stays until its node goes.
+- An address without a ready pod behind it is not announced: clients time out
+  instead of being refused.
 - When the nodes of a cluster cannot reach each other, more than one may
   announce the same address. With Cilium's leases this cannot happen.
 - Leaving workers keep handing their addresses over before they are removed
@@ -103,7 +109,8 @@ have it.
 1. The restore legs in CI, three control-plane nodes included: no silence of
    the address longer than MetalLB's own hand-over.
 2. A class move of a running cluster from Cilium's announcements to MetalLB,
-   with the silence of the address measured. The two must not both announce.
+   with the silence of the address measured. Cilium stops only when MetalLB is
+   ready; both may answer for a moment.
 3. Removing workers and a Kubernetes upgrade stay as quiet as today (under
    one second).
 4. The settling time for new nodes in the operator (45 seconds, made for
