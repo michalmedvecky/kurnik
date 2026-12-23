@@ -26,8 +26,9 @@ rules are in [AGENTS.md](../AGENTS.md).
 ## 2. Work packages per team
 
 Changed on 2026-12-23 ([decision 0041](decisions/0041-scope-of-0.1.md)): 0.1
-no longer waits for W11, W12 and W17, for `standard-ha` in W10, or for a
-management cluster on Proxmox in W7, W13 and W21. The column "Phase" shows
+no longer waits for W11, W12 and W17, for `standard-ha` in W10, for a management
+cluster on Proxmox in W7, W13 and W21, for the upgrade job in W16, or for
+Flatcar as the default in W24. The column "Phase" shows
 where they went.
 
 Owner is the team that delivers and answers for it; "with" teams review or
@@ -42,7 +43,7 @@ contribute a part. Every package becomes one or more issues labelled
 | W1 | Test cluster onboarding | P0 | | `resources.md` lists the Proxmox test cluster, its storage, address ranges and where credentials are kept |
 | W2 | End-to-end harness | P1 | 1 | A suite that creates, checks, upgrades and deletes a cluster and proves nothing is left on Proxmox; runs per release on hardware |
 | W3 | Nested Proxmox in CI | P2 | | API-level tests on every pull request |
-| W16 | Releases | P5 | 4 | Signed releases, dependencies pinned by digest, compatibility matrix; the release N-1 to N upgrade job is in 0.4 (decision 0041) |
+| W16 | Releases | P5; upgrade job 0.4 | 4 | Signed releases, dependencies pinned by digest, compatibility matrix; the release N-1 to N upgrade job is in 0.4 (decision 0041) |
 | W19 | Docs-only installation test | P6 | 4 | A tester installs from `docs/` on a fresh Proxmox; every gap is an issue |
 
 ### Team 1: Clusters
@@ -55,7 +56,7 @@ contribute a part. Every package becomes one or more issues labelled
 | S6 | Spike: Kamaji with CAPMOX kubeadm workers | P0 | 3 | Report; pinned versions; decision 0003 confirmed, or the order of decision 0015 started |
 | S7 | Spike: Flatcar as node OS | P0 | 3 | Report, including whether an SSH key is needed; starts the Flatcar track (decision 0014); does not block P1 |
 | W4 | Node image build | P1 | 5 | `kurnik image`: reproducible Ubuntu LTS image per Kubernetes version; the Flatcar image is built by the same command as its track advances |
-| W24 | Flatcar track | P1-P4 | 5 | The suite runs on Flatcar beside Ubuntu LTS; Flatcar becomes the default node OS in 0.4 (decision 0041) |
+| W24 | Flatcar track | P1-P4; default 0.4 | 5 | The suite runs on Flatcar beside Ubuntu LTS; Flatcar becomes the default node OS in 0.4 (decision 0041) |
 | W5 | Class `standard` and the add-on set | P1 | 2, 3 | Cluster class contract; one or three control-plane nodes; conformant cluster from one file |
 | W10 | Class `standard-ha`, autoscaling, health checks | P3; `standard-ha` after 0.1 | 3, 4 | Scale 0 to N to 0 inside quota; recovery from a lost host; the management cluster moved from `standard` to `standard-ha` without an API outage |
 | W13 | Class `hosted` | P4 | 2, 3 | Kamaji control planes with datastore backup and restore; an address per cluster from the environment's range, or ports while the management cluster runs in kind (decision 0037); the controllers of W15 reused |

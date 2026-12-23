@@ -42,4 +42,5 @@ useful without them.
   settled before the first release.
 - Decision [0014](0014-ubuntu-first-flatcar-track.md) wanted Flatcar as the default before 0.1; 0.4 replaces that
   ([#246](https://github.com/michalmedvecky/kurnik/issues/246), [#119](https://github.com/michalmedvecky/kurnik/issues/119)).
+- Phase P5 (releases) has no exit criterion of its own now, because the upgrade test was the only one.
 - Offline use in 0.3 still needs node images: the user builds them on a machine with internet access.
