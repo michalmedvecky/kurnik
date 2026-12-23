@@ -40,12 +40,13 @@ const (
 	moveName   = "mover"
 )
 
-// moveStart is the release the cluster starts on, and its file: the oldest, or
-// the first one that does for Flatcar nodes or for several control-plane nodes.
+// moveStart is the release the cluster starts on, and its file: the oldest the
+// newest one takes, or the first one that does for Flatcar nodes or for several
+// control-plane nodes.
 // Those before standard-v0.4.0 have no variable nodeOS.
 func (l *lab) moveStart() (release, file string) {
 	file = l.clusterFile(moveName, 1)
-	release = oldestClass
+	release = "standard-v0.2.0"
 	if nodeOS() == "flatcar" {
 		release = "standard-v0.4.0"
 	} else {
@@ -169,7 +170,7 @@ spec:
 	})
 
 	// 1. A release that does not take the cluster refuses it.
-	if out, err := l.moveTo("standard-v0.2.0"); err == nil || !refusesMove(out, "[ClassChange]") {
+	if out, err := l.moveTo("standard-v0.3.1"); err == nil || !refusesMove(out, "[ClassChange]") {
 		t.Errorf("a move to a release that does not take it was not refused: %v %s", err, out)
 	}
 
@@ -242,6 +243,17 @@ spec:
 	}
 	if out := l.chartsNotReady(moveFixed, 6); out != "" {
 		t.Errorf("add-ons after the move: %s", out)
+	}
+	// The platform's sign-in settings came along, and the limit with them.
+	if issuer := l.jsonpath("-n", "kurnik-system", "get", "configmap", "kurnik-installation",
+		"-o", "jsonpath={.data.oidcIssuerURL}"); issuer != "" {
+		if v := l.oidcVariable(moveName); !strings.Contains(v, issuer) || !strings.Contains(v, `"maxTokenLifetimeMinutes":1440`) {
+			t.Errorf("variable oidc after the move: %s", v)
+		}
+		if mark := l.oidcMark(moveName); mark != "platform" {
+			t.Errorf("the move took the mark of the platform's provider away: %q", mark)
+		}
+		l.signInChecks(moveName, issuer, func(_ string, args ...string) (string, error) { return wl(args...) })
 	}
 	if after := cilium(); ciliumBefore == "" || after != ciliumBefore {
 		t.Errorf("Cilium's DaemonSet was made anew: %q, was %q", after, ciliumBefore)

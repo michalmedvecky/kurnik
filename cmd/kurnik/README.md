@@ -33,6 +33,7 @@ the operator does the work.
 sign-in at the identity provider with kubelogin, from the ConfigMap
 `<cluster>-access`, or with `--admin` a client certificate of at most 24 hours
 that it signs itself with the cluster's CA from the Secret `<cluster>-ca`.
+`--check` signs in and compares the token's life with the cluster's limit.
 
 `kurnik console` starts the web console (Headlamp with the plugin of
 `console/`, image from `console/Dockerfile`) as a local Docker container on

@@ -37,9 +37,18 @@ const cisDoc = "../../docs/cis-benchmark.md"
 // cisChecks runs the CIS Kubernetes Benchmark against the cluster and compares
 // what does not pass with the table in docs/cis-benchmark.md, both ways: a
 // check that begins to fail and a row that no longer holds are errors.
-func (l *lab) cisChecks(family string, wl func(string, ...string) (string, error)) {
+func (l *lab) cisChecks(cluster, family string, wl func(string, ...string) (string, error)) {
 	l.t.Helper()
-	results := l.cisNodes(wl)
+	jobs := []string{"control-plane", "worker"}
+	sections := []string{"1.1.", "1.2.", "1.3.", "1.4.", "2.", "3.", "4.", "5."}
+	if family == "hosted" {
+		// The control plane has no node, and so no files on one.
+		jobs, sections = jobs[1:], sections[1:]
+	}
+	results := l.cisNodes(jobs, wl)
+	if family == "hosted" {
+		results = append(results, l.cisHosted(cluster)...)
+	}
 	if l.t.Failed() {
 		l.t.Log("the benchmark's results are not compared: something failed before")
 		return
@@ -57,7 +66,7 @@ func (l *lab) cisChecks(family string, wl func(string, ...string) (string, error
 		}
 	}
 	// A part of the benchmark that did not run would look like one that passes.
-	for _, section := range []string{"1.1.", "1.2.", "1.3.", "1.4.", "2.", "3.", "4.", "5."} {
+	for _, section := range sections {
 		if !slices.ContainsFunc(results, func(r cisResult) bool { return strings.HasPrefix(r.ID, section) }) {
 			l.t.Errorf("CIS section %s* did not run", section)
 		}
@@ -101,6 +110,65 @@ func cisListed(doc, family string) map[string]bool {
 	return ids
 }
 
+// hardeningChecks sees at work what the benchmark only reads from arguments:
+// Pod Security by default, the audit log, and seccomp for a pod that asks for
+// nothing.
+func (l *lab) hardeningChecks(cluster, family string, wl func(string, ...string) (string, error)) {
+	l.t.Helper()
+	const pod = `apiVersion: v1
+kind: Pod
+metadata: {name: hardening}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: c
+    image: busybox:1.37
+    command: [grep, "Seccomp:", /proc/self/status]
+    %s
+`
+	if out, err := wl(fmt.Sprintf(pod, "securityContext: {privileged: true}"), "-n", "default", "apply", "-f", "-"); err == nil ||
+		!strings.Contains(out, "violates PodSecurity") {
+		l.t.Errorf("a privileged pod in namespace default: want a refusal by PodSecurity, got %v %s", err, out)
+	}
+	if out, err := wl(fmt.Sprintf(pod, ""), "-n", "default", "apply", "-f", "-"); err != nil {
+		l.t.Fatalf("an ordinary pod: %v %s", err, out)
+	}
+	l.eventually("an ordinary pod runs with seccomp", 5*time.Minute, func() string {
+		out, err := wl("", "-n", "default", "logs", "hardening")
+		if err != nil || !strings.Contains(out, "Seccomp:\t2") {
+			return fmt.Sprintf("%v %.200s", err, out)
+		}
+		return ""
+	})
+	_, _ = wl("", "-n", "default", "delete", "pod", "hardening", "--wait=false")
+	audit := func() string {
+		if family == "hosted" {
+			var all strings.Builder
+			for _, p := range strings.Fields(l.jsonpath("-n", l.ns, "get", "pods", "-l",
+				"component.kamaji.clastix.io/datastore="+l.ns+"."+cluster, "-o", "jsonpath={.items[*].metadata.name}")) {
+				all.WriteString(l.jsonpath("-n", l.ns, "logs", p, "-c", "kube-apiserver"))
+			}
+			return all.String()
+		}
+		node, _ := wl("", "get", "nodes", "-l", "node-role.kubernetes.io/control-plane", "-o", "jsonpath={.items[0].metadata.name}")
+		out, _ := wl("", "get", "--raw", "/api/v1/nodes/"+node+"/proxy/logs/kubernetes/audit/audit.log")
+		return out
+	}
+	l.eventually("the refusal is in the audit log", 2*time.Minute, func() string {
+		found, log := false, audit()
+		for line := range strings.Lines(log) {
+			if strings.Contains(line, `"requestObject"`) {
+				l.t.Fatalf("the audit log holds an object: %.500s", line)
+			}
+			found = found || strings.Contains(line, "audit.k8s.io") && strings.Contains(line, "violates PodSecurity")
+		}
+		if !found {
+			return fmt.Sprintf("not in %d bytes: %.300s", len(log), log)
+		}
+		return ""
+	})
+}
+
 type cisResult struct {
 	ID     string `json:"test_number"`
 	Text   string `json:"test_desc"`
@@ -134,9 +202,8 @@ func parseCIS(out string) ([]cisResult, error) {
 	return all, nil
 }
 
-// cisNodes runs kube-bench on a control-plane node and on a worker, where the
-// policy checks look at the whole cluster.
-func (l *lab) cisNodes(wl func(string, ...string) (string, error)) []cisResult {
+// cisManifest is the file for users, changed to answer in JSON.
+func (l *lab) cisManifest() string {
 	l.t.Helper()
 	b, err := os.ReadFile(cisFile)
 	if err != nil {
@@ -146,13 +213,20 @@ func (l *lab) cisNodes(wl func(string, ...string) (string, error)) []cisResult {
 	if strings.Count(string(b), format) != 2 {
 		l.t.Fatalf("%s has no two places to ask for JSON", cisFile)
 	}
-	file := strings.ReplaceAll(string(b), format, `{name: FORMAT, value: "--json"}`)
+	return strings.ReplaceAll(string(b), format, `{name: FORMAT, value: "--json"}`)
+}
+
+// cisNodes runs kube-bench on a control-plane node, which a hosted cluster has
+// not, and on a worker, where the policy checks look at the whole cluster.
+func (l *lab) cisNodes(jobs []string, wl func(string, ...string) (string, error)) []cisResult {
+	l.t.Helper()
+	file := l.cisManifest()
 	if out, err := wl(file, "apply", "-f", "-"); err != nil {
 		l.t.Fatalf("kube-bench: %v\n%s", err, out)
 	}
 	defer func() { _, _ = wl(file, "delete", "--wait=false", "--ignore-not-found", "-f", "-") }()
 	res := []cisResult{}
-	for _, job := range []string{"control-plane", "worker"} {
+	for _, job := range jobs {
 		var r []cisResult
 		l.eventually("kube-bench, job "+job, 10*time.Minute, func() string {
 			s, err := wl("", "-n", "cis", "get", "job", job, "-o", "jsonpath={.status.succeeded}/{.status.failed}")
@@ -176,4 +250,70 @@ func (l *lab) cisNodes(wl func(string, ...string) (string, error)) []cisResult {
 		res = append(res, r...)
 	}
 	return res
+}
+
+// cisHosted runs kube-bench in the pods of a hosted control plane, as
+// ephemeral containers that see one component's process each. There are no
+// files of it on any node, so only the checks of arguments apply.
+func (l *lab) cisHosted(cluster string) []cisResult {
+	l.t.Helper()
+	pod := func(sel string) string {
+		name := ""
+		// A pod that is being replaced still counts as running, but starts no
+		// container any more.
+		l.eventually("no pod of "+sel+" is being replaced", 5*time.Minute, func() string {
+			out := l.jsonpath("-n", l.ns, "get", "pods", "-l", sel, "-o",
+				`jsonpath={range .items[*]}{.metadata.name}={.status.phase}{.metadata.deletionTimestamp} {end}`)
+			for p := range strings.FieldsSeq(out) {
+				var ok bool
+				if name, ok = strings.CutSuffix(p, "=Running"); !ok {
+					return out
+				}
+			}
+			if name == "" {
+				return "there is none"
+			}
+			return ""
+		})
+		return name
+	}
+	// The same image as in the file for users.
+	_, image, _ := strings.Cut(l.cisManifest(), "image: ")
+	image, _, _ = strings.Cut(image, "\n")
+	cp := pod("component.kamaji.clastix.io/datastore=" + l.ns + "." + cluster)
+	var all []cisResult
+	for _, c := range []struct{ pod, container, args string }{
+		{cp, "kube-apiserver", "--targets master --group 1.2"},
+		{cp, "kube-controller-manager", "--targets master --group 1.3"},
+		{cp, "kube-scheduler", "--targets master --group 1.4"},
+		{cp, "kube-apiserver", "--targets controlplane"},
+		{pod("app.kubernetes.io/name=etcd,app.kubernetes.io/instance=" + cluster), "etcd", "--targets etcd"},
+	} {
+		// kube-bench stops when a component of the target is not running;
+		// optional lets it look at the one that is.
+		script := `cp -r cfg /tmp/cfg && sed -i -e '/^    optional: true$/d' -e 's/^    bins:$/    optional: true\n    bins:/' /tmp/cfg/config.yaml &&
+kube-bench run -D /tmp/cfg --config /tmp/cfg/config.yaml --benchmark cis-2.0 ` + c.args +
+			` --json --outputfile /tmp/r.json >/tmp/log 2>&1 || { cat /tmp/log; exit 1; }; cat /tmp/r.json`
+		name := fmt.Sprintf("cis-%x", time.Now().UnixNano())
+		if out, err := l.kubectl("", "-n", l.ns, "debug", c.pod, "--profile=baseline", "--image="+image,
+			"--target="+c.container, "--container="+name, "--quiet", "--", "sh", "-c", script); err != nil {
+			l.t.Errorf("kube-bench beside %s: %v\n%s", c.container, err, out)
+			continue
+		}
+		l.eventually("kube-bench beside "+c.container, 5*time.Minute, func() string {
+			s := l.jsonpath("-n", l.ns, "get", "pod", c.pod, "-o",
+				`jsonpath={.status.ephemeralContainerStatuses[?(@.name=="`+name+`")].state}`)
+			if !strings.Contains(s, "terminated") {
+				return s
+			}
+			return ""
+		})
+		r, err := parseCIS(l.jsonpath("-n", l.ns, "logs", c.pod, "-c", name))
+		if err != nil {
+			l.t.Errorf("kube-bench beside %s: %v", c.container, err)
+			continue
+		}
+		all = append(all, r...)
+	}
+	return all
 }

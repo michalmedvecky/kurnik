@@ -29,6 +29,45 @@ recent one with `kubectl get etcdsnapshots -n tenant-team-a` before you start. A
 cluster can be restored from its backups once it runs class `standard-v0.5.0`
 or newer.
 
+### Moving to `standard-v0.7.0`
+
+A cluster of `standard-v0.1.0` cannot go there directly: move it to
+`standard-v0.6.0` first, and on from there when that move is over. If that release
+was removed, the platform's administrator puts it back with
+`kurnik init --all-class-releases`.
+
+This release is stricter, and pods that ran before can be refused after the move,
+because the move makes every pod again:
+
+- A pod that is `privileged`, uses the node's network, process or IPC
+  namespace, a `hostPath` volume or a host port, adds capabilities such as
+  `NET_ADMIN`, sets unsafe sysctls or turns off seccomp or AppArmor is refused in
+  namespaces without a Pod Security label of their own
+  ([the whole list](https://kubernetes.io/docs/concepts/security/pod-security-standards/#baseline)).
+  Find the namespaces before you move:
+
+  ```shell
+  kubectl label --dry-run=server ns -l '!pod-security.kubernetes.io/enforce' \
+    pod-security.kubernetes.io/enforce=baseline
+  ```
+
+  Each warning names a pod that would be refused; those in `kube-system` and
+  `kurnik-monitoring` are kurnik's own and exempt. It sees only pods that exist
+  now, so look yourself at CronJobs and at what is scaled to zero. Allow the others in their
+  namespace, now or later:
+  `kubectl label ns <namespace> pod-security.kubernetes.io/enforce=privileged`.
+- Containers run with the runtime's default seccomp profile. One that needs more
+  sets `securityContext.seccompProfile.type: Unconfined`, in a namespace labelled
+  `privileged`.
+- A pod can have 4096 processes and threads.
+- New Services cannot set `spec.externalIPs`. Existing ones keep theirs.
+- An override of the variable `oidc` for the control plane or a node pool must go
+  before the move.
+- Sign-in tokens that live longer than 24 hours, or than the administrator's
+  `--oidc-max-token-lifetime`, are refused. A cluster that uses the platform's
+  identity provider also gets its present settings; if the tenant has a client ID
+  of its own by now, owners need a [new kubeconfig](poc-quickstart.md#one-client-id-per-tenant).
+
 ## Start it
 
 See which releases there are, and which take yours:
@@ -45,7 +84,7 @@ apply it, or:
 
 ```shell
 kubectl patch cluster web -n tenant-team-a --type=merge \
-  -p '{"spec":{"topology":{"classRef":{"name":"standard-v0.6.0"}}}}'
+  -p '{"spec":{"topology":{"classRef":{"name":"standard-v0.7.0"}}}}'
 ```
 
 Change nothing else in the same edit. If the cluster cannot move, the answer

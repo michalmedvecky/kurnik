@@ -16,3 +16,5 @@
 # Files embedded into the binaries
 !internal/monitoring/platform-rules.yaml
 !internal/controller/etcd_restore.sh
+!internal/controller/hosted_admission.yaml
+!internal/controller/hosted_audit_policy.yaml

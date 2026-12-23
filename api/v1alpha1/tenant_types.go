@@ -132,6 +132,15 @@ type TenantSpec struct {
 	// owners: group:<name> or user:<name>.
 	// +optional
 	Owners []string `json:"owners,omitempty"`
+	// oidcClientID is the client ID the tenant's clusters expect at the
+	// installation's identity provider, so that a token is good only in the
+	// tenant's own clusters. Register the client there first. Without it, the
+	// clusters expect the installation's client ID. It reaches new clusters,
+	// and running ones when they move to a newer class.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=255
+	// +optional
+	OIDCClientID string `json:"oidcClientID,omitempty"`
 	// tokenMaxAgeDays: the operator replaces each of the tenant's Proxmox
 	// tokens before it reaches this age, and removes the old token once
 	// every consumer uses the new one.

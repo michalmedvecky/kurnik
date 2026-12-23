@@ -47,8 +47,9 @@ type fakeCluster struct {
 	access map[string]string
 	secret map[string]string // nil: may not be read
 	mark   string
-	oidc   map[string]string // the Cluster's variable; nil: as in access
-	uid    types.UID         // the Cluster's, if not the one access is of
+	oidc   map[string]any // the Cluster's variable; nil: as in access
+	limit  int64          // the Cluster's limit on a token's life
+	uid    types.UID      // the Cluster's, if not the one access is of
 }
 
 func (f fakeCluster) kubectl(args ...string) (string, error) {
@@ -69,8 +70,8 @@ func (f fakeCluster) kubectl(args ...string) (string, error) {
 	case strings.Contains(line, "get clusters.cluster.x-k8s.io web"):
 		oidc := f.oidc
 		if oidc == nil {
-			oidc = map[string]string{"issuerURL": f.access["oidcIssuerURL"], "clientID": f.access["oidcClientID"],
-				"ca": f.access["oidcCA"]}
+			oidc = map[string]any{"issuerURL": f.access["oidcIssuerURL"], "clientID": f.access["oidcClientID"],
+				"ca": f.access["oidcCA"], "maxTokenLifetimeMinutes": f.limit}
 		}
 		return answer(map[string]any{
 			"metadata": map[string]any{"uid": cmp.Or(f.uid, "1"), "annotations": map[string]string{"kurnik.run/oidc": f.mark}},
@@ -145,7 +146,7 @@ func TestKubeconfigProviderChoice(t *testing.T) {
 // chose it.
 func TestKubeconfigOfAnotherCluster(t *testing.T) {
 	f := signInCluster()
-	f.oidc = map[string]string{"issuerURL": "https://other.example", "clientID": "kubernetes"}
+	f.oidc = map[string]any{"issuerURL": "https://other.example", "clientID": "kubernetes"}
 	if _, err := f.command().build(); err == nil || !strings.Contains(err.Error(), "just changed") {
 		t.Errorf("another provider in the ConfigMap: %v", err)
 	}
@@ -237,6 +238,7 @@ func TestKubeconfigOptions(t *testing.T) {
 		"web --tenant a --admin --lifetime 25h": "24h",
 		"web --tenant a --admin --lifetime 10s": "1m",
 		"web --tenant a --admin --own-provider": "not for --admin",
+		"web --tenant a --admin --check":        "not for --admin",
 		"web --tenant a --scopes x":             "--own-provider",
 		"web --tenant a more":                   "more",
 		"--tenant a web --output x":             "comes first",

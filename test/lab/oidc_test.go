@@ -22,6 +22,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -37,7 +38,7 @@ import (
 // of the tenant and as a stranger, and uses their tokens on the workload
 // cluster: the owner is its administrator, the stranger is known by name and
 // may do nothing (decision 0025).
-func (l *lab) signInChecks(issuer string, wl func(string, ...string) (string, error)) {
+func (l *lab) signInChecks(cluster, issuer string, wl func(string, ...string) (string, error)) {
 	t := l.t
 	t.Helper()
 	owner, other := os.Getenv("KURNIK_LAB_OIDC_OWNER"), os.Getenv("KURNIK_LAB_OIDC_OTHER")
@@ -93,19 +94,29 @@ current-context: x
 	if out, err := asOther("get", "nodes"); err == nil || !strings.Contains(out, "Forbidden") {
 		t.Errorf("a user outside the owners' group lists nodes: %v %.300s", err, out)
 	}
-	l.kubeconfigChecks(owner)
+	if all := os.Getenv("KURNIK_LAB_OIDC_CLIENT"); all != l.oidcClient {
+		// The tenant has a client of its own: a token for another is no good.
+		mine := l.oidcClient
+		l.oidcClient = all
+		asAnother := as(owner)
+		l.oidcClient = mine
+		if out, err := asAnother("get", "nodes"); err == nil || !refusedToken(out) {
+			t.Errorf("a token for another client than the tenant's: %v %.300s", err, out)
+		}
+	}
+	l.kubeconfigChecks(cluster, owner)
 }
 
-// kubeconfigChecks uses the files that kurnik kubeconfig writes for cluster
-// app: the owner signs in with kubelogin, and the administrator's certificate
+// kubeconfigChecks uses the files that kurnik kubeconfig writes for a
+// cluster: the owner signs in with kubelogin, and the administrator's certificate
 // works and ends (decision 0040).
-func (l *lab) kubeconfigChecks(owner string) {
+func (l *lab) kubeconfigChecks(cluster, owner string) {
 	t := l.t
 	t.Helper()
 	dir := t.TempDir()
 	write := func(name string, options ...string) string {
 		path := filepath.Join(dir, name)
-		if out, err := exec.Command("kurnik", append([]string{"kubeconfig", "app", "--tenant", l.tenant,
+		if out, err := exec.Command("kurnik", append([]string{"kubeconfig", cluster, "--tenant", l.tenant,
 			"--context", l.context, "--output", path}, options...)...).CombinedOutput(); err != nil {
 			t.Fatalf("kurnik kubeconfig %v: %v %s", options, err, out)
 		}
@@ -124,7 +135,7 @@ func (l *lab) kubeconfigChecks(owner string) {
 	// There is no browser here, so the plugin gets the password grant, and
 	// the client's secret, which that grant needs.
 	user, password, _ := strings.Cut(owner, ":")
-	_, secret, _ := strings.Cut(os.Getenv("KURNIK_LAB_OIDC_CLIENT"), ":")
+	_, secret, _ := strings.Cut(l.oidcClient, ":")
 	const after = "      - get-token\n"
 	if strings.Count(string(b), after) != 1 {
 		t.Fatalf("no %q in the kubeconfig", after)
@@ -141,6 +152,25 @@ func (l *lab) kubeconfigChecks(owner string) {
 		t.Errorf("the owner with the kubeconfig of kurnik: %v %.300s", err, out)
 	}
 
+	// The same, asked by kurnik itself; the plugin on PATH adds the password.
+	plugin, err := exec.LookPath("kubectl-oidc_login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "bin")
+	script := fmt.Sprintf("#!/bin/sh\nexec '%s' \"$@\" --grant-type=password '--username=%s' '--password=%s' "+
+		"'--oidc-client-secret=%s' '--token-cache-dir=%s'\n", plugin, user, password, secret, dir)
+	if err := errors.Join(os.Mkdir(bin, 0o700),
+		os.WriteFile(filepath.Join(bin, "kubectl-oidc_login"), []byte(script), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	check := exec.Command("kurnik", "kubeconfig", cluster, "--tenant", l.tenant, "--context", l.context,
+		"--output", filepath.Join(dir, "checked"), "--check")
+	check.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	if out, err := check.CombinedOutput(); err != nil || !strings.Contains(string(out), "oidc:"+user) {
+		t.Errorf("kurnik kubeconfig --check: %v %s", err, out)
+	}
+
 	path = write("admin", "--admin", "--lifetime", "1m")
 	if out, err := use(path, "get", "nodes"); err != nil {
 		t.Errorf("the administrator's certificate: %v %.300s", err, out)
@@ -152,6 +182,63 @@ func (l *lab) kubeconfigChecks(owner string) {
 		}
 		return ""
 	})
+}
+
+// refusedToken tells whether the API server did not take the token at all.
+func refusedToken(out string) bool {
+	return strings.Contains(out, "Unauthorized") || strings.Contains(out, "provide credentials") ||
+		strings.Contains(out, "must be logged in")
+}
+
+// oidcMark says who chose the cluster's identity provider.
+func (l *lab) oidcMark(cluster string) string {
+	return l.jsonpath("-n", l.ns, "get", "cluster", cluster, "-o", `jsonpath={.metadata.annotations.kurnik\.run/oidc}`)
+}
+
+// hostedTokenLimitCheck lowers the limit on a token's life of the hosted
+// cluster below what the provider gives. The API server reads its new file by
+// itself, so no pod is made again.
+func (l *lab) hostedTokenLimitCheck(issuer string) {
+	l.t.Helper()
+	owner := os.Getenv("KURNIK_LAB_OIDC_OWNER")
+	if owner == "" {
+		return
+	}
+	access := func(key string) string {
+		return l.jsonpath("-n", l.ns, "get", "configmap", "app-access", "-o", "jsonpath={.data."+key+"}")
+	}
+	token := l.idToken(issuer, access("oidcCA"), owner)
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM([]byte(access(`ca\.crt`)))
+	c := http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
+	set := func(minutes, want string) {
+		l.t.Helper()
+		start := time.Now()
+		l.must("", "-n", l.ns, "patch", "cluster", "app", "--type=json", "-p", l.oidcPatch("app", "maxTokenLifetimeMinutes", minutes))
+		l.eventually("a token of a day gets "+want+" with a limit of "+minutes+" minutes", 5*time.Minute, func() string {
+			req, err := http.NewRequest(http.MethodGet, access("server")+"/api/v1/nodes", nil)
+			if err != nil {
+				return err.Error()
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp, err := c.Do(req)
+			if err != nil {
+				return err.Error()
+			}
+			_ = resp.Body.Close()
+			if !strings.HasPrefix(resp.Status, want) {
+				return resp.Status
+			}
+			return ""
+		})
+		l.t.Logf("measured: a limit of %s minutes took %s to reach the hosted API server", minutes, time.Since(start).Round(time.Second))
+	}
+	set("60", "401")
+	set("1440", "200")
+	if mark := l.oidcMark("app"); mark != "platform" {
+		l.t.Errorf("an administrator's change took the mark of the platform's provider away: %q", mark)
+	}
 }
 
 // idToken signs a user ("name:password") in with the password grant and
@@ -184,7 +271,7 @@ func (l *lab) idToken(issuer, ca, user string) string {
 	}
 	resp, err := c.Get(issuer + "/.well-known/openid-configuration")
 	read(resp, err, &discovery)
-	id, secret, _ := strings.Cut(os.Getenv("KURNIK_LAB_OIDC_CLIENT"), ":")
+	id, secret, _ := strings.Cut(l.oidcClient, ":")
 	name, password, _ := strings.Cut(user, ":")
 	req, err := http.NewRequest(http.MethodPost, discovery.TokenEndpoint, strings.NewReader(url.Values{
 		"grant_type": {"password"}, "username": {name}, "password": {password},

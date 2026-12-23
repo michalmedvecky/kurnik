@@ -104,7 +104,7 @@ spec:
 const loseEtcdYAML = `---
 apiVersion: v1
 kind: Pod
-metadata: {name: lose-etcd-%d, labels: {app: lose-etcd}}
+metadata: {name: lose-etcd-%d, namespace: kube-system, labels: {app: lose-etcd}}
 spec:
   nodeName: %s
   restartPolicy: Never
@@ -165,7 +165,7 @@ func (l *lab) etcdLossCheck(cluster string, wl func(stdin string, args ...string
 	if out, err := wl(pods, "apply"); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
-	if out, err := wl("", "wait", "pod", "-l", "app=lose-etcd", "--for=condition=Ready", "--timeout=170s"); err != nil {
+	if out, err := wl("", "-n", "kube-system", "wait", "pod", "-l", "app=lose-etcd", "--for=condition=Ready", "--timeout=170s"); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
 	endpoint := l.jsonpath("-n", l.ns, "get", "cluster", cluster, "-o", "jsonpath={.spec.controlPlaneEndpoint.host}")

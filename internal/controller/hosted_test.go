@@ -22,9 +22,13 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"maps"
+	"os"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"text/template"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -37,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
+	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -208,6 +213,87 @@ func TestAuthenticationConfiguration(t *testing.T) {
 	}
 }
 
+// Class standard has the same file as a template; only the way to the provider
+// differs. Do not point this test at a newer class: see below.
+func TestAuthenticationIsTheSameInBothClasses(t *testing.T) {
+	b, err := os.ReadFile("../../classes/standard/standard-v0.7.0.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, text, found := strings.Cut(string(b), "path: /etc/kubernetes/kurnik/authentication.yaml\n")
+	_, text, found2 := strings.Cut(text, "content: |\n")
+	text, _, found3 := strings.Cut(text, "      - op: add\n")
+	if !found || !found2 || !found3 {
+		t.Fatal("the class has no authentication file")
+	}
+	tmpl := template.Must(template.New("").Funcs(template.FuncMap{"quote": strconv.Quote}).Parse(text))
+	for _, o := range []hostedOIDC{
+		{IssuerURL: "https://id.example.org", ClientID: "k", MaxTokenLifetimeMinutes: 60},
+		{IssuerURL: "https://id.example.org", ClientID: "k", CA: "-----BEGIN\nX\n", MaxTokenLifetimeMinutes: MaxTokenLifetimeMinutes},
+	} {
+		v := OIDC{IssuerURL: o.IssuerURL, ClientID: o.ClientID, UsernameClaim: "email", GroupsClaim: "groups", CA: o.CA,
+			MaxTokenLifetimeMinutes: o.MaxTokenLifetimeMinutes}.Variable(o.MaxTokenLifetimeMinutes != MaxTokenLifetimeMinutes)
+		if v["ca"] == nil {
+			v["ca"] = ""
+		}
+		var out strings.Builder
+		if err := tmpl.Execute(&out, map[string]any{"oidc": v}); err != nil {
+			t.Fatal(err)
+		}
+		var standard, hosted apiserverv1.AuthenticationConfiguration
+		if err := yaml.UnmarshalStrict([]byte(out.String()), &standard); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		b, err := authenticationConfiguration(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := yaml.UnmarshalStrict(b, &hosted); err != nil {
+			t.Fatal(err)
+		}
+		hosted.JWT[0].Issuer.EgressSelectorType = ""
+		if !reflect.DeepEqual(standard, hosted) {
+			t.Errorf("standard:\n%s\nhosted:\n%s", out.String(), b)
+		}
+	}
+}
+
+// TestHardeningIsTheSameInBothClasses compares the operator's admission and
+// audit settings, for hosted control planes, with the files of the class release
+// they came with, and reads them strictly, as the API server does.
+//
+// The operator's files reach every hosted cluster, also those already running,
+// so they are released as the class is and never change. Do not point this test
+// at a newer class: other settings go into new files for a new class hosted.
+func TestHardeningIsTheSameInBothClasses(t *testing.T) {
+	class, err := os.ReadFile("../../classes/standard/standard-v0.7.0.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"admission.yaml": hostedAdmission, "audit-policy.yaml": hostedAuditPolicy} {
+		var want strings.Builder
+		for line := range strings.Lines(content) {
+			want.WriteString("            " + line)
+		}
+		if !strings.Contains(string(class), "/etc/kubernetes/kurnik/"+name+"\n") || !strings.Contains(string(class), want.String()) {
+			t.Errorf("%s differs from the released class; it must not change, add a new file for a new class hosted", name)
+		}
+	}
+	var admission apiserverv1.AdmissionConfiguration
+	if err := yaml.UnmarshalStrict([]byte(hostedAdmission), &admission); err != nil {
+		t.Error(err)
+	}
+	var policy auditv1.Policy
+	if err := yaml.UnmarshalStrict([]byte(hostedAuditPolicy), &policy); err != nil || len(policy.Rules) == 0 {
+		t.Errorf("%v %+v", err, policy)
+	}
+	for _, r := range policy.Rules {
+		if r.Level != auditv1.LevelNone && r.Level != auditv1.LevelMetadata {
+			t.Errorf("rule %+v logs the content of objects", r)
+		}
+	}
+}
+
 func TestFreeHostedPort(t *testing.T) {
 	first := hostedCluster()
 	_ = setVariable(first, variableKurnik, map[string]any{"hosted": map[string]any{"apiPort": int64(30000), "konnectivityPort": int64(30001)}})
@@ -279,7 +365,7 @@ func TestHostedNoDependents(t *testing.T) {
 			return nil
 		})
 	}
-	if n != 6 {
+	if n != 7 {
 		t.Errorf("%d objects", n)
 	}
 }
@@ -333,7 +419,8 @@ func TestHostedRelease(t *testing.T) {
 	}
 	reconcileHosted(t, cl, time.Now())
 	for name, o := range map[string]client.Object{"web" + HostedEtcdSuffix: &appsv1.StatefulSet{},
-		"web" + hostedPolicySuffix: &networkingv1.NetworkPolicy{}, "web" + hostedAuthSuffix: &corev1.ConfigMap{}} {
+		"web" + hostedPolicySuffix: &networkingv1.NetworkPolicy{}, "web" + hostedAuthSuffix: &corev1.ConfigMap{},
+		"web" + hostedAPIServerSuffix: &corev1.ConfigMap{}} {
 		if err := cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, o); !apierrors.IsNotFound(err) {
 			t.Errorf("%T %s stays: %v", o, name, err)
 		}
