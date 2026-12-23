@@ -28,10 +28,11 @@ import (
 )
 
 // powerOffYAML is a pod that switches its node off at once, without a
-// shutdown: the VM stays off, as after a crash.
+// shutdown: the VM stays off, as after a crash. It is in kube-system because the
+// other namespaces refuse privileged pods.
 const powerOffYAML = `apiVersion: v1
 kind: Pod
-metadata: {name: power-off-%[1]s}
+metadata: {name: power-off-%[1]s, namespace: kube-system}
 spec:
   nodeName: %[2]s
   restartPolicy: Never

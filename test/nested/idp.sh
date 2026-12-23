@@ -33,6 +33,8 @@ web: {https: "0.0.0.0:5556", tlsCert: /idp/tls.crt, tlsKey: /idp/tls.key}
 oauth2: {grantTypes: [password], passwordConnector: local}
 staticClients:
 - {id: kubernetes, name: kubernetes, secret: kubernetes, redirectURIs: ["http://localhost:8000"]}
+# The client of a tenant that has one of its own (Tenant.spec.oidcClientID).
+- {id: kubernetes-tenant, name: tenant, secret: tenant, redirectURIs: ["http://localhost:8000"]}
 enablePasswordDB: true
 staticPasswords:
 - {email: owner@example.com, username: owner, userID: "1", groups: [ci-owners], hash: "$hash"}

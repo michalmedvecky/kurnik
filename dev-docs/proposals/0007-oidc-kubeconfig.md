@@ -2,7 +2,8 @@
 
 Status: **accepted** by the product owner on 2026-12-23, all points of section 9
 as recommended ([decision 0040](../decisions/0040-sign-in-that-ends.md)).
-Nothing is built yet.
+Built for class releases `standard-v0.7.0` and `hosted-v0.3.0`; where the text
+below and the docs differ, the docs are right.
 
 Date: 2026-12-22. Issue #117, release 0.3.
 

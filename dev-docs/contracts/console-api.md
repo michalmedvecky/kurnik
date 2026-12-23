@@ -171,7 +171,10 @@ the keys of `<cluster>-access` are `server`, `ca.crt`, `oidcIssuerURL`,
 `oidcClientID`, `oidcCA` and `oidcScopes`. The `oidc*` keys are there only when
 the cluster trusts a provider: `oidcCA` when the provider's certificate is not
 from a public authority, `oidcScopes` (separated by spaces) when the platform
-set the provider. Without `oidcScopes`, ask for `email groups`. User
+set the provider. Without `oidcScopes`, ask for `email groups`. From `standard-v0.7.0` and
+`hosted-v0.3.0` on, the variable `oidc` has `maxTokenLifetimeMinutes` (5 to
+1440; without it 1440 counts). With the installation's issuer an owner cannot
+change it or the client ID; the refusal starts with `[IdentityProvider]`. User
 and group names in a workload cluster are prefixed with `oidc:`. Owners read
 every ConfigMap in their namespace, so no ConfigMap there may hold a secret.
 A cluster can set its own `oidc`; the console marks an issuer in

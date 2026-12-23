@@ -35,7 +35,8 @@ gives it three control-plane nodes (`KURNIK_LAB_CONTROL_PLANES=3`) and an S3
 store outside the installation.
 
 `lab/move_test.go` (`KURNIK_LAB_MOVE=1`, a leg of its own in CI) moves a
-running cluster from the oldest class release to a copy of the newest one:
+running cluster from the oldest class release the newest one takes to a copy of
+the newest one:
 first to a copy with a broken chart, where no node may change, then on to a
 good one. An application and the API are asked all the while. CI runs it with
 one control-plane node and with three; three start from `standard-v0.3.0`, the

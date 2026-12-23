@@ -18,9 +18,11 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -65,6 +67,8 @@ type Installation struct {
 	ID string
 	// OIDC is the installation's identity provider, or nil.
 	OIDC *OIDC
+	// OIDCIssuer is the issuer as it is set, also when OIDCErr is.
+	OIDCIssuer string
 	// OIDCErr says why the identity provider's settings cannot be used. It
 	// stops new grants, not the rest of the operator (a tenant's deletion,
 	// for one).
@@ -84,6 +88,9 @@ type OIDC struct {
 	// Scopes are what a sign-in asks for next to openid, separated by spaces;
 	// empty means DefaultOIDCScopes.
 	Scopes string
+	// MaxTokenLifetimeMinutes is the longest life of a token that a cluster
+	// accepts, counted from its issue to its end.
+	MaxTokenLifetimeMinutes int64
 	// CA is the PEM certificate the issuer's TLS certificate chains to, when
 	// it is not a public one.
 	CA string
@@ -108,15 +115,40 @@ const (
 	KeyOIDCGroupsClaim   = "oidcGroupsClaim"
 	KeyOIDCCA            = "oidcCA"
 	KeyOIDCScopes        = "oidcScopes"
+	KeyOIDCMaxLifetime   = "oidcMaxTokenLifetimeMinutes"
 )
 
-// Variable is the value of the class variable oidc.
-func (o OIDC) Variable() map[string]any {
+// Limits of MaxTokenLifetimeMinutes, as in the classes' schema (decision
+// 0040). The longest is also the default, there and here.
+const (
+	MinTokenLifetimeMinutes = 5
+	MaxTokenLifetimeMinutes = 24 * 60
+)
+
+// VariableOIDC is the class variable with a cluster's identity provider, and
+// FieldTokenLifetime its field with the limit, which older classes lack.
+const (
+	VariableOIDC       = "oidc"
+	FieldTokenLifetime = "maxTokenLifetimeMinutes"
+)
+
+// ForTenant is the provider as the tenant's clusters use it.
+func (o OIDC) ForTenant(t *kurnikv1.Tenant) OIDC {
+	o.ClientID = cmp.Or(t.Spec.OIDCClientID, o.ClientID)
+	return o
+}
+
+// Variable is the value of the class variable oidc. The limit is only for a
+// class that knows it: Cluster API refuses a cluster with an unknown field.
+func (o OIDC) Variable(limit bool) map[string]any {
 	v := map[string]any{"issuerURL": o.IssuerURL, "clientID": o.ClientID,
 		"usernameClaim": o.UsernameClaim, "groupsClaim": o.GroupsClaim,
 		"usernamePrefix": OIDCPrefix, "groupsPrefix": OIDCPrefix}
 	if o.CA != "" {
 		v["ca"] = o.CA
+	}
+	if limit {
+		v[FieldTokenLifetime] = o.MaxTokenLifetimeMinutes
 	}
 	return v
 }
@@ -138,6 +170,15 @@ func readOIDC(data map[string]string) (*OIDC, error) {
 	if o.GroupsClaim == "" {
 		o.GroupsClaim = "groups"
 	}
+	o.MaxTokenLifetimeMinutes = MaxTokenLifetimeMinutes
+	if s := data[KeyOIDCMaxLifetime]; s != "" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n < MinTokenLifetimeMinutes || n > MaxTokenLifetimeMinutes {
+			return nil, fmt.Errorf("ConfigMap %s/%s: %s is %q; it must be a whole number from %d to %d",
+				SystemNamespace, InstallationConfigMap, KeyOIDCMaxLifetime, s, MinTokenLifetimeMinutes, MaxTokenLifetimeMinutes)
+		}
+		o.MaxTokenLifetimeMinutes = n
+	}
 	return o, nil
 }
 
@@ -147,7 +188,12 @@ func (i Installation) Prefix() string { return "kurnik-" + i.ID + "-" }
 // VnetPrefix starts every vnet of the installation.
 func (i Installation) VnetPrefix() string { return "k" + i.ID[:3] }
 
-func readInstallation(ctx context.Context, c client.Client) (Installation, error) {
+// ReadInstallation reads the installation's settings.
+func ReadInstallation(ctx context.Context, c client.Reader) (Installation, error) {
+	return readInstallation(ctx, c)
+}
+
+func readInstallation(ctx context.Context, c client.Reader) (Installation, error) {
 	var cm corev1.ConfigMap
 	if err := c.Get(ctx, client.ObjectKey{Namespace: SystemNamespace, Name: InstallationConfigMap}, &cm); err != nil {
 		return Installation{}, fmt.Errorf("reading the installation ID from ConfigMap %s/%s: %w", SystemNamespace, InstallationConfigMap, err)
@@ -157,7 +203,8 @@ func readInstallation(ctx context.Context, c client.Client) (Installation, error
 		return Installation{}, fmt.Errorf("ConfigMap %s/%s: id %q is not five lower-case letters and digits", SystemNamespace, InstallationConfigMap, id)
 	}
 	o, err := readOIDC(cm.Data)
-	return Installation{ID: id, OIDC: o, OIDCErr: err, HostedAddress: cm.Data[KeyHostedAddress]}, nil
+	return Installation{ID: id, OIDC: o, OIDCIssuer: cm.Data[KeyOIDCIssuerURL], OIDCErr: err,
+		HostedAddress: cm.Data[KeyHostedAddress]}, nil
 }
 
 // platformClient returns a Proxmox client with the platform token of env,

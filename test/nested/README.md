@@ -29,8 +29,8 @@ templates of the next version (VMIDs 7003 and 7004) and set
 
 In the legs `move` and `upgrade-ubuntu` the tenant's owner works in the web
 console (`KURNIK_LAB_CONSOLE`): a browser starts the moves, the upgrade, a new
-backup schedule and the restore, and follows them on the cluster's page
-(`console/scripts/drive.mjs`). The other legs do the same with `kubectl` and
+backup schedule and the restore, follows them on the cluster's page, and
+deletes a cluster that has a volume to be kept (`console/scripts/drive.mjs`). The other legs do the same with `kubectl` and
 `kurnik`. A change of the console alone does not start this workflow.
 
 CI installs what a real installation has: managed monitoring at 192.0.2.1,

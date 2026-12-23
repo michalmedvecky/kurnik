@@ -215,7 +215,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	if err := writePlatformValue(c, value); err != nil {
 		return ctrl.Result{}, err
 	}
-	platformOIDC, err := setPlatformOIDC(c, inst)
+	platformOIDC, err := r.setPlatformOIDC(ctx, c, inst, &t)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -295,31 +295,90 @@ func installationRefusal(c *unstructured.Unstructured, inst Installation) (reaso
 // oidcRefusal says why a cluster that would get the installation's identity
 // provider cannot be granted while the provider's settings are wrong.
 func oidcRefusal(c *unstructured.Unstructured, inst Installation) string {
-	if inst.OIDCErr == nil || topologyVariableSet(c, "oidc") {
+	if have := oidcValue(c); inst.OIDCErr == nil || have != nil && have["issuerURL"] != inst.OIDCIssuer {
 		return ""
 	}
 	return "the installation's identity provider is not usable: " + inst.OIDCErr.Error() +
 		"; a platform administrator corrects it with kurnik init --oidc-..."
 }
 
-// topologyVariableSet tells whether the cluster sets the named variable.
-func topologyVariableSet(c *unstructured.Unstructured, name string) bool {
-	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
-	var v any
-	variable(vars, name, &v)
-	return v != nil
-}
-
 // setPlatformOIDC gives a new cluster the installation's identity provider
 // (console contract C7), unless its owner chose another, and tells whether
-// it did.
-func setPlatformOIDC(c *unstructured.Unstructured, inst Installation) (bool, error) {
-	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
-	var own map[string]any
-	if variable(vars, "oidc", &own); own != nil || inst.OIDC == nil {
+// it did. A cluster that names the installation's provider itself gets the
+// present client ID and limit: they, or its class, may have changed while it
+// waited.
+func (r *ClusterReconciler) setPlatformOIDC(ctx context.Context, c *unstructured.Unstructured, inst Installation,
+	t *kurnikv1.Tenant) (bool, error) {
+	have := oidcValue(c)
+	if inst.OIDC == nil || have != nil && have["issuerURL"] != inst.OIDC.IssuerURL {
 		return false, nil
 	}
-	return true, setVariable(c, "oidc", inst.OIDC.Variable())
+	limit, err := classTakesTokenLimit(ctx, r.Client, c)
+	if err != nil {
+		return false, err
+	}
+	want := inst.OIDC.ForTenant(t).Variable(limit)
+	if have == nil {
+		return true, setVariable(c, VariableOIDC, want)
+	}
+	have["clientID"] = want["clientID"]
+	if limit {
+		have[FieldTokenLifetime] = want[FieldTokenLifetime]
+	}
+	return false, setVariable(c, VariableOIDC, have)
+}
+
+// oidcValue is the cluster's variable oidc, or nil.
+func oidcValue(c *unstructured.Unstructured) map[string]any {
+	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+	for _, v := range vars {
+		if m, ok := v.(map[string]any); ok && m["name"] == VariableOIDC {
+			value, _ := m["value"].(map[string]any)
+			return value
+		}
+	}
+	return nil
+}
+
+// refreshOIDC gives a cluster that moves to another class the present
+// settings of its identity provider, if that is the installation's; its
+// control-plane nodes are new anyway. A cluster whose owner names the same
+// provider gets the client ID and the limit. What an administrator may have
+// chosen for this cluster stays: a limit already set, and another provider.
+// It changes only c.
+func (r *ClusterReconciler) refreshOIDC(ctx context.Context, c *unstructured.Unstructured, inst Installation, tenantName string) error {
+	have := oidcValue(c)
+	if have == nil || inst.OIDC == nil {
+		return nil
+	}
+	marked := c.GetAnnotations()[AnnotationOIDC] == OIDCFromPlatform
+	same := have["issuerURL"] == inst.OIDC.IssuerURL
+	if !marked && !same {
+		return nil
+	}
+	var t kurnikv1.Tenant
+	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
+		return err
+	}
+	limit, err := classTakesTokenLimit(ctx, r.Client, c)
+	if err != nil {
+		return err
+	}
+	want := inst.OIDC.ForTenant(&t).Variable(limit)
+	old, limited := have[FieldTokenLifetime]
+	switch {
+	case same && marked:
+		have = want
+	case same:
+		have["clientID"] = want["clientID"]
+	}
+	switch {
+	case limited:
+		have[FieldTokenLifetime] = old
+	case limit:
+		have[FieldTokenLifetime] = want[FieldTokenLifetime]
+	}
+	return setVariable(c, VariableOIDC, have)
 }
 
 // lowerReservation gives back quota after a shrink (console contract, C6):
@@ -763,6 +822,24 @@ func (r *ClusterReconciler) addNodePrefixes(ctx context.Context, c *unstructured
 // read is a live GET unless the manager caches unstructured objects; cheap
 // at today's reconcile rate.
 func classTakesNodePrefixes(ctx context.Context, r client.Reader, c *unstructured.Unstructured) (bool, error) {
+	return classTakes(ctx, r, c, variableKurnik, "network", "nodePrefixes")
+}
+
+// classTakesTokenLimit tells whether the cluster's class knows the limit on a
+// token's life. A class that is not there, for example while it is applied
+// again, is an error, not a class without the limit.
+func classTakesTokenLimit(ctx context.Context, r client.Reader, c *unstructured.Unstructured) (bool, error) {
+	if found, err := classExists(ctx, r, c); err != nil {
+		return false, err
+	} else if !found {
+		return false, fmt.Errorf("the class of cluster %s/%s is not there", c.GetNamespace(), c.GetName())
+	}
+	return classTakes(ctx, r, c, VariableOIDC, FieldTokenLifetime)
+}
+
+// classTakes tells whether the cluster's class is there and declares a field
+// of a variable.
+func classTakes(ctx context.Context, r client.Reader, c *unstructured.Unstructured, variable string, field ...string) (bool, error) {
 	name, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "name")
 	ns, _, _ := unstructured.NestedString(c.Object, "spec", "topology", "classRef", "namespace")
 	if name == "" {
@@ -776,16 +853,24 @@ func classTakesNodePrefixes(ctx context.Context, r client.Reader, c *unstructure
 	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, cc); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
+	return ClassDeclares(cc, variable, field...), nil
+}
+
+// ClassDeclares tells whether a ClusterClass declares a field of a variable.
+func ClassDeclares(cc *unstructured.Unstructured, variable string, field ...string) bool {
+	path := make([]string, 0, 2+2*len(field))
+	path = append(path, "schema", "openAPIV3Schema")
+	for _, f := range field {
+		path = append(path, "properties", f)
+	}
 	vars, _, _ := unstructured.NestedSlice(cc.Object, "spec", "variables")
 	for _, v := range vars {
-		m, _ := v.(map[string]any)
-		if m["name"] != variableKurnik {
-			continue
+		if m, _ := v.(map[string]any); m["name"] == variable {
+			_, found, _ := unstructured.NestedMap(m, path...)
+			return found
 		}
-		_, found, _ := unstructured.NestedMap(m, "schema", "openAPIV3Schema", "properties", "network", "properties", "nodePrefixes")
-		return found, nil
 	}
-	return false, nil
+	return false
 }
 
 // classExists tells whether the cluster's class is there.

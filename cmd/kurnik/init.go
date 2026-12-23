@@ -31,6 +31,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -104,13 +105,15 @@ type initOptions struct {
 // contract C7), stored in the installation ConfigMap.
 type oidcOptions struct {
 	issuerURL, clientID, usernameClaim, groupsClaim, caFile, scopes string
+	maxTokenLifetime                                                time.Duration // 0 is the default
 }
 
 // data returns the installation ConfigMap keys, or an error for an
 // incomplete setting.
 func (o oidcOptions) data() (map[string]string, error) {
 	if o.issuerURL == "" && o.clientID == "" {
-		if o.usernameClaim != "" || o.groupsClaim != "" || o.caFile != "" || o.scopes != "" {
+		if o.usernameClaim != "" || o.groupsClaim != "" || o.caFile != "" || o.scopes != "" ||
+			o.maxTokenLifetime != 0 {
 			return nil, errors.New("the --oidc-* options need --oidc-issuer-url and --oidc-client-id")
 		}
 		return map[string]string{}, nil
@@ -119,6 +122,14 @@ func (o oidcOptions) data() (map[string]string, error) {
 		return nil, errors.New("--oidc-issuer-url must be an https:// URL, and --oidc-client-id is needed with it")
 	}
 	d := map[string]string{"oidcIssuerURL": o.issuerURL, "oidcClientID": o.clientID}
+	if o.maxTokenLifetime != 0 {
+		minutes := int64(o.maxTokenLifetime / time.Minute)
+		if o.maxTokenLifetime%time.Minute != 0 || minutes < controller.MinTokenLifetimeMinutes ||
+			minutes > controller.MaxTokenLifetimeMinutes {
+			return nil, fmt.Errorf("--oidc-max-token-lifetime %s: it must be whole minutes, from 5m to 24h", o.maxTokenLifetime)
+		}
+		d[controller.KeyOIDCMaxLifetime] = strconv.FormatInt(minutes, 10)
+	}
 	if o.scopes != "" {
 		d[controller.KeyOIDCScopes] = strings.Join(strings.Fields(strings.ReplaceAll(o.scopes, ",", " ")), " ")
 	}
@@ -183,6 +194,8 @@ func parseInit(args []string) (initOptions, bool, error) {
 	flags.StringVar(&o.oidc.groupsClaim, "oidc-groups-claim", "", "token claim with the groups (default groups)")
 	flags.StringVar(&o.oidc.scopes, "oidc-scopes", "",
 		"scopes a sign-in asks for next to openid, separated by commas (default \"email,groups\")")
+	flags.DurationVar(&o.oidc.maxTokenLifetime, "oidc-max-token-lifetime", 0,
+		"longest life of a sign-in token that new clusters accept, from 5m to 24h (default 24h)")
 	flags.StringVar(&o.oidc.caFile, "oidc-ca-file", "",
 		"PEM file with the CA of the issuer's TLS certificate, if it is not a public one")
 	flags.BoolVar(&o.allClassReleases, "all-class-releases", false,
@@ -686,6 +699,14 @@ func (o initOptions) installationObjects(id string, prev map[string]string) ([]b
 		fmt.Printf("  Keeping the OpenID Connect provider %s\n", prev["oidcIssuerURL"])
 	}
 	data["id"] = id
+	// A forgotten option must not lengthen the life of a token.
+	had := prev[controller.KeyOIDCMaxLifetime]
+	if n, err := strconv.Atoi(had); err == nil && n >= controller.MinTokenLifetimeMinutes &&
+		n <= controller.MaxTokenLifetimeMinutes && data[controller.KeyOIDCMaxLifetime] == "" &&
+		data[controller.KeyOIDCIssuerURL] != "" {
+		data[controller.KeyOIDCMaxLifetime] = had
+		fmt.Printf("  Keeping the limit on a sign-in token's life, %s minutes; --oidc-max-token-lifetime changes it\n", had)
+	}
 	if removed := prev[removedReleases]; removed != "" {
 		data[removedReleases] = removed
 	}
