@@ -5,7 +5,7 @@ You describe a cluster in one file, `kubectl apply` it, and get a conformant
 cluster with autoscaling, storage and networking, inside the limits of your
 tenant. It is built on Cluster API and adds only what is missing for Proxmox:
 tenants with quotas and their own networks, tested cluster classes, an
-installer and, later, an offline bundle.
+installer and, from 0.3, an offline bundle.
 
 "Kurník" is Czech for henhouse: the place where clusters hatch.
 
@@ -17,8 +17,8 @@ backs up and restores them; keeps tenants apart, each with a quota, a network
 and Proxmox tokens of its own; and brings a web console and monitoring. The
 management cluster itself runs on one Linux machine or in a
 [ready-made VM](docs/appliance.md). All tests so far ran on a single Proxmox
-node. A management cluster on several Proxmox nodes and the offline bundle do
-not exist yet.
+node. Installing needs internet access. An offline bundle is planned for 0.3,
+a management cluster on Proxmox itself for a later release.
 
 - [Install it, step by step](docs/install.md). All user pages are in
   [docs/](docs/README.md), with the [versions](docs/compatibility.md) that are

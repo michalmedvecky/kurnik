@@ -25,6 +25,11 @@ rules are in [AGENTS.md](../AGENTS.md).
 
 ## 2. Work packages per team
 
+Changed on 2026-12-23 ([decision 0041](decisions/0041-scope-of-0.1.md)): 0.1
+no longer waits for W11, W12 and W17, for `standard-ha` in W10, or for a
+management cluster on Proxmox in W7, W13 and W21. The column "Phase" shows
+where they went.
+
 Owner is the team that delivers and answers for it; "with" teams review or
 contribute a part. Every package becomes one or more issues labelled
 `team:<n>` and ends in pull requests that state which exit criteria they meet.
@@ -52,7 +57,7 @@ contribute a part. Every package becomes one or more issues labelled
 | W4 | Node image build | P1 | 5 | `kurnik image`: reproducible Ubuntu LTS image per Kubernetes version; the Flatcar image is built by the same command as its track advances |
 | W24 | Flatcar track | P1-P4 | 5 | The suite runs on Flatcar beside Ubuntu LTS; Flatcar becomes the default node OS before 0.1 once it is green |
 | W5 | Class `standard` and the add-on set | P1 | 2, 3 | Cluster class contract; one or three control-plane nodes; conformant cluster from one file |
-| W10 | Class `standard-ha`, autoscaling, health checks | P3 | 3, 4 | Scale 0 to N to 0 inside quota; recovery from a lost host; the management cluster moved from `standard` to `standard-ha` without an API outage |
+| W10 | Class `standard-ha`, autoscaling, health checks | P3; `standard-ha` after 0.1 | 3, 4 | Scale 0 to N to 0 inside quota; recovery from a lost host; the management cluster moved from `standard` to `standard-ha` without an API outage |
 | W13 | Class `hosted` | P4 | 2, 3 | Kamaji control planes with datastore backup and restore; an address per cluster from the environment's range, or ports while the management cluster runs in kind (decision 0037); the controllers of W15 reused |
 
 ### Team 2: Tenancy
@@ -63,7 +68,7 @@ contribute a part. Every package becomes one or more issues labelled
 | S3 | Spike: what tenant-scoped tokens can and cannot do | P0 | 3 | Privilege list per component (CAPMOX, CSI controller, cloud controller); both controllers run from the management cluster; answers on shared storage IDs and on the bootstrap storage |
 | S8 | Spike: a vnet per tenant | P0 | 1 | Report: privileges, firewall level, CAPMOX on a new vnet |
 | W6 | APIs `ProxmoxEnvironment` and `Tenant` | P2 | 1, 4 | `kurnik.run/v1alpha1` contract in `contracts/` |
-| W7 | Tenant operator | P2 | 3, 4 | Pool, user, three tokens, ACLs, VMID range, namespace, RBAC (owners write `Cluster` only), address pools with claims per cluster, usage status; the management cluster adopted as the system tenant |
+| W7 | Tenant operator | P2 | 3, 4 | Pool, user, three tokens, ACLs, VMID range, namespace, RBAC (owners write `Cluster` only), address pools with claims per cluster, usage status; the management cluster adopted as the system tenant (after 0.1) |
 | W8 | Quota and policy webhooks | P2 | 1 | Every over-quota request refused with a clear message; growth checked at admission and warnings on create (C6 of the console contract); clusters without a managed topology and foreign credential references refused; fuzzed |
 | W25 | Console API additions | P2 | 1, 4 | C1 to C4 and C7 of the [console contract](contracts/console-api.md): usage and cluster entries in `Tenant` status, node resources of an environment, owners read their own `Tenant`, an access `ConfigMap` per cluster |
 | W9 | Tenant networks | P2 | 3 | Vnet, subnet and firewall per tenant; two tenants cannot reach each other |
@@ -74,8 +79,8 @@ contribute a part. Every package becomes one or more issues labelled
 | ID | Package | Phase | With | Deliverable |
 | --- | --- | --- | --- | --- |
 | S2 | Spike: Proxmox CSI on shared LVM | P0 | 5 | Report across live migration and HA restart; upstream issues opened |
-| W11 | HA registration and anti-affinity | P3 | 1 | In CAPMOX upstream, or carried under decision 0007 |
-| W12 | Shared-LVM storage as a supported class | P3 | 1 | Storage class with the tests of S2 in the suite |
+| W11 | HA registration and anti-affinity | after 0.1 | 1 | In CAPMOX upstream, or carried under decision 0007 |
+| W12 | Shared-LVM storage as a supported class | after 0.1 | 1 | Storage class with the tests of S2 in the suite |
 | W15 | Cloud controller and CSI controller in the management cluster, for every class | P2 | 1, 2 | The operator runs both per workload cluster with tenant tokens; no Proxmox credential in any workload cluster; chart options offered upstream |
 | W23 | Volume guard | P2 | 2 | CSI proxy that enforces the tenant's disk quota and volume ownership; ownership check offered to the CSI plugin upstream |
 
@@ -84,13 +89,17 @@ contribute a part. Every package becomes one or more issues labelled
 | ID | Package | Phase | With | Deliverable |
 | --- | --- | --- | --- | --- |
 | W20 | Naming and UX conventions | P1 | all | `dev-docs/conventions.md` |
-| W21 | `kurnik init` | P1 | 1, 2, 5 | Management cluster from an empty Proxmox: class `standard`, three control-plane nodes, its own pool and scoped tokens; prerequisites check with messages that say what to do |
-| W17 | `kurnik bundle` and `load` | P5 | 5 | Install and upgrade with egress blocked |
+| W21 | `kurnik init` | P1 in kind; on Proxmox after 0.1 | 1, 2, 5 | In kind on one machine first; then a management cluster from an empty Proxmox: class `standard`, three control-plane nodes, its own pool and scoped tokens; prerequisites check with messages that say what to do |
+| W17 | `kurnik bundle` and `load` | 0.3 | 5 | Install and upgrade with egress blocked |
 | W18 | User docs and docs site | P5-P6 | all | Default path first; example GitOps repository; dashboards |
 | W26 | Web console | from P2; ships in 0.2 | 1, 2, 5 | Headlamp plugin, fixtures on kind, read-only screens, then the create-cluster wizard and node pools against the [console contract](contracts/console-api.md); in English, localisable ([decision 0024](decisions/0024-console-built-alongside-0.1.md)) |
-| W22 | Governance files | P6 | | Contribution guide, code of conduct, security policy reviewed for a public project |
+| W22 | Governance files | P6 | | Contribution guide, code of conduct (#237), security policy reviewed for a public project |
 
 ## 3. Contracts and their order
+
+The first two contracts were written as pull requests and then built without
+being merged; [cluster-classes.md](contracts/cluster-classes.md) and
+[kurnik-api.md](contracts/kurnik-api.md) say where each part lives now.
 
 | Contract | Owner | Consumers | Needed by |
 | --- | --- | --- | --- |
@@ -98,7 +107,7 @@ contribute a part. Every package becomes one or more issues labelled
 | `kurnik.run` API (`ProxmoxEnvironment`, `Tenant`) | 2 | 1, 3, 4 | start of P2 |
 | Proxmox privileges per component | 2 | 1, 3 | end of P0 |
 | Console API (`console-api.md`) | 4 | 1, 2 | start of P2 |
-| Bundle format | 4 | 5 | P5 |
+| Bundle format | 4 | 5 | 0.3 |
 | Compatibility matrix | 5 | all | P1, updated per release |
 
 ## 4. Order of work
@@ -111,7 +120,7 @@ contribute a part. Every package becomes one or more issues labelled
 3. P2 (team 2) and P3 (teams 1 and 3) overlap once class `standard` works.
 4. P4 needs P2 (tenant credentials, the controllers in the management
    cluster) and P3 (storage for datastores).
-5. P5 and P6 close: releases, offline bundle, docs, the outsider test.
+5. P5 and P6 close: releases, docs, the outsider test.
 
 ## 5. Needed from the product owner
 
