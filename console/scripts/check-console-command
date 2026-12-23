@@ -43,6 +43,20 @@ list="$(curl -sf "$url/clusters/$admin$tenants")"
 grep -q '"name":"team-b"' <<<"$list" || { echo "the admin context does not list every tenant" >&2; exit 1; }
 expect "/clusters/team-a-owner$tenants?fieldSelector=metadata.name%3Dteam-a" 200
 expect "/clusters/team-a-owner$tenants" 403
+# A browser changes the owner's cluster on its page. The kind cluster has no
+# operator: the check plays Cluster API and gives the nodes the new version.
+drive() { timeout 180 node scripts/drive.mjs "$url" team-a-owner tenant-team-a web "$@"; }
+web() { kubectl get clusters.cluster.x-k8s.io web -n tenant-team-a -o jsonpath="$1"; }
+drive schedule 12 14
+[ "$(web '{.metadata.annotations.kurnik\.run/etcd-backup-every-hours}')" = 12 ] || { echo "the schedule was not saved" >&2; exit 1; }
+FOLLOW_MINUTES=2 drive upgrade v1.36.8 &
+upgrade=$!
+for _ in $(seq 60); do [ "$(web '{.spec.topology.version}')" = v1.36.8 ] && break; sleep 1; done
+sleep 5
+for machine in $(kubectl get machines.cluster.x-k8s.io -n tenant-team-a -l cluster.x-k8s.io/cluster-name=web -o name); do
+  kubectl patch "$machine" -n tenant-team-a --type=merge -p '{"spec":{"version":"v1.36.8"}}' >/dev/null
+done
+wait "$upgrade"
 # Only the loopback address answers.
 addr="$(hostname -I | awk '{print $1}')"
 if [ -n "$addr" ] && curl -s -o /dev/null --max-time 3 "http://$addr:$port/plugins"; then

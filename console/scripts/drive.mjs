@@ -80,7 +80,8 @@ const pageErrors = [];
 page.on('pageerror', e => pageErrors.push(e.message));
 
 const shot = async name =>
-  process.env.SHOTS && page.screenshot({ path: `${process.env.SHOTS}/${action}-${name}.png` });
+  process.env.SHOTS &&
+  page.screenshot({ path: `${process.env.SHOTS}/${[action, ...args, name].join('-')}.png` });
 
 /** Waits until fn, run in the page, returns something true, and returns that. */
 async function until(what, fn, params = [], seconds = 60) {
@@ -155,6 +156,16 @@ const section = title =>
     return box?.innerText.replace(/\s+/g, ' ').trim() ?? '';
   }, title);
 
+/** The cluster's state as the page tells it; '' when the page shows no cluster. */
+const state = () =>
+  page.evaluate(cluster => {
+    const heading = [...document.querySelectorAll('h1,h2,h3')].some(
+      h => h.textContent.trim() === cluster
+    );
+    const row = [...document.querySelectorAll('dt')].find(e => e.textContent.trim() === 'State');
+    return (heading && row?.nextElementSibling?.textContent.trim()) || '';
+  }, cluster);
+
 async function follow(title) {
   const end = Date.now() + Number(process.env.FOLLOW_MINUTES || 60) * 60_000;
   let last = '';
@@ -166,17 +177,20 @@ async function follow(title) {
       await shot(`progress-${n++}`);
       last = text;
     }
-    // Away for a moment is not over: an upgrade has no old node for a while
-    // when a pool grows, and the page may be reading its lists again.
-    gone = text ? 0 : gone + 1;
-    if (last && gone >= 15) {
+    // Away for a moment is not over, and away with the whole cluster is not
+    // either: then the page does not work.
+    const now = await state();
+    gone = text ? 0 : now || !last ? gone + 1 : gone;
+    // Ready, or on another move, to which this one was sent on.
+    if (last && gone >= 15 && ['Ready', 'Moving to a newer class'].includes(now)) {
+      console.log(`the page says: ${now}`);
       return;
     }
     if (!last && gone >= 60) {
       throw new Error(`the page never showed "${title}"`);
     }
     if (Date.now() > end) {
-      throw new Error(`"${title}" is still on the page; last: ${last}`);
+      throw new Error(`not over; the cluster is "${now}", the last of "${title}" was: ${last}`);
     }
     await new Promise(r => setTimeout(r, 2000));
   }

@@ -45,6 +45,8 @@ func (l *lab) inConsole(cluster, action string, args ...string) (finished func()
 	cmd := exec.CommandContext(t.Context(), "node", append([]string{"scripts/drive.mjs", console(), context, l.ns, cluster, action},
 		args...)...)
 	cmd.Dir = "../../console"
+	// The browser gives up well before go test does.
+	cmd.Env = append(os.Environ(), "FOLLOW_MINUTES=45")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
@@ -78,8 +80,15 @@ func (l *lab) inConsole(cluster, action string, args ...string) (finished func()
 	case err := <-ended:
 		t.Fatalf("%s in the console did not start: %v\n%s", action, err, stderr.String())
 	}
+	waited := false
+	t.Cleanup(func() {
+		if !waited { // the test failed elsewhere; the context has stopped the browser
+			t.Logf("the console, %s: %v; it showed %q", action, <-ended, shown)
+		}
+	})
 	return func() {
 		t.Helper()
+		waited = true
 		err := <-ended
 		for _, line := range shown {
 			t.Logf("the console: %.200s", line)
