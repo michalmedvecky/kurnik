@@ -1,8 +1,9 @@
 # Proposal 0006: installing without internet
 
-Status: **draft**, waits for the product owner (section 7). Nothing is built.
+Status: **draft**. The product owner decided two of the three questions of
+section 7 on 2026-12-23; the second is open. Nothing is built.
 
-Date: 2026-12-22. Work package W17, release 0.1, spec section 10.
+Date: 2026-12-22. Work package W17, release 0.3 (issue #231), spec section 10.
 
 ## 1. Summary
 
@@ -112,20 +113,19 @@ drops everything else from the tenant's network and from the kind node, and
 `TestKubernetesUpgrade` runs: a new cluster, a page behind an address, an
 upgrade. That is the exit criterion of phase P5.
 
-## 7. Decisions for the product owner
+## 7. Decisions of the product owner
 
-1. **Is the offline bundle still part of 0.1?** It is the largest piece of 0.1
-   that does not exist. Recommended: move it to 0.3, and say in 0.1's notes that
-   it needs internet access. An outsider's first installation, which is the
-   gate of 0.1, does not need it. Moving it changes spec sections 10 and 13.
-2. **Tenant nodes reach the site's registry.** Every workload node must open a
+1. **Is the offline bundle still part of 0.1?** Decided
+   2026-12-23 (decision 0041): no, it moves to 0.3. Until then an installation
+   needs internet access.
+2. **Open: tenant nodes reach the site's registry.** Every workload node must open a
    connection to it, which is a new thing a tenant can reach. Recommended:
    allow it, pull only, without a password; a password would have to be inside
    every workload cluster.
-3. **May kurnik hand out node images?** The bundle is complete only with them,
+3. **May kurnik hand out node images?** Decided 2026-12-23: not for now. The bundle is complete only with them,
    and they contain Ubuntu. Whether a changed Ubuntu image may be published
    depends on Canonical's rules for its trademarks; this needs someone to read
-   them. The appliance image has the same question. Until then the user builds
+   them. The appliance image has the same question. The user builds
    node images on a machine with internet and carries them over.
 
 ## 8. Order of work
