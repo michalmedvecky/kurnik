@@ -73,7 +73,7 @@ spec:
 `, l.tenant, l.environment, l.subnet, l.storage, l.owners), "apply", "-f", "-")
 	t.Cleanup(func() {
 		if os.Getenv("KURNIK_LAB_KEEP") == "" {
-			_, _ = l.kubectl("", "delete", "cluster", "--all", "-n", l.ns, "--wait=true", "--timeout=15m")
+			l.deleteAllClusters()
 			_, _ = l.kubectl("", "delete", "tenant", l.tenant, "--wait=true", "--timeout=10m")
 		}
 	})

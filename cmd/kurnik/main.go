@@ -41,6 +41,8 @@ func main() {
 		err = runCluster(os.Args[2:])
 	case "class":
 		err = runClass(os.Args[2:])
+	case "kubeconfig":
+		err = runKubeconfig(os.Args[2:])
 	case "monitoring":
 		err = runMonitoring(os.Args[2:])
 	case cmdBackup:
@@ -84,6 +86,9 @@ Commands:
             Take a tenant cluster back to a snapshot of its etcd.
   class prune
             Remove old cluster class releases that no cluster uses.
+  kubeconfig
+            Write a kubeconfig for a tenant cluster: sign-in at the identity
+            provider, or a short-lived administrator's certificate.
   monitoring
             Install or update managed monitoring (Mimir, its object
             store and the monitoring gateway) in an installation.

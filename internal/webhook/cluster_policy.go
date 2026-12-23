@@ -137,7 +137,8 @@ func createRules(u *unstructured.Unstructured) []string {
 func ownersAnnotation(k string) bool {
 	switch k {
 	case controller.AnnotationBackupHours, controller.AnnotationBackupKeep,
-		controller.AnnotationRestoreSnapshot, controller.AnnotationRestoreConfirm:
+		controller.AnnotationRestoreSnapshot, controller.AnnotationRestoreConfirm,
+		controller.AnnotationDeleteRetained:
 		return true
 	}
 	return false

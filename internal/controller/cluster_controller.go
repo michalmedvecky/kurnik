@@ -53,7 +53,8 @@ const (
 	AnnotationPausedByPlatform = "kurnik.run/paused-by-platform"
 	// AnnotationOIDC marks a variable oidc the platform set; the webhook puts
 	// it back when an apply of the owner's file drops it.
-	AnnotationOIDC = "kurnik.run/oidc"
+	AnnotationOIDC   = "kurnik.run/oidc"
+	OIDCFromPlatform = "platform"
 	// AnnotationAllowNativeRouting on a Tenant, set by an admin, lets the
 	// tenant's clusters set the class variable nativeRouting (decision 0026).
 	AnnotationAllowNativeRouting = "kurnik.run/allow-native-routing"
@@ -227,7 +228,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 	ann[AnnotationReserved] = string(reserved)
 	ann[AnnotationControllerVMID] = strconv.Itoa(controllerVMID)
 	if platformOIDC {
-		ann[AnnotationOIDC] = "platform"
+		ann[AnnotationOIDC] = OIDCFromPlatform
 	}
 	delete(ann, AnnotationRefused)
 	c.SetAnnotations(ann)
@@ -771,7 +772,7 @@ func classTakesNodePrefixes(ctx context.Context, r client.Reader, c *unstructure
 		ns = c.GetNamespace()
 	}
 	cc := &unstructured.Unstructured{}
-	cc.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: "ClusterClass"})
+	cc.SetGroupVersionKind(gvkClusterClass)
 	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, cc); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
@@ -798,7 +799,7 @@ func classExists(ctx context.Context, r client.Reader, c *unstructured.Unstructu
 		ns = c.GetNamespace()
 	}
 	cc := &unstructured.Unstructured{}
-	cc.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCAPI, Version: versionV1beta2, Kind: "ClusterClass"})
+	cc.SetGroupVersionKind(gvkClusterClass)
 	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, cc); err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil
@@ -1058,6 +1059,9 @@ func (r *ClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// the tenant is within it.
 		Watches(&kurnikv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfTenant),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// A new class release makes others older, which the tenants' status says.
+		WatchesMetadata(classMetadata(), handler.EnqueueRequestsFromMapFunc(r.oneClusterPerTenant),
+			builder.WithPredicates(predicate.LabelChangedPredicate{})).
 		Named("cluster-grant").
 		Complete(r)
 }

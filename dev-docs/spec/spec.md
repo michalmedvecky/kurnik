@@ -81,7 +81,7 @@ kubectl apply -f cluster.yaml      # a new Kubernetes cluster exists a few minut
 | Cluster lifecycle | Cluster API core, `Cluster` with managed topology (ClusterClass) | ClusterClass is beta and on by default in CAPI 1.15, not GA. kurnik pins the newest supported core release that passes its suite with every provider (section 14) |
 | VMs on Proxmox | CAPMOX (`ionos-cloud/cluster-api-provider-proxmox`) v0.9 | implements the v1beta2 contract; states CAPI 1.11 and 1.12 only, both end of life; credentials per cluster (`credentialsRef`); has pool, VMID range, tags, ClusterClass templates; **no HA registration, no anti-affinity, no capacity status** |
 | Node bootstrap and control plane | kubeadm providers (CABPK, KCP), in CAPI core | the reference path, best tested with ClusterClass and the autoscaler |
-| Node images | `kubernetes-sigs/image-builder`, Proxmox builder | Ubuntu 24.04/26.04, Rocky, Flatcar. Ubuntu LTS first, Flatcar as the default once it passes the same suite (Q2) |
+| Node images | `kubernetes-sigs/image-builder`, Proxmox builder | Ubuntu 24.04/26.04, Rocky, Flatcar. Ubuntu LTS first, Flatcar as the default from 0.4 (Q2) |
 | Addresses | `cluster-api-ipam-provider-in-cluster` v1.1 | what CAPMOX uses |
 | Add-ons into new clusters | Cluster API Add-on Provider Helm (CAAPH) v0.6 | installs CNI, the CSI node plugin and metrics before any GitOps tool can run |
 | Autoscaling | `cluster-autoscaler`, Cluster API provider | min/max and capacity annotations on node pools |
@@ -241,7 +241,7 @@ Tenant status shows used and reserved amounts; the same numbers are Prometheus m
 | Repair | automatic | `MachineHealthCheck` replaces a node that stays unhealthy; after 0.1, Proxmox HA restarts VMs of a failed host first |
 | Back up etcd | automatic for every cluster with control-plane machines, if the installation has a store; every 6 hours, kept for a week; the owner can change both | the operator takes the snapshot from the management cluster, encrypts it and writes it to the store the installation uses for metrics; it is listed as a read-only `EtcdSnapshot`; a tenant's snapshots are bounded by its quota (decided 2026-12-22, decision 0039) |
 | Restore etcd | `kurnik cluster restore`, by the cluster's owner or an administrator | the control plane is made again from a snapshot of the same cluster; address, certificates, workers and volumes stay, objects go back in time. kurnik first shows what will be lost and asks for a confirmation. Needs a class release with the restore hook (decision 0039) |
-| Delete | delete the `Cluster` | volumes are deleted or retained according to their reclaim policy; the webhook refuses while retained volumes exist unless an explicit annotation is set. Not built yet: today all volumes of the cluster are deleted ([#235](https://github.com/michalmedvecky/kurnik/issues/235)) |
+| Delete | delete the `Cluster` | volumes are deleted or retained according to their reclaim policy; the webhook refuses while retained volumes exist unless an explicit annotation is set. Keeping them is not built yet: with the annotation all volumes of the cluster are deleted ([#235](https://github.com/michalmedvecky/kurnik/issues/235)) |
 
 Nodes are immutable: nothing is patched in place, nobody logs in. Cluster API's in-place update feature (added in 1.12) is
 watched but not used until it is stable.
@@ -463,11 +463,11 @@ call it untested (decided 2026-12-23, decision 0041).
 | **P1 cluster by apply** | ClusterClass `standard` (one or three control-plane nodes) on Ubuntu LTS, add-on set, `kurnik init` with a management cluster in kind, node image build; Flatcar track starts | `kubectl apply` of one file gives a conformant cluster (sonobuoy); upgrade one minor version under load; delete leaves nothing on Proxmox |
 | **P2 tenants and quota** | tenant operator, webhooks, per-tenant tokens, a network per tenant with firewall, cloud controller and CSI controller in the management cluster for every class, volume guard | two tenants cannot see, reach or exhaust each other; no Proxmox credential exists inside any workload cluster; a claim beyond the disk quota and a hand-written volume of another tenant are refused; every over-quota request is refused with a clear message; fuzzed admission tests |
 | **P3 elastic and resilient** | autoscaling, MachineHealthCheck | a load test scales 0→N→0 inside quota; a node VM is lost and its cluster recovers without a person |
-| **P4 hosted control planes** | class `hosted`, per-cluster datastore with backup and restore, an address per cluster (ports while the management cluster runs in kind, decision 0037), the controllers of P2 reused, tenant isolation in the management cluster; Flatcar becomes the default node OS if its track is green | a hosted cluster is ready in under 5 minutes; no Proxmox credential exists inside it; the management cluster is destroyed and restored with every hosted cluster's API back; one tenant's control plane cannot reach another's |
-| **P5 releases** | signed releases, upgrade tests release-to-release, docs site | release N-1 → N upgrade job in CI |
+| **P4 hosted control planes** | class `hosted`, per-cluster datastore with backup and restore, an address per cluster (ports while the management cluster runs in kind, decision 0037), the controllers of P2 reused, tenant isolation in the management cluster | a hosted cluster is ready in under 5 minutes; no Proxmox credential exists inside it; the management cluster is destroyed and restored with every hosted cluster's API back; one tenant's control plane cannot reach another's |
+| **P5 releases** | signed releases, docs site | open: it was the release N-1 → N upgrade job, which is in 0.4 now (decision 0041) |
 | **P6 public 0.1** | governance files, contribution guide, security policy, example GitOps repository, dashboards | an outsider installs it from the docs on their own Proxmox |
 | **0.2** | customer-oriented web console, managed monitoring per tenant (section 13a) | a tenant user who has never used `kubectl` creates a cluster, sees its health and gets an alert |
-| **0.3 to 1.0** | Offline bundle (0.3, decision 0041); Day-2 features, a stable API and the criteria for 1.0, as planned in `dev-docs/roadmap.md` (decided 2026-12-21); Rancher Turtles import moves there from "Later" | install and upgrade with egress blocked (0.3); the suite passes on several Proxmox nodes with shared LVM, which makes that a supported storage (before 1.0); see the roadmap |
+| **0.3 to 1.0** | Offline bundle (0.3, decision 0041); release N-1 → N upgrade job in CI and Flatcar as the default node OS (0.4, decision 0041); Day-2 features, a stable API and the criteria for 1.0, as planned in `dev-docs/roadmap.md` (decided 2026-12-21); Rancher Turtles import moves there from "Later" | install and upgrade with egress blocked (0.3); the suite passes on several Proxmox nodes with shared LVM, which makes that a supported storage (before 1.0); see the roadmap |
 | **After 0.1, release not chosen** | the management cluster on Proxmox as system tenant; `standard-ha` with HA registration and anti-affinity (in CAPMOX upstream or as a carried patch) (decision 0041) | the management cluster changes class without an API outage; a Proxmox host is powered off and every cluster recovers without a person |
 | **Later** | volume snapshots, one shared address for hosted API servers, RKE2 flavour (CAPRKE2; names of classes and add-on sets leave room for it), k0rdent integration | on demand |
 
@@ -591,6 +591,8 @@ an agent can run, and the bus factor of one is a stated risk until a second main
   Amended 2026-12-09 (decision 0014): P1 to P3 are built on Ubuntu LTS, the reference path of image-builder, kubeadm and
   CAPMOX. Flatcar runs as a parallel track against the same suite and becomes the default before 0.1 when it is green.
   Ubuntu LTS stays a supported node OS in 0.1 either way.
+  Amended 2026-12-23 (decision 0041): Ubuntu LTS is the default in 0.1 and Flatcar a choice; Flatcar becomes the default
+  in 0.4.
 - **Q3 Kubernetes flavour: closed** (2026-12-09). kubeadm only until 0.1; RKE2 is "Later", on demand.
 - **Q4 Tenancy depth for 0.1: closed** (2026-12-09). Pool, token, quota and a network per tenant (section 7, spike S8).
 - **Q5 Fork policy: closed** (2026-12-09). Upstream first, at most two of our releases (section 14).

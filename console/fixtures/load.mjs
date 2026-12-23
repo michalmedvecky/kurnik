@@ -64,6 +64,13 @@ function apply(obj) {
     const get = ['get', 'clusters.cluster.x-k8s.io', obj.spec.clusterName];
     obj.spec.clusterUID = run([...get, '-n', obj.metadata.namespace, '-o', 'jsonpath={.metadata.uid}']);
   }
+  if (obj.kind === 'ConfigMap' && obj.metadata.name.endsWith('-access')) {
+    // The console takes it only from its own Cluster.
+    const name = obj.metadata.name.slice(0, -'-access'.length);
+    const get = ['get', 'clusters.cluster.x-k8s.io', name, '-n', obj.metadata.namespace];
+    const uid = run([...get, '-o', 'jsonpath={.metadata.uid}']);
+    obj.metadata.ownerReferences = [{ apiVersion: 'cluster.x-k8s.io/v1beta2', kind: 'Cluster', name, uid }];
+  }
   const { status, ...rest } = obj;
   process.stdout.write(run(['apply', '--server-side', '--force-conflicts', '-f', '-'], JSON.stringify(rest)));
   if (status && Object.keys(status).length > 0) {

@@ -262,6 +262,18 @@ ready. If it stays, the kurnik operator is not running
 Machine). A cluster paused before the worker was deleted shows no message at
 all. The worker goes on once that is put right.
 
+### A cluster or a tenant's namespace is not deleted: `[VolumesUnknown]`
+
+Deleting a cluster deletes its volumes, so kurnik first asks the cluster
+whether any of them has the reclaim policy `Retain`. Without an answer it
+refuses. Bring the cluster's API back, or agree to lose the volumes, see
+[Delete a cluster](poc-quickstart.md#delete-a-cluster).
+
+If somebody deleted the namespace `tenant-<tenant>` itself, the cluster's
+kubeconfig and machines are gone and it will never answer; the volumes are
+still on Proxmox. Copy what you need from there, then agree. To remove a
+tenant, delete its clusters and then the `Tenant`, never the namespace.
+
 ### A volume claim stays Pending
 
 `kubectl describe pvc <claim>` in the workload cluster: `ResourceExhausted`

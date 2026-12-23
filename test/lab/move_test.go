@@ -160,6 +160,14 @@ spec:
 	endpoint := l.jsonpath("-n", l.ns, "get", "cluster", moveName, "-o", "jsonpath={.spec.controlPlaneEndpoint.host}")
 	go func() { api <- longestAPISilence("https://"+endpoint+":6443/readyz", stop) }()
 
+	// The tenant's status says which release the cluster is behind.
+	l.eventually("the status names the newest release", time.Minute, func() string {
+		if lag := l.classLag(); lag != from+" "+moveFixed {
+			return "it says " + lag
+		}
+		return ""
+	})
+
 	// 1. A release that does not take the cluster refuses it.
 	if out, err := l.moveTo("standard-v0.2.0"); err == nil || !refusesMove(out, "[ClassChange]") {
 		t.Errorf("a move to a release that does not take it was not refused: %v %s", err, out)
@@ -220,6 +228,9 @@ spec:
 	}
 
 	// 4. All of it is new, and nothing was uninstalled on the way.
+	if lag := l.classLag(); lag != moveFixed+" " {
+		t.Errorf("the tenant's status says %q after the move, want class %s and no newer one", lag, moveFixed)
+	}
 	now, all, err := l.machines(moveName)
 	if err != nil || !all || len(now) != controlPlanes(t)+1 {
 		t.Errorf("machines after the move: %v, all Running: %v (%v)", now, all, err)
@@ -306,6 +317,8 @@ func (l *lab) testRelease(name, movesFrom, badChart string) (class, addons strin
 	}
 	class = change(read("classes/standard/"+newestClass+".yaml"), "    kurnik.run/moves-from: ",
 		"    kurnik.run/moves-from: "+movesFrom+",")
+	class = change(class, "    kurnik.run/release: "+strings.TrimPrefix(newestClass, "standard-")+"\n",
+		"    kurnik.run/release: "+strings.TrimPrefix(name, "standard-")+"\n")
 	// A command of the control plane's nodes and of the workers' before they join.
 	class = change(class, ` > /etc/default/kubelet"`, ` > /etc/default/kubelet; echo `+name+`"`)
 	addons = read("addons/" + newestClass + "/addons.yaml")
@@ -346,6 +359,16 @@ func refusesMove(out, why string) bool {
 func (l *lab) moveState() string {
 	out, err := l.kubectl("", "-n", l.ns, "get", "cluster", moveName, "-o",
 		`jsonpath={.spec.topology.classRef.name} {.metadata.annotations.kurnik\.run/class-move}`)
+	if err != nil {
+		return err.Error() + " " + out
+	}
+	return out
+}
+
+// classLag returns "<class> <newer class>" of the cluster in the Tenant.
+func (l *lab) classLag() string {
+	out, err := l.kubectl("", "get", "tenant", l.tenant, "-o",
+		`jsonpath={range .status.clusters[?(@.name=="`+moveName+`")]}{.class} {.newerClass}{end}`)
 	if err != nil {
 		return err.Error() + " " + out
 	}

@@ -97,6 +97,65 @@ current-context: x
 		out, err := exec.Command("kubectl", append([]string{"--kubeconfig", kubeconfig}, args...)...).CombinedOutput()
 		return strings.TrimSpace(string(out)), err
 	}
+	l.kubeconfigChecks(owner)
+}
+
+// kubeconfigChecks uses the files that kurnik kubeconfig writes for cluster
+// app: the owner signs in with kubelogin, and the administrator's certificate
+// works and ends (decision 0040).
+func (l *lab) kubeconfigChecks(owner string) {
+	t := l.t
+	t.Helper()
+	dir := t.TempDir()
+	write := func(name string, options ...string) string {
+		path := filepath.Join(dir, name)
+		if out, err := exec.Command("kurnik", append([]string{"kubeconfig", "app", "--tenant", l.tenant,
+			"--context", l.context, "--output", path}, options...)...).CombinedOutput(); err != nil {
+			t.Fatalf("kurnik kubeconfig %v: %v %s", options, err, out)
+		}
+		return path
+	}
+	use := func(path string, args ...string) (string, error) {
+		out, err := exec.Command("kubectl", append([]string{"--kubeconfig", path}, args...)...).CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+
+	path := write("owner")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// There is no browser here, so the plugin gets the password grant, and
+	// the client's secret, which that grant needs.
+	user, password, _ := strings.Cut(owner, ":")
+	_, secret, _ := strings.Cut(os.Getenv("KURNIK_LAB_OIDC_CLIENT"), ":")
+	const after = "      - get-token\n"
+	if strings.Count(string(b), after) != 1 {
+		t.Fatalf("no %q in the kubeconfig", after)
+	}
+	if msg := writeFile(path, strings.Replace(string(b), after, after+fmt.Sprintf(`      - --grant-type=password
+      - %q
+      - %q
+      - %q
+      - %q
+`, "--username="+user, "--password="+password, "--oidc-client-secret="+secret, "--token-cache-dir="+dir), 1)); msg != "" {
+		t.Fatal(msg)
+	}
+	if out, err := use(path, "auth", "can-i", "*", "*", "--all-namespaces"); err != nil || !strings.HasSuffix(out, "yes") {
+		t.Errorf("the owner with the kubeconfig of kurnik: %v %.300s", err, out)
+	}
+
+	path = write("admin", "--admin", "--lifetime", "1m")
+	if out, err := use(path, "get", "nodes"); err != nil {
+		t.Errorf("the administrator's certificate: %v %.300s", err, out)
+	}
+	l.eventually("the administrator's certificate ends", 3*time.Minute, func() string {
+		out, err := use(path, "get", "nodes")
+		if err == nil || !strings.Contains(out, "Unauthorized") {
+			return fmt.Sprintf("get nodes: %v %.300s", err, out)
+		}
+		return ""
+	})
 }
 
 // idToken signs a user ("name:password") in with the password grant and
