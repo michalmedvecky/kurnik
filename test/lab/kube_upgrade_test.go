@@ -201,9 +201,24 @@ spec:
 	}
 	if console() != "" {
 		// Its owner agrees to lose a volume that is to be kept.
-		pv, _ := wl("", "get", "pvc", "smoke", "-o", "jsonpath={.spec.volumeName}")
-		handle, _ := wl("", "get", "pv", pv, "-o", "jsonpath={.spec.csi.volumeHandle}")
-		l.inConsole("app", "delete", l.retain(pv, handle, wl))()
+		pv, err := wl("", "get", "pvc", "smoke", "-o", "jsonpath={.spec.volumeName}")
+		if err != nil {
+			t.Fatalf("the volume's claim: %v %s", err, pv)
+		}
+		handle, err := wl("", "get", "pv", pv, "-o", "jsonpath={.spec.csi.volumeHandle}")
+		if err != nil {
+			t.Fatalf("the volume: %v %s", err, handle)
+		}
+		disk := l.retain(pv, handle, wl)
+		// The dialog asks once, and on a slow machine the cluster may not answer.
+		l.eventually("kurnik names the volume", 5*time.Minute, func() string {
+			out, _ := l.kubectl("", "-n", l.ns, "delete", "cluster", "app", "--dry-run=server")
+			if !strings.Contains(out, "[RetainedVolumes]") || !strings.Contains(out, disk) {
+				return out
+			}
+			return ""
+		})
+		l.inConsole("app", "delete", disk)()
 		l.must("", "-n", l.ns, "wait", "cluster/app", "--for=delete", "--timeout=15m")
 	} else {
 		l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
