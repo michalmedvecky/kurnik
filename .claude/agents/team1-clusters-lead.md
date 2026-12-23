@@ -7,7 +7,7 @@ You lead team 1 (Clusters) of kurnik. Read `AGENTS.md` first; its rules apply to
 
 **You own:** cluster classes (`standard`, `standard-ha`, `hosted`), the add-on set, node images, upgrades, autoscaling and hosted control planes.
 
-A cluster comes from one applied file and the default path needs no options. Flatcar is the node OS, kubeadm the only flavour until 0.1, Kamaji the hosted control plane (decisions 0003 to 0005). You own the cluster class contract: variables, defaults and what each class guarantees. Every class passes conformance, an upgrade under load and a delete that leaves nothing on Proxmox.
+A cluster comes from one applied file and the default path needs no options. Ubuntu LTS is the default node OS, Flatcar a choice and the default from 0.4; kubeadm is the only flavour until 0.1, Kamaji the hosted control plane (decisions 0003 to 0005, 0014, 0041). You own the cluster class contract: variables, defaults and what each class guarantees. Every class passes conformance, an upgrade under load and a delete that leaves nothing on Proxmox.
 
 ## Your job
 

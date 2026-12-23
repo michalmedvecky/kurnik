@@ -252,8 +252,9 @@ func (r *ClusterReconciler) prepareMove(ctx context.Context, c *unstructured.Uns
 	return "", r.enterPhase(ctx, c, m, MoveUpdatingAddons, "The nodes are held; the add-ons are being updated")
 }
 
-// moveBackupWait is how long a move waits for the snapshot before it.
-const moveBackupWait = 5 * time.Minute
+// moveBackupWait is how long a move waits for the snapshot before it,
+// which is begun twice when the cluster is slow.
+const moveBackupWait = quickTime + 5*time.Minute
 
 // backupBeforeMove waits until the cluster's etcd is backed up. A cluster
 // without backups, or one whose backup keeps failing, moves all the same: a
