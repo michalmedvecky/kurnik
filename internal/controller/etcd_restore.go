@@ -98,8 +98,11 @@ const (
 	// saveFor bounds the wait for the snapshot of the present state: that of a
 	// slow cluster is begun twice and may wait for two other slow ones.
 	saveFor = quickTime + 3*snapshotTime + 2*time.Minute
-	// askAfter is when a restore stops waiting for a cluster that is dead.
+	// askAfter is when a restore stops waiting for a cluster that is dead. It
+	// asks for askFor only: a cluster that answered then and is silent for a
+	// moment later is not to be restored without its snapshot.
 	askAfter = snapshotTime + time.Minute
+	askFor   = time.Minute
 	// downloadFor is the longest S3 allows. The object is deleted long before.
 	downloadFor = 7 * 24 * time.Hour
 
@@ -293,7 +296,7 @@ func (r *EtcdRestoreReconciler) save(ctx context.Context, c *unstructured.Unstru
 		failed := r.Backups.failedSince(c, etcdarchive.ReasonRestore, m.Started.Time)
 		waited := time.Since(m.Since.Time)
 		const waits = "a snapshot of the present state is taken first, if etcd still answers"
-		if !failed && waited < askAfter {
+		if !failed && (waited < askAfter || waited >= askAfter+askFor && waited < saveFor) {
 			return waits, nil
 		}
 		dead, err := r.dead(ctx, c)

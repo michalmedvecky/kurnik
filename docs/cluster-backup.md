@@ -114,7 +114,8 @@ What it means:
 - **kurnik first takes a snapshot of the present state** (reason
   `before-restore`), with which you can go back again. If etcd no longer
   answers, the restore goes on without it. If etcd answers but the snapshot
-  cannot be stored, the restore is called off. Only when backups are off or the
+  cannot be stored, the restore is called off. A cluster that sends its etcd
+  slowly may have to wait for others, for up to 34 minutes. Only when backups are off or the
   tenant's quota is full is none taken, and the question before the restore
   says so.
 - **What kurnik gives the cluster is applied again** after the restore: the
