@@ -74,7 +74,7 @@ func TestCompatibilityPage(t *testing.T) {
 		find("Kubernetes", newest, `kurnik.run/kubernetes-versions: "?([^"\n]+)`)
 		find("Cilium", addons, `chartName: cilium\n +version: (\S+)`)
 		find("Proxmox CSI plugin", addons, `chartName: proxmox-csi-plugin\n.*\n +version: (\S+)`)
-		find("Prometheus agent", addons, `image: prom/prometheus:(\S+)`)
+		find("Prometheus agent", addons, `image: prom/prometheus:([^@\s]+)`)
 	}
 	for row, image := range map[string]string{
 		"Proxmox cloud controller": controller.ImageCCM,
