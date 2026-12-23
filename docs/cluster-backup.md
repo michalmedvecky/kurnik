@@ -103,7 +103,8 @@ What it means:
   knows it; one deleted since then is back in the list but has no disk. The
   message at the end names both.
 - **The API does not answer for some minutes**, and nothing is rescheduled
-  meanwhile. Applications on the workers keep running. All control-plane nodes
+  meanwhile. Applications on the workers keep running; a pod that was replaced
+  since the snapshot starts once more when the API is back. All control-plane nodes
   are replaced, and so are workers made since the snapshot.
 - **`LoadBalancer` addresses keep answering** in a cluster of class
   `standard-v0.8.0` or newer. In an older class they may go silent until the API

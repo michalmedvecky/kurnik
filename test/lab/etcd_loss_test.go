@@ -207,9 +207,14 @@ func (l *lab) etcdLossCheck(cluster string, wl func(stdin string, args ...string
 	close(stop)
 	appSilent := <-app
 	measured(t, "silent from the loss to the end of the restore: API %s; application %s", silences(<-api), silences(appSilent))
+	// The snapshot is from before the pod was last replaced. So when the API is
+	// back, the kubelet stops the present pod and starts the one of then: the
+	// application restarts once. Before that nothing touches it or its address.
+	const podRestart = 30 * time.Second
 	for _, s := range appSilent {
-		if s.lasted() > maxSilence {
-			t.Errorf("the application did not answer for %s although its node was not touched", s.lasted().Round(time.Second))
+		if s.lasted() > podRestart {
+			t.Errorf("the application did not answer for %s from %s on; want at most the restart of its pod", s.lasted().Round(time.Second),
+				s.from.UTC().Format(time.TimeOnly))
 		}
 	}
 	l.eventually("a pod starts with the data of its volume", 10*time.Minute, func() string {
