@@ -1,0 +1,17 @@
+host: x86_64, 4 CPUs, 15 GiB memory, 88G free disk
+clusterctl: none, installing v1.15.0
+CHECK OK: docker 29.4.2 without sudo
+CHECK OK: buildx: github.com/docker/buildx v0.39.1 334b63fe2bb0f0e89a8fd067704a0d113f57ec25
+CHECK OK: kind v0.33.0
+CHECK OK: clusterctl v1.15.0
+CHECK OK: kubectl v1.37.4
+CHECK OK: go 1.26.12
+CHECK OK: jq-1.8.1, git version 2.56.1, qemu-img version 10.2.1 (Debian 1:10.2.1+ds-1ubuntu3.4)
+CHECK OK: max_user_instances 65536
+CHECK OK: max_user_watches 4194304
+CHECK OK: no kind cluster kurnik
+CHECK OK: listeners on port 30443: 
+CHECK OK: containers on port 30443: 
+02-prepare-host.sh: 0 check(s) failed, 0 min
+[harness] 02-prepare-host: exit 0 after 8 s; avail 13962 MiB, swap used 0 MiB; 88G free on /mnt
+[harness] pve 809.2MiB / 10GiB 0.04%

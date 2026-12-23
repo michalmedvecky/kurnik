@@ -1,0 +1,6 @@
+CHECK OK: inputs.md written, 2 worker(s) for cluster web
+CHECK OK: mode of the token file: 600
+CHECK OK: the token file is one line user@realm!tokenname=secret
+00-inputs.sh: 0 check(s) failed, 0 min
+[harness] 00-inputs: exit 0 after 0 s; avail 13386 MiB, swap used 0 MiB; 88G free on /mnt
+[harness] pve 736.7MiB / 10GiB 0.18%

@@ -1,0 +1,101 @@
+http://127.0.0.1:4466/c/kind-kurnik/kurnik
+
+Skip to main content
+​
+Press
+/
+to search
+​
+kind-kurnik
+Home
+Clusters
+
+kind-kurnik
+
+Map
+Workloads
+Storage
+Network
+Gateway (beta)
+Security
+Configuration
+Devices (alpha)
+Custom Resources
+kurnik
+Create
+v1.37.0
+Tenants
+Name
+State
+Environment
+vCPUs
+Memory (GiB)
+Disk (GiB)
+Clusters
+team-a
+Ready
+lab
+
+16 / 24
+
+32 / 48
+
+260 / 400
+
+1 / 2
+
+Change quota
+team-b
+Ready
+lab
+
+12 / 16
+
+24 / 32
+
+200 / 250
+
+1 / 1
+
+Change quota
+Proxmox environment lab
+
+Proxmox VE 9.3.1, one node without a cluster
+
+Node
+State
+vCPUs allocated
+Memory allocated (GiB)
+pve
+Online
+
+18 / 4
+
+33 / 64
+
+Allocated counts the VMs of this installation on each node, running or not. Quota is not checked against node capacity.
+All clusters
+Name
+Namespace
+State
+Version
+Class
+Control plane
+Workers
+Reserved
+web
+tenant-team-a
+Ready
+v1.36.7
+standard-v0.6.0
+1
+2
+16 vCPUs, 32 GiB
+shop
+tenant-team-b
+Ready
+v1.36.7
+standard-v0.6.0
+1
+1
+12 vCPUs, 24 GiB

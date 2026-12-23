@@ -1,0 +1,68 @@
+http://127.0.0.1:4466/c/kind-kurnik/kurnik/tenants/team-a
+
+Skip to main content
+​
+Press
+/
+to search
+​
+kind-kurnik
+Home
+Clusters
+
+kind-kurnik
+
+Map
+Workloads
+Storage
+Network
+Gateway (beta)
+Security
+Configuration
+Devices (alpha)
+Custom Resources
+kurnik
+Create
+v1.37.0
+Tenant team-a
+
+vCPUs
+
+16 of 24 reserved
+
+8 left, 10 in use on Proxmox
+
+Memory (GiB)
+
+32 of 48 reserved
+
+16 left, 20 in use on Proxmox
+
+Disk (GiB)
+
+260 of 400 reserved
+
+140 left, 161 in use on Proxmox
+
+Clusters
+
+1 of 2 reserved
+
+1 left
+Reserved is what granted clusters may take at their largest: every node pool at its maximum, plus one extra machine for the control plane and for each pool during an upgrade. New clusters and growth are checked against it. Measured on Proxmox at 12/22/2026, 11:34:02 PM.
+Clusters
+New cluster
+Name
+State
+Version
+Class
+Control plane
+Workers
+Reserved
+web
+Ready
+v1.36.7
+standard-v0.6.0
+1
+2
+16 vCPUs, 32 GiB

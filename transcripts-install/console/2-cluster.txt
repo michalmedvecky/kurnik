@@ -1,0 +1,218 @@
+http://127.0.0.1:4466/c/kind-kurnik/
+
+Skip to main content
+​
+Press
+/
+to search
+​
+kind-kurnik
+Home
+Clusters
+
+kind-kurnik
+
+Namespaces
+Nodes
+Advanced Search (Beta)
+Map
+Workloads
+Storage
+Network
+Gateway (beta)
+Security
+Configuration
+Devices (alpha)
+Custom Resources
+kurnik
+Create
+v1.37.0
+Overview
+
+CPU
+
+4 units
+
+Memory
+
+15.61 GB
+
+Pods
+
+27 / 27 Requested
+
+100.0 %
+
+Nodes
+
+1 / 1 Ready
+
+100.0 %
+Events
+Only warnings (33)
+Namespaces
+Namespaces
+Type
+0
+Name
+0
+Namespace
+0
+Node
+0
+Reason
+0
+Message
+0
+Count
+0
+Last Seen
+0
+Actions
+Pod
+web-proxmox-ccm-79dfdd99f7-fd886
+tenant-team-a
+kurnik-control-plane
+BackOff
+Back-off restarting failed container cloud-controller-manager in pod web-proxmox-ccm-79dfdd99f7-fd886_tenant-team-a(4d1284f8-1eed-452a-9f97-03113596733e)
+7
+
+4m6s
+
+Pod
+shop-proxmox-ccm-849f75f76b-d2vkg
+tenant-team-b
+kurnik-control-plane
+BackOff
+Back-off restarting failed container cloud-controller-manager in pod shop-proxmox-ccm-849f75f76b-d2vkg_tenant-team-b(81051018-aeaf-46c7-a5f2-282ab7865b1d)
+3
+
+4m22s
+
+Pod
+web-proxmox-csi-5b98954944-m55pb
+tenant-team-a
+kurnik-control-plane
+BackOff
+Back-off restarting failed container csi-attacher in pod web-proxmox-csi-5b98954944-m55pb_tenant-team-a(4a4ec93e-07a7-4255-b9e3-8ca6e44bce9e)
+2
+
+5m17s
+
+Pod
+web-proxmox-csi-5b98954944-m55pb
+tenant-team-a
+kurnik-control-plane
+BackOff
+Back-off restarting failed container csi-provisioner in pod web-proxmox-csi-5b98954944-m55pb_tenant-team-a(4a4ec93e-07a7-4255-b9e3-8ca6e44bce9e)
+2
+
+5m17s
+
+Pod
+web-proxmox-csi-5b98954944-m55pb
+tenant-team-a
+kurnik-control-plane
+BackOff
+Back-off restarting failed container csi-resizer in pod web-proxmox-csi-5b98954944-m55pb_tenant-team-a(4a4ec93e-07a7-4255-b9e3-8ca6e44bce9e)
+2
+
+5m17s
+
+Cluster
+shop
+tenant-team-b
+EtcdBackupFailed
+No new snapshot: taking a snapshot of etcd: etcd-shop-cp-klvhx-8fkcb: reaching etcd through the API server: the API server answers with status 500
+1
+
+5m25s
+
+Cluster
+shop
+tenant-team-b
+EtcdBackupFailed
+No new snapshot: no etcd pod of the cluster is ready
+1
+
+6m26s
+
+Cluster
+web
+tenant-team-a
+EtcdBackupFailed
+No new snapshot: listing the etcd pods: dial tcp 198.51.100.20:6443: connect: no route to host
+1
+
+13m
+
+Cluster
+web
+tenant-team-a
+EtcdBackupFailed
+No new snapshot: taking a snapshot of etcd: etcd-web-cp-9qgnt-snzdq: reaching etcd through the API server: the API server answers with status 500
+1
+
+14m
+
+Pod
+mimir-7db796954d-wthnl
+kurnik-monitoring
+kurnik-control-plane
+Unhealthy
+Readiness probe failed: HTTP probe failed with statuscode: 503
+6
+
+16m
+
+Pod
+mimir-7db796954d-wthnl
+kurnik-monitoring
+kurnik-control-plane
+Unhealthy
+Readiness probe failed: Get "http://10.244.0.20:9009/ready": dial tcp 10.244.0.20:9009: connect: connection refused
+1
+
+16m
+
+Pod
+kurnik-monitoring-gateway-84fb67df47-64gkl
+kurnik-monitoring
+kurnik-control-plane
+Unhealthy
+Readiness probe failed: Get "http://10.244.0.18:8081/readyz": dial tcp 10.244.0.18:8081: connect: connection refused
+1
+
+17m
+
+Pod
+kurnik-monitoring-gateway-84fb67df47-rf6rg
+kurnik-monitoring
+kurnik-control-plane
+Unhealthy
+Readiness probe failed: Get "http://10.244.0.17:8081/readyz": dial tcp 10.244.0.17:8081: connect: connection refused
+1
+
+17m
+
+Issuer
+kurnik-monitoring-ca
+kurnik-monitoring
+ErrGetKeyPair
+Error getting keypair for CA issuer: secrets "kurnik-monitoring-ca" not found
+2
+
+17m
+
+Issuer
+kurnik-monitoring-ca
+kurnik-monitoring
+ErrInitIssuer
+Error initializing issuer: secrets "kurnik-monitoring-ca" not found
+2
+
+17m
+
+Rows per page
+15
+1-15 of 33

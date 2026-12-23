@@ -1,0 +1,19 @@
+Warning: [Reservation] Cluster "web" reserves 16 vCPUs, 32 GiB of memory and 260 GiB of disk at its largest; tenant "team-a" has 24 vCPUs, 48 GiB of memory and 400 GiB of disk left.
+cluster.cluster.x-k8s.io/web created
+CHECK OK: apply warns what the cluster reserves
+cluster.cluster.x-k8s.io/web condition met
+CHECK OK: cluster web Available after 4 minutes
+NAME   CLUSTERCLASS      AVAILABLE   CP DESIRED   CP AVAILABLE   CP UP-TO-DATE   W DESIRED   W AVAILABLE   W UP-TO-DATE   PHASE         AGE     VERSION
+web    standard-v0.6.0   True        1            1              1               2           1             2              Provisioned   4m46s   v1.36.7
+CHECK OK: phase of web: Provisioned
+NAME                           CLUSTER   NODE NAME                      FAILURE DOMAIN   READY   AVAILABLE   UP-TO-DATE   PHASE     AGE     VERSION
+web-cp-9qgnt-snzdq             web       web-cp-9qgnt-snzdq                              True    True        True         Running   4m38s   v1.36.7
+web-pool-1-rnjrc-4nmmq-5md7p   web       web-pool-1-rnjrc-4nmmq-5md7p                    True    True        True         Running   4m37s   v1.36.7
+web-pool-1-rnjrc-4nmmq-x5szv   web       web-pool-1-rnjrc-4nmmq-x5szv                    True    True        True         Running   4m37s   v1.36.7
+CHECK OK: machines Running on v1.36.7: 3
+CHECK OK: VMs in the pool kurnik-6lbej/team-a: 3
+CHECK OK: volume owner VM: kurnik-6lbej/volume_owners stopped
+09-cluster-a.sh: 0 check(s) failed, 4 min
+[harness] 09-cluster-a: exit 0 after 286 s; avail 4955 MiB, swap used 1568 MiB; 52G free on /mnt
+[harness] kurnik-control-plane 2.179GiB / 15.61GiB 16.88%
+[harness] pve 8.29GiB / 10GiB 355.19%

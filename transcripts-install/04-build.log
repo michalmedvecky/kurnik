@@ -1,0 +1,11 @@
+kurnik at be848c2, 2026-12-22
+CHECK OK: command -v kurnik: /home/runner/.local/bin/kurnik
+CHECK OK: kurnik uninstall has --all (4)
+CHECK OK: kurnik console -h: ok
+CHECK OK: three image IDs:
+sha256:cd32e7aefa86299ecb7ec07389d48ca56e39fcdf9e9d164601c59d6a913e1068
+sha256:b327f02955222737b1cc7e405b7c0dd630636b39c0de35cdd931e5c5f3262af0
+sha256:a4fdd10fc1beb37480d0fecb9948cd9db4e678296a350a2b5ef5f4ff5b5a9c83
+04-build.sh: 0 check(s) failed, 6 min
+[harness] 04-build: exit 0 after 394 s; avail 13967 MiB, swap used 0 MiB; 78G free on /mnt
+[harness] pve 799.4MiB / 10GiB 0.06%

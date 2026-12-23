@@ -1,0 +1,13 @@
+CHECK OK: Proxmox VE 9.3.1
+CHECK OK: libpve-access-control 9.2.6
+CHECK OK: datacenter firewall: {"enable":1,"policy_in":"ACCEPT"}
+CHECK OK: SDN zone kurnik (applied): simple
+CHECK OK: storage ci-thin: rootdir,images
+CHECK OK: storages with import: local
+CHECK OK: Permissions.Modify on /: 1
+CHECK OK: VMs in 7000-7999: []
+IP forwarding on the node: confirmed by its administrator, not checked
+CHECK OK: node memory: 64 GiB in total, 0 promised
+01-prepare-proxmox.sh: 0 check(s) failed, 0 min
+[harness] 01-prepare-proxmox: exit 0 after 1 s; avail 13419 MiB, swap used 0 MiB; 88G free on /mnt
+[harness] pve 810.3MiB / 10GiB 42.15%

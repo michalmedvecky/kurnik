@@ -1,0 +1,4 @@
+CHECK OK: environment.yaml written
+05-environment.sh: 0 check(s) failed, 0 min
+[harness] 05-environment: exit 0 after 0 s; avail 14011 MiB, swap used 0 MiB; 78G free on /mnt
+[harness] pve 798.7MiB / 10GiB 0.02%

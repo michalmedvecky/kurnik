@@ -1,0 +1,28 @@
+http://127.0.0.1:4466/c/team-a-owner/kurnik/clusters/tenant-team-b/shop
+
+Skip to main content
+​
+Press
+/
+to search
+​
+team-a-owner
+Home
+Clusters
+
+team-a-owner
+
+Map
+Workloads
+Storage
+Network
+Gateway (beta)
+Security
+Configuration
+Devices (alpha)
+Custom Resources
+kurnik
+Create
+v1.37.0
+shop
+Could not read cluster shop.

@@ -1,0 +1,79 @@
+--- what it would delete (exit code 0):
+kurnik uninstall deletes, in this order:
+  clusters: tenant-team-a/web, tenant-team-b/shop
+  tenants:  team-a, team-b
+  on Proxmox https://192.0.2.10:8006, every kurnik-6lbej object (the tenants' own go with the tenants):
+    user kurnik-6lbej-platform@pve
+    user kurnik-6lbej-team-a_capmox@pve
+    user kurnik-6lbej-team-a_ccm@pve
+    user kurnik-6lbej-team-a_csi@pve
+    user kurnik-6lbej-team-b_capmox@pve
+    user kurnik-6lbej-team-b_ccm@pve
+    user kurnik-6lbej-team-b_csi@pve
+    group kurnik-6lbej-capmox
+    group kurnik-6lbej-ccm
+    group kurnik-6lbej-csi
+    group kurnik-6lbej-storage-ci-thin
+    role kurnik-6lbej-audit
+    role kurnik-6lbej-capmox-vm
+    role kurnik-6lbej-ccm-vm
+    role kurnik-6lbej-csi-vm
+    role kurnik-6lbej-group
+    role kurnik-6lbej-platform
+    role kurnik-6lbej-sdn
+    role kurnik-6lbej-sdn-audit
+    role kurnik-6lbej-space
+    role kurnik-6lbej-templates
+    role kurnik-6lbej-users
+    storage kurnik-6lbej-bs-1
+    storage kurnik-6lbej-bs-10
+    storage kurnik-6lbej-bs-11
+    storage kurnik-6lbej-bs-12
+    storage kurnik-6lbej-bs-13
+    storage kurnik-6lbej-bs-14
+    storage kurnik-6lbej-bs-15
+    storage kurnik-6lbej-bs-16
+    storage kurnik-6lbej-bs-2
+    storage kurnik-6lbej-bs-3
+    storage kurnik-6lbej-bs-4
+    storage kurnik-6lbej-bs-5
+    storage kurnik-6lbej-bs-6
+    storage kurnik-6lbej-bs-7
+    storage kurnik-6lbej-bs-8
+    storage kurnik-6lbej-bs-9
+    pool kurnik-6lbej
+    pool kurnik-6lbej/team-a
+    pool kurnik-6lbej/team-b
+CHECK OK: the look exits 0
+CHECK OK: the look deleted nothing
+--- uninstall took 1 minutes, exit code 0; the end of its output:
+23:54:38 ▸ Stopping the operator
+deployment.apps/kurnik-controller-manager scaled
+pod/kurnik-controller-manager-cf478468-fd7gt condition met
+
+23:54:39 ▸ Deleting what kurnik-6lbej keeps on Proxmox https://192.0.2.10:8006
+
+23:54:40 ▸ Deleting the kind cluster "kurnik"
+Deleting cluster "kurnik" ...
+Deleted nodes: ["kurnik-control-plane"]
+
+kurnik is uninstalled. On Proxmox, the node templates and their pool stay.
+The directories of the bootstrap storages stay on the nodes' disks, empty.
+CHECK OK: kurnik is uninstalled
+CHECK OK: no kind cluster kurnik
+CHECK OK: pools: nothing
+CHECK OK: users: nothing
+CHECK OK: vnets in zone kurnik: nothing
+CHECK OK: groups: nothing
+CHECK OK: roles: nothing
+CHECK OK: storages: nothing
+CHECK OK: VMs in 7000-7999 (the template only): 7001 kurnik-ubuntu-2404-kube-v1.36.7
+--- disks left on ci-thin:
+ci-thin:base-7001-disk-0
+CHECK OK: disks of the installation (VMIDs from 7100): nothing
+CHECK OK: firewall groups: nothing
+CHECK OK: firewall IP sets: nothing
+CHECK OK: template pool stays: kurnik-images
+15-uninstall.sh: 0 check(s) failed, 1 min
+[harness] 15-uninstall: exit 0 after 77 s; avail 14534 MiB, swap used 850 MiB; 27G free on /mnt
+[harness] pve 458.4MiB / 10GiB 0.07%

@@ -1,0 +1,10 @@
+23:20:00 ▸ Uploading node-v1.36.7.qcow2 to local on pve
+
+23:20:12 ▸ Template 7001 on ci-thin
+
+Template 7001 is the Ubuntu 24.04 node image for Kubernetes v1.36.7. Clusters of that version clone it.
+listed after 10 s
+CHECK OK: template 7001: kurnik-ubuntu-2404-kube-v1.36.7 template=1 true
+06-template.sh: 0 check(s) failed, 2 min
+[harness] 06-template: exit 0 after 122 s; avail 14034 MiB, swap used 0 MiB; 74G free on /mnt
+[harness] pve 803.1MiB / 10GiB 0.08%

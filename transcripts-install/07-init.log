@@ -1,0 +1,38 @@
+kurnik init took 2 minutes; the end of its output:
+  Tenant clusters send metrics to https://192.0.2.1:30443. Allow tenant networks to reach it.
+
+23:23:29 ▸ Waiting for ProxmoxEnvironment "lab" to reach Proxmox
+proxmoxenvironment.kurnik.run/lab condition met
+
+kurnik is installed (installation 6lbej). Next:
+  kubectl --context kind-kurnik apply -f tenant.yaml     # a Tenant in environment "lab"
+  kubectl --context kind-kurnik apply -f cluster.yaml    # a Cluster in the tenant's namespace
+CHECK OK: installation ID in the configmap: 6lbej
+CHECK OK: init names the platform user kurnik-6lbej-platform@pve
+CHECK OK: current context: kind-kurnik
+NAME                                READY   VERSION   AGE
+proxmoxenvironment.kurnik.run/lab   True    9.3.1     60s
+
+NAMESPACE       NAME                                            VARIABLES READY   AGE
+kurnik-system   clusterclass.cluster.x-k8s.io/standard-v0.1.0   True              59s
+kurnik-system   clusterclass.cluster.x-k8s.io/standard-v0.2.0   True              59s
+kurnik-system   clusterclass.cluster.x-k8s.io/standard-v0.3.0   True              58s
+kurnik-system   clusterclass.cluster.x-k8s.io/standard-v0.3.1   True              58s
+kurnik-system   clusterclass.cluster.x-k8s.io/standard-v0.4.0   True              58s
+kurnik-system   clusterclass.cluster.x-k8s.io/standard-v0.5.0   True              58s
+kurnik-system   clusterclass.cluster.x-k8s.io/standard-v0.6.0   True              58s
+CHECK OK: class standard-v0.1.0
+CHECK OK: class standard-v0.2.0
+CHECK OK: class standard-v0.3.0
+CHECK OK: class standard-v0.3.1
+CHECK OK: class standard-v0.4.0
+CHECK OK: class standard-v0.5.0
+CHECK OK: class standard-v0.6.0
+CHECK OK: environment Ready=True
+CHECK OK: environment FirewallOn=True
+CHECK OK: environment PackagesSupported=True
+CHECK OK: all pods run, after another 0 s
+07-init.sh: 0 check(s) failed, 2 min
+[harness] 07-init: exit 0 after 150 s; avail 12499 MiB, swap used 0 MiB; 70G free on /mnt
+[harness] kurnik-control-plane 1.477GiB / 15.61GiB 11.01%
+[harness] pve 863.5MiB / 10GiB 0.19%

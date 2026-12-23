@@ -1,0 +1,78 @@
+certificatesigningrequest.certificates.k8s.io/owner-a created
+certificatesigningrequest.certificates.k8s.io/owner-a approved
+The console is at http://127.0.0.1:4466, showing kind-kurnik, team-a-owner.
+From another machine: ssh -L 4466:127.0.0.1:4466 <this host>, then open the same address.
+Stop it with: kurnik console --stop
+CHECK OK: 1-front: shows kind-kurnik, team-a-owner
+CHECK OK: 2-cluster: shows kurnik
+  the browser logged on 2-cluster:
+    HTTP 401 /clusters/kind-kurnik/me
+    console: Failed to load resource: the server responded with a status of 401 (Unauthorized)
+    HTTP 404 /clusters/kind-kurnik/apis/scheduling.k8s.io/v1alpha3
+    console: Failed to load resource: the server responded with a status of 404 (Not Found)
+    HTTP 404 /clusters/kind-kurnik/apis/scheduling.k8s.io/v1beta1
+    HTTP 404 /clusters/kind-kurnik/apis/gateway.networking.k8s.io/v1
+    HTTP 404 /clusters/kind-kurnik/apis/gateway.networking.k8s.io/v1alpha2
+    HTTP 404 /clusters/kind-kurnik/apis/scheduling.k8s.io/v1alpha2
+    HTTP 404 /clusters/kind-kurnik/apis/metrics.k8s.io/v1beta1/nodes
+    console: Unable to parse error json at url: http://127.0.0.1:4466/clusters/kind-kurnik/apis/metrics.k8s.io/v1beta1/nodes JSHandle@object with request data: JSHandle@object
+CHECK OK: 3-admin-home: shows team-a, team-b, web, shop, lab, Ready, standard-v0.6.0, one node without a cluster
+CHECK OK: 4-tenant: shows Tenant team-a, web, standard-v0.6.0
+CHECK OK: 5-cluster-page: shows Node pools, Nodes, pool-1, control plane, v1.36.7, 16 vCPUs, 32 GiB memory, 260 GiB disk, Running
+CHECK OK: 6-new-cluster: shows New cluster in tenant team-a, Kubernetes version, What the platform says
+  the browser logged on 6-new-cluster:
+    console: Failed to load resource: the server responded with a status of 401 (Unauthorized)
+    HTTP 401 /clusters/kind-kurnik/me
+    HTTP 404 /clusters/kind-kurnik/apis/scheduling.k8s.io/v1alpha3
+    console: Failed to load resource: the server responded with a status of 404 (Not Found)
+    HTTP 404 /clusters/kind-kurnik/apis/scheduling.k8s.io/v1beta1
+    HTTP 404 /clusters/kind-kurnik/apis/gateway.networking.k8s.io/v1
+    HTTP 404 /clusters/kind-kurnik/apis/gateway.networking.k8s.io/v1alpha2
+    HTTP 404 /clusters/kind-kurnik/apis/scheduling.k8s.io/v1alpha2
+CHECK OK: 7-dry-run: shows Quota this cluster reserves
+CHECK OK: 8-owner-home: shows Tenant team-a, web
+  the browser logged on 8-owner-home:
+    HTTP 401 /clusters/team-a-owner/me
+    console: Failed to load resource: the server responded with a status of 401 (Unauthorized)
+    HTTP 404 /clusters/team-a-owner/apis/scheduling.k8s.io/v1beta1
+    console: Failed to load resource: the server responded with a status of 404 (Not Found)
+    HTTP 404 /clusters/team-a-owner/apis/gateway.networking.k8s.io/v1alpha2
+    HTTP 404 /clusters/team-a-owner/apis/gateway.networking.k8s.io/v1
+    HTTP 403 /clusters/team-a-owner/apis/apiextensions.k8s.io/v1/customresourcedefinitions
+    console: Failed to load resource: the server responded with a status of 403 (Forbidden)
+    HTTP 404 /clusters/team-a-owner/apis/scheduling.k8s.io/v1alpha3
+    console: Failed to fetch CRDs: JSHandle@error
+    HTTP 404 /clusters/team-a-owner/apis/scheduling.k8s.io/v1alpha2
+CHECK OK: 9-owner-cluster: shows Node pools, Access, 198.51.100.20
+  the browser logged on 9-owner-cluster:
+    HTTP 401 /clusters/team-a-owner/me
+    console: Failed to load resource: the server responded with a status of 401 (Unauthorized)
+    HTTP 404 /clusters/team-a-owner/apis/scheduling.k8s.io/v1beta1
+    console: Failed to load resource: the server responded with a status of 404 (Not Found)
+    HTTP 404 /clusters/team-a-owner/apis/gateway.networking.k8s.io/v1
+    HTTP 404 /clusters/team-a-owner/apis/gateway.networking.k8s.io/v1alpha2
+    HTTP 403 /clusters/team-a-owner/apis/apiextensions.k8s.io/v1/customresourcedefinitions
+    console: Failed to load resource: the server responded with a status of 403 (Forbidden)
+    HTTP 404 /clusters/team-a-owner/apis/scheduling.k8s.io/v1alpha3
+    console: Failed to fetch CRDs: JSHandle@error
+    HTTP 404 /clusters/team-a-owner/apis/scheduling.k8s.io/v1alpha2
+CHECK OK: 10-owner-foreign: shows Could not read cluster shop
+  the browser logged on 10-owner-foreign:
+    HTTP 401 /clusters/team-a-owner/me
+    console: Failed to load resource: the server responded with a status of 401 (Unauthorized)
+    HTTP 404 /clusters/team-a-owner/apis/gateway.networking.k8s.io/v1
+    console: Failed to load resource: the server responded with a status of 404 (Not Found)
+    HTTP 404 /clusters/team-a-owner/apis/gateway.networking.k8s.io/v1alpha2
+    HTTP 404 /clusters/team-a-owner/apis/scheduling.k8s.io/v1beta1
+    HTTP 403 /clusters/team-a-owner/apis/apiextensions.k8s.io/v1/customresourcedefinitions
+    console: Failed to load resource: the server responded with a status of 403 (Forbidden)
+    HTTP 404 /clusters/team-a-owner/apis/scheduling.k8s.io/v1alpha3
+    console: Failed to fetch CRDs: JSHandle@error
+    HTTP 403 /clusters/team-a-owner/apis/cluster.x-k8s.io/v1beta2/namespaces/tenant-team-b/clusters?fieldSelector=metadata.name%3Dshop
+    HTTP 403 /clusters/team-a-owner/apis/cluster.x-k8s.io/v1beta2/namespaces/tenant-team-b/machinedeployments?labelSelector=cluster.x-k8s.io%2Fcluster-name%3Dshop
+kurnik-console
+The console is stopped.
+14b-console-browser.sh: 0 check(s) failed, 0 min
+[harness] 14b-console-browser: exit 0 after 39 s; avail 4694 MiB, swap used 4654 MiB; 37G free on /mnt
+[harness] kurnik-control-plane 2.195GiB / 15.61GiB 23.02%
+[harness] pve 7.868GiB / 10GiB 366.27%

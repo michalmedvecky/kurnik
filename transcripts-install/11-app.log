@@ -1,0 +1,30 @@
+persistentvolumeclaim/hello created
+deployment.apps/hello created
+service/hello created
+persistentvolumeclaim/hello condition met
+CHECK OK: claim Bound
+Waiting for deployment "hello" rollout to finish: 0 of 1 updated replicas are available...
+deployment "hello" successfully rolled out
+CHECK OK: deployment hello rolled out
+service/hello condition met
+address after 98 s
+NAMESPACE       NAME                             CLUSTER   READY   REASON         STATUS     REVISION
+tenant-team-a   cilium-web-dt4nm                 web       True    InfoReported   deployed   1
+tenant-team-a   kubelet-csr-approver-web-rz6x5   web       True    InfoReported   deployed   1
+tenant-team-a   metrics-server-web-pb7bn         web       True    InfoReported   deployed   1
+tenant-team-a   proxmox-csi-plugin-web-qcb67     web       True    InfoReported   deployed   1
+tenant-team-a   raw-web-7xpp7                    web       True    InfoReported   deployed   1
+tenant-team-a   raw-web-g97cj                    web       True    InfoReported   deployed   1
+tenant-team-a   raw-web-zskgw                    web       True    InfoReported   deployed   1
+NAME                          STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS     VOLUMEATTRIBUTESCLASS   AGE
+persistentvolumeclaim/hello   Bound    pvc-ed0d99ba-63e9-4430-9dc5-d78cdeecf1f2   1Gi        RWO            kurnik-default   <unset>                 2m16s
+
+NAME            TYPE           CLUSTER-IP      EXTERNAL-IP      PORT(S)        AGE
+service/hello   LoadBalancer   10.96.111.204   198.51.100.200   80:31343/TCP   2m15s
+CHECK OK: EXTERNAL-IP: 198.51.100.200
+CHECK OK: the app answers: hello from kurnik, /dev/sdb                973.4M    280.0K    957.1M   0% /data
+CHECK OK: volume on Proxmox: ci-thin:vm-7190-pvc-ed0d99ba-63e9-4430-9dc5-d78cdeecf1f2
+11-app.sh: 0 check(s) failed, 2 min
+[harness] 11-app: exit 0 after 136 s; avail 7267 MiB, swap used 1215 MiB; 50G free on /mnt
+[harness] kurnik-control-plane 2.292GiB / 15.61GiB 13.23%
+[harness] pve 5.774GiB / 10GiB 197.18%

@@ -1,0 +1,60 @@
+tenant.kurnik.run/team-b created
+tenant.kurnik.run/team-b condition met
+CHECK OK: tenant team-b Ready
+Warning: [Reservation] Cluster "shop" reserves 12 vCPUs, 24 GiB of memory and 200 GiB of disk at its largest; tenant "team-b" has 16 vCPUs, 32 GiB of memory and 250 GiB of disk left.
+cluster.cluster.x-k8s.io/shop created
+cluster.cluster.x-k8s.io/shop condition met
+CHECK OK: cluster shop Available after 5 minutes
+NAME     READY   NAMESPACE       POOL                  VNET       RESERVED VCPUS   QUOTA VCPUS   AGE
+team-a   True    tenant-team-a   kurnik-6lbej/team-a   k6lb4alu   16               24            13m
+team-b   True    tenant-team-b   kurnik-6lbej/team-b   k6lb7fjb   12               16            5m41s
+NAMESPACE       NAME   CLUSTERCLASS      AVAILABLE   CP DESIRED   CP AVAILABLE   CP UP-TO-DATE   W DESIRED   W AVAILABLE   W UP-TO-DATE   PHASE         AGE     VERSION
+tenant-team-a   web    standard-v0.6.0   True        1            1              1               2           2             2              Provisioned   13m     v1.36.7
+tenant-team-b   shop   standard-v0.6.0   True        1            1              1               1           0             1              Provisioned   5m37s   v1.36.7
+NAME                            STATUS   ROLES           AGE     VERSION
+shop-cp-klvhx-8fkcb             Ready    control-plane   3m50s   v1.36.7
+shop-pool-1-dcxbq-gcm6k-sswh6   Ready    <none>          67s     v1.36.7
+CHECK OK: nodes of shop Ready: 2 of 2
+CHECK OK: positive control, from team-a's cluster:
+hello from kurnik, /dev/sdb                973.4M    280.0K    957.1M   0% /data
+All commands and output from this session will be recorded in container logs, including credentials and sensitive information passed through the command prompt.
+If you don't see a command prompt, try pressing enter.
+warning: couldn't attach to pod/probe, falling back to streaming logs: unable to upgrade connection: container probe not found in pod probe_default
+pod "probe" deleted from default namespace
+from team-b's cluster:
+All commands and output from this session will be recorded in container logs, including credentials and sensitive information passed through the command prompt.
+If you don't see a command prompt, try pressing enter.
+wget: download timed out
+BLOCKED
+  HTTP/1.1 200 OK
+pod "probe" deleted from default namespace
+CHECK OK: network block: BLOCKED
+CHECK OK: the internet answers team-b
+CHECK OK: Isolated of team-a: True
+CHECK OK: Isolated of team-b: True
+CHECK OK: team-b's owner lists shop
+CHECK OK: team-a's clusters: Error from server (Forbidden): clusters.cluster.x-k8s.io is forbidden: User "someone" cannot list resource "clusters" in API group "cluster.x-k8s.io" in the namespace "tenant-team-a"
+CHECK OK: tenant team-a: Error from server (Forbidden): tenants.kurnik.run "team-a" is forbidden: User "someone" cannot get resource "tenants" in API group "kurnik.run" at the cluster scope
+CHECK OK: team-a's metrics: Error from server (Forbidden): tenants.monitoring.kurnik.run "team-a" is forbidden: User "someone" cannot get resource "tenants/prometheus" in API group "monitoring.kurnik.run" at the cluster scope
+CHECK OK: pool of team-b: kurnik-6lbej/team-b
+CHECK OK: number of users kurnik-6lbej-team-b_*: 3
+ACL entries of team-b's users and tokens (not asserted):
+/pool/kurnik-6lbej/team-b kurnik-6lbej-team-b_capmox@pve kurnik-6lbej-capmox-vm
+/pool/kurnik-6lbej/team-b kurnik-6lbej-team-b_ccm@pve kurnik-6lbej-ccm-vm
+/pool/kurnik-6lbej/team-b kurnik-6lbej-team-b_csi@pve kurnik-6lbej-csi-vm
+/pool/kurnik-images kurnik-6lbej-team-b_capmox@pve PVETemplateUser
+/sdn/zones/kurnik/k6lb7fjb kurnik-6lbej-team-b_capmox@pve PVESDNUser
+/storage/kurnik-6lbej-bs-2 kurnik-6lbej-team-b_capmox@pve PVEDatastoreAdmin
+/vms/7290 kurnik-6lbej-team-b_csi@pve kurnik-6lbej-csi-vm
+CHECK OK: node VMs of both clusters, running: vCPUs and GiB: 2/4 2/4 4/8 4/8 4/8
+N                              CPU   MEM         ALLOC
+web-cp-9qgnt-snzdq             2     4008812Ki   3906412Ki
+web-pool-1-rnjrc-4nmmq-5md7p   4     8130744Ki   8028344Ki
+web-pool-1-rnjrc-4nmmq-x5szv   4     8130744Ki   8028344Ki
+["team-a",{"clusters":1,"diskGiB":260,"memoryGiB":32,"vcpus":16}]
+["team-b",{"clusters":1,"diskGiB":200,"memoryGiB":24,"vcpus":12}]
+14-isolation.sh: 0 check(s) failed, 8 min
+[harness] 14-isolation: exit 0 after 484 s; avail 4969 MiB, swap used 4656 MiB; 37G free on /mnt
+[harness] kurnik-console 17.04MiB / 15.61GiB 0.00%
+[harness] kurnik-control-plane 2.282GiB / 15.61GiB 26.11%
+[harness] pve 7.844GiB / 10GiB 323.15%

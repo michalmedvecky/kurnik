@@ -1,0 +1,19 @@
+CHECK OK: five jobs, after 0 s:
+apiserver 1
+cadvisor 3
+kube-state-metrics 1
+kubelet 3
+node-exporter 3
+CHECK OK: memory of the pods in default:
+{"metric":{"pod":"hello-6945758bdd-b7v95"},"value":[1797982281.641,"10366976"]}
+CHECK OK: CPU rate of 3 nodes:
+{"metric":{"instance":"198.51.100.22:9100"},"value":[1797982281.796,"0.5194655423892179"]}
+{"metric":{"instance":"198.51.100.21:9100"},"value":[1797982281.796,"0.26175169611111115"]}
+{"metric":{"instance":"198.51.100.23:9100"},"value":[1797982281.796,"0.576728154005099"]}
+CHECK OK: an owner reads: {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","cluster":"we
+CHECK OK: another tenant's owner: Error from server (Forbidden): tenants.monitoring.kurnik.run "team-a" is forbidden: User "someone" cannot get resource "tenants/prometheus" in API group "monitoring.kurnik.run" at the cluster scope
+13-metrics.sh: 0 check(s) failed, 0 min
+[harness] 13-metrics: exit 0 after 0 s; avail 7185 MiB, swap used 1214 MiB; 50G free on /mnt
+[harness] kurnik-console 58.12MiB / 15.61GiB 0.07%
+[harness] kurnik-control-plane 2.325GiB / 15.61GiB 17.43%
+[harness] pve 5.775GiB / 10GiB 247.58%

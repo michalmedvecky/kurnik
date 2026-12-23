@@ -1,0 +1,241 @@
+http://127.0.0.1:4466/c/team-a-owner/kurnik/clusters/tenant-team-a/web
+
+Skip to main content
+​
+Press
+/
+to search
+​
+team-a-owner
+Home
+Clusters
+
+team-a-owner
+
+Map
+Workloads
+Storage
+Network
+Gateway (beta)
+Security
+Configuration
+Devices (alpha)
+Custom Resources
+kurnik
+Create
+v1.37.0
+web
+Delete cluster
+State
+Ready
+Kubernetes version
+v1.36.7
+Class
+standard-v0.6.0
+Control plane nodes
+1
+Reserved quota
+16 vCPUs, 32 GiB memory, 260 GiB disk
+Created
+12/22/2026, 11:23:49 PM
+Node pools
+Name
+Size
+Ready
+pool-1
+2
+2 / 2
+Nodes
+Name
+Role
+Phase
+Ready
+Version
+web-cp-9qgnt-snzdq
+control plane
+Running
+Yes
+v1.36.7
+web-pool-1-rnjrc-4nmmq-5md7p
+worker
+Running
+Yes
+v1.36.7
+web-pool-1-rnjrc-4nmmq-x5szv
+worker
+Running
+Yes
+v1.36.7
+Access
+API server
+https://198.51.100.20:6443
+Identity provider
+none
+This cluster trusts no identity provider, so the console cannot build a kubeconfig for it. Ask a platform administrator for access.
+Conditions
+Condition
+Status
+Reason
+Message
+Available
+True
+Available
+RemoteConnectionProbe
+True
+ProbeSucceeded
+InfrastructureReady
+True
+InfoReported
+ControlPlaneInitialized
+True
+Initialized
+ControlPlaneAvailable
+True
+Available
+WorkersAvailable
+True
+Available
+TopologyReconciled
+True
+ReconcileSucceeded
+RollingOut
+False
+NotRollingOut
+Remediating
+False
+NotRemediating
+ScalingDown
+False
+NotScalingDown
+ScalingUp
+False
+NotScalingUp
+ControlPlaneMachinesReady
+True
+Ready
+WorkerMachinesReady
+True
+Ready
+ControlPlaneMachinesUpToDate
+True
+UpToDate
+WorkerMachinesUpToDate
+True
+UpToDate
+
+Rows per page:
+
+15
+
+1–15 of 18
+
+Events
+Type
+Reason
+From
+Message
+Age
+Normal
+Granted
+kurnik-operator
+quota reserved ({"vcpus":16,"memoryGiB":32,"diskGiB":260,"clusters":1}), API address 198.51.100.20, controller VMID 7190
+
+16m
+
+Normal
+TopologyCreate
+topology/cluster-controller
+Created ProxmoxCluster "tenant-team-a/web-9vx27"
+
+16m
+
+Normal
+TopologyCreate
+topology/cluster-controller
+Created ProxmoxMachineTemplate "tenant-team-a/web-ffd9b"
+
+16m
+
+Normal
+TopologyCreate
+topology/cluster-controller
+Created KubeadmControlPlane "tenant-team-a/web-cp-9qgnt"
+
+16m
+
+Normal
+TopologyUpdate
+topology/cluster-controller
+Updated Cluster "tenant-team-a/web"
+
+16m
+
+Normal
+TopologyCreate
+topology/cluster-controller
+Created ProxmoxMachineTemplate "tenant-team-a/web-pool-1-r2qqn"
+
+16m
+
+Normal
+TopologyCreate
+topology/cluster-controller
+Created KubeadmConfigTemplate "tenant-team-a/web-pool-1-xlxwr"
+
+16m
+
+Normal
+TopologyCreate
+topology/cluster-controller
+Created MachineDeployment "tenant-team-a/web-pool-1-rnjrc"
+
+16m
+
+Normal
+Provisioning
+cluster-controller
+Cluster web is Provisioning
+
+16m
+
+Normal
+InfrastructureReady
+cluster-controller
+Cluster web InfrastructureProvisioned is now True
+
+16m
+
+Normal
+Provisioned
+cluster-controller
+Cluster web is Provisioned
+
+16m
+
+Normal
+TopologyUpdate
+topology/cluster-controller
+Updated KubeadmControlPlane "tenant-team-a/web-cp-9qgnt"
+
+16m
+
+Normal
+ControlPlaneInitialized
+cluster-controller
+Cluster web ControlPlaneInitialized is now True
+
+14m
+
+Warning
+EtcdBackupFailed
+kurnik-operator
+No new snapshot: taking a snapshot of etcd: etcd-web-cp-9qgnt-snzdq: reaching etcd through the API server: the API server answers with status 500
+
+14m
+
+Warning
+EtcdBackupFailed
+kurnik-operator
+No new snapshot: listing the etcd pods: dial tcp 198.51.100.20:6443: connect: no route to host
+
+13m

@@ -1,0 +1,68 @@
+NAME                  CLUSTER   TIME                   REASON      KUBERNETES   CLASS             BYTES
+web-20261222-232838   web       2026-12-22T23:28:38Z   scheduled   v1.36.7      standard-v0.6.0   1646267
+CHECK OK: EtcdBackup Stored: The last snapshot is of 2026-12-22 23:28 UTC. One is taken every 6 h and 28 are kept.
+aws-cli/2.44.0 Python/3.14.10 Linux/7.0.0-1024-azure exe/x86_64.ubuntu.26
+2026-12-22 23:28:39    1646267 etcd/6lbej/team-a_097eebca-057e-4e58-9324-58c3a5c5dad5/web_0374e879-d3e6-45ff-be85-ed977caf0030/20261222T232838Z_scheduled_v1.36.7_standard-v0.6.0.tar.gz.age
+2026-12-22 23:36:38    1460037 etcd/6lbej/team-b_1e9bf043-4f7c-47ed-9c50-342174708d56/shop_f28e7494-e102-4193-8e84-f122216bc4ee/20261222T233637Z_scheduled_v1.36.7_standard-v0.6.0.tar.gz.age
+Completed 1.6 MiB/1.6 MiB (41.3 MiB/s) with 1 file(s) remainingdownload: s3://kurnik-etcd/etcd/6lbej/team-a_097eebca-057e-4e58-9324-58c3a5c5dad5/web_0374e879-d3e6-45ff-be85-ed977caf0030/20261222T232838Z_scheduled_v1.36.7_standard-v0.6.0.tar.gz.age to ./20261222T232838Z_scheduled_v1.36.7_standard-v0.6.0.tar.gz.age
+CHECK OK: archive downloaded
+age v1.4.0
+CHECK OK: snapshotSHA256 in the manifest: 8304d4ff47956c03d8835de85c14dd05a264903b8f5c7566f290cb1fe380b677
+ca.crt ca.key etcd front-proxy-ca.crt front-proxy-ca.key sa.key sa.pub
+Cluster "web" would go back to its state of 2026-12-22 23:28 UTC, 12 min ago (snapshot web-20261222-232838).
+All that was made or changed in it since then is lost.
+What was deleted since then comes back, also rights and Secrets that were taken away.
+Volumes keep their present data.
+All control-plane nodes are replaced; for some minutes the API does not answer and nothing is rescheduled.
+kurnik first takes a snapshot of the present state, if etcd still answers.
+
+Type the cluster's name to restore it: 
+The restore has begun. It goes on without this command. To cancel it before the old control plane is removed:
+  kubectl annotate cluster web -n tenant-team-a kurnik.run/etcd-restore-snapshot-
+
+23:40:38  Restoring etcd from the snapshot web-20261222-232838: a snapshot of the present state is taken first, if etcd still answers
+23:40:43  Restoring etcd from the snapshot web-20261222-232838: the snapshot is checked and prepared for the new node
+23:40:49  Restoring etcd from the snapshot web-20261222-232838: the old control plane is being removed; waiting for web-cp-9qgnt-snzdq
+23:41:04  Restoring etcd from the snapshot web-20261222-232838: the new control plane's first node is being made
+23:42:21  Restoring etcd from the snapshot web-20261222-232838: the new control plane's first node restores etcd; waiting for the cluster's API
+23:43:57  Restoring etcd from the snapshot web-20261222-232838: etcd is restored; 0 of 1 control-plane nodes are ready
+
+The cluster went back to its state of 2026-12-22 23:28 UTC (snapshot web-20261222-232838). Workers made since then are being replaced. Its state before the restore is in the snapshot web-20261222-234038. Disks made since the snapshot, which the cluster no longer knows and kurnik does not delete: pve/ci-thin/vm-7190-pvc-ed0d99ba-63e9-4430-9dc5-d78cdeecf1f2.
+CHECK OK: exit code of kurnik cluster restore web-20261222-232838: 0
+it took 7 min
+cluster.cluster.x-k8s.io/web condition met
+CHECK OK: the app, made after the snapshot, is gone
+NAME                  CLUSTER   TIME                   REASON           KUBERNETES   CLASS             BYTES
+web-20261222-232838   web       2026-12-22T23:28:38Z   scheduled        v1.36.7      standard-v0.6.0   1646267
+web-20261222-234038   web       2026-12-22T23:40:38Z   before-restore   v1.36.7      standard-v0.6.0   2113914
+Cluster "web" would go back to its state of 2026-12-22 23:40 UTC, 7 min ago (snapshot web-20261222-234038).
+All that was made or changed in it since then is lost.
+What was deleted since then comes back, also rights and Secrets that were taken away.
+Volumes keep their present data.
+All control-plane nodes are replaced; for some minutes the API does not answer and nothing is rescheduled.
+kurnik first takes a snapshot of the present state, if etcd still answers.
+
+Type the cluster's name to restore it: 
+The restore has begun. It goes on without this command. To cancel it before the old control plane is removed:
+  kubectl annotate cluster web -n tenant-team-a kurnik.run/etcd-restore-snapshot-
+
+23:48:13  Restoring etcd from the snapshot web-20261222-234038: a snapshot of the present state is taken first, if etcd still answers
+23:48:24  Restoring etcd from the snapshot web-20261222-234038: the old control plane is being removed; waiting for web-cp-9qgnt-ggwjm
+23:48:39  Restoring etcd from the snapshot web-20261222-234038: the new control plane's first node is being made
+23:48:54  Restoring etcd from the snapshot web-20261222-234038: the new control plane's first node restores etcd; waiting for the cluster's API
+23:51:38  Restoring etcd from the snapshot web-20261222-234038: etcd is restored; 0 of 1 control-plane nodes are ready
+
+The cluster went back to its state of 2026-12-22 23:40 UTC (snapshot web-20261222-234038). Workers made since then are being replaced. Its state before the restore is in the snapshot web-20261222-234813.
+CHECK OK: exit code of kurnik cluster restore web-20261222-234038: 0
+it took 5 min
+cluster.cluster.x-k8s.io/web condition met
+CHECK OK: volume of hello: pvc-ed0d99ba-63e9-4430-9dc5-d78cdeecf1f2
+CHECK OK: the app answers after 0 s: hello from kurnik, /dev/sdb                973.4M    284.0K    957.1M   0% /data
+NAME                           CLUSTER   NODE NAME                      FAILURE DOMAIN   READY   AVAILABLE   UP-TO-DATE   PHASE     AGE     VERSION
+web-cp-9qgnt-2z528             web       web-cp-9qgnt-2z528                              True    True        True         Running   4m50s   v1.36.7
+web-pool-1-rnjrc-4nmmq-5md7p   web       web-pool-1-rnjrc-4nmmq-5md7p                    True    True        True         Running   29m     v1.36.7
+web-pool-1-rnjrc-4nmmq-x5szv   web       web-pool-1-rnjrc-4nmmq-x5szv                    True    True        True         Running   29m     v1.36.7
+14c-cluster-backup.sh: 0 check(s) failed, 13 min
+[harness] 14c-cluster-backup: exit 0 after 780 s; avail 4335 MiB, swap used 3997 MiB; 24G free on /mnt
+[harness] kurnik-control-plane 2.553GiB / 15.61GiB 22.14%
+[harness] pve 8.452GiB / 10GiB 360.16%

@@ -1,0 +1,83 @@
+http://127.0.0.1:4466/c/kind-kurnik/kurnik/tenants/team-a/new-cluster
+
+Skip to main content
+​
+Press
+/
+to search
+​
+kind-kurnik
+Home
+Clusters
+
+kind-kurnik
+
+Map
+Workloads
+Storage
+Network
+Gateway (beta)
+Security
+Configuration
+Devices (alpha)
+Custom Resources
+kurnik
+Create
+v1.37.0
+New cluster in tenant team-a
+Cluster name
+
+Lower-case letters, digits and dashes, for example "shop" or "team-a-dev".
+
+Kind of cluster
+Standard: control plane on its own machines standard-v0.6.0, release v0.6.0
+Standard: control plane on its own machines standard-v0.5.0, release v0.5.0
+Standard: control plane on its own machines standard-v0.4.0, release v0.4.0
+Standard: control plane on its own machines standard-v0.3.1, release v0.3.1
+Standard: control plane on its own machines standard-v0.3.0, release v0.3.0
+Standard: control plane on its own machines standard-v0.2.0, release v0.2.0
+Standard: control plane on its own machines standard-v0.1.0, release v0.1.0
+Kubernetes version
+v1.36.7 (recommended)
+Control plane
+1 node, for development
+3 nodes, survives the loss of one
+vCPUs
+
+1 to 64
+
+Memory (GiB)
+
+2 to 512
+
+Disk (GiB)
+
+20 to 2000
+
+Node pools
+
+Workers run your applications. An autoscaled pool grows and shrinks between its minimum and maximum.
+
+Pool name
+Autoscale
+Nodes
+
+Size of each node
+
+vCPUs
+
+1 to 64
+
+Memory (GiB)
+
+1 to 512
+
+Disk (GiB)
+
+20 to 2000
+
+Add a node pool
+What the platform says
+Fill in the form to see what the platform says.
+Show YAML
+Create cluster

@@ -1,0 +1,6 @@
+CHECK OK: kurnik-routes.service: active
+CHECK OK: route: 198.51.100.20 via 192.0.2.10 dev kurnikbr0 src 192.0.2.1 uid 1001 
+CHECK OK: route: 203.0.113.20 via 192.0.2.10 dev kurnikbr0 src 192.0.2.1 uid 1001 
+03-routes.sh: 0 check(s) failed, 0 min
+[harness] 03-routes: exit 0 after 0 s; avail 14105 MiB, swap used 0 MiB; 88G free on /mnt
+[harness] pve 808.2MiB / 10GiB 0.04%

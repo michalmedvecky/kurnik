@@ -1,0 +1,38 @@
+http://127.0.0.1:4466/
+
+Skip to main content
+​
+Press
+/
+to search
+​
+Home
+Notifications
+Settings
+Home
+
+All Clusters
+
+Projects
+
+Name
+0
+Origin
+0
+Status
+0
+Warnings
+0
+Kubernetes Version
+0
+Actions
+kind-kurnik
+
+Kubeconfig: /headlamp/kubeconfig
+
+Connect
+team-a-owner
+
+Kubeconfig: /headlamp/kubeconfig
+
+Connect

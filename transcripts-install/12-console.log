@@ -1,0 +1,10 @@
+The console is at http://127.0.0.1:4466, showing kind-kurnik.
+From another machine: ssh -L 4466:127.0.0.1:4466 <this host>, then open the same address.
+Stop it with: kurnik console --stop
+CHECK OK: http://127.0.0.1:4466/: 200
+CHECK OK: listens only on: 127.0.0.1:4466
+12-console.sh: 0 check(s) failed, 0 min
+[harness] 12-console: exit 0 after 2 s; avail 7271 MiB, swap used 1214 MiB; 50G free on /mnt
+[harness] kurnik-console 58.11MiB / 15.61GiB 0.00%
+[harness] kurnik-control-plane 2.294GiB / 15.61GiB 12.56%
+[harness] pve 5.775GiB / 10GiB 239.93%
