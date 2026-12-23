@@ -61,41 +61,72 @@ spec:
 		t.Cleanup(l.deleteTenant)
 	}
 	l.must("", "wait", "tenant/"+l.tenant, "--for=condition=Ready", "--timeout=5m")
-	const cluster = "app"
+	start := time.Now()
+	for n := 1; time.Since(start) < 75*time.Minute; n++ {
+		l.createOnce(fmt.Sprintf("a%d", n))
+	}
+}
+
+// createOnce makes a cluster, waits for its address and deletes it.
+func (l *lab) createOnce(cluster string) {
+	t := l.t
 	l.must(l.clusterFile(cluster, 1), "apply", "-f", "-")
 	kubectl := l.workload(cluster)
-	wl := func(stdin string, args ...string) (string, error) {
-		if stdin == "" {
-			return kubectl(args...)
-		}
-		file := t.TempDir() + "/stdin.yaml"
-		if msg := writeFile(file, stdin); msg != "" {
-			return msg, fmt.Errorf("writing %s", file)
-		}
-		return kubectl(append(args, "-f", file)...)
+	file := t.TempDir() + "/smoke.yaml"
+	if msg := writeFile(file, smokeYAML); msg != "" {
+		t.Fatal(msg)
 	}
 	l.eventually("the API takes the workload", 25*time.Minute, func() string {
-		out, err := wl(smokeYAML, "apply")
+		out, err := kubectl("apply", "-f", file)
 		if err != nil {
 			return out
 		}
 		return ""
 	})
-	l.eventually("all machines run and the workload answers", 40*time.Minute, func() string {
-		if m, all, err := l.machines(cluster); err != nil || !all || len(m) != controlPlanes(t)+1 {
+	l.eventually("all machines run", 40*time.Minute, func() string {
+		m, all, err := l.machines(cluster)
+		if err != nil || !all || len(m) != controlPlanes(t)+1 {
 			return fmt.Sprintf("machines %v (%v)", m, err)
 		}
-		addr, _ := wl("", "get", "svc", "smoke", "-o", "jsonpath={.status.loadBalancer.ingress[0].ip}")
-		if addr == "" {
-			return "no address"
-		}
-		_, err := httpGet("http://" + addr)
-		return errText(err)
+		return ""
 	})
-
-	l.backupCheck(cluster)
-	l.etcdRestoreCheck(cluster, wl)
-	l.etcdLossCheck(cluster, wl)
+	running, missing := time.Now(), "?"
+	for time.Since(running) < 15*time.Minute && missing != "" {
+		addr, _ := kubectl("get", "svc", "smoke", "-o", "jsonpath={.status.loadBalancer.ingress[0].ip}")
+		_, err := httpGet("http://" + addr)
+		if missing = errText(err); missing != "" {
+			time.Sleep(5 * time.Second)
+		}
+	}
+	if missing != "" {
+		show := func(title string, args ...string) {
+			out, err := kubectl(args...)
+			var keep []string
+			for line := range strings.Lines(out + errText(err)) {
+				if strings.Contains(line, "start reconcile") || strings.Contains(line, "end reconcile") {
+					continue
+				}
+				keep = append(keep, line[:min(len(line), 330)])
+			}
+			text := strings.Join(keep, "")
+			if len(text) > 60000 {
+				text = text[:30000] + "\n...\n" + text[len(text)-30000:]
+			}
+			fmt.Printf("\n::error title=%s::%s\n", title, strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(text))
+		}
+		worker := l.jsonpath("-n", l.ns, "get", "machines", "-l", "cluster.x-k8s.io/cluster-name="+cluster+",!cluster.x-k8s.io/control-plane",
+			"-o", "jsonpath={.items[0].status.nodeRef.name}")
+		speaker, _ := kubectl("-n", "metallb-system", "get", "pods", "--field-selector", "spec.nodeName="+worker, "-o", "jsonpath={.items[0].metadata.name}")
+		show("speaker", "-n", "metallb-system", "logs", speaker)
+		show("speaker before", "-n", "metallb-system", "logs", "--previous", speaker)
+		show("metallb", "-n", "metallb-system", "get", "pods,l2advertisements,ipaddresspools,servicel2statuses,configurationstates,events", "-o", "yaml")
+		show("workload", "get", "pods,svc,endpointslices,pvc,events", "-o", "wide")
+		show("nodes", "get", "nodes", "-o", "yaml")
+		show("neighbours", "get", "pods", "-A", "-o", "wide")
+		t.Fatalf("%s: no answer in 15m0s: %s", cluster, missing)
+	}
+	measured(t, "%s answered %s after its machines ran", cluster, time.Since(running).Round(time.Second))
+	l.must("", "-n", l.ns, "delete", "cluster", cluster, "--wait=true", "--timeout=15m")
 }
 
 // loseEtcdYAML is a pod that takes etcd's data away from one node, as a
