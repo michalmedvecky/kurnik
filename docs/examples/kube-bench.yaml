@@ -17,9 +17,8 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata: {name: cis-kube-bench}
 rules:
-- {apiGroups: [""], resources: [pods, serviceaccounts, namespaces, configmaps, nodes], verbs: [get, list]}
+- {apiGroups: [""], resources: [pods, serviceaccounts], verbs: [get, list]}
 - {apiGroups: [rbac.authorization.k8s.io], resources: [roles, clusterroles, rolebindings, clusterrolebindings], verbs: [get, list]}
-- {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [get, list]}
 # kubectl auth can-i --as=system:authenticated
 - {apiGroups: [""], resources: [users], resourceNames: ["system:authenticated"], verbs: [impersonate]}
 ---
