@@ -22,7 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"strings"
+	"strconv"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -63,16 +63,16 @@ func (p ClusterPause) checkOIDC(ctx context.Context, req admission.Request, oldU
 	if platformAdmin(req.UserInfo) {
 		return false, "", nil
 	}
-	if changedOIDCOverride(oldU, newU) {
+	if changedOIDCOverride(oldU, newU) || oldU != nil && className(oldU) != className(newU) && len(oidcOverrides(newU)) > 0 {
 		return false, reasonOIDC + " Variable oidc is of the whole cluster: set it in spec.topology.variables, " +
-			"not as an override of the control plane or of a node pool.", nil
+			"and remove its override of the control plane or of a node pool.", nil
 	}
 	now, err := readClusterOIDC(newU)
 	if err != nil {
 		return false, fmt.Sprintf("%s Variable oidc cannot be read: %v.", reasonOIDC, err), nil
 	}
-	if now == nil {
-		return false, "", nil
+	if now == nil || now.IssuerURL == "" {
+		return false, "", nil // Cluster API refuses one without an issuer
 	}
 	before := &clusterOIDC{}
 	if oldU != nil {
@@ -80,7 +80,10 @@ func (p ClusterPause) checkOIDC(ctx context.Context, req admission.Request, oldU
 			before = o
 		}
 	}
-	if *now == *before {
+	// Another class may know the limit when the present one does not. A granted
+	// cluster gets it from the operator during its move.
+	waits := oldU != nil && oldU.GetAnnotations()[controller.AnnotationGranted] != annotationTrue
+	if *now == *before && (!waits || className(oldU) == className(newU)) {
 		return false, "", nil
 	}
 	inst, err := controller.ReadInstallation(ctx, p.Reader)
@@ -116,8 +119,8 @@ func (p ClusterPause) checkOIDC(ctx context.Context, req admission.Request, oldU
 	}
 	if now.ClientID != want.ClientID {
 		return false, fmt.Sprintf("%s Clusters of tenant %s use client ID %q at the platform's identity provider %s, not %q. "+
-			"Remove the variable oidc, and the platform sets it, or use a provider of your own.",
-			reasonOIDC, t.Name, want.ClientID, now.IssuerURL, now.ClientID), nil
+			"Set oidc.clientID to %q, or use a provider of your own.",
+			reasonOIDC, t.Name, want.ClientID, now.IssuerURL, now.ClientID, want.ClientID), nil
 	}
 	if now.Limit == want.Limit {
 		return false, "", nil
@@ -146,25 +149,35 @@ func setTokenLimit(u *unstructured.Unstructured, limit int64) error {
 	return unstructured.SetNestedSlice(u.Object, vars, "spec", "topology", "variables")
 }
 
+// oidcOverrides returns the overrides of the variable oidc by part: the name
+// of a node pool, or "" for the control plane.
+func oidcOverrides(u *unstructured.Unstructured) map[string]any {
+	out := map[string]any{}
+	if u == nil {
+		return out
+	}
+	mds, _, _ := unstructured.NestedSlice(u.Object, "spec", "topology", "workers", "machineDeployments")
+	for _, p := range overrideLists(u) {
+		part := ""
+		if p[0] == "md" {
+			i, _ := strconv.Atoi(p[1])
+			md, _ := mds[i].(map[string]any)
+			part, _ = md["name"].(string)
+		}
+		for _, v := range overrides(u, p) {
+			if m, ok := v.(map[string]any); ok && m["name"] == controller.VariableOIDC {
+				out[part] = m["value"]
+			}
+		}
+	}
+	return out
+}
+
 // changedOIDCOverride tells whether an update adds or changes an override of
 // the variable oidc for a part of the cluster.
 func changedOIDCOverride(oldU, newU *unstructured.Unstructured) bool {
-	find := func(u *unstructured.Unstructured) map[string]any {
-		out := map[string]any{}
-		if u == nil {
-			return out
-		}
-		for _, p := range overrideLists(u) {
-			for _, v := range overrides(u, p) {
-				if m, ok := v.(map[string]any); ok && m["name"] == controller.VariableOIDC {
-					out[strings.Join(p, "/")] = m["value"]
-				}
-			}
-		}
-		return out
-	}
-	had := find(oldU)
-	for part, value := range find(newU) {
+	had := oidcOverrides(oldU)
+	for part, value := range oidcOverrides(newU) {
 		if old, ok := had[part]; !ok || !reflect.DeepEqual(old, value) {
 			return true
 		}

@@ -473,7 +473,7 @@ func TestRefreshOIDC(t *testing.T) {
 		{"the platform's", "new", OIDCFromPlatform, "https://idp.example", nil, int64(60), "https://idp.example", "only-a"},
 		{"a limit set by hand", "new", OIDCFromPlatform, "https://idp.example", int64(30), int64(30), "https://idp.example", "only-a"},
 		{"a class without the limit", "old", OIDCFromPlatform, "https://idp.example", nil, nil, "https://idp.example", "only-a"},
-		{"the platform's former provider", "new", OIDCFromPlatform, "https://old.example", nil, int64(60), "https://idp.example", "only-a"},
+		{"another provider from the platform", "new", OIDCFromPlatform, "https://old.example", nil, int64(60), "https://old.example", "all"},
 		{"the same one, named by an owner", "new", "", "https://idp.example", nil, int64(60), "https://idp.example", "only-a"},
 		{"an owner's own", "new", "", "https://own.example", nil, nil, "https://own.example", "all"},
 	} {
@@ -488,7 +488,11 @@ func TestRefreshOIDC(t *testing.T) {
 			if tc.mark != "" {
 				c.SetAnnotations(map[string]string{AnnotationOIDC: tc.mark})
 			}
-			if err := r.refreshOIDC(t.Context(), c, "a"); err != nil {
+			i, err := readInstallation(t.Context(), r.Client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.refreshOIDC(t.Context(), c, i, "a"); err != nil {
 				t.Fatal(err)
 			}
 			vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
@@ -497,6 +501,49 @@ func TestRefreshOIDC(t *testing.T) {
 				t.Errorf("got %v", got)
 			}
 		})
+	}
+}
+
+// At the grant a cluster that names the installation's provider gets the
+// present client ID and limit, whatever it waited with.
+func TestSetPlatformOIDC(t *testing.T) {
+	class := obj(gvkCluster.GroupVersion().WithKind("ClusterClass"), SystemNamespace, "new", nil, map[string]any{
+		"spec": map[string]any{"variables": []any{map[string]any{"name": VariableOIDC, "schema": map[string]any{
+			"openAPIV3Schema": map[string]any{"properties": map[string]any{FieldTokenLifetime: map[string]any{"type": "integer"}}}}}}}})
+	r := &ClusterReconciler{Client: fake.NewClientBuilder().WithObjects(class).Build()}
+	tenant := &kurnikv1.Tenant{Spec: kurnikv1.TenantSpec{OIDCClientID: "only-a"}}
+	inst := Installation{OIDC: &OIDC{IssuerURL: "https://idp.example", ClientID: "all", MaxTokenLifetimeMinutes: 60}}
+	for _, tc := range []struct {
+		name, class string
+		have        map[string]any
+		platform    bool
+		client      any
+		limit       any
+	}{
+		{"none", "new", nil, true, "only-a", int64(60)},
+		{"the platform's by name", "new", map[string]any{"issuerURL": "https://idp.example", "clientID": "all"}, false, "only-a", int64(60)},
+		{"with an earlier limit", "new", map[string]any{"issuerURL": "https://idp.example", "clientID": "all",
+			FieldTokenLifetime: int64(1440)}, false, "only-a", int64(60)},
+		{"their own", "new", map[string]any{"issuerURL": "https://own.example", "clientID": "x"}, false, "x", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := obj(gvkCluster, moveNS, "web", nil, map[string]any{"spec": map[string]any{"topology": map[string]any{
+				"classRef": map[string]any{"name": tc.class, "namespace": SystemNamespace}}}})
+			if tc.have != nil {
+				if err := setVariable(c, VariableOIDC, tc.have); err != nil {
+					t.Fatal(err)
+				}
+			}
+			platform, err := r.setPlatformOIDC(t.Context(), c, inst, tenant)
+			if got := oidcValue(c); err != nil || platform != tc.platform || got["clientID"] != tc.client || got[FieldTokenLifetime] != tc.limit {
+				t.Errorf("platform %v, %v (%v)", platform, got, err)
+			}
+		})
+	}
+	gone := obj(gvkCluster, moveNS, "web", nil, map[string]any{"spec": map[string]any{"topology": map[string]any{
+		"classRef": map[string]any{"name": "gone", "namespace": SystemNamespace}}}})
+	if _, err := r.setPlatformOIDC(t.Context(), gone, inst, tenant); err == nil {
+		t.Error("a class that is not there counts as one without the limit")
 	}
 }
 

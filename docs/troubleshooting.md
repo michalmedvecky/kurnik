@@ -162,7 +162,7 @@ see [above](#a-tenant-stays-not-ready).
   does, create a new cluster.
 - `[IdentityProvider]`: the cluster uses the platform's identity provider
   with another client ID, or another limit on a token's life, than the
-  platform set. Remove the variable `oidc`; the platform sets it.
+  platform set. The message names the right value.
 - `[EtcdBackup]`: a [backup annotation](cluster-backup.md#change-the-schedule)
   is not a whole number within its limits.
 - `[EtcdRestore]`: a [restore](cluster-backup.md#restore-a-cluster) cannot

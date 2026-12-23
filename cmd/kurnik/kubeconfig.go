@@ -157,12 +157,10 @@ func runKubeconfig(args []string) error {
 			args = append([]string{"--kubeconfig", file}, args...)
 		}
 		cmd := exec.Command("kubectl", args...)
-		var stderr strings.Builder
-		cmd.Stdin, cmd.Stderr = os.Stdin, io.MultiWriter(&stderr, os.Stderr)
+		// What kubectl says is for the person to see at once: the plugin may
+		// ask to open a page.
+		cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
 		out, err := cmd.Output()
-		if err != nil {
-			err = errors.New(cmp.Or(strings.TrimSpace(stderr.String()), err.Error()))
-		}
 		return string(out), err
 	}
 	b, err := k.build()

@@ -565,11 +565,13 @@ spec:
   oidcClientID: kubernetes-team-a
 ```
 
-New clusters get it. A running one gets the present settings of the provider,
-this ID and the limit included, when it [moves to a newer class](class-moves.md),
-or when an administrator changes its variable `oidc`, which on class
-`standard` replaces the control-plane nodes. Then write the owners a new
-kubeconfig. Owners cannot change the client ID or the limit while the
+New clusters get it. A running one gets the present client ID when it
+[moves to a newer class](class-moves.md), and the limit if it has none yet.
+Otherwise an administrator changes the variable `oidc` of the cluster, for
+example to a new `maxTokenLifetimeMinutes`; on class `standard` that replaces the
+control-plane nodes. After a new client ID, write the owners a new
+kubeconfig. If `kurnik init` names another provider, running clusters keep the
+one they have. Owners cannot change the client ID or the limit while the
 cluster uses the platform's provider (`[IdentityProvider]`); they may use a
 provider of their own instead.
 

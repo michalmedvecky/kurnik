@@ -699,6 +699,12 @@ func (o initOptions) installationObjects(id string, prev map[string]string) ([]b
 		fmt.Printf("  Keeping the OpenID Connect provider %s\n", prev["oidcIssuerURL"])
 	}
 	data["id"] = id
+	// A forgotten option must not lengthen the life of a token.
+	if had := prev[controller.KeyOIDCMaxLifetime]; had != "" && data[controller.KeyOIDCMaxLifetime] == "" &&
+		data[controller.KeyOIDCIssuerURL] != "" {
+		data[controller.KeyOIDCMaxLifetime] = had
+		fmt.Printf("  Keeping the limit on a sign-in token's life, %s minutes; --oidc-max-token-lifetime changes it\n", had)
+	}
 	if removed := prev[removedReleases]; removed != "" {
 		data[removedReleases] = removed
 	}

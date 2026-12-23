@@ -312,43 +312,56 @@ func topologyVariableSet(c *unstructured.Unstructured, name string) bool {
 
 // setPlatformOIDC gives a new cluster the installation's identity provider
 // (console contract C7), unless its owner chose another, and tells whether
-// it did.
+// it did. A cluster that names the installation's provider itself gets the
+// present client ID and limit: they, or its class, may have changed while it
+// waited.
 func (r *ClusterReconciler) setPlatformOIDC(ctx context.Context, c *unstructured.Unstructured, inst Installation,
 	t *kurnikv1.Tenant) (bool, error) {
-	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
-	var own map[string]any
-	if variable(vars, "oidc", &own); own != nil || inst.OIDC == nil {
+	have := oidcValue(c)
+	if inst.OIDC == nil || have != nil && have["issuerURL"] != inst.OIDC.IssuerURL {
 		return false, nil
 	}
 	limit, err := classTakesTokenLimit(ctx, r.Client, c)
 	if err != nil {
 		return false, err
 	}
-	return true, setVariable(c, VariableOIDC, inst.OIDC.ForTenant(t).Variable(limit))
+	want := inst.OIDC.ForTenant(t).Variable(limit)
+	if have == nil {
+		return true, setVariable(c, VariableOIDC, want)
+	}
+	have["clientID"] = want["clientID"]
+	if limit {
+		have[FieldTokenLifetime] = want[FieldTokenLifetime]
+	}
+	return false, setVariable(c, VariableOIDC, have)
+}
+
+// oidcValue is the cluster's variable oidc, or nil.
+func oidcValue(c *unstructured.Unstructured) map[string]any {
+	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
+	for _, v := range vars {
+		if m, ok := v.(map[string]any); ok && m["name"] == VariableOIDC {
+			value, _ := m["value"].(map[string]any)
+			return value
+		}
+	}
+	return nil
 }
 
 // refreshOIDC gives a cluster that moves to another class the present
-// settings of the installation's identity provider, which its new
-// control-plane nodes start with anyway. A cluster whose owner names the same
-// provider gets the client ID and the limit. A limit already set stays: an
-// administrator may have chosen another for this cluster. It changes only c.
-func (r *ClusterReconciler) refreshOIDC(ctx context.Context, c *unstructured.Unstructured, tenantName string) error {
-	inst, err := readInstallation(ctx, r.Client)
-	if err != nil || inst.OIDC == nil {
-		return err
-	}
-	vars, _, _ := unstructured.NestedSlice(c.Object, "spec", "topology", "variables")
-	var have map[string]any
-	for _, v := range vars {
-		if m, ok := v.(map[string]any); ok && m["name"] == VariableOIDC {
-			have, _ = m["value"].(map[string]any)
-		}
-	}
-	if have == nil {
+// settings of its identity provider, if that is the installation's; its
+// control-plane nodes are new anyway. A cluster whose owner names the same
+// provider gets the client ID and the limit. What an administrator may have
+// chosen for this cluster stays: a limit already set, and another provider.
+// It changes only c.
+func (r *ClusterReconciler) refreshOIDC(ctx context.Context, c *unstructured.Unstructured, inst Installation, tenantName string) error {
+	have := oidcValue(c)
+	if have == nil || inst.OIDC == nil {
 		return nil
 	}
-	platform := c.GetAnnotations()[AnnotationOIDC] == OIDCFromPlatform
-	if !platform && have["issuerURL"] != inst.OIDC.IssuerURL {
+	marked := c.GetAnnotations()[AnnotationOIDC] == OIDCFromPlatform
+	same := have["issuerURL"] == inst.OIDC.IssuerURL
+	if !marked && !same {
 		return nil
 	}
 	var t kurnikv1.Tenant
@@ -360,18 +373,20 @@ func (r *ClusterReconciler) refreshOIDC(ctx context.Context, c *unstructured.Uns
 		return err
 	}
 	want := inst.OIDC.ForTenant(&t).Variable(limit)
-	if old, ok := have[FieldTokenLifetime]; ok && limit {
-		want[FieldTokenLifetime] = old
+	old, limited := have[FieldTokenLifetime]
+	switch {
+	case same && marked:
+		have = want
+	case same:
+		have["clientID"] = want["clientID"]
 	}
-	if !platform {
-		for _, field := range []string{"clientID", FieldTokenLifetime} {
-			if v, ok := want[field]; ok {
-				have[field] = v
-			}
-		}
-		want = have
+	switch {
+	case limited:
+		have[FieldTokenLifetime] = old
+	case limit:
+		have[FieldTokenLifetime] = want[FieldTokenLifetime]
 	}
-	return setVariable(c, VariableOIDC, want)
+	return setVariable(c, VariableOIDC, have)
 }
 
 // lowerReservation gives back quota after a shrink (console contract, C6):
@@ -819,8 +834,14 @@ func classTakesNodePrefixes(ctx context.Context, r client.Reader, c *unstructure
 }
 
 // classTakesTokenLimit tells whether the cluster's class knows the limit on a
-// token's life.
+// token's life. A class that is not there, for example while it is applied
+// again, is an error, not a class without the limit.
 func classTakesTokenLimit(ctx context.Context, r client.Reader, c *unstructured.Unstructured) (bool, error) {
+	if found, err := classExists(ctx, r, c); err != nil {
+		return false, err
+	} else if !found {
+		return false, fmt.Errorf("the class of cluster %s/%s is not there", c.GetNamespace(), c.GetName())
+	}
 	return classTakes(ctx, r, c, VariableOIDC, FieldTokenLifetime)
 }
 

@@ -62,8 +62,8 @@ because the move makes every pod again:
 - A pod can have 4096 processes and threads.
 - New Services cannot set `spec.externalIPs`. Existing ones keep theirs.
 - Sign-in tokens that live longer than 24 hours, or than the administrator's
-  `--oidc-max-token-lifetime`, are refused. The cluster also gets the present
-  settings of the platform's identity provider; if the tenant has a client ID
+  `--oidc-max-token-lifetime`, are refused. A cluster that uses the platform's
+  identity provider also gets its present settings; if the tenant has a client ID
   of its own by now, owners need a [new kubeconfig](poc-quickstart.md#one-client-id-per-tenant).
 
 ## Start it

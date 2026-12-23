@@ -419,12 +419,12 @@ func (r *HostedReconciler) ensureAuthentication(ctx context.Context, c *unstruct
 		return nil // the class mounts nothing
 	}
 	// A cluster of a class without the limit has none, as before.
-	if limit, err := classTakesTokenLimit(ctx, r.Client, c); err != nil {
-		return err
-	} else if !limit {
-		o.MaxTokenLifetimeMinutes = 0
-	} else if o.MaxTokenLifetimeMinutes == 0 {
-		o.MaxTokenLifetimeMinutes = MaxTokenLifetimeMinutes
+	if o.MaxTokenLifetimeMinutes == 0 {
+		if limit, err := classTakesTokenLimit(ctx, r.Client, c); err != nil {
+			return err
+		} else if limit {
+			o.MaxTokenLifetimeMinutes = MaxTokenLifetimeMinutes
+		}
 	}
 	b, err := authenticationConfiguration(*o)
 	if err != nil {

@@ -69,6 +69,12 @@ func TestOIDCRules(t *testing.T) {
 			"overrides": []any{map[string]any{"name": "oidc", "value": map[string]any{"issuerURL": platform, "clientID": client}}}}}
 		return c
 	}
+	waiting := func(c map[string]any) map[string]any {
+		delete(c["metadata"].(map[string]any), "annotations")
+		return c
+	}
+	noIssuer := of("limited", own, "x", 0, false)
+	delete(noIssuer["spec"].(map[string]any)["topology"].(map[string]any)["variables"].([]any)[0].(map[string]any)["value"].(map[string]any), "issuerURL")
 	for _, tc := range []struct {
 		name     string
 		old, new map[string]any // old nil: a new cluster
@@ -87,9 +93,14 @@ func TestOIDCRules(t *testing.T) {
 		{"back to the platform's", of("limited", own, "x", 0, false), of("limited", platform, "all", 0, false), false, "", ":60"},
 		{"a class without the limit", of("plain", own, "x", 0, false), of("plain", platform, "all", 0, false), false, "", "-"},
 		{"an administrator's change keeps the mark", of("limited", platform, "all", 60, true), of("limited", platform, "x", 1440, true), true, "", "-"},
-		{"an override", of("limited", platform, "all", 60, true), overridden(of("limited", platform, "all", 60, true), "x"), false, "not as an override", ""},
+		{"an override", of("limited", platform, "all", 60, true), overridden(of("limited", platform, "all", 60, true), "x"), false, "remove its override", ""},
 		{"an override that was there", overridden(of("limited", platform, "all", 60, true), "x"),
 			overridden(of("limited", platform, "all", 60, true), "x"), false, "", "-"},
+		{"to another class with an override", overridden(of("plain", platform, "all", 0, true), "x"),
+			overridden(of("limited", platform, "all", 0, true), "x"), false, "remove its override", ""},
+		{"to another class while it waits", waiting(of("plain", platform, "all", 0, false)),
+			waiting(of("limited", platform, "all", 0, false)), false, "", ":60"},
+		{"no issuer", of("limited", own, "x", 0, false), noIssuer, false, "", "-"},
 		{"new, another client ID", nil, of("limited", platform, "x", 0, false), false, `client ID "all"`, ""},
 		{"new, the platform's by name", nil, of("limited", platform, "all", 0, false), false, "", "maxTokenLifetimeMinutes"},
 		{"new, a provider of their own", nil, of("limited", own, "x", 1440, false), false, "", ""},

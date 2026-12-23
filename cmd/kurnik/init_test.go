@@ -240,6 +240,19 @@ func TestApplyClassesOrderAndFailures(t *testing.T) {
 	}
 }
 
+func TestInstallationKeepsTokenLimit(t *testing.T) {
+	prev := map[string]string{"id": "abcde", "oidcIssuerURL": "https://idp.example.com", "oidcClientID": "k8s",
+		"oidcMaxTokenLifetimeMinutes": "60"}
+	for lifetime, want := range map[time.Duration]string{0: `"60"`, 2 * time.Hour: `"120"`} {
+		o := initOptions{oidc: oidcOptions{issuerURL: "https://idp.example.com", clientID: "new", maxTokenLifetime: lifetime}}
+		b, err := o.installationObjects("abcde", prev)
+		if err != nil || !strings.Contains(string(b), "oidcMaxTokenLifetimeMinutes: "+want) ||
+			!strings.Contains(string(b), "oidcClientID: new") {
+			t.Errorf("--oidc-max-token-lifetime %s: %v\n%s", lifetime, err, b)
+		}
+	}
+}
+
 func TestInstallationKeepsOIDC(t *testing.T) {
 	prev := map[string]string{"id": "abcde", "oidcIssuerURL": "https://idp.example.com", "oidcClientID": "k8s",
 		"oidcGroupsClaim": "roles"}
