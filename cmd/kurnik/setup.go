@@ -45,6 +45,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,10 +72,13 @@ const (
 	// version there and serves the wizard again, to upgrade (issue #133).
 	setupVersionFile = "installed-version"
 	setupCodeTTL     = time.Hour
-	setupMaxFails    = 5
-	setupSessionTTL  = 12 * time.Hour
-	setupMaxLines    = 20000 // the browser shows no more; install.log has all
-	setupCookie      = "kurnik-setup"
+	// setupFreeFails is how many wrong codes an address may send at one a
+	// second before its delay starts to grow.
+	setupFreeFails  = 5
+	setupMaxSources = 1 << 16
+	setupSessionTTL = 12 * time.Hour
+	setupMaxLines   = 20000 // the browser shows no more; install.log has all
+	setupCookie     = "kurnik-setup"
 	// setupUser is the user the wizard suggests making for the token.
 	setupUser = "kurnik-setup@pve"
 	// setupHeader must be on every POST: a cross-site form cannot set it.
@@ -82,8 +86,7 @@ const (
 )
 
 // setupWords make the setup code: six of 64 words, 36 bits. Wrong codes
-// are slowed down (setupServer.login) and replace the code after
-// setupMaxFails tries.
+// slow down the address they come from (setupServer.login).
 var setupWords = strings.Fields(`acorn amber aspen basil birch bramble brook cedar clover comet coral
 cricket daisy dune ember fern finch fjord flint fox garnet glade grove hazel heron holly iris ivy
 juniper kestrel lark lilac linden maple meadow moss nettle oak orchid otter pebble pine plover
@@ -112,15 +115,14 @@ type setupServer struct {
 	installedVersion string
 	version          string
 
-	mu        sync.Mutex
-	code      string
-	codeMade  time.Time
-	fails     int
-	rotations int       // codes replaced after too many wrong tries
-	nextTry   time.Time // no sign-in attempt is looked at before this
-	sessions  map[string]time.Time
-	px        *setupProxmox
-	install   setupInstall
+	mu       sync.Mutex
+	code     string
+	codeMade time.Time
+	// sources counts wrong codes by the address they came from.
+	sources  map[string]setupSource
+	sessions map[string]time.Time
+	px       *setupProxmox
+	install  setupInstall
 
 	// backupMu serialises the backup step.
 	backupMu sync.Mutex
@@ -268,7 +270,7 @@ func (s *setupServer) loadCode() error {
 			return err
 		}
 		if c := strings.TrimSpace(string(b)); c != "" {
-			s.code, s.codeMade, s.fails = c, fi.ModTime(), 0
+			s.code, s.codeMade = c, fi.ModTime()
 			return s.writeIssue()
 		}
 	}
@@ -284,7 +286,7 @@ func (s *setupServer) newCodeLocked() error {
 		}
 		words[i] = setupWords[n.Int64()]
 	}
-	s.code, s.codeMade, s.fails = strings.Join(words, "-"), s.now(), 0
+	s.code, s.codeMade = strings.Join(words, "-"), s.now()
 	if err := os.WriteFile(filepath.Join(s.stateDir, setupCodeFile), []byte(s.code+"\n"), 0o600); err != nil {
 		return err
 	}
@@ -337,9 +339,10 @@ func (s *setupServer) login(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "send {\"code\": \"...\"}")
 		return
 	}
+	source := sourceOf(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if wait := s.nextTry.Sub(s.now()); wait > 0 {
+	if wait := s.sources[source].nextTry.Sub(s.now()); wait > 0 {
 		jsonError(w, http.StatusTooManyRequests,
 			fmt.Sprintf("too many tries; wait %d s", int(wait.Round(time.Second).Seconds())+1))
 		return
@@ -356,21 +359,8 @@ func (s *setupServer) login(w http.ResponseWriter, r *http.Request) {
 		return r == ' ' || r == '-'
 	}), "-"))
 	if subtle.ConstantTimeCompare([]byte(given), []byte(s.code)) != 1 {
-		// One try a second, doubling with every code replaced, up to
-		// about a minute: guessing 36 bits takes centuries.
-		s.nextTry = s.now().Add(time.Second << min(s.rotations, 6))
-		s.fails++
-		if s.fails >= setupMaxFails {
-			s.rotations++
-			if err := s.newCodeLocked(); err != nil {
-				jsonError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-			jsonError(w, http.StatusUnauthorized, "wrong setup code too often; the VM console shows a new one")
-			return
-		}
-		jsonError(w, http.StatusUnauthorized,
-			fmt.Sprintf("wrong setup code; %d tries left before it is replaced", setupMaxFails-s.fails))
+		s.wrongCodeLocked(source)
+		jsonError(w, http.StatusUnauthorized, "wrong setup code; the VM console shows the right one")
 		return
 	}
 	// Single use: the next sign-in needs a new code from the console.
@@ -378,13 +368,67 @@ func (s *setupServer) login(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.rotations, s.nextTry = 0, time.Time{}
+	delete(s.sources, source)
 	// One session at a time: a new sign-in ends the others.
 	id := randomHex(32)
 	s.sessions = map[string]time.Time{id: s.now().Add(setupSessionTTL)}
 	http.SetCookie(w, &http.Cookie{Name: setupCookie, Value: id, Path: "/", HttpOnly: true, Secure: true,
 		SameSite: http.SameSiteStrictMode, MaxAge: int(setupSessionTTL.Seconds())})
 	writeJSON(w, map[string]any{"ok": true})
+}
+
+// setupSource is what one address has done wrong at sign-in.
+type setupSource struct {
+	fails   int
+	nextTry time.Time // no try from this address is looked at before this
+}
+
+// sourceOf names the address a request came from. An IPv6 host has a whole
+// /64 to choose addresses from, so that counts as one.
+func sourceOf(r *http.Request) string {
+	ap, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	addr := ap.Addr().Unmap().WithZone("")
+	if addr.Is6() {
+		if p, err := addr.Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return addr.String()
+}
+
+// wrongCodeLocked delays the next try from source: a second each for the
+// first setupFreeFails wrong codes, then doubling up to about a minute.
+// Nothing here touches the code or other addresses, or anyone who reaches
+// the wizard could keep the administrator out. Guessing stays hopeless
+// even for someone with addresses without end: at a thousand tries a second
+// an hour finds one code of 36 bits in 20000, and then there is a new code.
+func (s *setupServer) wrongCodeLocked(source string) {
+	now := s.now()
+	if _, known := s.sources[source]; !known && len(s.sources) >= setupMaxSources {
+		// Forget the addresses that may try again anyway; if none may,
+		// any one.
+		for k, v := range s.sources {
+			if !v.nextTry.After(now) {
+				delete(s.sources, k)
+			}
+		}
+		for k := range s.sources {
+			if len(s.sources) < setupMaxSources {
+				break
+			}
+			delete(s.sources, k)
+		}
+	}
+	if s.sources == nil {
+		s.sources = map[string]setupSource{}
+	}
+	v := s.sources[source]
+	v.nextTry = now.Add(time.Second << min(v.fails/setupFreeFails, 6))
+	v.fails++
+	s.sources[source] = v
 }
 
 func (s *setupServer) authed(h http.HandlerFunc) http.HandlerFunc {

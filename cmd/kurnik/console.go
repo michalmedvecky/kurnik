@@ -21,6 +21,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -37,11 +38,17 @@ import (
 
 // The console runs as a local container: Headlamp with the console plugin
 // (console/Dockerfile), signed in with a copy of the user's own kubeconfig.
-// It listens on the loopback address only, because whoever reaches it acts
-// with that kubeconfig's rights.
+// Whoever reaches it acts with that kubeconfig's rights, so it listens on the
+// loopback address only and, against the machine's other users, answers only
+// below a random path: the address that kurnik console prints is the key. A
+// cookie would not do: browsers send it to every port of 127.0.0.1, also to
+// one that another user listens on.
 const (
 	consoleContainerPath = "/headlamp/kubeconfig"
 	consoleListenAddr    = "127.0.0.1"
+	// consoleBaseURLEnv sets Headlamp's -base-url. The flag itself would
+	// show the path to every user in the list of processes.
+	consoleBaseURLEnv = "HEADLAMP_CONFIG_BASE_URL"
 )
 
 type consoleOptions struct {
@@ -80,8 +87,10 @@ func runConsole(args []string) error {
 	flags.Usage = func() {
 		_, _ = fmt.Fprint(flags.Output(), "Usage: kurnik console [--context NAME]... [options]\n\n"+
 			"Starts the kurnik web console (Headlamp with the kurnik plugin) in a local container,\n"+
-			"signed in with your kubeconfig, at http://127.0.0.1:4466. Run it again after the\n"+
-			"management cluster or your kubeconfig changed: it replaces the running console.\n\n")
+			"signed in with your kubeconfig, and prints its address on 127.0.0.1. Whoever knows the\n"+
+			"address acts with your kubeconfig: keep it to yourself. Run it again after the\n"+
+			"management cluster or your kubeconfig changed, or to get a new address: it replaces\n"+
+			"the running console.\n\n")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -115,7 +124,9 @@ var (
 	consoleRun    = run
 	consoleOutput = output
 	consoleReady  = waitForConsole
-	consoleLogs   = func(name string) string {
+	// procNetTCP lists the sockets of this machine with their owners.
+	procNetTCP  = "/proc/net/tcp"
+	consoleLogs = func(name string) string {
 		b, _ := exec.Command("docker", "logs", "--tail", "20", name).CombinedOutput()
 		return string(b)
 	}
@@ -149,12 +160,20 @@ func (o consoleOptions) run() error {
 		return err
 	}
 	port := strconv.Itoa(o.port)
+	path := "/" + randomHex(16)
+	// Docker reads the value from this process's environment, which only
+	// this user and root can see; its command line is public.
+	if err := os.Setenv(consoleBaseURLEnv, path); err != nil {
+		return err
+	}
 	// Host networking lets Headlamp reach an API server on the loopback
 	// address, as kind's is. The container runs as the calling user, so it
-	// can read the kubeconfig copy, which only that user may read.
-	args := []string{"run", "--detach", flagName, o.name, "--restart", "unless-stopped",
+	// can read the kubeconfig copy, which only that user may read. Docker
+	// does not start it again: a console that stops frees its port to other
+	// users, and a path sent there must be good for nothing.
+	args := []string{"run", "--detach", flagName, o.name,
 		"--network=host", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
-		"--env", "HOME=/tmp",
+		"--env", "HOME=/tmp", "--env", consoleBaseURLEnv,
 		"--volume", file + ":" + consoleContainerPath + ":ro",
 		o.image,
 		"-kubeconfig", consoleContainerPath, "-listen-addr", consoleListenAddr, "-port", port}
@@ -162,11 +181,15 @@ func (o consoleOptions) run() error {
 		return fmt.Errorf("%w\nIs the image there? Build it from the repository: docker build -t %s console/",
 			err, o.image)
 	}
-	url := "http://" + consoleListenAddr + ":" + port
-	if err := consoleReady(url, 60*time.Second); err != nil {
-		return fmt.Errorf("the console does not answer at %s: %w\nIts last log lines:\n%s", url, err, consoleLogs(o.name))
+	if err := consoleReady(o.port, path, 60*time.Second); err != nil {
+		// One that starts late would answer at a path nobody was given.
+		logs := consoleLogs(o.name)
+		return errors.Join(fmt.Errorf("the console does not answer on %s:%s: %w\nIts last log lines:\n%s",
+			consoleListenAddr, port, err, logs), o.removeContainer())
 	}
-	fmt.Printf("The console is at %s, showing %s.\n", url, strings.Join(contexts, ", "))
+	url := "http://" + consoleListenAddr + ":" + port + path
+	fmt.Printf("The console is at %s/ showing %s.\n", url, strings.Join(contexts, ", "))
+	fmt.Println("Whoever knows this address acts with your kubeconfig: keep it to yourself.")
 	fmt.Println("From another machine: ssh -L " + port + ":127.0.0.1:" + port +
 		" <this host>, then open the same address.")
 	fmt.Println("Stop it with: kurnik console --stop")
@@ -247,12 +270,57 @@ func (o consoleOptions) consoleKubeconfig() (*clientcmdapi.Config, []string, err
 	return out, contexts, nil
 }
 
-// waitForConsole waits until Headlamp answers at url.
-func waitForConsole(url string, timeout time.Duration) error {
+// ownConsolePort is nil once a process of this user listens on
+// consoleListenAddr:port. The error is foreign when another user's process
+// takes the connections there.
+func ownConsolePort(port int) (foreign bool, err error) {
+	b, err := os.ReadFile(procNetTCP)
+	if err != nil {
+		return false, err
+	}
+	// Columns: number, local address, remote address, state, queues, timer,
+	// retransmits, uid. Addresses are little-endian, 0A is LISTEN.
+	const loopback, everywhere, listen = "0100007F", "00000000", "0A"
+	other := ""
+	for line := range strings.Lines(string(b)) {
+		f := strings.Fields(line)
+		if len(f) < 8 || f[3] != listen {
+			continue
+		}
+		addr, p, _ := strings.Cut(f[1], ":")
+		if p != fmt.Sprintf("%04X", port) || (addr != loopback && addr != everywhere) {
+			continue
+		}
+		if f[7] != strconv.Itoa(os.Getuid()) {
+			other = f[7]
+		} else if addr == loopback {
+			// The exact address gets the connections.
+			return false, nil
+		}
+	}
+	if other != "" {
+		return true, fmt.Errorf("port %d is taken by a process of another user (uid %s); choose another with --port",
+			port, other)
+	}
+	return false, fmt.Errorf("nothing listens on %s:%d", consoleListenAddr, port)
+}
+
+// waitForConsole waits until Headlamp answers at the port, below path. It
+// sends the path only to a process of this user: whoever else holds the port
+// would learn it.
+func waitForConsole(port int, path string, timeout time.Duration) error {
+	url := "http://" + net.JoinHostPort(consoleListenAddr, strconv.Itoa(port)) + path
 	client := &http.Client{Timeout: 5 * time.Second}
 	deadline := time.Now().Add(timeout)
 	for {
-		resp, err := client.Get(url + "/config")
+		foreign, err := ownConsolePort(port)
+		if foreign {
+			return err
+		}
+		var resp *http.Response
+		if err == nil {
+			resp, err = client.Get(url + "/config")
+		}
 		if err == nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()

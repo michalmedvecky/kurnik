@@ -18,6 +18,8 @@ package monitoring
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -28,6 +30,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/michalmedvecky/kurnik/internal/objectstore"
 )
 
 // A new control-plane node fetches the snapshot of etcd it restores here
@@ -40,6 +44,8 @@ const (
 	// holds one download: the token's hash and the object's address.
 	LabelDownload = "kurnik.run/etcd-restore-download"
 	KeyURL        = "url"
+	// KeyCA is the CA of the store's certificate, when it has one of its own.
+	KeyCA = "ca.crt"
 	// labelTenant is the operator's label, which names the tenant.
 	labelTenant = "kurnik.run/tenant"
 
@@ -62,15 +68,17 @@ var downloadURL = regexp.MustCompile(`^https?://`)
 
 // Downloads serves the snapshots of the restores under way.
 type Downloads struct {
-	client *http.Client
-
 	mu      sync.Mutex
+	clients map[string]*http.Client // by the store's CA
 	bySum   map[string]download
 	running map[string]*transfer // by the token's hash
 }
 
 // download is what one token opens.
-type download struct{ address, tenant string }
+type download struct {
+	address, tenant string
+	client          *http.Client
+}
 
 // transfer is a download under way.
 type transfer struct {
@@ -80,11 +88,27 @@ type transfer struct {
 
 // NewDownloads returns a Downloads with nothing in it.
 func NewDownloads() *Downloads {
-	return &Downloads{running: map[string]*transfer{}, client: &http.Client{
-		Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: storeAnswers, DisableCompression: true},
+	return &Downloads{running: map[string]*transfer{}, clients: map[string]*http.Client{}}
+}
+
+// clientFor returns the client for a store with this CA, or nil when the CA
+// is none.
+func (d *Downloads) clientFor(ca []byte) *http.Client {
+	if c := d.clients[string(ca)]; c != nil {
+		return c
+	}
+	roots, err := objectstore.Roots(ca)
+	if err != nil {
+		return nil
+	}
+	c := &http.Client{
+		Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: storeAnswers, DisableCompression: true,
+			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}},
 		// The address is good only where it was signed for.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	}
+	d.clients[string(ca)] = c
+	return c
 }
 
 // Set replaces every download with those of the Secrets, and returns the
@@ -92,16 +116,21 @@ func NewDownloads() *Downloads {
 // gone.
 func (d *Downloads) Set(secrets []*corev1.Secret) (skipped []string) {
 	m := map[string]download{}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	for _, s := range secrets {
 		sum, address := string(s.Data[KeySHA256]), string(s.Data[KeyURL])
 		if _, err := url.Parse(address); err != nil || !downloadURL.MatchString(address) || !hexSum.MatchString(sum) {
 			skipped = append(skipped, s.Name)
 			continue
 		}
-		m[sum] = download{address, s.Labels[labelTenant]}
+		client := d.clientFor(s.Data[KeyCA])
+		if client == nil {
+			skipped = append(skipped, s.Name)
+			continue
+		}
+		m[sum] = download{address, s.Labels[labelTenant], client}
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	d.bySum = m
 	for sum, t := range d.running {
 		if _, wanted := m[sum]; !wanted {
@@ -111,16 +140,16 @@ func (d *Downloads) Set(secrets []*corev1.Secret) (skipped []string) {
 	return skipped
 }
 
-// begin takes a place for the token's download. It returns the object's
-// address, a context that ends when the download has to, and what gives the
-// place back; or the status to refuse it with.
-func (d *Downloads) begin(ctx context.Context, token string) (string, context.Context, func(), int) {
+// begin takes a place for the token's download. It returns the download, a
+// context that ends when the download has to, and what gives the place back;
+// or the status to refuse it with.
+func (d *Downloads) begin(ctx context.Context, token string) (download, context.Context, func(), int) {
 	sum := Sum(token)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	w, found := d.bySum[sum]
 	if !found {
-		return "", nil, nil, http.StatusUnauthorized
+		return download{}, nil, nil, http.StatusUnauthorized
 	}
 	if before := d.running[sum]; before != nil {
 		before.stop()
@@ -133,12 +162,12 @@ func (d *Downloads) begin(ctx context.Context, token string) (string, context.Co
 		}
 	}
 	if same >= maxTenantDownloads || len(d.running) >= maxDownloads {
-		return "", nil, nil, http.StatusServiceUnavailable
+		return download{}, nil, nil, http.StatusServiceUnavailable
 	}
 	ctx, stop := context.WithTimeout(ctx, downloadTime)
 	t := &transfer{w.tenant, stop}
 	d.running[sum] = t
-	return w.address, ctx, func() {
+	return w, ctx, func() {
 		stop()
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -157,7 +186,7 @@ func (d *Downloads) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !strings.EqualFold(scheme, "Bearer") {
 		token = ""
 	}
-	address, ctx, end, refused := d.begin(r.Context(), strings.TrimSpace(token))
+	from, ctx, end, refused := d.begin(r.Context(), strings.TrimSpace(token))
 	switch refused {
 	case 0:
 		defer end()
@@ -169,15 +198,15 @@ func (d *Downloads) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many downloads at a time", http.StatusServiceUnavailable)
 		return
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, from.address, nil)
 	if err != nil {
 		http.Error(w, "the snapshot has no address", http.StatusBadGateway)
 		return
 	}
-	resp, err := d.client.Do(req)
+	resp, err := from.client.Do(req)
 	if err != nil {
 		// The error has the signed address in it.
-		slog.Error("the store does not answer for a restore", "store", req.URL.Host)
+		slog.Error("the store does not answer for a restore", "store", req.URL.Host, "error", errors.Unwrap(err))
 		http.Error(w, "the store does not answer", http.StatusBadGateway)
 		return
 	}

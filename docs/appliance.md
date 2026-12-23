@@ -116,8 +116,9 @@ that the browser shows the same fingerprint, then continue. Enter the setup
 code.
 
 The console shows until when the code is valid (an hour). The code works
-once. After it expires, or after five wrong tries, the next attempt makes a
-new one on the console. Wrong codes slow sign-in down.
+once. After it expires, the next attempt makes a new one on the console.
+Wrong codes delay the next try from the same address, by a second at first
+and up to about a minute; from behind the same NAT, that is everyone there.
 
 ## 3. Connect to Proxmox
 
@@ -194,7 +195,8 @@ In the wizard, paste the public key (several, one per line, if more than one
 administrator should be able to restore) and say where backups go:
 
 - `s3://bucket/prefix`, with the S3 endpoint and an access key that may
-  list, write and delete there; or
+  list, write and delete there, and the CA of the store's certificate if it is
+  one of your own; or
 - a directory on a network share mounted on the appliance (NFS, SMB). The
   image has no NFS or SMB client: install one (`sudo apt-get install
   nfs-common`) and mount the share yourself. That mount is set up on the OS

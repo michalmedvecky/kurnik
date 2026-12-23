@@ -67,6 +67,11 @@ const (
 	mimirAccessKey = "MIMIR_S3_ACCESS_KEY_ID"
 	mimirSecretKey = "MIMIR_S3_SECRET_ACCESS_KEY"
 	mimirInsecure  = "MIMIR_S3_INSECURE"
+	// The CA of the store's certificate, and the path at which Mimir's pod has
+	// it; both only for a store that needs one.
+	mimirCA     = "MIMIR_S3_CA"
+	mimirCAPath = "MIMIR_S3_CA_PATH"
+	mimirCAFile = "/etc/mimir-s3/ca.crt"
 )
 
 // object is a namespaced object of the monitoring namespace in YAML.
@@ -99,7 +104,10 @@ type monitoringOptions struct {
 // bundled one.
 type siteS3 struct {
 	endpoint, bucket, region, credentialsFile string
-	insecure                                  bool
+	// caFile holds the CA of the store's certificate, if the system does not
+	// trust it.
+	caFile   string
+	insecure bool
 }
 
 func (o *monitoringOptions) flags(f *flag.FlagSet) {
@@ -117,6 +125,8 @@ func (o *monitoringOptions) flags(f *flag.FlagSet) {
 	f.StringVar(&o.s3.region, "monitoring-s3-region", "", "region of that store, if it needs one")
 	f.StringVar(&o.s3.credentialsFile, "monitoring-s3-credentials-file", "",
 		"file with one line access-key:secret-key for that bucket")
+	f.StringVar(&o.s3.caFile, "monitoring-s3-ca-file", "",
+		"PEM file with the CA that signed that store's certificate, if it is not a public one")
 	f.BoolVar(&o.s3.insecure, "monitoring-s3-insecure", false, "talk to that store over plain HTTP")
 	f.StringVar(&o.backupRecipients, "backup-recipients-file", "", "file with age public keys, one per line, whose "+
 		"owners can open the backups of clusters' etcd besides this installation")
@@ -145,7 +155,7 @@ func (o monitoringOptions) validate() error {
 
 func (s siteS3) validate() error {
 	if s.endpoint == "" {
-		if s.bucket != "" || s.credentialsFile != "" || s.region != "" || s.insecure {
+		if s.bucket != "" || s.credentialsFile != "" || s.region != "" || s.caFile != "" || s.insecure {
 			return errors.New("the --monitoring-s3-* options need --monitoring-s3-endpoint")
 		}
 		return nil
@@ -155,6 +165,9 @@ func (s siteS3) validate() error {
 	}
 	if s.bucket == "" || s.credentialsFile == "" {
 		return errors.New("--monitoring-s3-endpoint needs --monitoring-s3-bucket and --monitoring-s3-credentials-file")
+	}
+	if _, err := s.ca(); err != nil {
+		return fmt.Errorf("--monitoring-s3-ca-file: %w", err)
 	}
 	_, _, err := readS3Credentials(s.credentialsFile)
 	return err
@@ -513,6 +526,7 @@ func (o monitoringOptions) objectStoreSecrets(ctx string, prev previous, prevEtc
 		for k, v := range prev.s3 {
 			env[k] = string(v)
 		}
+		emptyIfUnset(env, mimirRegion, mimirCA, mimirCAPath)
 		return env, siteEtcdStore(env), apply(ctx, secretManifest("mimir-s3", env))
 	}
 	if o.s3.endpoint != "" {
@@ -546,7 +560,19 @@ func (o monitoringOptions) objectStoreSecrets(ctx string, prev previous, prevEtc
 			return nil, nil, err
 		}
 	}
+	emptyIfUnset(env, mimirRegion, mimirCA, mimirCAPath)
 	return env, etcd, apply(ctx, secretManifest("mimir-s3", env))
+}
+
+// emptyIfUnset gives the settings that a store may lack an empty value. A
+// Secret applied again without a key keeps the key: the API server moves
+// stringData into data, which the apply does not own.
+func emptyIfUnset(env map[string]string, keys ...string) {
+	for _, k := range keys {
+		if _, set := env[k]; !set {
+			env[k] = ""
+		}
+	}
 }
 
 // siteStore checks the site's own store and returns Mimir's settings for it.
@@ -559,14 +585,19 @@ func (o monitoringOptions) siteStore() (map[string]string, error) {
 	if err := checkBucket(o.s3, access, secret); err != nil {
 		return nil, err
 	}
-	return map[string]string{
+	env := map[string]string{
 		mimirEndpoint:  o.s3.endpoint,
 		mimirBucket:    o.s3.bucket,
 		mimirRegion:    o.s3.region,
 		mimirAccessKey: access,
 		mimirSecretKey: secret,
 		mimirInsecure:  strconv.FormatBool(o.s3.insecure),
-	}, nil
+	}
+	ca, err := o.s3.ca()
+	if len(ca) > 0 {
+		env[mimirCA], env[mimirCAPath] = string(ca), mimirCAFile
+	}
+	return env, err
 }
 
 // bundledEndpoint is the bundled store's S3 service.

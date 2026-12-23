@@ -62,8 +62,10 @@ func TestSetupBackupConfigured(t *testing.T) {
 		*calls = append(*calls, strings.Join(args, " "))
 		return nil
 	}
+	ca, _ := os.ReadFile(testCA(t))
 	code, m := h.do("POST", "/api/backup", map[string]any{"recipients": id.Recipient().String(),
-		"to": "s3://bucket/appliance", "s3Endpoint": "s3.example.com", "s3AccessKey": "ak", "s3SecretKey": "sk"})
+		"to": "s3://bucket/appliance", "s3Endpoint": "s3.example.com", "s3AccessKey": "ak", "s3SecretKey": "sk",
+		"s3CA": string(ca)})
 	if code != 200 || m["backup"] != "configured" {
 		t.Fatalf("backup: %d %v", code, m)
 	}
@@ -88,7 +90,10 @@ func TestSetupBackupConfigured(t *testing.T) {
 	if string(key) != "ak:sk\n" {
 		t.Fatalf("key file %q", key)
 	}
-	for _, f := range []string{setupBackupConfig, setupBackupRecipients, setupBackupS3Key} {
+	if got, _ := os.ReadFile(c.S3.CAFile); string(got) != string(ca) {
+		t.Fatalf("CA file %q", got)
+	}
+	for _, f := range []string{setupBackupConfig, setupBackupRecipients, setupBackupS3Key, setupBackupS3CA} {
 		st, _ := os.Stat(filepath.Join(dir, f))
 		if st.Mode().Perm() != 0o600 {
 			t.Errorf("%s has mode %v", f, st.Mode())
@@ -104,7 +109,7 @@ func TestSetupBackupConfigured(t *testing.T) {
 		t.Fatal(err)
 	}
 	if o.to != share || o.keep != setupBackupKeep || o.s3.endpoint != "s3.example.com" ||
-		len(o.recipientFiles) != 1 {
+		o.s3.caFile != c.S3.CAFile || len(o.recipientFiles) != 1 {
 		t.Fatalf("options %+v", o)
 	}
 }

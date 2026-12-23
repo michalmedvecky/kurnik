@@ -3,7 +3,7 @@
 A cluster keeps the release of its class, for example `standard-v0.3.0`, until
 its owner moves it. kurnik never moves a cluster by itself. A newer release
 brings newer add-ons and node settings; its Kubernetes version stays yours to
-choose.
+choose. Clusters of a class `hosted-*` cannot move yet: make a new one.
 
 A move happens in place. The API address, certificates, kubeconfigs, volumes
 and applications stay. Every node is replaced once: first the add-ons are
@@ -23,7 +23,9 @@ one worker, and more for each further node.
 - The move needs room for one more node in the tenant's quota of addresses and
   on Proxmox, as an upgrade does.
 
-kurnik takes a [backup](cluster-backup.md) by itself before the move. A
+kurnik first takes a [backup](cluster-backup.md) by itself. If backups are off,
+or none succeeds within five minutes, the move goes on without one: look for a
+recent one with `kubectl get etcdsnapshots -n tenant-team-a` before you start. A
 cluster can be restored from its backups once it runs class `standard-v0.5.0`
 or newer.
 
@@ -36,7 +38,10 @@ kubectl get clusterclass -n kurnik-system \
   -o custom-columns='CLASS:.metadata.name,TAKES:.metadata.annotations.kurnik\.run/moves-from'
 ```
 
-Change the class in the cluster's file and apply it, or:
+In the [web console](poc-quickstart.md#web-console), the cluster's page has
+**Move to a newer class** when there is one; it also shows the progress and
+cancels. Without the console, change the class in the cluster's file and
+apply it, or:
 
 ```shell
 kubectl patch cluster web -n tenant-team-a --type=merge \

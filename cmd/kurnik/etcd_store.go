@@ -73,7 +73,7 @@ func bundledEtcdStore(prev map[string][]byte) (map[string]string, error) {
 // siteEtcdStore is the backups' part of the site's store, from Mimir's
 // settings for it.
 func siteEtcdStore(env map[string]string) map[string]string {
-	return map[string]string{
+	store := map[string]string{
 		controller.KeyStoreEndpoint:  env[mimirEndpoint],
 		controller.KeyStoreBucket:    env[mimirBucket],
 		controller.KeyStoreRegion:    env[mimirRegion],
@@ -81,6 +81,10 @@ func siteEtcdStore(env map[string]string) map[string]string {
 		controller.KeyStoreSecretKey: env[mimirSecretKey],
 		controller.KeyStoreInsecure:  env[mimirInsecure],
 	}
+	if env[mimirCA] != "" {
+		store[controller.KeyStoreCA] = env[mimirCA]
+	}
+	return store
 }
 
 // siteOfBackups is siteEtcdStore the other way round: Mimir's settings for the
@@ -89,7 +93,7 @@ func siteOfBackups(prev map[string][]byte) map[string][]byte {
 	if e := string(prev[controller.KeyStoreEndpoint]); e == "" || e == bundledEndpoint {
 		return nil
 	}
-	return map[string][]byte{
+	env := map[string][]byte{
 		mimirEndpoint:  prev[controller.KeyStoreEndpoint],
 		mimirBucket:    prev[controller.KeyStoreBucket],
 		mimirRegion:    prev[controller.KeyStoreRegion],
@@ -97,6 +101,10 @@ func siteOfBackups(prev map[string][]byte) map[string][]byte {
 		mimirSecretKey: prev[controller.KeyStoreSecretKey],
 		mimirInsecure:  prev[controller.KeyStoreInsecure],
 	}
+	if ca := prev[controller.KeyStoreCA]; len(ca) > 0 {
+		env[mimirCA], env[mimirCAPath] = ca, []byte(mimirCAFile)
+	}
+	return env
 }
 
 // applyEtcdStore tells the operator where the backups go and who, besides the
@@ -112,6 +120,7 @@ func (o monitoringOptions) applyEtcdStore(ctx string, store map[string]string, p
 	case len(prev[controller.KeyStoreRecipients]) > 0:
 		store[controller.KeyStoreRecipients] = string(prev[controller.KeyStoreRecipients])
 	}
+	emptyIfUnset(store, controller.KeyStoreRegion, controller.KeyStoreCA)
 	b, err := yaml.Marshal(map[string]any{keyAPIVersion: "v1", keyKind: "Secret", "stringData": store,
 		keyMetadata: map[string]any{keyName: controller.EtcdStoreSecret, keyNamespace: controller.SystemNamespace}})
 	if err != nil {

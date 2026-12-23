@@ -135,6 +135,8 @@ Administrator on <code>/</code> for the install; it stays in this appliance's me
       <input id="bak" type="text" autocomplete="off">
       <label for="bsk">Secret key</label>
       <input id="bsk" type="password" autocomplete="off">
+      <label for="bca">CA of the store's certificate, in PEM (only if it is not a public one)</label>
+      <textarea id="bca" rows="3" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
     </div>
     <label for="bkeep">Archives to keep (hourly)</label>
     <input id="bkeep" type="number" min="1" placeholder="48">
@@ -285,7 +287,8 @@ $("f-backup").onsubmit = async (ev) => {
   try {
     const r = await api("POST", "/api/backup", { recipients: $("brec").value, to: $("bto").value.trim(),
       keep: +$("bkeep").value || 0, s3Endpoint: $("bend").value.trim(), s3Region: $("breg").value.trim(),
-      s3AccessKey: $("bak").value.trim(), s3SecretKey: $("bsk").value });
+      s3AccessKey: $("bak").value.trim(), s3SecretKey: $("bsk").value,
+      s3CA: $("bca").value });
     $("bstate").textContent = "";
     if (r.log) { $("blog").textContent = r.log; $("blog").hidden = false; }
     if (r.error) { $("e-backup").textContent = r.error; return; }
