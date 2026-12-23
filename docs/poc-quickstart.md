@@ -66,7 +66,7 @@ release with the patches applied:
 ```shell
 git clone --branch v0.9.2 https://github.com/ionos-cloud/cluster-api-provider-proxmox ~/src/capmox
 git -C ~/src/capmox apply ~/src/kurnik/patches/capmox-v0.9.2/*.patch
-docker build -t capmox:v0.9.2-kurnik.3 ~/src/capmox
+docker build -t capmox:v0.9.2-kurnik.4 ~/src/capmox
 ```
 
 ## Node templates
@@ -157,7 +157,7 @@ readable only by you, one line `user@realm!name=secret`, and run:
 ```shell
 kurnik init --environment environment.yaml --token-file token \
   --operator-image kurnik-operator:dev \
-  --capmox-image capmox:v0.9.2-kurnik.3 --load-images
+  --capmox-image capmox:v0.9.2-kurnik.4 --load-images
 ```
 
 `--load-images` copies the two images you built from Docker into the
