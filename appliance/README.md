@@ -92,6 +92,7 @@ On Linux with KVM:
 sudo apt-get install qemu-system-x86 qemu-utils cloud-image-utils e2fsprogs
 appliance/build.sh dev-local /tmp/appliance-out
 appliance/smoke.sh /tmp/appliance-out/kurnik-appliance-dev-local.qcow2 /tmp/appliance-smoke
+appliance/make-ova.sh /tmp/appliance-out/kurnik-appliance-dev-local.qcow2 /tmp/appliance-out/kurnik-appliance-dev-local.ova
 ```
 
 Docker and Go are needed too; `syft` on `PATH` adds the SBOMs. The build
@@ -101,8 +102,9 @@ takes about 15 minutes, most of it the two image builds and compression.
 
 On a `v*` tag the workflow builds and smoke-tests the image, signs it with
 cosign (keyless, the workflow's GitHub identity) and attaches to the tag's
-release (made as a draft when missing): the qcow2, its `.sha256` (pasted into
-Proxmox's Download from URL dialog), the `.sigstore.json` bundle, the SBOMs
+release (made as a draft when missing): the qcow2 and the OVA, each with its
+`.sha256` (pasted into Proxmox's Download from URL dialog) and
+`.sigstore.json` bundle, the SBOMs
 (`.sbom.tar.gz`: SPDX for the OS and each shipped image) and the `.env`.
 Check a download:
 

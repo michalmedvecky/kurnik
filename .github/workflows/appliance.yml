@@ -104,7 +104,17 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: appliance
-          path: /mnt/appliance/out/
+          path: |
+            /mnt/appliance/out/
+            !/mnt/appliance/out/*.ova*
+          retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
+          compression-level: 0
+
+      - name: Keep the OVA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: appliance-ova
+          path: /mnt/appliance/out/*.ova*
           retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
           compression-level: 0
 
@@ -227,6 +237,12 @@ jobs:
           name: appliance
           path: /mnt/appliance-out
 
+      - name: Get the OVA
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: appliance-ova
+          path: /mnt/appliance-out
+
       - name: Install tools
         run: |
           test/nested/enable-kvm.sh
@@ -237,9 +253,8 @@ jobs:
 
       - name: Import and boot the OVA
         run: |
-          rm /mnt/appliance-out/*.qcow2
-          (cd /mnt/appliance-out && sha256sum -c ./*.ova.sha256)
-          test/nested/ova-e2e.sh /mnt/appliance-out/*.ova 2>&1 | tee "$WORK/logs/50-ova.log"
+          (cd /mnt/appliance-out && sha256sum -c ./*.sha256)
+          test/nested/ova-e2e.sh /mnt/appliance-out/*.ova /mnt/appliance-out/*.qcow2 2>&1 | tee "$WORK/logs/50-ova.log"
 
       - name: Show how it went
         if: always()
@@ -262,6 +277,12 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: appliance
+          path: out
+
+      - name: Get the OVA
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: appliance-ova
           path: out
 
       - name: Install cosign

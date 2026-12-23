@@ -38,7 +38,7 @@ every node:
   boot. The appliance keeps them on its data disk, so they survive an
   upgrade. `sudo kurnik-appliance-network` opens the dialog again, and
   `sudo kurnik-appliance-network --reset && sudo reboot` hands the network
-  back to cloud-init;
+  back to the cloud-init drive or, without one, to DHCP;
 - outbound HTTPS and DNS from the appliance to the internet (GitHub and
   public container registries, Ubuntu's mirrors), for the install, every
   upgrade and security updates;
@@ -83,10 +83,14 @@ and choose the storage, the bridge and, on the General tab, a VMID outside
 the range kurnik will use. The OVA brings 4 cores, 6 GiB of memory and both
 disks. Before the first start:
 
-- put the VM into the administrators-only pool and tick *Firewall* on its
-  network card, as above;
-- without DHCP, or to work with kurnik over SSH, add the CloudInit drive of
-  step 3. Without it, the console asks for the address;
+- put the VM into the administrators-only pool: Datacenter, Permissions,
+  Pools, the pool, Members, Add, Virtual Machine;
+- under Hardware, edit the network card and tick *Firewall*;
+- add the CloudInit drive of step 3 with your SSH key. You need it to sign in
+  over SSH, which [importing the node template](#node-template) uses, and to
+  give an address where there is no DHCP. Without the drive and without DHCP,
+  the console asks for both; with DHCP and no drive, nobody can sign in until
+  you add one;
 - under Options, turn *QEMU Guest Agent* on.
 
 The same as steps 1 to 4 from a node's shell. VMID 7050, storage `shared`,
@@ -269,7 +273,10 @@ in upgrade mode.
    qm start 7050
    ```
 
-   Do not touch `scsi1`, the data disk. If backups go to a network share,
+   A VM made from the OVA has its disks on SATA: write `sata0` in place of
+   `scsi0` in all these commands. The new image is still the qcow2.
+
+   Do not touch the data disk, `scsi1` (`sata1` in a VM from the OVA). If backups go to a network share,
    mount it again after the VM is up, as
    [backup.md](backup.md#on-the-appliance) describes: the mount lived on
    the old OS disk, and backups fail until it is back. The same goes for

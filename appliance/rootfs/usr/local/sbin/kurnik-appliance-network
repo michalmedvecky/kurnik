@@ -155,7 +155,8 @@ def install(yaml_text, ssh_key):
 
 def try_dhcp():
     """Without a cloud-init drive Ubuntu turns cloud-init off, and then nothing
-    configures the network, not even DHCP."""
+    configures the network, not even DHCP. IPv4 only: an address from an IPv6
+    router advertisement would keep the dialog from asking for the one needed."""
     if any((ROOT / "etc/netplan").glob("*.yaml")):
         return
     macs = [mac for _, mac in interfaces()]
@@ -165,7 +166,7 @@ def try_dhcp():
     write(DHCP_NETPLAN, (
         "# Written by kurnik-appliance-network: no other network settings.\n"
         "network:\n  version: 2\n  ethernets:\n"
-        + "".join(f"    dhcp{i}: {{match: {{macaddress: \"{mac}\"}}, dhcp4: true, optional: true}}\n"
+        + "".join(f"    dhcp{i}: {{match: {{macaddress: \"{mac}\"}}, dhcp4: true, accept-ra: false, optional: true}}\n"
                   for i, mac in enumerate(macs))), 0o600)
     run("netplan", "apply", check=False)
 
@@ -330,7 +331,8 @@ def reset():
         if p.exists():
             p.unlink()
     print("The network settings of this dialog are removed. At the next boot (sudo reboot)\n"
-          "a cloud-init drive sets the network; without one, this dialog asks again.")
+          "a cloud-init drive sets the network; without one, DHCP, and without that this\n"
+          "dialog asks again.")
     # cloud-init applies network config to a new instance only.
     run("cloud-init", "clean", check=False)
     return 0

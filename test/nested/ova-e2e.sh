@@ -2,15 +2,18 @@
 # Imports the appliance's OVA into the throwaway Proxmox of pve-up.sh as the
 # Proxmox UI does, with nothing but what Proxmox proposes, a storage and a
 # bridge, and checks that it boots, gets an address from DHCP, takes its
-# second disk for its state and serves the setup wizard (issue #137). Usage:
+# second disk for its state and serves the setup wizard (issue #137). Then
+# replaces its OS disk with the qcow2, as docs/appliance.md says for an
+# upgrade, and checks that the state stayed. Usage:
 #
-#   test/nested/ova-e2e.sh APPLIANCE.ova
+#   test/nested/ova-e2e.sh APPLIANCE.ova APPLIANCE.qcow2
 #
 # Needs: pve-up.sh run before (WORK holds its key and token), curl, jq, ssh.
 set -euo pipefail
 trap 'echo "ova-e2e.sh: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 
-OVA="$(realpath "${1:?usage: ova-e2e.sh APPLIANCE.ova}")"
+OVA="$(realpath "${1:?usage: ova-e2e.sh APPLIANCE.ova APPLIANCE.qcow2}")"
+QCOW2="$(realpath "${2:?usage: ova-e2e.sh APPLIANCE.ova APPLIANCE.qcow2}")"
 WORK="${WORK:-/mnt/kurnik-ci}"
 VMID=7051
 NET=203.0.113 # a vnet of its own, routed by pve-up.sh through Proxmox
@@ -50,21 +53,37 @@ pve "qm create $VMID --import-working-storage local $args" | grep -v '%' || fail
 echo "measured: the import took $((SECONDS - start)) s"
 pve "qm config $VMID"
 
+start_vm() {
+  local start=$SECONDS page
+  pve "qm start $VMID"
+  until page="$(curl -sk --connect-timeout 5 "https://$ADDR/")" && [ -n "$page" ]; do
+    if ((SECONDS - start > 600)); then
+      pve "qm status $VMID --verbose; cat /root/kova.leases"
+      fail "the wizard does not answer 600 s after start"
+    fi
+    sleep 5
+  done
+  echo "measured: the wizard answers $((SECONDS - start)) s after start"
+  grep -qi kurnik <<<"$page" || fail "that is not the wizard: ${page:0:300}"
+}
+# The wizard's certificate is part of the appliance's state.
+certificate() { openssl s_client -connect "$ADDR:443" </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256; }
+
 step "It boots as imported"
-start=$SECONDS
-pve "qm start $VMID"
-until page="$(curl -sk --connect-timeout 5 "https://$ADDR/")" && [ -n "$page" ]; do
-  if ((SECONDS - start > 600)); then
-    pve "qm status $VMID --verbose; cat /root/kova.leases"
-    fail "the wizard does not answer 600 s after start"
-  fi
-  sleep 5
-done
-echo "measured: the wizard answers $((SECONDS - start)) s after start"
-grep -qi kurnik <<<"$page" || fail "that is not the wizard: ${page:0:300}"
+start_vm
+before="$(certificate)"
 
 step "Its state is on the second disk"
 pve "qm shutdown $VMID --timeout 180" || pve "qm stop $VMID"
 label="$(pve "dev=\$(pvesm path \$(qm config $VMID | sed -n 's/^sata1: \([^,]*\).*/\1/p')); lvchange -ay -K \"\${dev#/dev/}\" 2>/dev/null || true; blkid -o value -s LABEL \"\$dev\"")"
 [ "$label" = kurnik-data ] || fail "the second disk is '$label', not the appliance's data disk"
-echo "The OVA works as imported."
+step "A new OS disk, as in an upgrade"
+pve "rm /var/lib/vz/$volume; cat > /var/lib/vz/import/kurnik-appliance.qcow2" <"$QCOW2"
+pve "set -eu
+  qm set $VMID --delete sata0
+  qm config $VMID | grep ^unused
+  qm disk unlink $VMID --idlist unused0 --force
+  qm set $VMID --sata0 ci-thin:0,import-from=local:import/kurnik-appliance.qcow2 --boot order=sata0" | grep -v '%'
+start_vm
+[ "$(certificate)" = "$before" ] || fail "the wizard has another certificate: the state is not the old one"
+echo "The OVA works as imported and after an upgrade."

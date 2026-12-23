@@ -67,7 +67,7 @@ KURNIK_APPLIANCE_TEST_ADDRESS=192.0.2.10 net --boot --wait 0 </dev/null
 rm -r "$np" "$root/var/lib/kurnik-data/network"
 KURNIK_APPLIANCE_TEST_ADDRESS=192.0.2.10 net --boot --wait 0 </dev/null
 dhcp="$root/run/netplan/60-kurnik-appliance-dhcp.yaml"
-[ "$(grep -c 'dhcp4: true' "$dhcp")" = 2 ] || fail "no DHCP on both devices: $(cat "$dhcp")"
+[ "$(grep -c 'dhcp4: true, accept-ra: false' "$dhcp")" = 2 ] || fail "no DHCP on both devices: $(cat "$dhcp")"
 [ ! -e "$np" ] && [ ! -e "$root/var/lib/kurnik-data/network" ] || fail "DHCP was saved as settings"
 if python3 -c 'import yaml' 2>/dev/null; then
   python3 -c 'import sys, yaml; assert len(yaml.safe_load(open(sys.argv[1]))["network"]["ethernets"]) == 2' "$dhcp"
