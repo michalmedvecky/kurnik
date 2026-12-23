@@ -1,6 +1,6 @@
 # ClusterClass `hosted`, release v0.4.0. Owner: team 1. Change from v0.3.0:
-# LoadBalancer addresses are announced with MetalLB and workers start with the
-# taint of Cilium, as in standard-v0.8.0. v0.3.0 changed from v0.2.0: the
+# LoadBalancer addresses are announced with MetalLB, as in standard-v0.8.0; only
+# the add-on set and the names differ. v0.3.0 changed from v0.2.0: the
 # hardening of docs/cis-benchmark.md, as in standard-v0.7.0. v0.2.0 changed from v0.1.0:
 # it offers Kubernetes 1.37. The control plane runs
 # as pods in the management cluster (Kamaji, decisions 0003 and 0037, proposal
@@ -455,10 +455,6 @@ spec:
           discoverySeconds: 600
           tlsBootstrapSeconds: 600
         nodeRegistration:
-          # Cilium's operator removes it when the node's agent runs. Until
-          # then the node must not get a pod or announce an address.
-          taints:
-          - { key: node.cilium.io/agent-not-ready, value: "true", effect: NoSchedule }
           kubeletExtraArgs:
           - { name: provider-id, value: "proxmox://'{{ ds.meta_data.instance_id }}'" }
           - { name: cloud-provider, value: external }

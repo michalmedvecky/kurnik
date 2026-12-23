@@ -96,10 +96,9 @@ either file changes running hosted clusters, so treat both as released too.
 addresses with MetalLB instead of Cilium
 ([decision 0043](../dev-docs/decisions/0043-metallb-announces-addresses.md)): they
 agree among themselves who answers, so an address stays up while the cluster's API
-is away. Cilium still gives the addresses to services. MetalLB's speaker can take
-an address as soon as it runs, so new workers join with the taint
-`node.cilium.io/agent-not-ready`, which Cilium's operator removes once the node's
-network works. `hosted/hosted-v0.4.0.yaml` is hosted-v0.3.0 with the same. Every
+is away. Cilium still gives the addresses to services. The class itself is v0.7.0's
+but for the names. A new worker announces nothing until the operator has labelled it
+`kurnik-settled` (`internal/controller/address_handover.go`). `hosted/hosted-v0.4.0.yaml` is hosted-v0.3.0 with the same. Every
 later release keeps the names of the three charts, or a move would uninstall one
 while it announces.
 

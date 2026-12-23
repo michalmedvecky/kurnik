@@ -220,9 +220,9 @@ control-plane nodes keep the API up when one of them is lost;
 minutes, and for longer when the control plane was dead before.
 
 If every address stays silent, look whether MetalLB runs on the workers:
-`kubectl -n metallb-system get pods -o wide` in the cluster. It runs on a worker
-with a taint only if the cluster's file names the taint, under the pool's
-`taints`. An address whose Service has no ready pod is not announced at all:
+`kubectl -n metallb-system get pods -o wide` in the cluster. A new worker
+announces addresses 45 seconds after it is `Ready`, when the operator gives it the
+label `node.cluster.x-k8s.io/kurnik-settled`. An address whose Service has no ready pod is not announced at all:
 the connection times out instead of being refused.
 
 From class `standard-v0.3.1` on, control-plane nodes announce no addresses, so

@@ -21,17 +21,20 @@ goes silent although the application runs (issue 197).
 - **In a move, Cilium stops only when MetalLB runs on every worker.** The chart `kurnik-loadbalancer` checks
   that before it takes Cilium's policy away; the add-on provider tries again until then. Both may answer for a
   moment. That does no harm: the old node still takes the traffic, as before.
-- **A new worker announces nothing until its network works:** it joins with the taint
-  `node.cilium.io/agent-not-ready`, which Cilium's operator removes.
+- **A new worker announces nothing until its network works.** MetalLB hands an address to a worker as soon as
+  its speaker runs there; in CI the address was then silent for up to 8.5 seconds. So the operator gives a
+  worker's Machine the label `node.cluster.x-k8s.io/kurnik-settled` when its node has been `Ready` for 45
+  seconds, or at once when no other worker can announce. Cluster API copies it to the node, and only nodes that
+  have it announce. It needs no new rights: the operator labels leaving Machines in the same way.
 
 ## Consequences
 
 - The node of an address is fixed by a hash of the nodes and the address, not by who had it. So when a
   worker joins, some addresses move to it, and connections open through them break. With Cilium an address
   stayed until its node went.
-- The speakers tolerate the taints that the cluster's topology gives its pools, and no others. The add-on set
-  cannot tolerate every taint: `agent-not-ready` has to keep them away from a new worker. In a move, a
-  worker without a speaker stops the hand-over, with its name in the message.
+- While the operator is down, a new worker announces nothing. Workers that already do go on.
+- A worker that restarts keeps its label, so it can take its addresses back before its network works. In CI the
+  address was silent for 10 seconds, and 4 more when the worker was back.
 - An address without a ready pod behind it is not announced. Clients time out instead of being refused.
 - One more component in each cluster: about 20 to 70 MiB of memory on each worker.
 - When the workers of a cluster cannot reach each other, more than one may answer for the same address.

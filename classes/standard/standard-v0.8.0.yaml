@@ -1,8 +1,7 @@
 # ClusterClass `standard`, release v0.8.0. Owner: team 1. Change from
 # v0.7.0: nodes announce LoadBalancer addresses with MetalLB, which goes on
-# without the cluster's API (decision 0043); workers start with the taint that
-# Cilium's operator removes, so that one announces nothing before its network
-# works. v0.7.0 changed from v0.6.0: the hardening of docs/cis-benchmark.md: audit log, Pod Security
+# without the cluster's API (decision 0043). Only the add-on set and the names
+# differ. v0.7.0 changed from v0.6.0: the hardening of docs/cis-benchmark.md: audit log, Pod Security
 # `baseline` by default, checked kubelet certificates, seccomp and a limit of
 # process IDs for every pod, no weak ciphers; images by digest. v0.6.0 changed
 # from v0.5.0: it offers Kubernetes 1.37, and gives clusters of 1.36 an etcd that can
@@ -756,10 +755,6 @@ spec:
           discoverySeconds: 600
           tlsBootstrapSeconds: 600
         nodeRegistration:
-          # Cilium's operator removes it when the node's agent runs. Until
-          # then the node must not get a pod or announce an address.
-          taints:
-          - { key: node.cilium.io/agent-not-ready, value: "true", effect: NoSchedule }
           kubeletExtraArgs:
           - { name: provider-id, value: "proxmox://'{{ ds.meta_data.instance_id }}'" }
           - { name: cloud-provider, value: external }

@@ -72,10 +72,6 @@ this before you move:
   announced any more. The field cannot be changed: make the Service again
   without it, and ask for the same address with the annotation
   `lbipam.cilium.io/ips`.
-- MetalLB runs on workers with taints only if the cluster's file names the taints
-  (`taints` of the pool under `spec.topology.workers.machineDeployments`). If a
-  worker has others, the move stops at the add-on `kurnik-loadbalancer` and names
-  the node; it goes on when you remove the taint. Nothing is silent meanwhile.
 - If you announce addresses with a MetalLB or a `CiliumL2AnnouncementPolicy` of
   your own, remove it first.
 

@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -163,6 +164,13 @@ func TestAddressHandoverWaitsForOthers(t *testing.T) {
 		m.Object["status"] = status
 		return m
 	}
+	// settled is a worker that may take addresses since the given time.
+	settled := func(m *unstructured.Unstructured, at time.Time) *unstructured.Unstructured {
+		labels := m.GetLabels()
+		labels[LabelNodeSettled] = strconv.FormatInt(at.Unix(), 10)
+		m.SetLabels(labels)
+		return m
+	}
 	fresh := func(name string) *unstructured.Unstructured {
 		return other(name, "web", name, "True", deleted.Add(-20*time.Second))
 	}
@@ -178,10 +186,12 @@ func TestAddressHandoverWaitsForOthers(t *testing.T) {
 		dead      bool
 		wantLabel bool
 	}{
-		"a worker ready for long": {other("web-2", "web", "n", "True", deleted.Add(-time.Hour)), 0, false, true},
-		"a fresh worker":          {fresh("web-2"), 24 * time.Second, false, false},
-		"a worker that settled":   {fresh("web-2"), 25 * time.Second, false, true},
-		"a worker not ready":      {other("web-2", "web", "n", "False", deleted.Add(-time.Hour)), time.Minute, false, false},
+		"a worker settled for long":     {settled(fresh("web-2"), deleted.Add(-time.Hour)), 0, false, true},
+		"a fresh worker":                {fresh("web-2"), time.Minute, false, false},
+		"a worker that settled now":     {settled(fresh("web-2"), deleted), 9 * time.Second, false, false},
+		"a worker that settled in time": {settled(fresh("web-2"), deleted), 10 * time.Second, false, true},
+		"a worker not ready": {
+			settled(other("web-2", "web", "n", "False", deleted), deleted.Add(-time.Hour)), time.Minute, false, false},
 		"one that never gets ready does not block": {
 			other("web-2", "web", "n", "False", deleted.Add(-time.Hour)), maxSettleWait, false, true},
 		"a machine without a node":    {other("web-2", "web", "", "Unknown", deleted), 0, false, true},
@@ -212,6 +222,64 @@ func TestAddressHandoverWaitsForOthers(t *testing.T) {
 			}
 			if _, found := got.GetLabels()[LabelNodeLeaving]; found != tc.wantLabel {
 				t.Errorf("labelled: %t, want %t", found, tc.wantLabel)
+			}
+		})
+	}
+}
+
+// A worker gets the label that lets it announce addresses when its network has
+// had time to come up, or at once when no other can announce.
+func TestWorkerSettles(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	worker := func(name, ready string, readyFor time.Duration, labels ...string) *unstructured.Unstructured {
+		m := newMachine()
+		m.SetNamespace("tenant-a")
+		m.SetName(name)
+		l := map[string]string{LabelClusterName: "web"}
+		for _, k := range labels {
+			l[k] = "1790000000"
+		}
+		m.SetLabels(l)
+		m.Object["status"] = map[string]any{"nodeRef": map[string]any{"name": name}, "conditions": []any{map[string]any{
+			"type": "NodeReady", "status": ready, "lastTransitionTime": now.Add(-readyFor).UTC().Format(time.RFC3339)}}}
+		return m
+	}
+	deleting := func(m *unstructured.Unstructured) *unstructured.Unstructured {
+		m.SetFinalizers([]string{"machine.cluster.x-k8s.io"})
+		at := metav1.NewTime(now)
+		m.SetDeletionTimestamp(&at)
+		return m
+	}
+	settled := worker("web-2", "True", time.Hour, LabelNodeSettled)
+	for name, tc := range map[string]struct {
+		m, other *unstructured.Unstructured
+		want     bool
+		again    time.Duration
+	}{
+		"ready for long":                         {worker("web-1", "True", 45*time.Second), settled, true, 0},
+		"just joined":                            {worker("web-1", "True", 44*time.Second), settled, false, settlePoll},
+		"not ready":                              {worker("web-1", "False", time.Hour), settled, false, 0},
+		"the first of the cluster":               {worker("web-1", "True", time.Second), worker("web-2", "True", time.Second), true, 0},
+		"the other holds the addresses still":    {worker("web-1", "True", time.Second), deleting(settled.DeepCopy()), false, settlePoll},
+		"the other gives them up":                {worker("web-1", "True", time.Second), deleting(worker("web-2", "True", time.Hour, LabelNodeSettled, LabelNodeLeaving)), true, 0},
+		"the other is dead":                      {worker("web-1", "True", time.Second), worker("web-2", "Unknown", time.Hour, LabelNodeSettled), true, 0},
+		"a control-plane node announces nothing": {worker("web-1", "True", time.Hour, labelCAPIControlPlane), settled, false, 0},
+		"a machine being deleted":                {deleting(worker("web-1", "True", time.Hour)), settled, false, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := fake.NewClientBuilder().WithObjects(tc.m, tc.other).Build()
+			r := &AddressHandoverReconciler{Client: c, Recorder: record.NewFakeRecorder(1), Now: func() time.Time { return now }}
+			key := client.ObjectKeyFromObject(tc.m)
+			res, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+			if err != nil || res.RequeueAfter != tc.again {
+				t.Fatalf("got %v %v, want to look again in %s", res, err, tc.again)
+			}
+			got := newMachine()
+			if err := c.Get(t.Context(), key, got); err != nil {
+				t.Fatal(err)
+			}
+			if _, found := got.GetLabels()[LabelNodeSettled]; found != tc.want {
+				t.Errorf("labelled: %t, want %t", found, tc.want)
 			}
 		})
 	}
