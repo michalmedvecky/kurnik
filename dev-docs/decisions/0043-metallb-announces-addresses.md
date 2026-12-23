@@ -42,5 +42,12 @@ goes silent although the application runs (issue 197).
 - A Service with the load balancer class `io.cilium/l2-announcer` is not announced any more.
 - Cilium's setting `l2announcements` stays on without a policy, because a change of it restarts the agents in
   a move, before MetalLB has taken over. A later release may turn it off.
-- MetalLB's validating webhook has no server without the controller, so it is set to be ignored. A cluster's
-  administrator who makes MetalLB objects by hand gets no early warning of mistakes.
+- **MetalLB is installed from our own manifest, not from its chart.** The chart always registers a webhook that
+  only MetalLB's controller answers, and has no value to leave it out. When the API server's call
+  to it hangs instead of being refused, which we take to happen while the cluster's network is still starting,
+  the requests for the address pool and its announcement time out. Helm records the release as installed all
+  the same, and the cluster never announces an address. In CI some new clusters stayed like that; dropping the
+  calls to the webhook on a local API server does the same every time. The manifest is what the chart makes for the
+  speakers, with the CRDs' schemas left out. A new version of MetalLB means comparing it with the chart again.
+- Nothing checks MetalLB's objects. A cluster's administrator who makes some by hand gets no early warning of
+  mistakes.

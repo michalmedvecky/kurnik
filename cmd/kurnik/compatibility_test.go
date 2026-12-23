@@ -73,7 +73,7 @@ func TestCompatibilityPage(t *testing.T) {
 		addons := "addons/" + name + "/addons.yaml"
 		find("Kubernetes", newest, `kurnik.run/kubernetes-versions: "?([^"\n]+)`)
 		find("Cilium", addons, `chartName: cilium\n +version: (\S+)`)
-		find("MetalLB", addons, `chartName: metallb\n +version: (\S+)`)
+		find("MetalLB", addons, `metallb/speaker:v([^@\s]+)`)
 		find("Proxmox CSI plugin", addons, `chartName: proxmox-csi-plugin\n.*\n +version: (\S+)`)
 		find("Prometheus agent", addons, `image: (?:docker.io/)?prom/prometheus:([^@\s]+)`)
 	}
