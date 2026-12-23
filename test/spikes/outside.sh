@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rancher in a management cluster of its own, without Turtles, imports a
+# Rancher in a management cluster of its own, with its defaults, imports a
 # tenant's cluster the generic way: its agent's manifest applied there.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -42,7 +42,7 @@ owner apply -f /tmp/web.yaml || fail "cluster refused"
 until_ok 1500 "cluster web Available" k -n $NS wait cluster/web --for=condition=Available --timeout=5s || fail "no cluster"
 k -n $NS get secret web-kubeconfig -o jsonpath='{.data.value}' | base64 -d > "$WORK/web.kubeconfig"
 
-note "== Rancher $RANCHER in a kind cluster of its own, turtles=false"
+note "== Rancher $RANCHER in a kind cluster of its own, its defaults"
 kind create cluster --name rancher --wait 3m 2>&1 | tail -3
 KIND_IP="$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' rancher-control-plane)"
 r apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.19.1/cert-manager.yaml >/dev/null
@@ -50,7 +50,7 @@ r -n cert-manager wait deploy --all --for=condition=Available --timeout=5m || fa
 helm repo add rancher-latest https://releases.rancher.com/server-charts/latest >/dev/null
 helm --kube-context kind-rancher install rancher rancher-latest/rancher --version $RANCHER -n cattle-system --create-namespace \
   --set hostname=rancher.invalid --set replicas=1 --set ingress.enabled=false --set service.type=LoadBalancer \
-  --set features=turtles=false --set bootstrapPassword="$PASS" 2>&1 | grep -v -i password | head -5
+  --set bootstrapPassword="$PASS" 2>&1 | grep -v -i password | head -5
 r -n cattle-system get deploy rancher >/dev/null || fail "Rancher not installed"
 until_ok 900 "Rancher runs" r -n cattle-system rollout status deploy/rancher --timeout=5s || fail "no Rancher"
 np="$(r -n cattle-system get svc rancher -o jsonpath='{.spec.ports[?(@.port==443)].nodePort}')"

@@ -103,6 +103,9 @@ data:
       cluster-api:
         enabled: false
 EOT
+# Turtles' chart puts a ConfigMap into cattle-capi-system also without the
+# core, and creates that namespace only with it. Part a has it beforehand.
+[ "$PART" != a ] || k create namespace cattle-capi-system
 T0=$SECONDS
 helm --kube-context kind-kurnik install rancher rancher-latest/rancher --version $RANCHER -n cattle-system \
   --set hostname=rancher.invalid --set replicas=1 --set ingress.enabled=false --set service.type=LoadBalancer \
@@ -130,41 +133,40 @@ until_ok 120 "the address answers from the runner" curl -skf "https://$LB/ping"
 until_ok 120 "and from the management cluster" docker exec kurnik-control-plane curl -skf -m 5 "https://$LB/ping" || fail "the rig is broken"
 
 
-# Is an import Ready when only kurnik's core runs? Parts a (at once) and a2 (3
-# minutes later, as part b was): three imports; at the first that is not,
-# where Rancher's goroutines are and what its restart changes.
-[ "$PART" = a ] || sleep 180
 sel="cluster-api.cattle.io/capi-cluster-owner=web,cluster-api.cattle.io/capi-cluster-owner-ns=$NS"
 rc() { k get clusters.management.cattle.io -l "$sel" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null; }
 has_rc() { [ -n "$(rc)" ]; }
-no_rc() { [ -z "$(rc)" ]; }
-conds() { k get clusters.management.cattle.io "$C" -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.lastUpdateTime} {.message}{"\n"}{end}'; }
+conds() { k get clusters.management.cattle.io "$C" -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.message}{"\n"}{end}'; }
+ready() { k wait "clusters.management.cattle.io/$C" --for=condition=Ready --timeout=5s; }
+turtles() {
+  show k -n cattle-turtles-system get apps.catalog.cattle.io -o custom-columns='NAME:.metadata.name,VERSION:.spec.chart.metadata.version,STATE:.status.summary.state,DESCRIPTION:.spec.info.description'
+  show sh -c "kubectl --context kind-kurnik -n cattle-system logs deploy/rancher -c rancher | grep -E 'deferred-capi|turtles' | cut -c1-300 | tail -20"
+  show k get ns cattle-capi-system --no-headers
+  show k get deploy -A -l cluster.x-k8s.io/provider=cluster-api --no-headers
+}
+sleep 60
+turtles
 owner -n $NS label cluster web cluster-api.cattle.io/rancher-auto-import=true
-for i in 1 2 3; do
-  note "== import $i"
-  until_ok 300 "Turtles made a Rancher cluster" has_rc || fail "not imported"
-  C="$(rc)"
-  if until_ok 420 "import $i is Ready" k wait "clusters.management.cattle.io/$C" --for=condition=Ready --timeout=5s; then
-    show conds
-  else
-    show conds
-    show sh -c "kubectl --context kind-kurnik -n cattle-system logs deploy/rancher --since=15m | grep -E '$C|connectivity|level=(error|warning)' | grep -v -i token | tail -25"
-    note "-- Rancher's goroutines, by SIGQUIT, which restarts it"
-    k -n cattle-system exec deploy/rancher -c rancher -- sh -c 'for p in /proc/[0-9]*; do [ "$(cat $p/comm)" = rancher ] && kill -QUIT "${p#/proc/}"; done'
-    sleep 20
-    k -n cattle-system logs deploy/rancher -c rancher --previous > "$WORK/dump.txt" 2>&1
-    show grep -c '^goroutine ' "$WORK/dump.txt"
-    show sh -c "awk -v RS= '/clusterconnected/' '$WORK/dump.txt' | grep -v '^\\s*$' | head -60"
-    until_ok 600 "Rancher runs again" k -n cattle-system rollout status deploy/rancher --timeout=5s
-    until_ok 600 "import $i is Ready after Rancher's restart" k wait "clusters.management.cattle.io/$C" --for=condition=Ready --timeout=5s
-    show conds
-  fi
-  [ $i = 3 ] && break
-  k delete clusters.management.cattle.io "$C" --timeout=3m
-  until_ok 300 "taken out" no_rc
-  until_ok 300 "the agent is gone" sh -c "! kubectl --kubeconfig $WORK/web.kubeconfig get ns cattle-system"
-  owner -n $NS annotate cluster web imported-
-done
-show k get deploy -A -l cluster.x-k8s.io/provider=cluster-api
-show free -m
+until_ok 300 "Turtles made a Rancher cluster" has_rc || fail "not imported"
+C="$(rc)"
+if [ "$PART" = a2 ]; then
+  until_ok 240 "Ready without the namespace" ready
+  show conds
+  k create namespace cattle-capi-system
+  note "namespace cattle-capi-system created by hand"
+fi
+until_ok 900 "the import is Ready" ready || { show conds; turtles; }
+turtles
+show conds
+capi_state
+show w get pods -A --no-headers
+show w top pods -n cattle-system
+cluster web 2 > /tmp/web2.yaml; owner apply -f /tmp/web2.yaml
+until_ok 900 "a second worker is Ready" sh -c "[ \$(kubectl --kubeconfig $WORK/web.kubeconfig get nodes --no-headers | grep -c ' Ready ') = 3 ]"
+sleep 60
+until_ok 120 "still Ready in Rancher" ready
+show k get nodes.management.cattle.io -n "$C" --no-headers
+t=$SECONDS; owner -n $NS delete cluster web --timeout=10m && note "ok    cluster web deleted in $((SECONDS - t))s" || show k -n $NS get clusters,machines
+sleep 60
+show k get clusters.management.cattle.io --no-headers
 note done
