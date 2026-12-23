@@ -278,10 +278,14 @@ export function EnvironmentSection({ env }: { env: ProxmoxEnvironmentObject }) {
     <SectionBox title={t('Proxmox environment {{name}}', { name: env.metadata.name })}>
       <ConditionAlert condition={findCondition(env.status?.conditions, 'Ready')} />
       <Typography variant="body2" sx={{ mb: 1 }}>
-        {t('Proxmox VE {{version}}, cluster {{cluster}}', {
-          version: env.status?.proxmoxVersion ?? '?',
-          cluster: env.status?.proxmoxCluster ?? '?',
-        })}
+        {env.status?.proxmoxVersion && !env.status.proxmoxCluster
+          ? t('Proxmox VE {{version}}, one node without a cluster', {
+              version: env.status.proxmoxVersion,
+            })
+          : t('Proxmox VE {{version}}, cluster {{cluster}}', {
+              version: env.status?.proxmoxVersion ?? '?',
+              cluster: env.status?.proxmoxCluster ?? '?',
+            })}
       </Typography>
       <SimpleTable
         columns={[

@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -90,7 +91,7 @@ kind: Tenant
 metadata: {name: %[1]s}
 spec:
   environmentName: %[2]s
-  quota: {vcpus: 24, memoryGiB: 48, diskGiB: 400, clusters: 1}
+  quota: {vcpus: 24, memoryGiB: 48, diskGiB: 400, clusters: 2}
   owners: ["group:%[5]s"]
   network:
     subnets:
@@ -165,9 +166,7 @@ spec:
 	}
 
 	// 2. To the broken release: the condition names the chart, no node goes.
-	if out, err := l.moveTo(moveBroken); err != nil {
-		t.Fatalf("the move to %s was refused: %s", moveBroken, out)
-	}
+	shown := l.startMove(moveBroken)
 	l.eventually("the condition names the broken chart", 10*time.Minute, func() string {
 		cond := l.moveCondition()
 		if !strings.Contains(cond, "metrics-server") || !strings.HasPrefix(cond, "UpdatingAddons") {
@@ -188,9 +187,7 @@ spec:
 
 	// 3. On to the fixed release: add-ons, control plane, workers.
 	start := time.Now()
-	if out, err := l.moveTo(moveFixed); err != nil {
-		t.Fatalf("sending the cluster on to %s was refused: %s", moveFixed, out)
-	}
+	shownFixed := l.startMove(moveFixed)
 	restarted, last := false, ""
 	l.eventually("the cluster has moved", 40*time.Minute, func() string {
 		cond := l.moveCondition()
@@ -216,6 +213,8 @@ spec:
 		return ""
 	})
 	t.Logf("the move from %s to %s took %s", from, moveFixed, time.Since(start).Round(time.Second))
+	shown() // It ended when the page had another move to show.
+	shownFixed()
 	if !restarted {
 		t.Error("the operator was not restarted: the phase ReplacingControlPlane was not seen")
 	}
@@ -245,10 +244,47 @@ spec:
 	if appSilent > maxSilence {
 		t.Errorf("the application did not answer for %s; want at most %s", appSilent.Round(time.Second), maxSilence)
 	}
+	l.classPruneCheck(from)
 
 	// 5. Not about the move: this is the cluster that can lose any one node.
 	if controlPlanes(t) == 3 {
 		l.nodeFailureCheck(moveName, address["roll"], address["smoke"], marker, wl)
+	}
+}
+
+// classPruneCheck removes the old releases once the cluster has left its own
+// (issue #101): the cluster goes on, and nobody can use a removed one.
+func (l *lab) classPruneCheck(old string) {
+	t := l.t
+	prune := func(args ...string) string {
+		out, err := exec.CommandContext(t.Context(), "kurnik",
+			append([]string{"class", "prune", "--context", l.context}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("kurnik class prune %v: %v %s", args, err, out)
+		}
+		return string(out)
+	}
+	left := func() string {
+		return l.jsonpath("get", "clusterclasses,kubeadmcontrolplanetemplates,kubeadmconfigtemplates,"+
+			"proxmoxclustertemplates,proxmoxmachinetemplates", "-n", "kurnik-system", "-o", "jsonpath={.items[*].metadata.name}") +
+			" " + l.jsonpath("get", "helmchartproxies", "-A", "-o", "jsonpath={.items[*].metadata.name}")
+	}
+	if out := prune(); !strings.Contains(out, old+" can go") || !strings.Contains(left(), old) {
+		t.Errorf("without --yes: %s", out)
+	}
+	out := prune("--yes")
+	if now := left(); strings.Contains(now, old) || !strings.Contains(now, newestClass) || !strings.Contains(now, moveFixed) {
+		t.Errorf("left after the removal: %s\n%s", now, out)
+	}
+	file := strings.Replace(l.clusterFile("late", 1), newestClass, old, 1)
+	if out, err := l.kubectl(file, "apply", "--dry-run=server", "-f", "-"); err == nil || !strings.Contains(out, "[ClassNotFound]") {
+		t.Errorf("a cluster of the removed release: %v %s", err, out)
+	}
+	if out := l.chartsNotReady(moveFixed, 6); out != "" {
+		t.Errorf("add-ons after the removal: %s", out)
+	}
+	if state := l.moveState(); state != moveFixed+" " {
+		t.Errorf("the cluster after the removal: %s", state)
 	}
 }
 
@@ -277,6 +313,20 @@ func (l *lab) testRelease(name, movesFrom, badChart string) (class, addons strin
 		addons = change(addons, "  chartName: "+badChart+"\n", "  chartName: "+badChart+"-does-not-exist\n")
 	}
 	return class, addons
+}
+
+// startMove sends the cluster to another class, in the web console when there
+// is one. The function it returns waits until the console shows the move no
+// more.
+func (l *lab) startMove(class string) (finished func()) {
+	l.t.Helper()
+	if console() != "" {
+		return l.inConsole(moveName, "move", class)
+	}
+	if out, err := l.moveTo(class); err != nil {
+		l.t.Fatalf("the move to %s was refused: %s", class, out)
+	}
+	return func() {}
 }
 
 // moveTo sets the cluster's class as an owner of the tenant.

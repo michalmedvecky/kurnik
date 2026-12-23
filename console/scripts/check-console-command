@@ -19,38 +19,12 @@ kurnik() { (cd .. && go run ./cmd/kurnik "$@"); }
 cleanup() {
   kurnik console --stop >/dev/null 2>&1 || true
   kubectl config delete-context team-a-owner >/dev/null 2>&1 || true
-  kubectl config delete-user console-alice >/dev/null 2>&1 || true
-  kubectl delete csr console-alice --ignore-not-found >/dev/null 2>&1 || true
+  kubectl config delete-user team-a-owner >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
 
-# A client certificate for alice in group team-a-owners, signed by the
-# cluster's CA, as an owner gets one from the platform.
-openssl req -new -newkey rsa:2048 -nodes -keyout "$work/alice.key" -out "$work/alice.csr" \
-  -subj "/O=team-a-owners/CN=alice" 2>/dev/null
-kubectl delete csr console-alice --ignore-not-found >/dev/null
-kubectl create -f - >/dev/null <<YAML
-apiVersion: certificates.k8s.io/v1
-kind: CertificateSigningRequest
-metadata: {name: console-alice}
-spec:
-  request: $(base64 -w0 <"$work/alice.csr")
-  signerName: kubernetes.io/kube-apiserver-client
-  usages: [client auth]
-YAML
-kubectl certificate approve console-alice >/dev/null
-for _ in $(seq 30); do
-  kubectl get csr console-alice -o jsonpath='{.status.certificate}' | base64 -d >"$work/alice.crt"
-  [ -s "$work/alice.crt" ] && break
-  sleep 1
-done
-[ -s "$work/alice.crt" ] || { echo "the CSR for alice was not signed" >&2; exit 1; }
-cluster="$(kubectl config view --minify -o jsonpath='{.contexts[0].context.cluster}')"
-# The owner's key stays in a file: kurnik console reads it into its copy.
-kubectl config set-credentials console-alice \
-  --client-certificate="$work/alice.crt" --client-key="$work/alice.key" >/dev/null
-kubectl config set-context team-a-owner --cluster="$cluster" --user=console-alice >/dev/null
+scripts/owner-context team-a-owner alice team-a-owners "$work"
 
 out="$(kurnik console --image "$image" --port "$port" --context "$admin" --context team-a-owner)"
 url="$(sed -n "s|^The console is at \($root/[0-9a-f]\{32\}\)/ .*|\1|p" <<<"$out")"
@@ -85,6 +59,20 @@ if ps -eo args | grep -v grep | grep -qF "${url##*/}"; then
   echo "the list of processes shows the console's path" >&2
   exit 1
 fi
+# A browser changes the owner's cluster on its page. The kind cluster has no
+# operator: the check plays Cluster API and gives the nodes the new version.
+drive() { CONSOLE_URL="$url" timeout 180 node scripts/drive.mjs team-a-owner tenant-team-a web "$@"; }
+web() { kubectl get clusters.cluster.x-k8s.io web -n tenant-team-a -o jsonpath="$1"; }
+drive schedule 12 14
+[ "$(web '{.metadata.annotations.kurnik\.run/etcd-backup-every-hours}')" = 12 ] || { echo "the schedule was not saved" >&2; exit 1; }
+FOLLOW_MINUTES=2 drive upgrade v1.36.8 &
+upgrade=$!
+for _ in $(seq 60); do [ "$(web '{.spec.topology.version}')" = v1.36.8 ] && break; sleep 1; done
+sleep 5
+for machine in $(kubectl get machines.cluster.x-k8s.io -n tenant-team-a -l cluster.x-k8s.io/cluster-name=web -o name); do
+  kubectl patch "$machine" -n tenant-team-a --type=merge -p '{"spec":{"version":"v1.36.8"}}' >/dev/null
+done
+wait "$upgrade"
 # Only the loopback address answers.
 addr="$(hostname -I | awk '{print $1}')"
 if [ -n "$addr" ] && curl -s -o /dev/null --max-time 3 "http://$addr:$port/"; then

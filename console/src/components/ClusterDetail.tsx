@@ -31,7 +31,8 @@ import {
 import { Alert, Box, Button, Typography } from '@mui/material';
 import { ReactNode, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { classesTaking, OfferedClass, systemNamespace } from '../lib/classes';
+import { snapshotsOf } from '../lib/backups';
+import { classesTaking, OfferedClass, offeredClass, systemNamespace } from '../lib/classes';
 import { classMove } from '../lib/classMove';
 import {
   clusterState,
@@ -50,6 +51,7 @@ import {
   providerFromPlatform,
 } from '../lib/kubeconfig';
 import { clusterReserved } from '../lib/quota';
+import { upgradeOf, upgradeVersions } from '../lib/upgrade';
 import {
   CapiCluster,
   ClusterClass,
@@ -66,11 +68,13 @@ import {
   MachineObject,
 } from '../resources/types';
 import { BackupsSection } from './Backups';
+import { BackupScheduleDialog } from './BackupSchedule';
 import { nodeOSText, PhaseLabel, ReasonAlert } from './common';
 import { DeleteClusterDialog, DeletionSection } from './DeleteCluster';
 import { routeHome } from './Landing';
 import { MoveClusterDialog, MoveSection } from './MoveCluster';
 import { RestoreClusterDialog, RestoreSection } from './RestoreCluster';
+import { UpgradeClusterDialog, UpgradeSection } from './UpgradeCluster';
 
 type T = (key: string, opts?: Record<string, unknown>) => string;
 
@@ -215,6 +219,8 @@ export function ClusterDetailView({
   backups,
   newerClasses = [],
   onMove,
+  newerVersions = [],
+  onUpgrade,
   onDelete,
 }: {
   cluster: ClusterObject;
@@ -228,6 +234,10 @@ export function ClusterDetailView({
   newerClasses?: OfferedClass[];
   /** Opens the dialog that moves the cluster to a newer class. */
   onMove?: () => void;
+  /** Kubernetes versions the cluster can go to on its class. */
+  newerVersions?: string[];
+  /** Opens the dialog that upgrades Kubernetes. */
+  onUpgrade?: () => void;
   /** Opens the deletion dialog; no button when absent. */
   onDelete?: () => void;
 }) {
@@ -241,6 +251,10 @@ export function ClusterDetailView({
   // a newer release, the way out when the one it goes to is at fault.
   const movable = !move || !['Preparing', 'Cancelling'].includes(move.phase);
   const canMove = onMove && movable && !restore && newerClasses.length > 0 && state.granted;
+  // A move and a restore replace nodes too, some of them of an older version.
+  const upgrade = !move && !restore ? upgradeOf(cluster, machines) : null;
+  const canUpgrade =
+    onUpgrade && !move && !restore && !upgrade && newerVersions.length > 0 && state.granted;
   const reserved = clusterReserved(cluster);
   const controlPlanes = controlPlaneNodes(cluster);
   return (
@@ -251,6 +265,13 @@ export function ClusterDetailView({
           actions:
             onDelete && !deletion
               ? [
+                  ...(canUpgrade
+                    ? [
+                        <Button key="upgrade" variant="outlined" onClick={onUpgrade} sx={{ mr: 1 }}>
+                          {t('Upgrade Kubernetes')}
+                        </Button>,
+                      ]
+                    : []),
                   ...(canMove
                     ? [
                         <Button key="move" variant="outlined" onClick={onMove} sx={{ mr: 1 }}>
@@ -324,6 +345,7 @@ export function ClusterDetailView({
       {deletion && <DeletionSection progress={deletion} />}
       {restore && !deletion && <RestoreSection cluster={cluster} restore={restore} />}
       {move && !deletion && <MoveSection cluster={cluster} move={move} />}
+      {upgrade && !deletion && <UpgradeSection upgrade={upgrade} />}
       <SectionBox title={t('Node pools')}>
         <SimpleTable
           columns={[
@@ -416,8 +438,11 @@ export function ClusterDetail() {
   const [classes] = ClusterClass.useList({ namespace: systemNamespace });
   const [deleting, setDeleting] = useState(false);
   const [moving, setMoving] = useState(false);
+  const [upgrading, setUpgrading] = useState(false);
+  const [scheduling, setScheduling] = useState(false);
   const [restoring, setRestoring] = useState<EtcdSnapshotObject | null>(null);
-  if (found && !cluster) {
+  // A refused read gives an empty list and the error.
+  if (found && !cluster && !error) {
     return (
       <SectionBox title={name}>
         <Alert severity="info">
@@ -440,15 +465,23 @@ export function ClusterDetail() {
   // Until a restore can no longer be cancelled, the webhook lets no other begin.
   const canRestore =
     !cluster.metadata.deletionTimestamp && !etcdRestore(cluster.jsonData)?.cancellable;
+  const topo = cluster.jsonData.spec.topology;
   const newerClasses = classesTaking(
-    cluster.jsonData.spec.topology?.classRef.name ?? '',
+    topo?.classRef.name ?? '',
     classes?.map(c => c.jsonData) ?? []
+  );
+  const ownClass = classes?.find(c => c.metadata.name === topo?.classRef.name)?.jsonData;
+  const newerVersions = upgradeVersions(
+    topo?.version ?? '',
+    ownClass ? offeredClass(ownClass).versions : []
   );
   return (
     <>
       <ClusterDetailView
         newerClasses={newerClasses}
         onMove={() => setMoving(true)}
+        newerVersions={newerVersions}
+        onUpgrade={() => setUpgrading(true)}
         cluster={cluster.jsonData}
         deployments={deployments?.map(d => d.jsonData) ?? []}
         machines={machines?.map(m => m.jsonData) ?? null}
@@ -460,6 +493,7 @@ export function ClusterDetail() {
             snapshots={snapshots?.map(s => s.jsonData) ?? null}
             error={snapshotsError ? t('Could not read the backups.') : null}
             onRestore={canRestore ? setRestoring : undefined}
+            onSchedule={cluster.metadata.deletionTimestamp ? undefined : () => setScheduling(true)}
           />
         }
         onDelete={() => setDeleting(true)}
@@ -469,6 +503,27 @@ export function ClusterDetail() {
           cluster={cluster.jsonData}
           targets={newerClasses}
           onClose={() => setMoving(false)}
+        />
+      )}
+      {upgrading && (
+        <UpgradeClusterDialog
+          cluster={cluster.jsonData}
+          versions={newerVersions}
+          onClose={() => setUpgrading(false)}
+        />
+      )}
+      {scheduling && (
+        <BackupScheduleDialog
+          cluster={cluster.jsonData}
+          snapshots={
+            snapshots
+              ? snapshotsOf(
+                  cluster.jsonData,
+                  snapshots.map(s => s.jsonData)
+                )
+              : null
+          }
+          onClose={() => setScheduling(false)}
         />
       )}
       {restoring && (
