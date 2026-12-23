@@ -27,6 +27,8 @@
 //   upgrade VERSION       upgrades Kubernetes and follows until all nodes are done
 //   move CLASS            moves to the class and follows until the move is over
 //   restore SNAPSHOT      restores from the backup and follows until it is over
+//   delete DISK           deletes the cluster, agreeing to lose the volume to be kept
+//                         that the dialog has to name
 //
 // It prints "started" once the platform has taken the change, then each new
 // text of the progress. Exit status 1: something was not as it should be; what
@@ -65,11 +67,32 @@ const actions = {
     submit: 'Restore the cluster',
     progress: 'Restore from backup',
   },
+  delete: {
+    open: 'Delete cluster',
+    fill: async () => {
+      await until(
+        `the dialog to name ${args[0]}`,
+        disk => document.querySelector('[role=dialog]')?.textContent.includes(disk),
+        [args[0]]
+      );
+      await type('#kurnik-delete-confirm', cluster);
+      const allowed = await page.evaluate(() =>
+        [...document.querySelectorAll('[role=dialog] button')].some(
+          b => b.textContent.trim() === 'Delete cluster' && !b.disabled
+        )
+      );
+      if (allowed) {
+        throw new Error('the deletion was allowed before the loss was agreed to');
+      }
+      await page.evaluate(() => document.querySelector('[role=dialog] input[type=checkbox]').click());
+    },
+    submit: 'Delete cluster',
+  },
 };
 const act = actions[action];
 if (!url || !act || !args[0] || (action === 'schedule' && !args[1])) {
   console.error(
-    'usage: CONSOLE_URL=... drive.mjs CONTEXT NAMESPACE CLUSTER schedule|upgrade|move|restore ...'
+    'usage: CONSOLE_URL=... drive.mjs CONTEXT NAMESPACE CLUSTER schedule|upgrade|move|restore|delete ...'
   );
   process.exit(2);
 }
