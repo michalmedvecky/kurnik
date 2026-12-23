@@ -617,15 +617,17 @@ smaller; the cluster starts within about a minute once it fits.
 
 ## 10. Get into the cluster
 
-The admin kubeconfig is for the platform administrator and break-glass
-use. Tenant owners sign in with your identity provider when `kurnik init`
+As the platform's administrator, make yourself a kubeconfig that ends by
+itself, here after 8 hours (at most `24h`). When a later step says
+`Unauthorized`, it has ended: run the command again.
+
+Tenant owners sign in with your identity provider instead, when `kurnik init`
 got `--oidc-*` options ([quick start](poc-quickstart.md#a-tenant-and-a-cluster)).
 
 ```shell
 cd ~/kurnik-install
-kubectl -n tenant-team-a get secret web-kubeconfig -o jsonpath='{.data.value}' | (umask 077; base64 -d > web.kubeconfig)
-chmod 600 web.kubeconfig        # also when the file was there before
-KUBECONFIG=web.kubeconfig kubectl get nodes
+kurnik kubeconfig web --tenant team-a --admin --lifetime 8h --output web-admin.kubeconfig
+KUBECONFIG=web-admin.kubeconfig kubectl get nodes
 ```
 
 **Check:** three nodes, all `Ready`. If the command times out, the route
@@ -637,11 +639,11 @@ from step 3 is missing.
 writes to a 1 GiB volume, behind a `LoadBalancer` service:
 
 ```shell
-KUBECONFIG=web.kubeconfig kubectl apply -f ~/src/kurnik/docs/examples/hello.yaml
-KUBECONFIG=web.kubeconfig kubectl wait pvc/hello --for=jsonpath='{.status.phase}'=Bound --timeout=5m
-KUBECONFIG=web.kubeconfig kubectl rollout status deploy/hello --timeout=5m
-KUBECONFIG=web.kubeconfig kubectl wait svc/hello --for=jsonpath='{.status.loadBalancer.ingress[0].ip}' --timeout=10m
-KUBECONFIG=web.kubeconfig kubectl get pvc,svc hello
+KUBECONFIG=web-admin.kubeconfig kubectl apply -f ~/src/kurnik/docs/examples/hello.yaml
+KUBECONFIG=web-admin.kubeconfig kubectl wait pvc/hello --for=jsonpath='{.status.phase}'=Bound --timeout=5m
+KUBECONFIG=web-admin.kubeconfig kubectl rollout status deploy/hello --timeout=5m
+KUBECONFIG=web-admin.kubeconfig kubectl wait svc/hello --for=jsonpath='{.status.loadBalancer.ingress[0].ip}' --timeout=10m
+KUBECONFIG=web-admin.kubeconfig kubectl get pvc,svc hello
 ```
 
 **Check:** the claim is `Bound`, the service's `EXTERNAL-IP` is the first
@@ -734,9 +736,8 @@ kubectl apply -f tenant-b.yaml
 kubectl wait tenant/team-b --for=condition=Ready --timeout=5m
 kubectl apply -f cluster-b.yaml
 kubectl -n tenant-team-b wait cluster/shop --for=condition=Available --timeout=30m
-kubectl -n tenant-team-b get secret shop-kubeconfig -o jsonpath='{.data.value}' | (umask 077; base64 -d > shop.kubeconfig)
-chmod 600 shop.kubeconfig
-KUBECONFIG=shop.kubeconfig kubectl get nodes                  # 2 nodes Ready
+kurnik kubeconfig shop --tenant team-b --admin --lifetime 8h --output shop-admin.kubeconfig
+KUBECONFIG=shop-admin.kubeconfig kubectl get nodes                  # 2 nodes Ready
 ```
 
 **Check the network.** First a positive control: from a pod in team-a's
@@ -744,7 +745,7 @@ own cluster, its app answers, so a failure below means a block and not a
 broken app:
 
 ```shell
-KUBECONFIG=web.kubeconfig kubectl run probe --rm -i --restart=Never --image=busybox:1.37 -- \
+KUBECONFIG=web-admin.kubeconfig kubectl run probe --rm -i --restart=Never --image=busybox:1.37 -- \
   wget -T 5 -qO- http://198.51.100.200/                       # hello from kurnik, ...
 ```
 
@@ -752,7 +753,7 @@ Then from a pod in team-b's cluster, team-a's app must not answer, while
 the internet does:
 
 ```shell
-KUBECONFIG=shop.kubeconfig kubectl run probe --rm -i --restart=Never --image=busybox:1.37 -- \
+KUBECONFIG=shop-admin.kubeconfig kubectl run probe --rm -i --restart=Never --image=busybox:1.37 -- \
   sh -c 'wget -T 5 -qO- http://198.51.100.200/ || echo BLOCKED; wget -T 5 -S -qO- http://example.com/ 2>&1 | head -1'
 ```
 

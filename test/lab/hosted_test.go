@@ -107,6 +107,13 @@ spec:
 		}
 		return ""
 	})
+	admin := filepath.Join(t.TempDir(), "admin.kubeconfig")
+	if out, err := exec.Command("kurnik", "kubeconfig", "app", "--tenant", l.tenant, "--context", l.context,
+		"--admin", "--output", admin).CombinedOutput(); err != nil {
+		t.Errorf("kurnik kubeconfig --admin: %v %s", err, out)
+	} else if out, err := exec.Command("kubectl", "--kubeconfig", admin, "get", "nodes").CombinedOutput(); err != nil {
+		t.Errorf("the administrator's certificate: %v %.300s", err, out)
+	}
 	if q := l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.status.usage.reserved.vcpus} "+
 		"{.status.usage.reserved.memoryGiB} {.status.usage.reserved.diskGiB}"); q != "7 11 100" {
 		t.Errorf("reserved %q, want 7 11 100", q)

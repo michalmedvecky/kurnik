@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -99,6 +100,95 @@ func TestEnsureWorkloadOwners(t *testing.T) {
 	}
 	if err := cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: ownersName}, &cm); err == nil {
 		t.Fatal("owners ConfigMap left without an identity provider")
+	}
+}
+
+// What a sign-in needs to know of the provider: its CA, and the scopes of the
+// installation's provider, not of one an owner chose.
+func TestClusterAccessProvider(t *testing.T) {
+	ctx := context.Background()
+	ns := TenantNamespace("team-a")
+	inst := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: InstallationConfigMap},
+		Data: map[string]string{"id": "abcde", KeyOIDCIssuerURL: "https://idp.example", KeyOIDCClientID: "k",
+			KeyOIDCScopes: "email roles"}}
+	for _, tc := range []struct{ name, mark, issuer, scopes string }{
+		{"the installation's provider", OIDCFromPlatform, "https://idp.example", "email roles"},
+		{"the installation's former provider", OIDCFromPlatform, "https://old.example", DefaultOIDCScopes},
+		{"an owner's provider", "", "https://idp.example", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ann := map[string]string{AnnotationGranted: valueTrue}
+			if tc.mark != "" {
+				ann[AnnotationOIDC] = tc.mark
+			}
+			c := usageCluster("web", ann)
+			_ = unstructured.SetNestedField(c.Object, map[string]any{"host": "192.0.2.20", "port": int64(6443)},
+				"spec", "controlPlaneEndpoint")
+			_ = setVariable(&c, "oidc", map[string]any{"issuerURL": tc.issuer, "clientID": "k", "ca": "IDP"})
+			ca := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web-ca"},
+				Data: map[string][]byte{corev1.TLSCertKey: []byte("CERT")}}
+			cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(&c, ca, inst.DeepCopy()).Build()
+			r := &ClusterAccessReconciler{Client: cl}
+			reqs := r.clustersOfInstallation(ctx, inst)
+			if len(reqs) != 1 || len(r.clustersOfInstallation(ctx, &corev1.ConfigMap{})) != 0 {
+				t.Fatalf("requests for a changed installation: %v", reqs)
+			}
+			if _, err := r.Reconcile(ctx, reqs[0]); err != nil {
+				t.Fatal(err)
+			}
+			var cm corev1.ConfigMap
+			if err := cl.Get(ctx, client.ObjectKey{Namespace: ns, Name: "web" + AccessSuffix}, &cm); err != nil {
+				t.Fatal(err)
+			}
+			if cm.Data[KeyAccessOIDCCA] != "IDP" || cm.Data[KeyAccessOIDCScopes] != tc.scopes {
+				t.Errorf("data = %v, want scopes %q", cm.Data, tc.scopes)
+			}
+		})
+	}
+}
+
+// A Cluster made again under the same name does not get the earlier one's
+// ConfigMap, and settings that cannot be read leave the scopes alone.
+func TestClusterAccessStale(t *testing.T) {
+	ctx := context.Background()
+	ns := TenantNamespace("team-a")
+	c := usageCluster("web", map[string]string{AnnotationGranted: valueTrue, AnnotationOIDC: OIDCFromPlatform})
+	c.SetUID("2")
+	_ = setVariable(&c, "oidc", map[string]any{"issuerURL": "https://idp.example", "clientID": "k"})
+	old := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web" + AccessSuffix, UID: "cm"},
+		Data: map[string]string{KeyAccessOIDCIssuerURL: "https://other.example"}}
+	ca := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web-ca"},
+		Data: map[string][]byte{corev1.TLSCertKey: []byte("CERT")}}
+	inst := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: InstallationConfigMap},
+		Data: map[string]string{"id": "abcde", KeyOIDCIssuerURL: "https://idp.example", KeyOIDCClientID: "k",
+			KeyOIDCScopes: "email roles"}}
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(&c, ca, old, inst).Build()
+	r := &ClusterAccessReconciler{Client: cl}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&c)}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	var cm corev1.ConfigMap
+	if err := cl.Get(ctx, client.ObjectKeyFromObject(old), &cm); !apierrors.IsNotFound(err) {
+		t.Errorf("the earlier cluster's ConfigMap is still there: %v %v", err, cm.Data)
+	}
+
+	_ = unstructured.SetNestedField(c.Object, map[string]any{"host": "192.0.2.20", "port": int64(6443)},
+		"spec", "controlPlaneEndpoint")
+	if err := cl.Update(ctx, &c); err != nil {
+		t.Fatal(err)
+	}
+	for _, issuer := range []string{"https://idp.example", "http://broken.example"} {
+		inst.Data[KeyOIDCIssuerURL] = issuer
+		if err := cl.Update(ctx, inst); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Reconcile(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+		if err := cl.Get(ctx, client.ObjectKeyFromObject(old), &cm); err != nil || cm.Data[KeyAccessOIDCScopes] != "email roles" {
+			t.Errorf("installation's issuer %s: %v %v", issuer, err, cm.Data)
+		}
 	}
 }
 

@@ -51,6 +51,7 @@ limitations under the License.
 // KURNIK_LAB_OIDC_OWNER and KURNIK_LAB_OIDC_OTHER (user:password; both, or
 // neither) sign in to the workload cluster. KURNIK_LAB_OWNER_GROUP is then
 // the group of the first user only.
+// It also needs kurnik and kubelogin (as kubectl-oidc_login) on PATH.
 //
 // Run: go test -tags=lab ./test/lab/ -timeout 100m -v
 package lab
