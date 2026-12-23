@@ -165,8 +165,10 @@ spec:
 	}
 	ciliumBefore := cilium()
 
-	stop, app, api := make(chan struct{}), make(chan time.Duration), make(chan time.Duration)
-	go func() { app <- longestSilence("http://"+address["roll"], stop) }()
+	stop, app, api := make(chan struct{}), make(chan []silence), make(chan time.Duration)
+	go func() { app <- silencesOf(newConnections(), "http://"+address["roll"], stop) }()
+	announced := make(chan string)
+	go func() { announced <- announcements(wl, stop) }()
 	endpoint := l.jsonpath("-n", l.ns, "get", "cluster", moveName, "-o", "jsonpath={.spec.controlPlaneEndpoint.host}")
 	go func() { api <- longestAPISilence("https://"+endpoint+":6443/readyz", stop) }()
 
@@ -257,10 +259,13 @@ spec:
 		return volumeKept(address["smoke"], marker)
 	})
 	close(stop)
-	appSilent, apiSilent := <-app, <-api
-	t.Logf("longest silence: application %s, API %s", appSilent.Round(100*time.Millisecond), apiSilent.Round(100*time.Millisecond))
-	if appSilent > maxSilence {
-		t.Errorf("the application did not answer for %s; want at most %s", appSilent.Round(time.Second), maxSilence)
+	appSilent, apiSilent, history := <-app, <-api, <-announced
+	measured(t, "during the move the application was silent: %s; the API for at most %s", silences(appSilent), apiSilent.Round(100*time.Millisecond))
+	for _, s := range appSilent {
+		if s.lasted() > maxSilence {
+			t.Errorf("the application did not answer for %s from %s on; want at most %s. Who announced its address:\n%s", s.lasted().Round(time.Second),
+				s.from.UTC().Format(time.TimeOnly), maxSilence, linesAround(history, s))
+		}
 	}
 	l.classPruneCheck(from)
 
@@ -392,6 +397,49 @@ func (l *lab) machineParts() map[string]string {
 		}
 	}
 	return parts
+}
+
+// announcements collects what MetalLB's speakers say about addresses and about
+// each other until stop is closed. Those of old nodes are gone at the end.
+func announcements(wl func(...string) (string, error), stop <-chan struct{}) string {
+	seen := map[string]bool{}
+	var lines []string
+	tick := time.NewTicker(10 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-stop:
+			slices.Sort(lines)
+			return strings.Join(lines, "\n")
+		case <-tick.C:
+			// It fails before MetalLB is there and while the API is away.
+			out, _ := wl("-n", "metallb-system", "logs", "-l", "app.kubernetes.io/component=speaker", "--prefix", "--timestamps",
+				"--since=2m", "--tail=-1", "--request-timeout=8s")
+			for line := range strings.Lines(out) {
+				pod, rest, _ := strings.Cut(line, " ")
+				if !strings.Contains(rest, "serviceAnnounced") && !strings.Contains(rest, "serviceWithdrawn") &&
+					!strings.Contains(rest, "node event") && !strings.Contains(rest, "startup") {
+					continue
+				}
+				if line = strings.TrimSpace(rest) + " " + pod; !seen[line] {
+					seen[line] = true
+					lines = append(lines, line)
+				}
+			}
+		}
+	}
+}
+
+// linesAround returns the lines that begin with a time near s.
+func linesAround(log string, s silence) string {
+	var near []string
+	for line := range strings.Lines(log) {
+		at, _, _ := strings.Cut(line, " ")
+		if ts, err := time.Parse(time.RFC3339Nano, at); err == nil && ts.After(s.from.Add(-15*time.Second)) && ts.Before(s.to.Add(5*time.Second)) {
+			near = append(near, line)
+		}
+	}
+	return strings.Join(near, "")
 }
 
 // chartsNotReady says which charts of a release are not deployed, or whether
