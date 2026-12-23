@@ -15,8 +15,8 @@
  */
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { agreeToLoseVolumes, deleteCluster } from '../api';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { agreeToLoseVolumes, deleteCluster, losesVolumes } from '../api';
 import { DeleteClusterDialog } from './DeleteCluster';
 
 vi.mock('@kinvolk/headlamp-plugin/lib', () => {
@@ -25,7 +25,11 @@ vi.mock('@kinvolk/headlamp-plugin/lib', () => {
   return { useTranslation: () => ({ t }) };
 });
 vi.mock('@kinvolk/headlamp-plugin/lib/CommonComponents', () => ({}));
-vi.mock('../api', () => ({ agreeToLoseVolumes: vi.fn(), deleteCluster: vi.fn() }));
+vi.mock('../api', () => ({
+  agreeToLoseVolumes: vi.fn(),
+  deleteCluster: vi.fn(),
+  losesVolumes: vi.fn(),
+}));
 
 const ok = { warnings: [], error: null };
 const gone = { warnings: [], error: 'timeout', status: 504, unreachable: true };
@@ -34,9 +38,9 @@ const keeps = (disk: string) => ({
   error: `[RetainedVolumes] Deleting deletes them too: ${disk}. Copy the data you need. Then agree to the loss and delete the cluster: kubectl annotate`,
 });
 
-function open(props: { unprotected?: boolean } = {}) {
+function open() {
   const onClose = vi.fn();
-  render(<DeleteClusterDialog namespace="tenant-a" name="web" open onClose={onClose} {...props} />);
+  render(<DeleteClusterDialog namespace="tenant-a" name="web" open onClose={onClose} />);
   const button = () => screen.getByRole('button', { name: 'Delete cluster' }) as HTMLButtonElement;
   const type = () => fireEvent.change(screen.getByRole('textbox'), { target: { value: 'web' } });
   return { onClose, button, type };
@@ -65,6 +69,9 @@ function done(): string[] {
 }
 
 describe('DeleteClusterDialog', () => {
+  beforeEach(() => {
+    vi.mocked(losesVolumes).mockResolvedValue(false);
+  });
   afterEach(() => {
     cleanup();
     vi.resetAllMocks();
@@ -181,8 +188,9 @@ describe('DeleteClusterDialog', () => {
 
   it('warns of a cluster that is already marked, and protects it again', async () => {
     vi.mocked(deleteCluster).mockResolvedValueOnce(ok).mockResolvedValue(keeps('vm-1-a'));
+    vi.mocked(losesVolumes).mockResolvedValue(true);
     vi.mocked(agreeToLoseVolumes).mockResolvedValue(ok);
-    const { button, type } = open({ unprotected: true });
+    const { button, type } = open();
     await screen.findByText(/are not protected/);
     type();
     expect(button().disabled).toBe(true);
@@ -190,5 +198,41 @@ describe('DeleteClusterDialog', () => {
     await screen.findByText(/vm-1-a/);
     expect(button().disabled).toBe(true);
     expect(done()).toEqual(['take back']);
+  });
+
+  it('warns when it cannot find out whether the volumes are protected', async () => {
+    vi.mocked(deleteCluster).mockResolvedValue(gone);
+    vi.mocked(losesVolumes).mockResolvedValue(null);
+    const { button, type } = open();
+    await screen.findByText(/Could not find out/);
+    type();
+    expect(button().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button());
+    await screen.findByText(/was not deleted/);
+    expect(done()).toEqual(['delete']);
+  });
+
+  it('asks again when the cluster was marked since', async () => {
+    vi.mocked(deleteCluster).mockResolvedValueOnce(keeps('vm-1-a')).mockResolvedValue(ok);
+    vi.mocked(losesVolumes).mockResolvedValue(true);
+    const { button } = await agreeAndDelete();
+    await screen.findByText(/are not protected/);
+    expect(button().disabled).toBe(true);
+    expect(done()).toEqual([]);
+  });
+
+  it('names the volumes when the take-back worked but its answer was lost', async () => {
+    vi.mocked(deleteCluster).mockImplementation(async (_n, _c, dryRun) =>
+      dryRun ? keeps('vm-1-a') : gone
+    );
+    vi.mocked(agreeToLoseVolumes).mockImplementation(async (_n, _c, agree) => (agree ? ok : gone));
+    const { button } = await agreeAndDelete();
+    await screen.findByText(/Could not protect the volumes again/);
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button());
+    await screen.findByText(/vm-1-a/);
+    expect(screen.queryByText(/Could not protect the volumes again/)).toBeNull();
+    expect(button().disabled).toBe(true);
   });
 });

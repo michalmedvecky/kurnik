@@ -35,38 +35,66 @@ import {
   Typography,
 } from '@mui/material';
 import { useEffect, useRef, useState } from 'react';
-import { AdmissionAnswer, agreeToLoseVolumes, deleteCluster } from '../api';
+import { AdmissionAnswer, agreeToLoseVolumes, deleteCluster, losesVolumes } from '../api';
 import { DeletionProgress } from '../lib/clusterState';
 import { sameVolumes, volumesToLose } from '../lib/deleteCluster';
-import { parseReason } from '../lib/reasons';
+import { parseReason, ReasonedMessage } from '../lib/reasons';
 import { ReasonAlert } from './common';
+
+/** What the platform says of the deletion, and what the user has to agree to. */
+interface Look {
+  answer: AdmissionAnswer;
+  /** What would be lost, as the platform names it. */
+  loss: ReasonedMessage | null;
+  /**
+   * The cluster is marked so that its volumes go too ('yes'), or nobody knows
+   * ('unknown'): then the platform names none, and only a warning is possible.
+   */
+  marked: 'yes' | 'unknown' | null;
+}
+
+function refusal(answer: AdmissionAnswer): Look {
+  return {
+    answer,
+    loss: answer.unreachable ? null : volumesToLose(answer.error),
+    marked: null,
+  };
+}
+
+/** Asks the API server, as a dry run, whether it would allow the deletion. */
+async function lookAt(namespace: string, name: string): Promise<Look> {
+  const answer = await deleteCluster(namespace, name, true);
+  if (answer.error && !answer.unreachable) {
+    // Refused, so the cluster is not marked.
+    return refusal(answer);
+  }
+  const marked = await losesVolumes(namespace, name);
+  return { answer, loss: null, marked: marked === null ? 'unknown' : marked ? 'yes' : null };
+}
 
 export function DeleteClusterDialog({
   namespace,
   name,
-  unprotected = false,
   open,
   onClose,
 }: {
   namespace: string;
   name: string;
-  /** The cluster already says that its volumes may go, so the platform names none. */
-  unprotected?: boolean;
   open: boolean;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
   const [typed, setTyped] = useState('');
-  const [check, setCheck] = useState<AdmissionAnswer | null>(null);
+  const [look, setLook] = useState<Look | null>(null);
   const [result, setResult] = useState<AdmissionAnswer | null>(null);
   const [busy, setBusy] = useState(false);
   const [agreed, setAgreed] = useState(false);
   // Why our own agreement could not be taken back.
   const [left, setLeft] = useState<string | null>(null);
-  const [changed, setChanged] = useState(false);
+  // How often the user has to read again what would be lost.
+  const [again, setAgain] = useState(0);
   const warning = useRef<HTMLDivElement>(null);
 
-  // Ask the API server, as a dry run, whether it would allow the deletion.
   useEffect(() => {
     if (!open) {
       return;
@@ -74,11 +102,11 @@ export function DeleteClusterDialog({
     let live = true;
     setTyped('');
     setAgreed(false);
-    setCheck(null);
+    setLook(null);
     setResult(null);
     setLeft(null);
-    setChanged(false);
-    deleteCluster(namespace, name, true).then(a => live && setCheck(a));
+    setAgain(0);
+    lookAt(namespace, name).then(l => live && setLook(l));
     return () => {
       live = false;
     };
@@ -86,18 +114,25 @@ export function DeleteClusterDialog({
 
   // The button that had the focus is disabled now.
   useEffect(() => {
-    if (changed) {
+    if (again) {
       warning.current?.focus();
     }
-  }, [changed]);
+  }, [again]);
 
+  const check = look?.answer;
+  const loss = look?.loss ?? null;
+  const marked = look?.marked ?? null;
   const confirmed = typed.trim() === name;
-  const loss = check?.unreachable || left ? null : volumesToLose(check?.error);
-  const refused = !!check?.error && !check.unreachable && !loss && !left;
+  const refused = !!check?.error && !check.unreachable && !loss;
+  const mustAgree = !!loss || !!marked;
 
-  // Nobody can see what would be lost, so agreeing is all that is left to ask.
-  const marked = !loss && (!!left || unprotected);
-  const mustAgree = !!loss || marked;
+  /** Shows something else than what was agreed to, and asks again. */
+  function show(next: Look) {
+    setAgreed(false);
+    setLeft(null);
+    setLook(next);
+    setAgain(n => n + 1);
+  }
 
   /** Protects the volumes of a cluster that stays. */
   async function takeBack() {
@@ -105,75 +140,73 @@ export function DeleteClusterDialog({
     if (answer.unreachable) {
       answer = await agreeToLoseVolumes(namespace, name, false);
     }
-    const error = answer.status === 404 ? null : answer.error;
-    setLeft(error);
-    setAgreed(false);
-    return !error;
-  }
-
-  /** Shows other losses than those agreed to, and asks again. */
-  function askAgain(answer: AdmissionAnswer) {
-    setAgreed(false);
-    setCheck(answer);
-    setChanged(true);
+    if (answer.error && answer.status !== 404) {
+      setAgreed(false);
+      setLeft(answer.error);
+      setLook({ answer: { warnings: [], error: null }, loss: null, marked: 'yes' });
+      return false;
+    }
+    setLeft(null);
+    return true;
   }
 
   async function protectAgain() {
     setBusy(true);
     setResult(null);
     if (await takeBack()) {
-      setCheck(await deleteCluster(namespace, name, true));
+      show(await lookAt(namespace, name));
     }
     setBusy(false);
+  }
+
+  async function removeCluster() {
+    // What was agreed to has to be what is true now.
+    const now = await lookAt(namespace, name);
+    if (now.answer.status === 404) {
+      onClose();
+      return;
+    }
+    const nowRefused = !!now.answer.error && !now.answer.unreachable && !now.loss;
+    const asksForMore =
+      (!!now.loss || !!now.marked) && !(now.marked === marked && sameVolumes(now.loss, loss));
+    if (nowRefused || asksForMore) {
+      show(now);
+      return;
+    }
+    if (now.loss) {
+      const agreement = await agreeToLoseVolumes(namespace, name, true);
+      if (agreement.error) {
+        if (agreement.unreachable) {
+          // It may have been written all the same.
+          await takeBack();
+        }
+        setResult(agreement);
+        return;
+      }
+    }
+    const answer = await deleteCluster(namespace, name, false);
+    // Someone else may have deleted it first: then it is gone, as asked.
+    if (!answer.error || answer.status === 404) {
+      onClose();
+      return;
+    }
+    if (now.loss && !(await takeBack())) {
+      setResult(answer);
+      return;
+    }
+    const why = refusal(answer);
+    if (why.loss) {
+      show(why);
+    } else {
+      setResult(answer);
+    }
   }
 
   async function remove() {
     setBusy(true);
     setResult(null);
-    setChanged(false);
-    let agreedNow = false;
-    if (loss) {
-      // What was agreed to has to be what is true now.
-      const now = await deleteCluster(namespace, name, true);
-      if (now.status === 404) {
-        setBusy(false);
-        onClose();
-        return;
-      }
-      if (now.error && !sameVolumes(volumesToLose(now.error), loss)) {
-        setBusy(false);
-        askAgain(now);
-        return;
-      }
-      // Without a refusal there is nothing to agree to any more.
-      if (now.error) {
-        const agreement = await agreeToLoseVolumes(namespace, name, true);
-        if (agreement.error) {
-          if (agreement.unreachable) {
-            // It may have been written all the same.
-            await takeBack();
-          }
-          setBusy(false);
-          setResult(agreement);
-          return;
-        }
-        agreedNow = true;
-      }
-    }
-    const answer = await deleteCluster(namespace, name, false);
-    if (agreedNow && answer.error && answer.status !== 404) {
-      await takeBack();
-    }
+    await removeCluster();
     setBusy(false);
-    if (!answer.unreachable && volumesToLose(answer.error)) {
-      askAgain(answer);
-      return;
-    }
-    setResult(answer);
-    // Someone else may have deleted it first: then it is gone, as asked.
-    if (!answer.error || answer.status === 404) {
-      onClose();
-    }
   }
 
   return (
@@ -185,7 +218,7 @@ export function DeleteClusterDialog({
             'The cluster, its nodes and their disks are deleted, with every workload and all data stored in the cluster. This cannot be undone. Its quota is freed once the deletion is finished.'
           )}
         </Typography>
-        {!check && <LinearProgress sx={{ mb: 2 }} />}
+        {!look && <LinearProgress sx={{ mb: 2 }} />}
         {check?.unreachable && (
           <Alert severity="warning" sx={{ mb: 2 }}>
             {t('Could not ask the platform whether it allows the deletion: {{error}}', {
@@ -199,10 +232,8 @@ export function DeleteClusterDialog({
         {mustAgree && (
           <>
             <div ref={warning} tabIndex={-1}>
-              {changed && (
-                <Alert severity="info">
-                  {t('What would be lost has changed. Read it again before you agree.')}
-                </Alert>
+              {again > 0 && (
+                <Alert severity="info">{t('Read what would be lost before you agree.')}</Alert>
               )}
               {loss && <ReasonAlert message={loss} severity="warning" />}
               {marked && (
@@ -215,9 +246,13 @@ export function DeleteClusterDialog({
                     </Button>
                   }
                 >
-                  {t(
-                    'The volumes of this cluster are not protected: it is marked so that volumes to be kept are deleted with it, and the platform does not say which there are.'
-                  )}
+                  {marked === 'yes'
+                    ? t(
+                        'The volumes of this cluster are not protected: it is marked so that volumes to be kept are deleted with it, and the platform does not say which there are.'
+                      )
+                    : t(
+                        'Could not find out whether the volumes of this cluster are protected. Volumes to be kept may be deleted with it.'
+                      )}
                 </Alert>
               )}
             </div>

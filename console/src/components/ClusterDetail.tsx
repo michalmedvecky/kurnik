@@ -43,7 +43,6 @@ import {
   PoolRow,
   poolRows,
 } from '../lib/clusterState';
-import { annotationDeleteRetained } from '../lib/deleteCluster';
 import { etcdRestore } from '../lib/etcdRestore';
 import {
   AccessData,
@@ -538,7 +537,6 @@ export function ClusterDetail() {
       <DeleteClusterDialog
         namespace={namespace}
         name={name}
-        unprotected={cluster.metadata.annotations?.[annotationDeleteRetained] === 'true'}
         open={deleting}
         onClose={() => setDeleting(false)}
       />

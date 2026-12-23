@@ -272,6 +272,22 @@ export function agreeToLoseVolumes(
 }
 
 /**
+ * Whether the cluster is marked so that volumes to be kept go with it; null
+ * when it cannot be read. Read now: a page's own copy of the cluster can be old.
+ */
+export async function losesVolumes(namespace: string, name: string): Promise<boolean | null> {
+  const path =
+    `/apis/cluster.x-k8s.io/v1beta2/namespaces/${encodeURIComponent(namespace)}` +
+    `/clusters/${encodeURIComponent(name)}`;
+  try {
+    const cluster = await ApiProxy.request(path);
+    return cluster.metadata.annotations?.[annotationDeleteRetained] === 'true';
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Deletes a Cluster, as a dry run or for real. Cluster API then removes its
  * machines, and the platform their VMs and volumes. The dry run asks the
  * API server whether it would allow the deletion, before the user confirms.
