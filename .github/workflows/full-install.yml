@@ -18,7 +18,7 @@ defaults:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   image:
@@ -102,19 +102,21 @@ jobs:
         run: test/full-install/run.sh test/full-install/steps/14b-console-browser.sh
       - name: 14c-cluster-backup
         run: test/full-install/run.sh test/full-install/steps/14c-cluster-backup.sh
+      # Before the uninstall takes away what explains a failure.
+      - name: Diagnostics if a check failed
+        if: always()
+        run: |
+          if test/full-install/verdict.sh so-far >/dev/null; then exit 0; fi
+          test/nested/collect.sh "$WORK/diagnostics"
+          cp "$WORK"/diagnostics/{summary,guest,timing,events,pods,runner-load}.txt ~/transcripts/ || true
+          test/nested/annotate.sh "$WORK/diagnostics/summary.txt" 40
+          test/nested/annotate.sh "$WORK/diagnostics/guest.txt" 40
       - name: 15-uninstall
         run: test/full-install/run.sh test/full-install/steps/15-uninstall.sh
       # A step goes on after a failed check, so that the uninstall still runs.
       - name: Every check passed
         if: always()
         run: test/full-install/verdict.sh
-      - name: Diagnostics
-        if: failure()
-        run: |
-          test/nested/collect.sh "$WORK/diagnostics"
-          cp "$WORK"/diagnostics/{summary,guest,timing,events,pods,runner-load}.txt ~/transcripts/ || true
-          test/nested/annotate.sh "$WORK/diagnostics/summary.txt" 40
-          test/nested/annotate.sh "$WORK/diagnostics/guest.txt" 40
       - name: Keep the transcripts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

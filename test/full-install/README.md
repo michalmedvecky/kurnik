@@ -18,7 +18,9 @@ Two jobs run side by side, on the Proxmox of [`test/nested`](../nested/README.md
 | `verdict.sh` | Fails the job if any check failed. A step goes on after a failed check where it can, so that the uninstall is still tried. |
 
 **When you change `docs/install.md`, change the step's script too.** The scripts read the Kubernetes version,
-the class and the CAPMOX image from the page; the other commands are copies. A run by hand on your branch
+the class and the CAPMOX image from the page, and `vm/` runs the page's own blocks for the tools, the inotify limits
+and the routes; the other commands are copies. A new Kubernetes version on the page also needs the default of
+`.github/workflows/node-image.yml`, which builds the image. A run by hand on your branch
 tests the branch's own commit.
 
 **When a run fails,** GitHub writes to whoever last changed the schedule. The run's annotations name the failed
