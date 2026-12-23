@@ -13,9 +13,10 @@ that read the API (version, routing, quota) follow once those pass.
 | `machine-quota` | `MachineDeployment`, `MachinePool`, their `scale` | tenant namespaces; platform controllers exempt | Keeps worker pools within what their Cluster's topology reserves. |
 | `credentials-namespace` | `ProxmoxCluster`, `ProxmoxClusterTemplate`, `ProxmoxMachine`, `ProxmoxMachineTemplate` | every namespace; platform controllers exempt | Refuses a `credentialsRef` that names another namespace, and on a template any namespace: Cluster API copies a template into each cluster's namespace. CAPMOX follows such a reference (spike S3a, learned 3), so it would let one tenant provision with another's token. Every namespace is checked, so a class template in `kurnik-system` is too. |
 | `cluster-parts` | deletion of anything in the Cluster API groups (`cluster`, `infrastructure`, `controlplane`, `bootstrap`, `ipam`) | every namespace; platform and Kubernetes controllers exempt | Refuses deleting a part of a Cluster (by label `cluster.x-k8s.io/cluster-name` or owner reference) while the Cluster is not being deleted: a ProxmoxCluster deleted by hand stays Terminating under a running cluster. Allowed: the Cluster itself, parts of a Cluster that is gone or being deleted, objects marked by `clusterctl move`, and objects an administrator annotated `kurnik.run/allow-part-delete: "true"` (for example a Machine to replace a node). |
+| `cluster-delete` | deletion of a `Cluster` | tenant namespaces; platform controllers exempt, namespace deletion is not | Refuses deleting a cluster that has volumes with reclaim policy `Retain`, because the operator deletes all of a cluster's volumes. It asks the cluster's API server at that moment, for at most 8 seconds; without an answer it refuses too. Allowed: clusters never granted, or whose API never came up; clusters whose owner set `kurnik.run/allow-delete-with-retained-volumes: "true"`; objects marked by `clusterctl move`. |
 
 For `cluster-parts`, matchConditions also send only parts of a Cluster, so
-deleting a Cluster never waits on the operator, and Kubernetes' own
+deleting anything else never waits on the operator, and Kubernetes' own
 controllers in `kube-system` are exempt too. A new provider that deletes
 objects in these groups needs its service account prefix added there.
 
@@ -46,6 +47,8 @@ A cluster autoscaler must not run as an exempt account: the check on
 | `[TenantNotFound]` | Growth of a cluster whose tenant is gone. |
 | `[UnsupportedVersion]`, `[ClassNotFound]`, `[NativeRoutingNotAllowed]` | See `cluster_version.go` and `cluster_routing.go`. |
 | `[PartOfCluster]` | Deleting a part of a running Cluster; delete the Cluster instead. |
+| `[RetainedVolumes]` | Deleting a cluster that has volumes with reclaim policy `Retain`, without the owner's annotation. |
+| `[VolumesUnknown]` | The same when the cluster's API does not say which volumes it has. |
 | `[ForeignCredentials]` | A `credentialsRef.namespace` other than the object's own. |
 
 ## Fuzz tests

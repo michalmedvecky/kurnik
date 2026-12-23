@@ -316,6 +316,8 @@ func main() {
 			&webhook.Admission{Handler: kwebhook.CredentialsNamespace{}})
 		mgr.GetWebhookServer().Register("/validate-cluster-parts",
 			&webhook.Admission{Handler: kwebhook.ClusterParts{Reader: mgr.GetAPIReader()}})
+		mgr.GetWebhookServer().Register("/validate-cluster-delete",
+			&webhook.Admission{Handler: kwebhook.ClusterDelete{Retained: controller.NewRetainedVolumes(mgr.GetAPIReader()).Of}})
 	}
 	_ = admission.Allowed
 	// +kubebuilder:scaffold:builder
