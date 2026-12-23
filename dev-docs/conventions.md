@@ -25,13 +25,13 @@ right-hand column.
 | tenant owner | A person or group listed in `Tenant.spec.owners` | tenant admin |
 | platform administrator | Whoever operates the installation and writes `ProxmoxEnvironment` and `Tenant` | operator (see below), admin |
 | Proxmox administrator | Whoever administers the Proxmox cluster. May be the same person | |
-| system tenant | The tenant `system`, which owns the management cluster | |
+| system tenant | The tenant `system`, which will own the management cluster once that runs on Proxmox (after 0.1) | |
 | release | A version of kurnik as a whole, for example `v0.1.0` | |
 | installation ID | Five characters that mark what an installation owns on Proxmox | |
 | storage ID | The name of a storage in Proxmox | datastore (that word is for the database of a hosted control plane) |
 | VMID | The number of a VM on Proxmox. Upper case in prose | VM ID, vmid |
 | tenant operator | The kurnik controller. Always with "tenant" in prose, because "operator" alone also reads as a person | kurnik controller, manager |
-| class | A `ClusterClass` shipped by kurnik: `standard`, `standard-ha`, `hosted` | flavour, template, profile |
+| class | A `ClusterClass` shipped by kurnik: `standard`, `hosted`, and after 0.1 `standard-ha` | flavour, template, profile |
 | class release | A class under its full name, for example `standard-v0.1.0` | class version |
 | node pool | A machine deployment in a cluster's topology | worker group, node group |
 | node | A Kubernetes node | |
@@ -107,7 +107,7 @@ with it. Code font only when it means the command.
 | --- | --- |
 | Namespace of kurnik itself | `kurnik-system` |
 | Namespace of a tenant | `tenant-<tenant>` |
-| Labels and annotations | prefix `kurnik.run/`, key in kebab-case: `kurnik.run/tenant`, `kurnik.run/allow-delete-with-retained-volumes`, `kurnik.run/allow-part-delete` |
+| Labels and annotations | prefix `kurnik.run/`, key in kebab-case: `kurnik.run/tenant`, `kurnik.run/allow-delete-with-retained-volumes` (not built yet, #235), `kurnik.run/allow-part-delete` |
 | Finalizers | `kurnik.run/<what-is-cleaned-up>` |
 | RBAC objects | `kurnik:<role>[:<object>]`, for example `kurnik:tenant-owner`, `kurnik:kubeconfig:<cluster>` |
 | Secrets with a Proxmox token | `proxmox-<component>`: `proxmox-capmox`, `proxmox-csi`, `proxmox-ccm` |

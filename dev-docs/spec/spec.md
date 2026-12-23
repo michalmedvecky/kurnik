@@ -24,7 +24,8 @@ kubectl apply -f cluster.yaml      # a new Kubernetes cluster exists a few minut
   quota that the platform enforces before anything is created.
 - **Storage included:** persistent volumes are Proxmox disks on whatever storage the Proxmox cluster has, including shared
   LVM on an iSCSI or Fibre Channel SAN, Ceph, NFS and local disks.
-- **Works without internet** (from 0.3, decision 0041): one bundle carries every image, chart and binary.
+- **Works without internet** (from 0.3, decision 0041): one bundle carries every image, chart and binary;
+  the user brings the node images.
 
 ### Principles
 
@@ -53,7 +54,7 @@ kubectl apply -f cluster.yaml      # a new Kubernetes cluster exists a few minut
 ## 2. Architecture
 
 ```
-                        management cluster (itself created and managed by the platform)
+                        management cluster (in kind in 0.1, section 11)
  ┌────────────────────────────────────────────────────────────────────────────────────────────────┐
  │  Cluster API core ── kubeadm bootstrap + control plane providers ── CAPMOX (Proxmox provider)  │
  │  in-cluster IPAM ── Helm add-on provider (CAAPH)                                               │
@@ -136,11 +137,12 @@ spec:
   environmentName: main                 # a ProxmoxEnvironment
   quota: { vcpus: 64, memoryGiB: 256, diskGiB: 2000, clusters: 3, etcdBackups: { storageGiB: 10 } }
   network:                              # one network per tenant (decided 2026-12-09)
-    cidr: 10.20.30.0/24                 # the operator creates an SDN vnet for it in the environment's zone
-    gateway: 10.20.30.1                 # the site's router; kurnik does not route
-    addresses: [10.20.30.100-10.20.30.199]             # nodes and API server addresses of all the tenant's clusters
-    loadBalancerAddresses: [10.20.30.200-10.20.30.249] # Services of type LoadBalancer
-    # existingVnet: tenant-a            # instead of cidr: use a vnet or bridge the Proxmox administrator prepared
+    subnets:                            # exactly one, IPv4, in 0.1 (decision 0042)
+      - cidr: 10.20.30.0/24             # the operator creates an SDN vnet for it in the environment's zone
+        gateway: 10.20.30.1             # the site's router; kurnik does not route
+        addresses: [10.20.30.100-10.20.30.199]             # nodes and API server addresses of all the tenant's clusters
+        loadBalancerAddresses: [10.20.30.200-10.20.30.249] # Services of type LoadBalancer
+    # existingVnet: tenant-a            # use a vnet or bridge the Proxmox administrator prepared
   storage: [san, local-lvm]             # Proxmox storage IDs this tenant may use
   owners: [group:team-a-admins]         # subjects that may manage clusters in the tenant namespace
 ```
@@ -236,10 +238,10 @@ Tenant status shows used and reserved amounts; the same numbers are Prometheus m
 | Autoscale | set min/max annotations | section 5 |
 | Upgrade Kubernetes | change `topology.version` | rolling replacement: new machine from the new image joins, old one is drained and deleted; control plane first, then pools; one minor version per step |
 | Upgrade the node OS or add-ons | move the cluster to a new release of the class | add-ons first, by Helm upgrade in place, then the same rolling replacement; only to a newer release, started by the cluster's owner or an administrator, never by itself (decided 2026-12-22, decision 0038). Moving to another class family, such as the management cluster to `standard-ha` (section 11), is not covered yet |
-| Repair | automatic | `MachineHealthCheck` replaces a node that stays unhealthy; Proxmox HA restarts VMs of a failed host first |
+| Repair | automatic | `MachineHealthCheck` replaces a node that stays unhealthy; after 0.1, Proxmox HA restarts VMs of a failed host first |
 | Back up etcd | automatic for every cluster with control-plane machines, if the installation has a store; every 6 hours, kept for a week; the owner can change both | the operator takes the snapshot from the management cluster, encrypts it and writes it to the store the installation uses for metrics; it is listed as a read-only `EtcdSnapshot`; a tenant's snapshots are bounded by its quota (decided 2026-12-22, decision 0039) |
 | Restore etcd | `kurnik cluster restore`, by the cluster's owner or an administrator | the control plane is made again from a snapshot of the same cluster; address, certificates, workers and volumes stay, objects go back in time. kurnik first shows what will be lost and asks for a confirmation. Needs a class release with the restore hook (decision 0039) |
-| Delete | delete the `Cluster` | volumes are deleted or retained according to their reclaim policy; the webhook refuses while retained volumes exist unless an explicit annotation is set |
+| Delete | delete the `Cluster` | volumes are deleted or retained according to their reclaim policy; the webhook refuses while retained volumes exist unless an explicit annotation is set. Not built yet: today all volumes of the cluster are deleted ([#235](https://github.com/michalmedvecky/kurnik/issues/235)) |
 
 Nodes are immutable: nothing is patched in place, nobody logs in. Cluster API's in-place update feature (added in 1.12) is
 watched but not used until it is stable.
@@ -260,7 +262,8 @@ the management cluster. Only the workers are VMs in the tenant's pool.
 **What it costs**
 - The management cluster becomes a data plane: it carries every hosted API server. Its failure now stops the API of all
   hosted clusters (their workloads keep running). It needs real sizing, three control-plane nodes, dedicated worker nodes
-  for tenant control planes, persistent storage for the datastores, and tested backup and restore (section 11).
+  for tenant control planes, persistent storage for the datastores, and tested backup and restore (section 11). In 0.1
+  all of it runs on the one machine of the management cluster.
 - One reachable address per hosted cluster, taken from the range `hostedControlPlaneAddresses` of the
   `ProxmoxEnvironment` and served from the management cluster (LoadBalancer through Cilium LB IPAM). While the
   management cluster runs in kind, two ports per cluster on the management host's address instead (decided
@@ -302,8 +305,8 @@ control planes, its kubeadm workers are unverified and Proxmox is not documented
   provider's Proxmox example is old (v1beta1 objects, Kubernetes 1.29), so the pairing is documented but stale.
 - Datastore: one dedicated etcd per cluster by default, shared etcd as an option for small clusters.
 
-`standard` and, after 0.1, `standard-ha` (dedicated control-plane VMs) stay: for clusters that must not share anything, and for the
-management cluster itself. The quota charges a hosted cluster a fixed amount for its control plane:
+`standard` and, after 0.1, `standard-ha` (dedicated control-plane VMs) stay: for clusters that must not share
+anything, and for the management cluster itself. The quota charges a hosted cluster a fixed amount for its control plane:
 1 vCPU, 2 GiB of memory and 10 GiB of disk (decided 2026-12-22, decision 0037).
 
 ## 5. Autoscaling
@@ -420,12 +423,13 @@ the offline path is tested in every release, not a special mode.
 
 **In 0.1** it runs in kind, on one Linux machine or in the appliance VM, with backups off that machine (decided
 2026-12-23, decision 0041). Losing the machine means a restore from the backup. The rest of this section is the design
-of the management cluster on Proxmox, which comes in a later release, before 1.0.
+of the management cluster on Proxmox, which comes in a later release.
 
 - Created by `kurnik init`: a temporary local cluster (kind) installs Cluster API, creates the management cluster on
   Proxmox from an ordinary class, then moves all objects into it (`clusterctl move`). From then on it manages itself
   and upgrades like any other cluster.
-- It grows in steps (decided 2026-12-09, decision 0012; all of them after 0.1, decision 0041). First: class `standard` with three control-plane nodes,
+- It grows in steps (decided 2026-12-09, decision 0012; all of them after 0.1, decision 0041).
+  First: class `standard` with three control-plane nodes,
   without HA registration and anti-affinity; the installer creates its pool and scoped tokens itself and says what is
   missing. Second: that pool and those tokens are adopted as the built-in **system tenant**, so the management cluster has
   a quota and a network like everyone else and the platform token stays with the tenant operator alone. Third: the
@@ -449,9 +453,9 @@ template (or permission to upload one); time synchronised. Each failed check nam
 
 ## 13. Phases
 
-Each phase ends with the end-to-end suite green on a real Proxmox and a second reconcile that changes nothing. For 0.1 a
-nested Proxmox VE with one node counts; what needs several nodes or shared LVM is tested on hardware before 1.0, and
-until then the user docs call it untested (decided 2026-12-23, decision 0041).
+Each phase ends with the end-to-end suite green on a real Proxmox and a second reconcile that changes nothing. What
+needs several Proxmox nodes with shared LVM does not hold back 0.1: it is tested before 1.0, and until then the user docs
+call it untested (decided 2026-12-23, decision 0041).
 
 | Phase | Result | Exit criteria |
 |---|---|---|
@@ -463,10 +467,13 @@ until then the user docs call it untested (decided 2026-12-23, decision 0041).
 | **P5 releases** | signed releases, upgrade tests release-to-release, docs site | release N-1 → N upgrade job in CI |
 | **P6 public 0.1** | governance files, contribution guide, security policy, example GitOps repository, dashboards | an outsider installs it from the docs on their own Proxmox |
 | **0.2** | customer-oriented web console, managed monitoring per tenant (section 13a) | a tenant user who has never used `kubectl` creates a cluster, sees its health and gets an alert |
-| **0.3 to 1.0** | Offline bundle (0.3); before 1.0 the management cluster on Proxmox as system tenant, `standard-ha` with HA registration and anti-affinity (in CAPMOX upstream or as a carried patch), and shared-LVM storage as a supported class (decided 2026-12-23, decision 0041); Day-2 features, a stable API and the criteria for 1.0, as planned in `dev-docs/roadmap.md` (decided 2026-12-21); Rancher Turtles import moves there from "Later" | install and upgrade with egress blocked (0.3); the management cluster changes class without an API outage, and a Proxmox host is powered off and every cluster recovers without a person (before 1.0); see the roadmap |
+| **0.3 to 1.0** | Offline bundle (0.3, decision 0041); Day-2 features, a stable API and the criteria for 1.0, as planned in `dev-docs/roadmap.md` (decided 2026-12-21); Rancher Turtles import moves there from "Later" | install and upgrade with egress blocked (0.3); the suite passes on several Proxmox nodes with shared LVM (before 1.0); see the roadmap |
+| **After 0.1, release not chosen** | the management cluster on Proxmox as system tenant; `standard-ha` with HA registration and anti-affinity (in CAPMOX upstream or as a carried patch); shared-LVM storage as a supported class (decision 0041) | the management cluster changes class without an API outage; a Proxmox host is powered off and every cluster recovers without a person |
 | **Later** | volume snapshots, one shared address for hosted API servers, RKE2 flavour (CAPRKE2; names of classes and add-on sets leave room for it), k0rdent integration | on demand |
 
 ### Effort (rough estimate)
+
+Made on 2026-12-09; the parts of P1 to P5 that decision 0041 moved behind 0.1 are still counted here.
 
 | Phase | Person-months |
 |---|---|
@@ -485,8 +492,8 @@ until then the user docs call it untested (decided 2026-12-23, decision 0041).
 The project needs a real Proxmox VE 9 cluster to test against: at least two nodes (three to test control-plane spreading
 properly), shared storage of the kinds it claims to support (at least shared LVM over iSCSI and one of Ceph or NFS), an API
 token, a routable address range, and a CI runner that reaches the Proxmox API. A nested Proxmox in CI covers API-level
-tests on every pull request; the hardware run covers storage, HA and performance. It starts before 1.0, once such a
-cluster exists; 0.1 does not wait for it (decision 0041).
+tests on every pull request; the hardware run covers storage, HA and performance per release. Its part that
+needs several nodes with shared LVM starts before 1.0; 0.1 does not wait for it (decision 0041).
 
 ## 13a. Release 0.2: console and managed monitoring
 

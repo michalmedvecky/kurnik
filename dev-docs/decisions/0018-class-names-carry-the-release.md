@@ -31,6 +31,6 @@ Amended on 2026-12-10 after an independent review, before the first merge, and c
 
 - Users type a release in `classRef`; the spec's example changes accordingly.
 - Each cluster is upgraded on its owner's schedule, one at a time.
-- Clusters on a class older than the accepted window keep running and can be scaled and deleted, but must move to an accepted class before any other change of class or version (the ratchet rule of the `kurnik.run` API contract).
+- Clusters on a class older than the accepted window keep running and can be scaled and deleted, but must move to an accepted class before any other change of class or version (a rule about a field is checked only when that field changes; scaling down and deleting always work).
 - A fix to a released class is a new class object, never an edit.
 - The platform administrator loses the lever to push a security fix in a node image or an add-on: it reaches a cluster only when its owner changes `classRef`. So 0.1 must at least show the lag: `Tenant` status lists each cluster's class and whether a newer one exists, and a metric counts clusters per class.

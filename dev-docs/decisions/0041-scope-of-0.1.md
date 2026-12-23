@@ -18,7 +18,8 @@ useful without them.
   the management cluster on Proxmox go the move into it, the system tenant and an address per hosted cluster;
   with `standard-ha` go HA registration and anti-affinity.
 - **Tests on a Proxmox cluster of several nodes with shared LVM come before 1.0.** 0.1 does not wait for them.
-  Until they have run, the user docs say that these functions are untested.
+  Until they have run, the user docs say that these functions are untested. Everything else is still tested on
+  hardware for a release.
 - **No release for now,** not a release candidate either.
 - **No code of conduct for now.** It comes back before the first public release, because it needs a contact.
 - **kurnik does not hand out node images for now,** because they contain a modified Ubuntu. Everyone builds
@@ -31,7 +32,10 @@ useful without them.
   API server.
 - Decision [0012](0012-management-cluster-grows-in-steps.md) keeps its design for the management cluster on
   Proxmox; only its phases no longer apply.
-- The roadmap lists the later work without its own release under 1.0. It may move to an earlier release
-  once hardware with several Proxmox nodes is there.
+- The product owner did not choose the release for the management cluster on Proxmox and `standard-ha`; the
+  roadmap lists them as such. That HA registration, anti-affinity and shared LVM as a supported storage wait
+  with them is this record's reading: without several Proxmox nodes they cannot be proven.
 - The gate of 0.1 stays: an outsider installs kurnik from the docs on their own Proxmox.
+- The appliance VM is built from an Ubuntu image too. Whether kurnik may publish it is open and has to be
+  settled before the first release.
 - Offline use in 0.3 still needs node images: the user builds them on a machine with internet access.

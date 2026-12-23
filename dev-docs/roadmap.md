@@ -17,7 +17,14 @@ upgrades and tested recovery after a disaster. Everything else stays in
 | [v0.2.0](https://github.com/michalmedvecky/kurnik/milestone/2) | Web console and managed monitoring (spec section 13a); kurnik as a Proxmox VM appliance, shipped as a qcow2 image (proposal 0002, [#112](https://github.com/michalmedvecky/kurnik/pull/112)) | A tenant user who has never used `kubectl` creates a cluster, sees its health and gets an alert; the appliance image is imported into a nested Proxmox in CI, set up and upgraded |
 | [v0.3.0](https://github.com/michalmedvecky/kurnik/milestone/3) | Day 2: etcd backup and restore of workload clusters, `kurnik backup` and `kurnik restore` of the management cluster, moving a running cluster to a newer class release (#101), kubeconfig with a limited lifetime, the appliance as an OVA (#137), the offline bundle ([#231](https://github.com/michalmedvecky/kurnik/issues/231)) | An installation and an upgrade pass with egress blocked; the end-to-end suite destroys and restores the management cluster and a workload cluster; a cluster moves from an older class release without an outage |
 | [v0.4.0](https://github.com/michalmedvecky/kurnik/milestone/4) | Stabilisation: `kurnik.run/v1beta1` with conversion webhooks, Flatcar as the default node OS, upgrade from release N-1 to N in CI, import into Rancher with Rancher Turtles, CIS results per release; optional add-ons and an events view in the console if time allows | No incompatible API change during the 0.4 line; upgrade from 0.3 to 0.4 without manual steps |
-| [v1.0.0](https://github.com/michalmedvecky/kurnik/milestone/5) | `kurnik.run/v1`, measured limits, security review. Before it, in this or an earlier release: the management cluster on Proxmox (#232), `standard-ha` with HA registration and anti-affinity (#233), shared LVM as a supported storage (#234) ([decision 0041](decisions/0041-scope-of-0.1.md)) | The criteria below |
+| [v1.0.0](https://github.com/michalmedvecky/kurnik/milestone/5) | `kurnik.run/v1`, measured limits, security review | The criteria below |
+
+After 0.1, release not chosen yet ([decision 0041](decisions/0041-scope-of-0.1.md)):
+the management cluster on Proxmox
+([#232](https://github.com/michalmedvecky/kurnik/issues/232)), and
+`standard-ha` with HA registration and anti-affinity
+([#233](https://github.com/michalmedvecky/kurnik/issues/233)). Shared LVM
+becomes a supported storage when the tests of #234 pass.
 
 ## Criteria for 1.0
 
@@ -25,8 +32,8 @@ upgrades and tested recovery after a disaster. Everything else stays in
   long ahead it is announced.
 - Upgrade from the last 0.x release and between 1.x minor releases runs in CI,
   on the nested Proxmox and on hardware.
-- The suite has run on a Proxmox cluster of several nodes with shared LVM: a
-  host is powered off, and clusters and volumes come back without a person.
+- The suite passes on a Proxmox cluster of several nodes with shared LVM
+  ([#234](https://github.com/michalmedvecky/kurnik/issues/234)).
 - Recovery after losing the management cluster, hosted clusters included, is
   part of the end-to-end suite.
 - No carried patch without a decision: merged upstream, or a fork decided
