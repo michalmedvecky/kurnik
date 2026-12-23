@@ -49,9 +49,10 @@ func classMetadata() *metav1.PartialObjectMetadata {
 	return cc
 }
 
-// newestClasses maps each class release installed to the newest one of its
-// family, itself included. A class without a family or release is not in it.
-func newestClasses(ctx context.Context, r client.Reader) (map[string]string, error) {
+// newerClasses maps each class installed to the newest release of its family,
+// when that is newer than its own. A class without a family or release, such
+// as an administrator's own, is not in it.
+func newerClasses(ctx context.Context, r client.Reader) (map[string]string, error) {
 	all := &metav1.PartialObjectMetadataList{}
 	all.SetGroupVersionKind(gvkClusterClass.GroupVersion().WithKind("ClusterClassList"))
 	if err := r.List(ctx, all, client.InNamespace(SystemNamespace)); err != nil {
@@ -64,17 +65,33 @@ func newestClasses(ctx context.Context, r client.Reader) (map[string]string, err
 		if family == "" || !semver.IsValid(release) || !cc.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if n := newest[family]; n == nil || semver.Compare(release, n.Labels[LabelRelease]) > 0 {
+		if n := newest[family]; n == nil || newerClass(cc, n) {
 			newest[family] = cc
 		}
 	}
 	out := map[string]string{}
 	for _, cc := range all.Items {
-		if n := newest[cc.Labels[LabelClassFamily]]; n != nil && semver.IsValid(cc.Labels[LabelRelease]) {
+		if n := newest[cc.Labels[LabelClassFamily]]; n != nil && semver.IsValid(cc.Labels[LabelRelease]) &&
+			semver.Compare(n.Labels[LabelRelease], cc.Labels[LabelRelease]) > 0 {
 			out[cc.Name] = n.Name
 		}
 	}
 	return out, nil
+}
+
+// newerClass orders releases. Of two with the same number kurnik's own counts,
+// not a copy, and then the first by name: the order of a list is random.
+func newerClass(a, b *metav1.PartialObjectMetadata) bool {
+	if c := semver.Compare(a.Labels[LabelRelease], b.Labels[LabelRelease]); c != 0 {
+		return c > 0
+	}
+	own := func(cc *metav1.PartialObjectMetadata) bool {
+		return cc.Name == cc.Labels[LabelClassFamily]+"-"+cc.Labels[LabelRelease]
+	}
+	if own(a) != own(b) {
+		return own(a)
+	}
+	return a.Name < b.Name
 }
 
 // oneClusterPerTenant maps a changed ClusterClass to one Cluster in each
@@ -113,7 +130,7 @@ func (c ClassCollector) Collect(ch chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	// Without an answer the series is missing; the other metrics still go out.
-	newest, err := newestClasses(ctx, c.Reader)
+	newer, err := newerClasses(ctx, c.Reader)
 	if err != nil {
 		logf.Log.Error(err, "classes not read for kurnik_clusters")
 		return
@@ -130,8 +147,7 @@ func (c ClassCollector) Collect(ch chan<- prometheus.Metric) {
 		count[class]++
 	}
 	for class, n := range count {
-		newer := newest[class]
 		ch <- prometheus.MustNewConstMetric(clustersPerClass, prometheus.GaugeValue, float64(n),
-			class, strconv.FormatBool(newer != "" && newer != class))
+			class, strconv.FormatBool(newer[class] != ""))
 	}
 }

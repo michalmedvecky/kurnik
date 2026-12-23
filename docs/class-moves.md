@@ -94,12 +94,24 @@ newer release to go to, as `cluster class → newer class`:
 kubectl get tenants -o go-template='{{range .items}}{{$t := .metadata.name}}{{range .status.clusters}}{{if .newerClass}}{{$t}}/{{.name}} {{.class}} → {{.newerClass}}{{"\n"}}{{end}}{{end}}{{end}}'
 ```
 
-A tenant's owner sees the same for their tenant. `newerClass` is the newest
-release installed; whether your cluster can move there is said when you try.
-Clusters of a class `hosted-*` are listed too, although they cannot move yet.
+`newerClass` is the newest release installed; whether a cluster can move there
+is said when its owner tries. Clusters of a class `hosted-*` are listed too,
+although they cannot move yet. A cluster is off the list as soon as its move
+starts: the condition `ClassMove` says whether it has finished.
 
-The operator's metrics count the clusters of each class:
-`kurnik_clusters{class="standard-v0.5.0",outdated="true"} 2`.
+A tenant's owner reads the same of their own tenant:
+
+```shell
+kubectl get tenant team-a \
+  -o jsonpath='{range .status.clusters[*]}{.name}{" "}{.class}{" "}{.newerClass}{"\n"}{end}'
+```
+
+The operator's metrics count the clusters of each class, for example
+`kurnik_clusters{class="standard-v0.5.0",outdated="true"} 2`. kurnik does not
+scrape them. If you run a Prometheus in the management cluster, let it read
+`https://kurnik-controller-manager-metrics-service.kurnik-system:8443/metrics`
+with the token of a service account bound to the ClusterRole
+`kurnik-metrics-reader`. The certificate there is self-signed.
 
 ## For the administrator: remove old releases
 

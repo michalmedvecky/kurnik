@@ -54,6 +54,8 @@ func TestClustersBehindTheirClass(t *testing.T) {
 		// v0.10.0 is newer than v0.9.0, though not by its letters.
 		classRelease("standard-v0.9.0", "standard", "v0.9.0"),
 		classRelease("standard-v0.10.0", "standard", "v0.10.0"),
+		// An administrator's copy of a release makes nobody older.
+		classRelease("a-copy", "standard", "v0.10.0"),
 		classRelease("hosted-v0.2.0", "hosted", "v0.2.0"),
 		classRelease("own", "", ""),
 		clusterOfClass("team-a", "a-old", "standard-v0.9.0"),

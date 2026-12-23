@@ -182,7 +182,8 @@ type TenantClusterStatus struct {
 	// +optional
 	Class string `json:"class,omitempty"`
 	// NewerClass is the newest installed release of the cluster's class;
-	// empty when the cluster has it.
+	// empty when the cluster has it, and when the class has no releases or is
+	// not installed.
 	// +optional
 	NewerClass string `json:"newerClass,omitempty"`
 	// +optional

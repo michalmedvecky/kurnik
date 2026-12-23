@@ -49,11 +49,11 @@ func (r *ClusterReconciler) writeUsage(ctx context.Context, tenantName, ns strin
 	if err := reader.List(ctx, all, client.InNamespace(ns)); err != nil {
 		return err
 	}
-	newest, err := newestClasses(ctx, r.Client)
+	newer, err := newerClasses(ctx, r.Client)
 	if err != nil {
 		return err
 	}
-	clusters, reserved := tenantClusters(all.Items, newest)
+	clusters, reserved := tenantClusters(all.Items, newer)
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var t kurnikv1.Tenant
 		if err := reader.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
@@ -82,17 +82,15 @@ func (r *ClusterReconciler) writeUsage(ctx context.Context, tenantName, ns strin
 }
 
 // tenantClusters lists the clusters of a tenant namespace by name, with the
-// sum of what the granted ones reserve. newest is what newestClasses returns.
-func tenantClusters(items []unstructured.Unstructured, newest map[string]string) ([]kurnikv1.TenantClusterStatus, kurnikv1.Quota) {
+// sum of what the granted ones reserve. newer is what newerClasses returns.
+func tenantClusters(items []unstructured.Unstructured, newer map[string]string) ([]kurnikv1.TenantClusterStatus, kurnikv1.Quota) {
 	reserved, _ := grantedSoFar(items, "")
 	out := make([]kurnikv1.TenantClusterStatus, 0, len(items))
 	for _, c := range items {
 		ann := c.GetAnnotations()
 		s := kurnikv1.TenantClusterStatus{Name: c.GetName(), Granted: ann[AnnotationGranted] == valueTrue}
 		s.Class, _, _ = unstructured.NestedString(c.Object, "spec", "topology", "classRef", "name")
-		if n := newest[s.Class]; n != s.Class {
-			s.NewerClass = n
-		}
+		s.NewerClass = newer[s.Class]
 		if s.Granted {
 			var q kurnikv1.Quota
 			if json.Unmarshal([]byte(ann[AnnotationReserved]), &q) == nil {

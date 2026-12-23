@@ -247,7 +247,8 @@ spec:
                     newerClass:
                       description: |-
                         NewerClass is the newest installed release of the cluster's class;
-                        empty when the cluster has it.
+                        empty when the cluster has it, and when the class has no releases or is
+                        not installed.
                       type: string
                     reason:
                       description: |-
