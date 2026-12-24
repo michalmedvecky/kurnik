@@ -27,6 +27,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -52,6 +54,8 @@ type VolumeAPI interface {
 // request gives only the volume ID.
 type VolumeDeletionReconciler struct {
 	client.Client
+	// Live reads past the cache.
+	Live     client.Reader
 	Recorder record.EventRecorder
 	// Proxmox returns the platform client; nil means platformClient.
 	Proxmox func(ctx context.Context, env *kurnikv1.ProxmoxEnvironment) (VolumeAPI, error)
@@ -66,6 +70,30 @@ type errRefused struct{ why string }
 
 func (e errRefused) Error() string { return e.why }
 
+// errVoid is a request that counts no longer: its cluster is being deleted,
+// or gone. What the cluster says of its volumes after that decides which of
+// them stay (decision 0045), and this request may be older.
+type errVoid struct{ gone bool }
+
+func (e errVoid) Error() string { return "the cluster that asked is being deleted or gone" }
+
+// stands returns errVoid unless the cluster that asked may still have its
+// volumes deleted.
+func (r *VolumeDeletionReconciler) stands(ctx context.Context, ns, cluster string) error {
+	c := &unstructured.Unstructured{}
+	c.SetGroupVersionKind(gvkCluster)
+	err := r.Live.Get(ctx, client.ObjectKey{Namespace: ns, Name: cluster}, c)
+	switch {
+	case apierrors.IsNotFound(err):
+		return errVoid{gone: true}
+	case err != nil:
+		return err
+	case !c.GetDeletionTimestamp().IsZero():
+		return errVoid{}
+	}
+	return nil
+}
+
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;update;patch;delete
 
 // Reconcile carries out one request.
@@ -77,8 +105,16 @@ func (r *VolumeDeletionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if cm.Labels[volumeguard.LabelVolumeDelete] == "" {
 		return ctrl.Result{}, nil
 	}
-	id := cm.Data[volumeguard.KeyVolumeID]
-	err := r.deleteVolume(ctx, cm.Namespace, id)
+	id, cluster := cm.Data[volumeguard.KeyVolumeID], cm.Labels[volumeguard.LabelVolumeDelete]
+	err := r.deleteVolume(ctx, cm.Namespace, cluster, id)
+	if void, ok := errors.AsType[errVoid](err); ok {
+		// The cleanup removes the requests of a cluster that is being
+		// deleted. One without a cluster came too late for that.
+		if void.gone {
+			return ctrl.Result{}, client.IgnoreNotFound(r.Delete(ctx, &cm))
+		}
+		return ctrl.Result{}, nil
+	}
 	var refused errRefused
 	switch {
 	case errors.As(err, &refused):
@@ -109,8 +145,12 @@ func (r *VolumeDeletionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 }
 
 // deleteVolume deletes volume id, region/zone/storage/disk, of the tenant
-// whose namespace ns is. A volume that is gone already is no error.
-func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, id string) error {
+// whose namespace ns is, for a cluster of that namespace. A volume that is
+// gone already is no error.
+func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, cluster, id string) error {
+	if err := r.stands(ctx, ns, cluster); err != nil {
+		return err
+	}
 	t, env, err := tenantOfNamespace(ctx, r.Client, ns)
 	if err != nil {
 		return err
@@ -154,6 +194,10 @@ func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, id stri
 		// The CSI provisioner deletes only detached volumes; a VM that
 		// still holds this one is a request to retry, not to refuse.
 		return fmt.Errorf("volume %s is still attached to VM %d", volid, vm)
+	}
+	// Asked again, as late as possible: the checks above take a while.
+	if err := r.stands(ctx, ns, cluster); err != nil {
+		return err
 	}
 	// Through the cluster's placeholder VM, the volume's owner: that needs
 	// no right on the whole storage (decision 0030, point 3).

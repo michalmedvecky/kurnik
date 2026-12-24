@@ -191,6 +191,7 @@ spec:
 
 	// Nothing stays: VMs, DataStore, etcd and its volume.
 	l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
+	l.policiesWereRead("app")
 	if left, err := poolMembers(ctx, px, pool); err != nil || len(left) > 0 {
 		t.Errorf("pool %s after the cluster is gone: %+v %v", pool, left, err)
 	}

@@ -507,6 +507,7 @@ spec:
 	}
 	l.retainedVolumeCheck("app", wl)
 	l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
+	l.policiesWereRead("app")
 	if ph := placeholder(); ph != nil {
 		t.Errorf("placeholder VM %s is left after the cluster: %+v", vmid, ph)
 	}
@@ -1155,6 +1156,23 @@ spec:
 	})
 	if out, err := wl("", "delete", "pv", "e2e-foreign", "--wait=true", "--timeout=3m"); err != nil {
 		l.t.Errorf("deleting the foreign PersistentVolume: %v\n%s", err, out)
+	}
+}
+
+// policiesWereRead expects that a deleted cluster still told kurnik the
+// reclaim policies of its volumes while its machines went away (decision
+// 0045): without an answer kurnik cannot tell which volumes to delete.
+func (l *lab) policiesWereRead(cluster string) {
+	l.t.Helper()
+	out := l.must("", "-n", l.ns, "get", "events", "--field-selector", "involvedObject.kind=Cluster,involvedObject.name="+cluster,
+		"-o", `jsonpath={range .items[*]}{.reason}: {.message}{"\n"}{end}`)
+	for line := range strings.Lines(out) {
+		if strings.HasPrefix(line, "VolumePolicies") {
+			l.t.Log(strings.TrimSpace(line))
+		}
+	}
+	if !strings.Contains(out, "VolumePoliciesRead: ") || strings.Contains(out, "VolumePoliciesUnknown: ") {
+		l.t.Errorf("cluster %s was not asked for the policies of its volumes in time:\n%s", cluster, out)
 	}
 }
 

@@ -36,9 +36,26 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
+// workloadAPI serves a cluster's API, and returns its address and the
+// kubeconfig Secret of the cluster web in tenant-a.
+func workloadAPI(t *testing.T, h http.HandlerFunc) (*url.URL, *corev1.Secret) {
+	t.Helper()
+	srv := httptest.NewTLSServer(h)
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+	return u, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web-kubeconfig"},
+		Data: map[string][]byte{"value": []byte(`{"apiVersion":"v1","kind":"Config","current-context":"a",` +
+			`"contexts":[{"name":"a","context":{"cluster":"c","user":"u"}}],"users":[{"name":"u","user":{}}],` +
+			`"clusters":[{"name":"c","cluster":{"server":"https://example.com","certificate-authority-data":"` + ca + `"}}]}`)}}
+}
+
 func TestRetainedVolumes(t *testing.T) {
 	status := http.StatusOK
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	u, kubeconfig := workloadAPI(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(status)
 		pv := func(policy, handle string) string {
 			return fmt.Sprintf(`{"spec":{"persistentVolumeReclaimPolicy":%q,"csi":{"driver":%q,"volumeHandle":%q}}}`, policy, csiDriver, handle)
@@ -47,18 +64,8 @@ func TestRetainedVolumes(t *testing.T) {
 		_, _ = io.WriteString(w, `{"items":[`+pv("Retain", "r//san/vm-7390-pvc-a")+","+pv("Retain", "r//san/vm-99999-pvc-b")+","+
 			pv("Retain", "r//san/vm-73901-pvc-c")+","+pv("Delete", "r//san/vm-7390-pvc-d")+","+
 			strings.ReplaceAll(pv("Retain", "r//san/vm-7390-pvc-eESC[2J"), "ESC", `\u001b`)+`]}`)
-	}))
-	defer srv.Close()
-	u, err := url.Parse(srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 	port, _ := strconv.ParseInt(u.Port(), 10, 64)
-	ca := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
-	kubeconfig := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web-kubeconfig"},
-		Data: map[string][]byte{"value": []byte(`{"apiVersion":"v1","kind":"Config","current-context":"a",` +
-			`"contexts":[{"name":"a","context":{"cluster":"c","user":"u"}}],"users":[{"name":"u","user":{}}],` +
-			`"clusters":[{"name":"c","cluster":{"server":"https://example.com","certificate-authority-data":"` + ca + `"}}]}`)}}
 	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(kubeconfig).Build()
 	v := NewRetainedVolumes(cl)
 

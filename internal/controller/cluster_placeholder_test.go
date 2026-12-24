@@ -123,6 +123,11 @@ func placeholderWorld(t *testing.T, deleting bool) (client.Client, *unstructured
 		objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: SecretName(comp)},
 			Data: map[string][]byte{"url": []byte("https://192.0.2.10:8006"), "token": []byte("t"), "secret": []byte("s")}})
 	}
+	if deleting {
+		objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: volumePoliciesName("web"),
+			OwnerReferences: []metav1.OwnerReference{{UID: c.GetUID()}}},
+			Data: map[string][]byte{keyPolicies: []byte(`{"answered":true}`)}})
+	}
 	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
 	return cl, c
 }
@@ -188,6 +193,25 @@ func TestClusterDeletionDeletesPlaceholder(t *testing.T) {
 	// The next cluster on this VMID wakes the tenant again.
 	if _, seen := r.woken.Load(7390); seen {
 		t.Error("the deleted placeholder's VMID is still marked as woken")
+	}
+}
+
+// Nothing is deleted before the cluster was asked for its volumes' policies.
+func TestClusterDeletionWaitsForPolicies(t *testing.T) {
+	cl, c := placeholderWorld(t, true)
+	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: volumePoliciesName("web")}}
+	if err := cl.Get(t.Context(), client.ObjectKeyFromObject(s), s); err != nil {
+		t.Fatal(err)
+	}
+	// Another cluster's of the same name do not count.
+	s.OwnerReferences[0].UID = "uid-before"
+	if err := cl.Update(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	ph := &fakePlaceholders{}
+	res, err := reconcileWith(t, cl, c, ph, record.NewFakeRecorder(10))
+	if err != nil || res.RequeueAfter == 0 || len(ph.deleted) != 0 {
+		t.Errorf("res %+v, err %v, deleted %v", res, err, ph.deleted)
 	}
 }
 
