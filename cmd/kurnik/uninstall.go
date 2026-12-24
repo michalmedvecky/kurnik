@@ -195,7 +195,8 @@ func (o uninstallOptions) retainWarnings(ctx string, clusters []string) (warning
 		case strings.Contains(msg, "[RetainedVolumes]"):
 			warnings = append(warnings, c+" has volumes with reclaim policy Retain; uninstall deletes them too")
 		case strings.Contains(msg, "[VolumesUnknown]"):
-			warnings = append(warnings, c+" does not say whether it has volumes with reclaim policy Retain; uninstall deletes all")
+			warnings = append(warnings, c+" does not say whether it has volumes with reclaim policy Retain; "+
+				"uninstall deletes all")
 		}
 	}
 	return warnings

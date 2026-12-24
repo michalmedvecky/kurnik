@@ -118,7 +118,8 @@ func TestUninstallRetainWarnings(t *testing.T) {
 		"-n tenant-a delete clusters.cluster.x-k8s.io web --dry-run=server": "refused: [RetainedVolumes] Cluster",
 		"-n tenant-a delete clusters.cluster.x-k8s.io db --dry-run=server":  "refused: [VolumesUnknown] Cluster"}, "")
 	got := (uninstallOptions{}).retainWarnings("kind-kurnik", []string{"tenant-a/web", "tenant-a/db", "tenant-a/plain"})
-	if len(got) != 2 || !strings.HasPrefix(got[0], "tenant-a/web has ") || !strings.HasPrefix(got[1], "tenant-a/db does not say ") {
+	if len(got) != 2 || !strings.HasPrefix(got[0], "tenant-a/web has ") ||
+		!strings.HasPrefix(got[1], "tenant-a/db does not say ") {
 		t.Errorf("%q", got)
 	}
 }
