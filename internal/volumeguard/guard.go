@@ -97,21 +97,32 @@ var refusedParams = []string{"replicate", "replicateSchedule", "replicateZones",
 func Refused(attribute string) bool { return slices.Contains(refusedParams, attribute) }
 
 // params checks the storage a StorageClass names, if it names one, and
-// refuses what would reach past it. Values go into Proxmox option strings,
-// so they may not carry a separator.
+// refuses what would reach past it. A VolumeAttributesClass has the same
+// parameters, as far as a volume can change.
 func (p Policy) params(params map[string]string) error {
-	for k, v := range params {
+	for k := range params {
 		if slices.Contains(refusedParams, k) {
-			return status.Errorf(codes.InvalidArgument, "the StorageClass parameter %s is not allowed by kurnik's volume guard; "+
-				"remove it from the StorageClass", k)
+			return status.Errorf(codes.InvalidArgument, "the parameter %s is not allowed by kurnik's volume guard; "+
+				"remove it from the StorageClass or VolumeAttributesClass", k)
 		}
-		if strings.ContainsAny(v, ",=;\n") {
-			return status.Errorf(codes.InvalidArgument, "the StorageClass parameter %s=%q holds a separator (, = ;) and is "+
-				"refused by kurnik's volume guard", k, v)
-		}
+	}
+	if err := plain(params); err != nil {
+		return err
 	}
 	if s, ok := params[ParamStorage]; ok {
 		return p.storage(s)
+	}
+	return nil
+}
+
+// plain refuses values with a separator: the plugin copies some of them as they
+// are into a Proxmox option string, where they would add options of their own.
+func plain(options map[string]string) error {
+	for k, v := range options {
+		if strings.ContainsAny(v, ",=;\n") {
+			return status.Errorf(codes.InvalidArgument, "%s=%q of a StorageClass, VolumeAttributesClass or PersistentVolume holds "+
+				"a separator (, = ;) and is refused by kurnik's volume guard", k, v)
+		}
 	}
 	return nil
 }
@@ -204,8 +215,10 @@ func requested(r *csi.CapacityRange) (int64, error) {
 
 // CreateVolume checks the storage and the source of the new volume.
 func (c *Controller) CreateVolume(ctx context.Context, r *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
-	if err := c.Policy.params(r.GetParameters()); err != nil {
-		return nil, err
+	for _, params := range []map[string]string{r.GetParameters(), r.GetMutableParameters()} {
+		if err := c.Policy.params(params); err != nil {
+			return nil, err
+		}
 	}
 	var source string
 	if src := r.GetVolumeContentSource(); src != nil {
@@ -279,6 +292,9 @@ func (c *Controller) ControllerPublishVolume(ctx context.Context, r *csi.Control
 		err = c.Retained.free(ctx, id, &kept[0], r.GetNodeId())
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := plain(r.GetVolumeContext()); err != nil {
 		return nil, err
 	}
 	// Turned on, the plugin would move the VM that owns the volume. The plugin
@@ -414,6 +430,9 @@ func (c *Controller) ControllerGetVolume(ctx context.Context, r *csi.ControllerG
 // ControllerModifyVolume checks the volume.
 func (c *Controller) ControllerModifyVolume(ctx context.Context, r *csi.ControllerModifyVolumeRequest) (*csi.ControllerModifyVolumeResponse, error) {
 	if err := c.may(ctx, r.GetVolumeId()); err != nil {
+		return nil, err
+	}
+	if err := c.Policy.params(r.GetMutableParameters()); err != nil {
 		return nil, err
 	}
 	return c.Next.ControllerModifyVolume(ctx, r)

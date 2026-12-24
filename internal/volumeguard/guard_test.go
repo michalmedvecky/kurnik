@@ -201,6 +201,23 @@ func TestController(t *testing.T) {
 			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san", "cache": "none,file=x"}})
 			return err
 		}, false},
+		{"create with a separator in a mutable value", func(c *Controller) error {
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
+				MutableParameters: map[string]string{"discard": "on,file=x"}})
+			return err
+		}, false},
+		{"modify with a separator in a value", func(c *Controller) error {
+			_, err := c.ControllerModifyVolume(ctx, &csi.ControllerModifyVolumeRequest{VolumeId: own, MutableParameters: map[string]string{"discard": "on,file=x"}})
+			return err
+		}, false},
+		{"modify with plain values", func(c *Controller) error {
+			_, err := c.ControllerModifyVolume(ctx, &csi.ControllerModifyVolumeRequest{VolumeId: own, MutableParameters: map[string]string{"backup": "true", "diskIOPS": "500"}})
+			return err
+		}, true},
+		{"attach with a separator in an attribute", func(c *Controller) error {
+			_, err := c.ControllerPublishVolume(ctx, &csi.ControllerPublishVolumeRequest{VolumeId: own, VolumeContext: map[string]string{"cache": "none,file=x"}})
+			return err
+		}, false},
 		{"snapshot onto another storage", func(c *Controller) error {
 			_, err := c.CreateSnapshot(ctx, &csi.CreateSnapshotRequest{Name: "snap", SourceVolumeId: own, Parameters: map[string]string{"storage": "local-lvm"}})
 			return err
