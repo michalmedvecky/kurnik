@@ -43,4 +43,13 @@ if kubectl auth can-i "${as[@]}" list etcdsnapshots.kurnik.run -n tenant-team-c 
   echo "an owner can list another tenant's backups" >&2
   exit 1
 fi
+kubectl patch "${as[@]}" --dry-run=server retainedvolumes.kurnik.run vm-100091-pvc-0a1b -n tenant-team-a \
+  --type merge -p '{"spec":{"clusterName":"web"}}' >/dev/null
+kubectl delete "${as[@]}" --dry-run=server retainedvolumes.kurnik.run vm-100091-pvc-0a1b -n tenant-team-a >/dev/null
+for verb in list patch delete; do
+  if kubectl auth can-i "${as[@]}" "$verb" retainedvolumes.kurnik.run -n tenant-team-c >/dev/null 2>&1; then
+    echo "an owner can $verb another tenant's retained volumes" >&2
+    exit 1
+  fi
+done
 echo "owner view: ok"

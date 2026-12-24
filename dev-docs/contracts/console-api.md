@@ -38,6 +38,7 @@ the product owner decided.
 | Who | Object | Fields |
 | --- | --- | --- |
 | Tenant owner | `Cluster` (`cluster.x-k8s.io/v1beta2`) in `tenant-<tenant>`: create, update, delete | `metadata.name`; `spec.topology.classRef.name`; `spec.topology.classRef.namespace`, always `kurnik-system`; `spec.topology.version`; `spec.topology.controlPlane.replicas` and variable `controlPlaneSize`, neither for a class `hosted-*`; variable `nodeOS` ([decision 0036](../decisions/0036-node-os-variable.md)); `spec.topology.workers.machineDeployments[]`: `class`, `name`, `replicas`, the autoscaler annotations `cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size` and `-max-size`, the override of `workerSize`; to delete a cluster with volumes to keep (reasons `RetainedVolumes` and `VolumesUnknown`), the annotation `kurnik.run/allow-delete-with-retained-volumes`; to restore a cluster, the annotations `kurnik.run/etcd-restore-snapshot` and `kurnik.run/etcd-restore-confirm`, and to change its backup schedule `kurnik.run/etcd-backup-every-hours` and `kurnik.run/etcd-backup-keep` ([decision 0039](../decisions/0039-workload-etcd-backup.md)) |
+| Tenant owner | `RetainedVolume` (`kurnik.run/v1alpha1`) in `tenant-<tenant>`: update, delete ([decision 0045](../decisions/0045-retained-volumes.md)) | `spec.clusterName` |
 | Platform administrator | `Tenant` (`kurnik.run/v1alpha1`) | the whole `spec` |
 | Platform administrator | `ProxmoxEnvironment` | nothing in the first console; read only |
 
@@ -55,6 +56,7 @@ this from a tenant owner; the console does not offer it.
 | Nodes | `Machine` `status.nodeRef`, `status.phase`, `status.conditions`, `spec.infrastructureRef` | owners, administrators |
 | Problems, history | `Event`s on the `Cluster` and its machines, with the operator's reasons | owners, administrators |
 | Backups | `EtcdSnapshot` spec; the `Cluster`'s condition `EtcdBackup` ([decision 0039](../decisions/0039-workload-etcd-backup.md)) | owners, administrators |
+| Retained volumes | `RetainedVolume` spec; `status.fromClusterName`, `claimNamespace`, `claimName`, `sizeGiB`, `clusterName`, `releasingSince`, condition `Ready` | owners, administrators |
 | Tenant | `Tenant` spec, `status.conditions`, `status.namespace`, `status.proxmox` | administrators (owners with C4) |
 | Environment | `ProxmoxEnvironment` spec, `status.proxmoxVersion`, `status.nodes`, conditions | administrators |
 
@@ -77,6 +79,7 @@ status:
     measured: { vcpus: 44, memoryGiB: 88, diskGiB: 720 }                  # what runs on Proxmox (spec 3.3, item 5)
     measuredTime: "2026-12-16T14:05:00Z"
     formerStoragesGiB: 0                                                  # volumes on storages the tenant no longer has (decision 0045)
+    retainedVolumesGiB: 120                                               # of measured: the tenant's RetainedVolumes (decision 0045)
 ```
 
 `reserved` is the number the grant and admission decide with. A failed

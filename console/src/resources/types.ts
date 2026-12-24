@@ -101,6 +101,8 @@ export interface TenantStatus {
     reserved: Quota;
     measured?: MeasuredUsage;
     measuredTime?: string;
+    /** Of measured: the volumes that outlived their cluster. */
+    retainedVolumesGiB?: number;
   };
 }
 
@@ -110,6 +112,26 @@ export interface TenantObject {
   metadata: ObjectMeta;
   spec: TenantSpec;
   status?: TenantStatus;
+}
+
+/** A volume that outlived the cluster it was made in (decision 0045). */
+export interface RetainedVolumeObject {
+  apiVersion?: string;
+  kind?: string;
+  metadata: ObjectMeta;
+  /** clusterName: the cluster of the tenant that is to have the volume. */
+  spec?: { clusterName?: string };
+  status?: {
+    conditions?: Condition[];
+    fromClusterName?: string;
+    claimNamespace?: string;
+    claimName?: string;
+    sizeGiB?: number;
+    /** The cluster that has the volume now. */
+    clusterName?: string;
+    /** Set while the volume leaves that cluster. */
+    releasingSince?: string;
+  };
 }
 
 /** A stored snapshot of a cluster's etcd (decision 0039); read only. */

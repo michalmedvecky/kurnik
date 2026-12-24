@@ -492,6 +492,11 @@ spec:
                     - memoryGiB
                     - vcpus
                     type: object
+                  retainedVolumesGiB:
+                    description: |-
+                      RetainedVolumesGiB is the share of the tenant's RetainedVolumes, those
+                      that another cluster has now included. Measured has them too.
+                    type: integer
                 required:
                 - reserved
                 type: object
