@@ -119,28 +119,57 @@ func (v *RetainedVolumes) turn(ctx context.Context, namespace string) (done func
 		}
 	}()
 	for {
-		v.mu.Lock()
-		if !v.tenants[namespace] {
-			select {
-			case v.asking <- struct{}{}:
-				v.tenants[namespace] = true
-				v.mu.Unlock()
-				return func() {
-					v.mu.Lock()
-					defer v.mu.Unlock()
-					delete(v.tenants, namespace)
-					<-v.asking
-				}, nil
-			default:
-			}
+		if done := v.turnNow(namespace); done != nil {
+			return done, nil
 		}
-		v.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return nil, errBusy
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+}
+
+// turnNow is turn without waiting: nil when it is not the cluster's turn.
+func (v *RetainedVolumes) turnNow(namespace string) (done func()) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.tenants[namespace] {
+		return nil
+	}
+	select {
+	case v.asking <- struct{}{}:
+	default:
+		return nil
+	}
+	v.tenants[namespace] = true
+	return func() {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		delete(v.tenants, namespace)
+		<-v.asking
+	}
+}
+
+// networkAnswer bounds the question to a node.
+const networkAnswer = 3 * time.Second
+
+// NetworkUp returns nil when Cilium has set up the network of c's node. It
+// does not wait for its turn: the caller has few workers for all tenants, and
+// one tenant's clusters must not take them all.
+func (v *RetainedVolumes) NetworkUp(ctx context.Context, c *unstructured.Unstructured, node string) error {
+	ctx, cancel := context.WithTimeout(ctx, networkAnswer)
+	defer cancel()
+	done := v.turnNow(c.GetNamespace())
+	if done == nil {
+		return errBusy
+	}
+	defer done()
+	config, err := v.access(ctx, c)
+	if err != nil {
+		return err
+	}
+	return etcdsnapshot.NodeNetworkUp(ctx, config, node)
 }
 
 // Of names the cluster's disks on Proxmox that stay when it is deleted (see

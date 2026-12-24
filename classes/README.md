@@ -36,8 +36,8 @@ address (Cilium L2 announcements), and a node that just goes leaves it silent
 until a lease runs out. Its add-on set therefore keeps control-plane nodes
 and leaving workers from announcing. Workers carry a Cluster API pre-drain
 hook: when a Machine is deleted, the operator (`address-handover`) waits until
-the cluster's other workers have been `Ready` for 45 seconds (3 minutes at
-most), because a node that has just joined can take an address before its
+the cluster's other workers have been `Ready` for 45 seconds and Cilium on them
+answers on its health port (5 minutes at most), because a node that has just joined can take an address before its
 network answers for it. Then it labels the Machine
 `node.cluster.x-k8s.io/kurnik-leaving`, Cluster API copies the label to the
 node, and after 10 seconds the operator removes the hook and the drain

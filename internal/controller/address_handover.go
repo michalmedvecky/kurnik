@@ -29,6 +29,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
@@ -52,15 +53,21 @@ const (
 	// another node takes them at its next try, every 2 seconds.
 	addressHandover = 10 * time.Second
 	// nodeSettle is how long a node must have been Ready before it takes
-	// addresses, and before a leaving one gives them up. Cilium's agent stands for the leases as
-	// soon as it starts, before its programs answer on the node's network
-	// device: a node that wins one then keeps the address silent, for up to
-	// 24 seconds after the node was Ready in CI (issue #176).
+	// addresses, and before a leaving one gives them up. A node is Ready
+	// before Cilium has loaded its programs onto the network device, and an
+	// address it has until then is silent. That took 24 seconds in issue #176
+	// and over two minutes on a busier host (#261), so Cilium is asked too.
 	nodeSettle = 45 * time.Second
+	// settleGiveUp is when a node that is Ready takes addresses although
+	// Cilium did not answer: its port can be closed, and an address that no
+	// node may have is worse.
+	settleGiveUp = 4 * time.Minute
 	// maxSettleWait bounds that wait from the Machine's deletion, so a node
 	// that never gets Ready does not keep another from being removed. Time
-	// in which the operator was down or the cluster paused counts too.
-	maxSettleWait = 3 * time.Minute
+	// in which the operator was down or the cluster paused counts too. It is
+	// longer than settleGiveUp, so that a node which got Ready about when the
+	// old one was deleted has the address before that one gives it up.
+	maxSettleWait = 5 * time.Minute
 	settlePoll    = 5 * time.Second
 )
 
@@ -80,6 +87,8 @@ var gvkMachine = gvkCluster.GroupVersion().WithKind("Machine")
 type AddressHandoverReconciler struct {
 	client.Client
 	Recorder record.EventRecorder
+	// NetworkUp returns nil when the network of the cluster's node works.
+	NetworkUp func(ctx context.Context, cluster *unstructured.Unstructured, node string) error
 	// Now is time.Now, except in tests.
 	Now func() time.Time
 }
@@ -97,7 +106,8 @@ func (r *AddressHandoverReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, nil
 	}
 	// Cluster API copies no label to the node of a paused cluster.
-	if paused, err := r.paused(ctx, m); err != nil || paused {
+	c, paused, err := r.clusterOf(ctx, m)
+	if err != nil || paused {
 		return ctrl.Result{RequeueAfter: addressHandover}, err
 	}
 	now := time.Now
@@ -105,7 +115,7 @@ func (r *AddressHandoverReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		now = r.Now
 	}
 	if !awaitsHandover(m) {
-		return r.settle(ctx, m, now())
+		return r.settle(ctx, m, c, now())
 	}
 	base := client.MergeFrom(m.DeepCopy())
 	since, err := strconv.ParseInt(m.GetLabels()[LabelNodeLeaving], 10, 64)
@@ -145,28 +155,30 @@ func (r *AddressHandoverReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	return ctrl.Result{}, nil
 }
 
-// paused tells whether the Machine or its Cluster is paused.
-func (r *AddressHandoverReconciler) paused(ctx context.Context, m *unstructured.Unstructured) (bool, error) {
+// clusterOf returns the Machine's Cluster, nil when it is gone, and whether
+// one of the two is paused.
+func (r *AddressHandoverReconciler) clusterOf(ctx context.Context, m *unstructured.Unstructured) (*unstructured.Unstructured, bool, error) {
 	if _, found := m.GetAnnotations()[annotationCAPIPaused]; found {
-		return true, nil
+		return nil, true, nil
 	}
 	c := &unstructured.Unstructured{}
 	c.SetGroupVersionKind(gvkCluster)
 	key := client.ObjectKey{Namespace: m.GetNamespace(), Name: m.GetLabels()[LabelClusterName]}
 	if err := r.Get(ctx, key, c); err != nil {
-		return false, client.IgnoreNotFound(err)
+		return nil, false, client.IgnoreNotFound(err)
 	}
-	return clusterPaused(c), nil
+	return c, clusterPaused(c), nil
 }
 
-// settle labels the Machine once its node has been Ready for nodeSettle, or at
-// once when no other worker can have the cluster's addresses.
-func (r *AddressHandoverReconciler) settle(ctx context.Context, m *unstructured.Unstructured, now time.Time) (ctrl.Result, error) {
+// settle labels the Machine once its node has been Ready for nodeSettle and
+// its network works, or at once when no other worker can have the cluster's
+// addresses.
+func (r *AddressHandoverReconciler) settle(ctx context.Context, m, c *unstructured.Unstructured, now time.Time) (ctrl.Result, error) {
 	since, ready := nodeReadySince(m)
 	if !ready {
 		return ctrl.Result{}, nil // The Machine changes when its node is.
 	}
-	if now.Before(since.Add(nodeSettle)) {
+	if now.Before(since.Add(settleGiveUp)) {
 		others, err := r.otherWorkers(ctx, m)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -177,7 +189,14 @@ func (r *AddressHandoverReconciler) settle(ctx context.Context, m *unstructured.
 			_, alive := nodeReadySince(o)
 			return settled && !leaving && alive
 		}) {
-			return ctrl.Result{RequeueAfter: settlePoll}, nil
+			if now.Before(since.Add(nodeSettle)) || c == nil {
+				return ctrl.Result{RequeueAfter: settlePoll}, nil
+			}
+			node, _, _ := unstructured.NestedString(m.Object, "status", "nodeRef", "name")
+			if err := r.NetworkUp(ctx, c, node); err != nil {
+				logf.FromContext(ctx).Info("A new worker takes no addresses yet: nothing says that its network works", "node", node, "reason", printable(brief(err)))
+				return ctrl.Result{RequeueAfter: settlePoll}, nil
+			}
 		}
 	}
 	base := client.MergeFrom(m.DeepCopy())
@@ -274,5 +293,8 @@ func (r *AddressHandoverReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(newMachine(), builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
 			return awaitsHandover(o) || awaitsSettling(o)
 		}))).
+		// A tenant's clusters are asked one at a time, so one that answers
+		// slowly takes one of these and does not hold up other tenants.
+		WithOptions(controller.Options{MaxConcurrentReconciles: questions}).
 		Complete(r)
 }

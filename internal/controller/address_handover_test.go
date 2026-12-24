@@ -17,6 +17,8 @@ limitations under the License.
 package controller
 
 import (
+	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -251,12 +253,19 @@ func TestWorkerSettles(t *testing.T) {
 		return m
 	}
 	settled := worker("web-2", "True", time.Hour, LabelNodeSettled)
+	web := &unstructured.Unstructured{}
+	web.SetGroupVersionKind(gvkCluster)
+	web.SetNamespace("tenant-a")
+	web.SetName("web")
 	for name, tc := range map[string]struct {
 		m, other *unstructured.Unstructured
 		want     bool
 		again    time.Duration
 	}{
 		"ready for long":                         {worker("web-1", "True", 45*time.Second), settled, true, 0},
+		"Cilium is not done":                     {worker("starting", "True", 239*time.Second), settled, false, settlePoll},
+		"Cilium never answers":                   {worker("starting", "True", 4*time.Minute), settled, true, 0},
+		"Cilium is not done on the only one":     {worker("starting", "True", time.Minute), worker("web-2", "Unknown", time.Hour, LabelNodeSettled), true, 0},
 		"just joined":                            {worker("web-1", "True", 44*time.Second), settled, false, settlePoll},
 		"not ready":                              {worker("web-1", "False", time.Hour), settled, false, 0},
 		"the first of the cluster":               {worker("web-1", "True", time.Second), worker("web-2", "True", time.Second), true, 0},
@@ -267,8 +276,14 @@ func TestWorkerSettles(t *testing.T) {
 		"a machine being deleted":                {deleting(worker("web-1", "True", time.Hour)), settled, false, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := fake.NewClientBuilder().WithObjects(tc.m, tc.other).Build()
-			r := &AddressHandoverReconciler{Client: c, Recorder: record.NewFakeRecorder(1), Now: func() time.Time { return now }}
+			c := fake.NewClientBuilder().WithObjects(tc.m, tc.other, web).Build()
+			r := &AddressHandoverReconciler{Client: c, Recorder: record.NewFakeRecorder(1), Now: func() time.Time { return now },
+				NetworkUp: func(_ context.Context, c *unstructured.Unstructured, node string) error {
+					if c.GetName() != "web" || node == "starting" {
+						return errors.New("no answer")
+					}
+					return nil
+				}}
 			key := client.ObjectKeyFromObject(tc.m)
 			res, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
 			if err != nil || res.RequeueAfter != tc.again {

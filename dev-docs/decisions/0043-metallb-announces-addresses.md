@@ -26,6 +26,11 @@ goes silent although the application runs (issue 197).
   worker's Machine the label `node.cluster.x-k8s.io/kurnik-settled` when its node has been `Ready` for 45
   seconds, or at once when no other worker can announce. Cluster API copies it to the node, and only nodes that
   have it announce. It needs no new rights: the operator labels leaving Machines in the same way.
+  - *Since issue #261* the operator also asks Cilium. On a busy host its programs were on the network device
+    only 100 to 140 seconds after the node was `Ready`, and the address was silent for 76 seconds. The API does
+    not show this, but Cilium's agent opens its health port (4240, `/hello`) only after that step, so the
+    operator asks there through the API server's node proxy, with the kubeconfig it already uses. After 4
+    minutes without an answer the worker announces anyway, and a leaving worker waits up to 5 minutes for it.
 
 ## Consequences
 

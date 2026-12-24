@@ -298,8 +298,9 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.AddressHandoverReconciler{
-		Client:   mgr.GetClient(),
-		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
+		Client:    mgr.GetClient(),
+		Recorder:  mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
+		NetworkUp: volumesOf.NetworkUp,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "address-handover")
 		os.Exit(1)
