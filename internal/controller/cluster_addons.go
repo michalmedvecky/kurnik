@@ -357,7 +357,7 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 	}
 	// VolumePolicyReconciler asks the cluster, and gives up in the end.
-	if p, err := readVolumePolicies(ctx, r.Client, c); err != nil {
+	if p, err := settledPolicies(ctx, r.Client, c); err != nil {
 		return ctrl.Result{}, err
 	} else if p == nil {
 		return ctrl.Result{RequeueAfter: policiesRetry}, nil

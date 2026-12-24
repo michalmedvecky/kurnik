@@ -47,6 +47,11 @@ const (
 	policiesTime           = 5 * time.Minute
 	policiesTimeNoMachines = time.Minute
 	policiesRetry          = 5 * time.Second
+	// policiesTurn is how long a cluster waits for its turn among the
+	// tenant's others, and policiesGiveUp when the cleanup goes on without a
+	// stored answer, so that nothing holds a Cluster forever.
+	policiesTurn   = 2 * policiesTime
+	policiesGiveUp = 3 * policiesTime
 	// policiesAnswer bounds one reading of all volumes.
 	policiesAnswer = time.Minute
 
@@ -56,6 +61,8 @@ const (
 	maxPolicies      = 900 << 10
 
 	keyPolicies = "policies.json"
+
+	tooMany = "the cluster has more volumes than kurnik can keep in mind"
 )
 
 // VolumePolicies is what a cluster said about its volumes after its deletion
@@ -66,6 +73,9 @@ type VolumePolicies struct {
 	// reason. Then nothing is known of any disk.
 	Answered bool   `json:"answered"`
 	Why      string `json:"why,omitempty"`
+	// Asked is the deletion of the Cluster that this belongs to: a Cluster
+	// that was moved could have an answer of another time.
+	Asked metav1.Time `json:"asked"`
 	// Disks has the cluster's own disks that a PersistentVolume names, by
 	// their volume ID on Proxmox, storage:disk.
 	Disks map[string]DiskPolicy `json:"disks,omitempty"`
@@ -101,8 +111,8 @@ type VolumeDetails struct {
 // because neither a tenant's owners nor its volume guards can write one.
 func volumePoliciesName(cluster string) string { return cluster + "-volume-policies" }
 
-// readVolumePolicies returns the stored VolumePolicies of this very Cluster,
-// nil when there are none yet.
+// readVolumePolicies returns the stored VolumePolicies of this deletion of
+// this very Cluster, nil when there are none yet.
 func readVolumePolicies(ctx context.Context, r client.Reader, c *unstructured.Unstructured) (*VolumePolicies, error) {
 	var s corev1.Secret
 	err := r.Get(ctx, client.ObjectKey{Namespace: c.GetNamespace(), Name: volumePoliciesName(c.GetName())}, &s)
@@ -116,7 +126,31 @@ func readVolumePolicies(ctx context.Context, r client.Reader, c *unstructured.Un
 	if err := json.Unmarshal(s.Data[keyPolicies], &p); err != nil {
 		return nil, fmt.Errorf("reading Secret %s: %w", s.Name, err)
 	}
+	if d := c.GetDeletionTimestamp(); d == nil || !d.Equal(&p.Asked) {
+		return nil, nil
+	}
 	return &p, nil
+}
+
+// settledPolicies is readVolumePolicies for the cleanup: in the end it
+// returns an answer, if only that nothing is known. In a namespace that is
+// being deleted nothing can be stored, and what was is removed.
+func settledPolicies(ctx context.Context, r client.Reader, c *unstructured.Unstructured) (*VolumePolicies, error) {
+	p, err := readVolumePolicies(ctx, r, c)
+	if p != nil || err != nil {
+		return p, err
+	}
+	var ns corev1.Namespace
+	if err := r.Get(ctx, client.ObjectKey{Name: c.GetNamespace()}, &ns); err != nil {
+		return nil, err
+	}
+	switch {
+	case !ns.DeletionTimestamp.IsZero():
+		return &VolumePolicies{Why: "the namespace is being deleted"}, nil
+	case time.Since(c.GetDeletionTimestamp().Time) > policiesGiveUp:
+		return &VolumePolicies{Why: "the answer could not be stored"}, nil
+	}
+	return nil, nil
 }
 
 func ownedByUID(o, owner client.Object) bool {
@@ -156,7 +190,7 @@ func (r *VolumePolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 	p, err := r.ask(ctx, c)
 	if err != nil {
-		over, terr := r.timeOver(ctx, c)
+		over, terr := r.timeOver(ctx, c, errors.Is(err, errBusy))
 		if terr != nil {
 			return ctrl.Result{}, terr
 		}
@@ -184,13 +218,17 @@ func (r *VolumePolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	return ctrl.Result{}, nil
 }
 
-// timeOver tells whether the cluster was asked for long enough.
-func (r *VolumePolicyReconciler) timeOver(ctx context.Context, c *unstructured.Unstructured) (bool, error) {
+// timeOver tells whether the cluster was asked for long enough, or, if busy,
+// waited for its turn long enough.
+func (r *VolumePolicyReconciler) timeOver(ctx context.Context, c *unstructured.Unstructured, busy bool) (bool, error) {
 	now := time.Now
 	if r.Now != nil {
 		now = r.Now
 	}
 	waited := now().Sub(c.GetDeletionTimestamp().Time)
+	if busy {
+		return waited >= policiesTurn, nil
+	}
 	if waited < policiesTimeNoMachines || waited >= policiesTime {
 		return waited >= policiesTime, nil
 	}
@@ -237,7 +275,7 @@ func (r *VolumePolicyReconciler) ask(ctx context.Context, c *unstructured.Unstru
 		parts := strings.SplitN(strings.Clone(handle), "/", 4)
 		id := parts[2] + ":" + parts[3]
 		d, seen := p.Disks[id]
-		remove := v.Spec.PersistentVolumeReclaimPolicy == corev1.PersistentVolumeReclaimDelete
+		remove := v.Spec.ReclaimPolicy == corev1.PersistentVolumeReclaimDelete
 		if d.Delete = remove && (d.Delete || !seen); !remove && d.Volume == nil {
 			var n int
 			d.Volume, n = volumeDetails(v)
@@ -253,7 +291,7 @@ func (r *VolumePolicyReconciler) ask(ctx context.Context, c *unstructured.Unstru
 		return nil, err
 	}
 	if size > maxPolicies {
-		return &VolumePolicies{Why: "the cluster has more volumes than kurnik can keep in mind"}, nil
+		return &VolumePolicies{Why: tooMany}, nil
 	}
 	return p, nil
 }
@@ -264,9 +302,7 @@ func volumeDetails(v *etcdsnapshot.PersistentVolume) (*VolumeDetails, int) {
 	d := &VolumeDetails{Name: v.Metadata.Name, StorageClassName: s.StorageClassName, AccessModes: s.AccessModes,
 		VolumeMode: s.VolumeMode, MountOptions: s.MountOptions, FSType: s.CSI.FSType, Attributes: s.CSI.VolumeAttributes,
 		NodeStageSecret: s.CSI.NodeStageSecretRef, NodeExpandSecret: s.CSI.NodeExpandSecretRef}
-	if s.ClaimRef != nil {
-		d.ClaimNamespace, d.ClaimName = s.ClaimRef.Namespace, s.ClaimRef.Name
-	}
+	d.ClaimNamespace, d.ClaimName = s.ClaimRef.Namespace, s.ClaimRef.Name
 	b, err := json.Marshal(d)
 	if err != nil || len(b) > maxPolicyDetails {
 		return nil, 0
@@ -281,9 +317,16 @@ func volumeDetails(v *etcdsnapshot.PersistentVolume) (*VolumeDetails, int) {
 
 // store writes the policies once. The Secret goes with the Cluster.
 func (r *VolumePolicyReconciler) store(ctx context.Context, c *unstructured.Unstructured, p *VolumePolicies) error {
+	p.Asked = *c.GetDeletionTimestamp()
 	b, err := json.Marshal(p)
 	if err != nil {
 		return err
+	}
+	if len(b) > maxPolicies { // JSON writes some characters longer
+		*p = VolumePolicies{Why: tooMany, Asked: p.Asked}
+		if b, err = json.Marshal(p); err != nil {
+			return err
+		}
 	}
 	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: volumePoliciesName(c.GetName()),
 		Labels: map[string]string{LabelClusterName: c.GetName()}}, Data: map[string][]byte{keyPolicies: b}}
@@ -298,10 +341,10 @@ func (r *VolumePolicyReconciler) store(ctx context.Context, c *unstructured.Unst
 	if err := r.Get(ctx, client.ObjectKeyFromObject(s), &old); err != nil {
 		return err
 	}
-	if ownedByUID(&old, c) {
-		return nil
+	if p, err := readVolumePolicies(ctx, r, c); p != nil || err != nil {
+		return err
 	}
-	// Of an earlier cluster with this name.
+	// Of an earlier cluster with this name, or of an earlier deletion.
 	if err := r.Delete(ctx, &old, client.Preconditions{UID: &old.UID}); client.IgnoreNotFound(err) != nil {
 		return err
 	}

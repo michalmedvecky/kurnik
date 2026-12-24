@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
@@ -87,6 +88,20 @@ func TestObjects(t *testing.T) {
 	}
 	if len(deleted) != 3 {
 		t.Errorf("deletions %v", deleted)
+	}
+}
+
+// Nor can it keep the operator busy with a number that takes minutes to parse.
+func TestHostileCapacity(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"items":[{"spec":{"capacity":{"storage":"1234567890123456789012e100000000"},`+
+			`"csi":{"driver":"d","volumeHandle":"r//s/vm-1-a"}}}]}`)
+	}))
+	defer srv.Close()
+	start, n := time.Now(), 0
+	err := EachVolume(t.Context(), &rest.Config{Host: srv.URL}, "d", func(*PersistentVolume) bool { n++; return true })
+	if took := time.Since(start); err != nil || n != 1 || took > 5*time.Second {
+		t.Errorf("%d volumes after %s, %v", n, took, err)
 	}
 }
 

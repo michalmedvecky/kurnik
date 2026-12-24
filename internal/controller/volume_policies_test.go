@@ -57,6 +57,7 @@ func TestVolumePolicies(t *testing.T) {
 	for name, tc := range map[string]struct {
 		volumes  []string
 		status   int
+		busy     bool
 		neverUp  bool
 		machines bool
 		waited   time.Duration
@@ -87,8 +88,18 @@ func TestVolumePolicies(t *testing.T) {
 				"san:vm-7390-pvc-e":               {},
 			}},
 		},
-		"no volumes":                   {want: &VolumePolicies{Answered: true}},
+		"no volumes": {want: &VolumePolicies{Answered: true}},
+		"too large for a Secret": {
+			volumes: func() (v []string) {
+				for i := range 60 {
+					v = append(v, pv("p", "Delete", fmt.Sprintf("r//%s/vm-7390-p%d", strings.Repeat("<", 4000), i), ""))
+				}
+				return v
+			}(),
+			want: &VolumePolicies{Why: tooMany},
+		},
 		"never had an API":             {neverUp: true, want: &VolumePolicies{Why: "the cluster never had an API"}},
+		"not its turn":                 {busy: true, waited: 6 * time.Minute},
 		"no answer yet":                {status: 503},
 		"no answer, machines are left": {status: 503, machines: true, waited: 4 * time.Minute},
 		"no answer, no machine":        {status: 503, waited: 2 * time.Minute, want: &VolumePolicies{}},
@@ -130,6 +141,9 @@ func TestVolumePolicies(t *testing.T) {
 			rec := record.NewFakeRecorder(10)
 			r := &VolumePolicyReconciler{Client: cl, Volumes: NewRetainedVolumes(cl), Recorder: rec,
 				Now: func() time.Time { return start.Add(tc.waited) }}
+			if tc.busy {
+				r.Volumes.tenants["tenant-a"] = true
+			}
 			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(c)}
 			res, err := r.Reconcile(t.Context(), req)
 			if tc.want == nil {
@@ -157,6 +171,10 @@ func TestVolumePolicies(t *testing.T) {
 			if tc.want.Why == "" {
 				got.Why = ""
 			}
+			if !got.Asked.Time.Equal(start) {
+				t.Errorf("asked %s, want %s", got.Asked, start)
+			}
+			got.Asked = metav1.Time{}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("got  %+v\nwant %+v", got, tc.want)
 			}

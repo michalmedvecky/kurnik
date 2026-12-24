@@ -189,12 +189,32 @@ type volumeList struct {
 	}] `json:"items"`
 }
 
-// PersistentVolume is what matters here of a PersistentVolume.
+// PersistentVolume is what matters here of a PersistentVolume. It leaves out
+// what is costly to parse: a quantity with a large exponent takes minutes, and
+// no context stops that.
 type PersistentVolume struct {
 	Metadata struct {
 		Name string `json:"name"`
 	} `json:"metadata"`
-	Spec corev1.PersistentVolumeSpec `json:"spec"`
+	Spec struct {
+		ReclaimPolicy corev1.PersistentVolumeReclaimPolicy `json:"persistentVolumeReclaimPolicy"`
+		ClaimRef      struct {
+			Namespace string `json:"namespace"`
+			Name      string `json:"name"`
+		} `json:"claimRef"`
+		StorageClassName string                              `json:"storageClassName"`
+		AccessModes      []corev1.PersistentVolumeAccessMode `json:"accessModes"`
+		VolumeMode       *corev1.PersistentVolumeMode        `json:"volumeMode"`
+		MountOptions     []string                            `json:"mountOptions"`
+		CSI              struct {
+			Driver              string                  `json:"driver"`
+			VolumeHandle        string                  `json:"volumeHandle"`
+			FSType              string                  `json:"fsType"`
+			VolumeAttributes    map[string]string       `json:"volumeAttributes"`
+			NodeStageSecretRef  *corev1.SecretReference `json:"nodeStageSecretRef"`
+			NodeExpandSecretRef *corev1.SecretReference `json:"nodeExpandSecretRef"`
+		} `json:"csi"`
+	} `json:"spec"`
 }
 
 // EachVolume calls f with every PersistentVolume of a CSI driver until f
@@ -217,7 +237,7 @@ func EachVolume(ctx context.Context, config *rest.Config, driver string, f func(
 			return err
 		}
 		for i := range list.Items {
-			if v := &list.Items[i]; v.Spec.CSI != nil && v.Spec.CSI.Driver == driver && !f(v) {
+			if v := &list.Items[i]; v.Spec.CSI.Driver == driver && !f(v) {
 				return nil
 			}
 		}
@@ -238,7 +258,7 @@ func RetainedDisks(ctx context.Context, config *rest.Config, driver, prefix stri
 		// The handle is region/zone/storage/disk.
 		handle := v.Spec.CSI.VolumeHandle
 		disk := handle[strings.LastIndex(handle, "/")+1:]
-		if v.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimRetain || !strings.HasPrefix(disk, prefix) {
+		if v.Spec.ReclaimPolicy != corev1.PersistentVolumeReclaimRetain || !strings.HasPrefix(disk, prefix) {
 			return true
 		}
 		// A copy, or the whole handle stays in memory.
