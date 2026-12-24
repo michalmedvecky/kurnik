@@ -873,7 +873,7 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// cluster controller's usage patches, do not need Proxmox calls. It
 	// requeues itself every ten minutes for the measurement.
 	b := ctrl.NewControllerManagedBy(mgr).
-		For(&kurnikv1.Tenant{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(&kurnikv1.Tenant{}, builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, lostStoragesChanged))).
 		Watches(&corev1.Secret{}, secretToTenant).
 		// hostAccess reaches every tenant's firewall at once.
 		// So does a change of the environment's FirewallOn, which decides

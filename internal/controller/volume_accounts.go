@@ -31,7 +31,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
@@ -55,6 +57,11 @@ const formerStorageKept = 10 * time.Minute
 func lostStorages(t *kurnikv1.Tenant) []string {
 	return strings.FieldsFunc(t.Annotations[AnnotationLostStorages], func(r rune) bool { return r == ',' || r == ' ' })
 }
+
+// lostStoragesChanged lets a Tenant through whose annotation was changed.
+var lostStoragesChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+	return e.ObjectOld.GetAnnotations()[AnnotationLostStorages] != e.ObjectNew.GetAnnotations()[AnnotationLostStorages]
+}}
 
 // union appends to a what it lacks of b.
 func union(a, b []string) []string {
