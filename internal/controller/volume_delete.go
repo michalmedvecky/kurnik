@@ -33,6 +33,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
@@ -121,6 +122,8 @@ func (r *VolumeDeletionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	var refused errRefused
 	switch {
+	case errors.Is(err, errBusy):
+		return ctrl.Result{RequeueAfter: policiesRetry}, nil
 	case errors.As(err, &refused):
 		why := refused.why + "; kurnik checks again every 10 minutes. An admin who removes the cause, " +
 			"or decides the volume stays, may delete this ConfigMap"
@@ -220,7 +223,7 @@ func (r *VolumeDeletionReconciler) taken(ctx context.Context, ns, cluster, uid s
 		return nil, nil
 	}
 	v := &l.Items[i]
-	if uid == "" || string(v.Status.ClusterUID) != uid || v.Status.ReleasingSince != nil {
+	if uid == "" || string(v.Status.ClusterUID) != uid || v.Status.ReleasingSince != nil || v.Spec.ClusterName != cluster {
 		return nil, errVoid{gone: true}
 	}
 	c := &unstructured.Unstructured{}
@@ -234,6 +237,14 @@ func (r *VolumeDeletionReconciler) taken(ctx context.Context, ns, cluster, uid s
 	}
 	if len(pvs) == 0 || slices.ContainsFunc(pvs, func(p namingVolume) bool { return p.policy != corev1.PersistentVolumeReclaimDelete }) {
 		return nil, errVoid{gone: true}
+	}
+	// The question took a while: the owner may have taken the volume away.
+	var now kurnikv1.RetainedVolume
+	if err := r.Live.Get(ctx, client.ObjectKeyFromObject(v), &now); err != nil {
+		return nil, err
+	}
+	if now.ResourceVersion != v.ResourceVersion {
+		return nil, fmt.Errorf("RetainedVolume %s has changed meanwhile", v.Name)
 	}
 	return v, nil
 }
@@ -315,6 +326,8 @@ func (r *VolumeDeletionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&corev1.ConfigMap{}, builder.WithPredicates(isRequest)).
+		// A cluster that answers slowly must not hold up all others.
+		WithOptions(controller.Options{MaxConcurrentReconciles: questions}).
 		Named("volume-deletion").
 		Complete(r)
 }

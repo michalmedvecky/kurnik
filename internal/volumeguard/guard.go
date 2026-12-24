@@ -238,10 +238,18 @@ func (c *Controller) CreateVolume(ctx context.Context, r *csi.CreateVolumeReques
 	return c.Next.CreateVolume(ctx, r)
 }
 
+// gone tells whether id is a volume of the tenant that is no longer on
+// Proxmox: its RetainedVolume may go sooner than its PersistentVolume. Of a
+// storage that the tenant does not have the guard sees nothing.
+func (c *Controller) gone(ctx context.Context, id string) bool {
+	parts := strings.SplitN(id, "/", 4)
+	return len(parts) == 4 && c.Policy.storage(parts[2]) == nil && c.Retained.gone(ctx, id)
+}
+
 // DeleteVolume checks the volume and has kurnik delete it.
 func (c *Controller) DeleteVolume(ctx context.Context, r *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
 	if err := c.may(ctx, r.GetVolumeId()); err != nil {
-		if c.Retained.gone(ctx, r.GetVolumeId()) {
+		if c.gone(ctx, r.GetVolumeId()) {
 			return &csi.DeleteVolumeResponse{}, nil
 		}
 		return nil, err

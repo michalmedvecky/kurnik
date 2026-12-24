@@ -205,6 +205,11 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 	guard := guardSpec{Image: r.VolumeGuardImage, VMID: controllerVMID, Storages: tenantStorages(&t, &env),
 		Tenant: t.Name, Controllers: *t.Status.Proxmox.ControllerVMIDs, Nodes: nodes, Namespace: c.GetNamespace(), ClusterUID: c.GetUID()}
 
+	// Before the guard that needs it: the tenant's own reconcile may be held up
+	// long before it gets there.
+	if err := ensureGuardRole(ctx, r.Client, &t, c.GetNamespace()); err != nil {
+		return ctrl.Result{}, err
+	}
 	owner := metav1.OwnerReference{
 		APIVersion: gvkCluster.GroupVersion().String(), Kind: kindCluster,
 		Name: c.GetName(), UID: c.GetUID(), Controller: new(true),
@@ -659,7 +664,7 @@ func controllerPod(comp, cluster string, guard guardSpec) corev1.PodSpec {
 	// The sidecars call the volume guard on /csi; only the guard reaches
 	// the CSI controller, on /plugin.
 	sock := "--csi-address=unix:///csi/csi.sock"
-	common := []string{"--v=2", sock, "--kubeconfig=" + kubeconfig, "--timeout=3m",
+	common := []string{"--v=2", sock, "--kubeconfig=" + kubeconfig, "--timeout=" + csiCallTime.String(),
 		"--leader-election", "--leader-election-namespace=kube-system"}
 	// Only the guard mounts the service account's token.
 	spec.ServiceAccountName = VolumeGuardServiceAccount

@@ -43,7 +43,9 @@ VMs.
 After a restore of the management cluster the status may be older than the
 truth. So the guard looks on Proxmox which VM has a retained volume before it
 attaches it, and passes on a detach from the VM that has it, whoever the status
-names.
+names. The node in that call comes from the workload cluster, so an
+administrator of one cluster can detach a retained volume from a VM of another
+cluster of the same tenant. No other tenant's volume is within reach.
 
 ## Disk quota
 

@@ -95,8 +95,8 @@ func (r *Retained) given(v *kurnikv1.RetainedVolume) error {
 	return nil
 }
 
-// gone tells whether id is a volume of the tenant that is no longer on
-// Proxmox: its RetainedVolume may go sooner than its PersistentVolume.
+// gone tells whether id is named after one of the tenant's controller VMIDs and
+// not on the guard's storages.
 func (r *Retained) gone(ctx context.Context, id string) bool {
 	owner := DiskOwner(id)
 	if r == nil || owner < r.Controllers.Start || owner > r.Controllers.End {

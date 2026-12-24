@@ -48,10 +48,11 @@ import (
 // more and no guard lets an older call through.
 
 const (
-	// releaseWait is longer than a call of a CSI sidecar may take (--timeout
-	// in controllerPod): a call that a guard let through before the volume was
-	// to be released has ended then.
-	releaseWait = 4 * time.Minute
+	// csiCallTime is how long a call of a CSI sidecar may take.
+	csiCallTime = 3 * time.Minute
+	// releaseWait is longer: a call that a guard let through before the volume
+	// was to be released has ended then.
+	releaseWait = csiCallTime + time.Minute
 	// recheckUse is how often kurnik looks whether what keeps a volume from a
 	// cluster is gone.
 	recheckUse = 30 * time.Second
@@ -164,7 +165,12 @@ func (r *RetainedVolumeReconciler) settle(ctx context.Context, v *kurnikv1.Retai
 		c = nil // another one of the name
 	}
 	if st.ReleasingSince == nil && want == st.ClusterName && c != nil && c.GetDeletionTimestamp().IsZero() {
-		return nil, nil
+		if st.TakenGeneration == v.Generation {
+			return nil, nil
+		}
+		// Changed, and changed back before kurnik looked.
+		st.TakenGeneration = v.Generation
+		return nil, r.Status().Update(ctx, v)
 	}
 	return r.release(ctx, v, want, c)
 }
@@ -266,7 +272,7 @@ func (r *RetainedVolumeReconciler) take(ctx context.Context, v *kurnikv1.Retaine
 		if there, err = naming(ctx, config, st.VolumeID); err != nil || len(there) > 0 {
 			return err
 		}
-		return makeVolume(ctx, config, persistentVolumeFor(v, w.env.Name, ceilGiB(have[i].Size)), v.Name)
+		return makeVolume(ctx, config, persistentVolumeFor(v, w.env.Name, have[i].Size), v.Name)
 	})
 	if errors.Is(err, etcdsnapshot.ErrNameTaken) {
 		return later("NameTaken", "Cluster %s has other PersistentVolumes named %s.", want, strings.Join(volumeNames(v), " and "))
@@ -313,7 +319,7 @@ func makeVolume(ctx context.Context, config *rest.Config, pv *corev1.PersistentV
 // persistentVolumeFor is a PersistentVolume for v like the one it had. What it
 // names on Proxmox comes from Proxmox, not from that one. It is reserved for
 // the claim of the same name; without a known claim, a claim must name it.
-func persistentVolumeFor(v *kurnikv1.RetainedVolume, region string, sizeGiB int) *corev1.PersistentVolume {
+func persistentVolumeFor(v *kurnikv1.RetainedVolume, region string, size int64) *corev1.PersistentVolume {
 	had := v.Status.PersistentVolume
 	if had == nil {
 		had = &kurnikv1.RetainedPersistentVolume{}
@@ -327,7 +333,7 @@ func persistentVolumeFor(v *kurnikv1.RetainedVolume, region string, sizeGiB int)
 	pv := &corev1.PersistentVolume{
 		ObjectMeta: metav1.ObjectMeta{Name: v.Name, Annotations: map[string]string{annotationProvisionedBy: csiDriver}},
 		Spec: corev1.PersistentVolumeSpec{
-			Capacity:                      corev1.ResourceList{corev1.ResourceStorage: *resource.NewQuantity(int64(sizeGiB)*gib, resource.BinarySI)},
+			Capacity:                      corev1.ResourceList{corev1.ResourceStorage: *resource.NewQuantity(size, resource.BinarySI)},
 			AccessModes:                   had.AccessModes,
 			PersistentVolumeReclaimPolicy: corev1.PersistentVolumeReclaimRetain,
 			StorageClassName:              had.StorageClassName,
@@ -357,8 +363,9 @@ func persistentVolumeFor(v *kurnikv1.RetainedVolume, region string, sizeGiB int)
 
 // settleTaken does for the volumes that a cluster took over what its deletion
 // means for them: one that the cluster says to delete goes with its object,
-// and the others stay and remember what the cluster last said of them. Their
-// objects let go of the cluster themselves.
+// unless the owner has taken it from the cluster already, and the others stay
+// and remember what the cluster last said of them. Their objects let go of the
+// cluster themselves.
 func (r *ClusterControllersReconciler) settleTaken(ctx context.Context, c *unstructured.Unstructured, policies *VolumePolicies) (kept []string, err error) {
 	taken, err := volumesIn(ctx, r.Client, c)
 	if err != nil {
@@ -366,8 +373,9 @@ func (r *ClusterControllersReconciler) settleTaken(ctx context.Context, c *unstr
 	}
 	for i := range taken {
 		v := &taken[i]
-		if policies.removable(v.Status.VolumeID) {
-			if err := r.Delete(ctx, v); client.IgnoreNotFound(err) != nil {
+		if v.Spec.ClusterName == c.GetName() && policies.removable(v.Status.VolumeID) {
+			// As it was read: the owner may be taking it away right now.
+			if err := r.Delete(ctx, v, client.Preconditions{UID: &v.UID, ResourceVersion: &v.ResourceVersion}); client.IgnoreNotFound(err) != nil {
 				return nil, err
 			}
 			continue

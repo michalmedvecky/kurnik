@@ -635,13 +635,17 @@ there finds its data. For another claim, edit the PersistentVolume's
 
 - The condition `Ready` says what the volume waits for
   (`kubectl describe retainedvolume <name>`).
-- To take the volume back, empty `clusterName`, or name another cluster. No pod
-  can start to use it from then on. Delete the pods that still do; the volume
+- To take the volume back, empty `clusterName`, or name another cluster. No node
+  gets it from then on. Delete the pods that still use it; the volume
   leaves the cluster at the earliest after four minutes. The PersistentVolume
   stays behind there; delete it when you do not need it.
 - The PersistentVolume has the reclaim policy `Retain`. With `Delete` instead,
   deleting the claim or the cluster deletes the disk, and the `RetainedVolume`
   with it. With `Retain`, the volume outlives this cluster too.
+- If the PersistentVolume is lost while the cluster has the volume, for example
+  after a restore of the cluster's etcd, empty `clusterName` and set it again.
+- A claim that names a `VolumeAttributesClass` does not bind to the
+  PersistentVolume; leave that out of the claim.
 - A new cluster with the name of a deleted one does not get the volume by
   itself. Empty `clusterName` and set it again.
 - A volume on a storage of one Proxmox node works only on nodes of the cluster

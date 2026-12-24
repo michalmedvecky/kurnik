@@ -57,11 +57,16 @@ type useWorld struct {
 	taken  string   // the name that another PersistentVolume there has
 	status int      // what the API answers, 0 for well
 	made   []corev1.PersistentVolume
+	onAsk  func() // called once, when the API is asked
 }
 
 func newUseWorld(t *testing.T) *useWorld {
 	w := &useWorld{t: t, now: time.Now().Truncate(time.Second)}
 	u, kubeconfig := workloadAPI(t, func(rw http.ResponseWriter, r *http.Request) {
+		if f := w.onAsk; f != nil {
+			w.onAsk = nil
+			f()
+		}
 		if w.status != 0 {
 			rw.WriteHeader(w.status)
 			return
@@ -202,6 +207,18 @@ func TestRetainedVolumeGoesToCluster(t *testing.T) {
 	if len(w.made) != 1 {
 		t.Error("made it again")
 	}
+	if terms := pv.Spec.NodeAffinity.Required.NodeSelectorTerms; len(terms) != 1 || len(terms[0].MatchExpressions) != 1 ||
+		terms[0].MatchExpressions[0].Key != "topology.kubernetes.io/region" || terms[0].MatchExpressions[0].Values[0] != "lab" {
+		t.Errorf("a shared storage's volume goes to %+v", terms)
+	}
+	// Changed and changed back before kurnik looked: a later cluster of the
+	// name must still not get it.
+	w.want("")
+	w.want("web")
+	w.expect("uid-web", "InCluster")
+	if v := w.volume(); v.Status.TakenGeneration != v.Generation {
+		t.Errorf("taken with generation %d, now %d", v.Status.TakenGeneration, v.Generation)
+	}
 
 	// It leaves only after the last call that a guard let through, and once no
 	// VM has it.
@@ -291,6 +308,55 @@ func TestRetainedVolumeWaitsForCluster(t *testing.T) {
 	}
 }
 
+// Without a known claim, no claim may get the volume by chance; the disk of a
+// node-local storage goes to its node.
+func TestPersistentVolumeWithoutClaim(t *testing.T) {
+	v := &kurnikv1.RetainedVolume{ObjectMeta: metav1.ObjectMeta{Name: "vm-1-x"}, Status: kurnikv1.RetainedVolumeStatus{
+		VolumeID: "local:1/vm-1-x.raw", ProxmoxNode: "pve2", PersistentVolume: &kurnikv1.RetainedPersistentVolume{StorageClassName: "fast"}}}
+	pv := persistentVolumeFor(v, "lab", 3*gib/2)
+	if pv.Name != "vm-1-x" || pv.Spec.ClaimRef != nil || pv.Spec.StorageClassName != "" || pv.Spec.CSI.VolumeHandle != "lab/pve2/local/1/vm-1-x.raw" {
+		t.Errorf("%+v", pv)
+	}
+	if size := pv.Spec.Capacity[corev1.ResourceStorage]; size.String() != "1536Mi" {
+		t.Errorf("size %s", size.String())
+	}
+	if e := pv.Spec.NodeAffinity.Required.NodeSelectorTerms[0].MatchExpressions; len(e) != 2 || e[1].Key != "topology.kubernetes.io/zone" || e[1].Values[0] != "pve2" {
+		t.Errorf("goes to %+v", e)
+	}
+}
+
+// Another cluster of the same name is not the one that has the volume.
+func TestRetainedVolumeOfReplacedCluster(t *testing.T) {
+	w := newUseWorld(t)
+	w.want("web")
+	w.expect("uid-web", "InCluster")
+	c := w.cluster()
+	c.SetFinalizers(nil)
+	if err := w.cl.Update(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.cl.Delete(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	c.SetUID("uid-later")
+	c.SetResourceVersion("")
+	if err := w.cl.Create(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	w.expect("uid-web", "Releasing")
+}
+
+// A request to delete it from before does not count for the next cluster.
+func TestTakingDropsOldRequest(t *testing.T) {
+	w := newUseWorld(t)
+	cm := w.request("uid-before")
+	w.want("web")
+	w.expect("uid-web", "InCluster")
+	if err := w.cl.Get(t.Context(), client.ObjectKeyFromObject(cm), cm); !apierrors.IsNotFound(err) {
+		t.Errorf("the request stays: %v", err)
+	}
+}
+
 func TestRetainedVolumeNameTaken(t *testing.T) {
 	w := newUseWorld(t)
 	w.taken = "pvc-kept"
@@ -304,18 +370,27 @@ func TestRetainedVolumeNameTaken(t *testing.T) {
 // The cluster that has the volume is deleted: what it says decides, and a later
 // cluster of its name does not get the volume by itself.
 func TestClusterWithRetainedVolumeDeleted(t *testing.T) {
-	for _, policy := range []string{"Retain", "Delete"} {
-		t.Run(policy, func(t *testing.T) {
+	for _, tc := range []struct {
+		policy string
+		away   bool // the owner takes the volume away first
+	}{{"Retain", false}, {"Delete", false}, {"Delete", true}} {
+		policy := tc.policy
+		t.Run(fmt.Sprintf("%s, taken away %v", policy, tc.away), func(t *testing.T) {
 			w := newUseWorld(t)
 			w.want("web")
 			w.expect("uid-web", "InCluster")
 			w.exists = []string{inCluster("db", policy, "")}
+			if tc.away {
+				w.want("other")
+			}
 			if err := w.cl.Delete(t.Context(), w.cluster()); err != nil {
 				t.Fatal(err)
 			}
 			w.expect("uid-web", "Releasing")
-			w.now = w.now.Add(2 * releaseWait)
-			w.expect("uid-web", "Releasing") // the cluster has yet to say
+			if !tc.away {
+				w.now = w.now.Add(2 * releaseWait)
+				w.expect("uid-web", "Releasing") // the cluster has yet to say
+			}
 
 			c := w.cluster()
 			_ = unstructured.SetNestedField(c.Object, true, "status", "initialization", "controlPlaneInitialized")
@@ -328,6 +403,15 @@ func TestClusterWithRetainedVolumeDeleted(t *testing.T) {
 			}
 			if _, err := reconcileWith(t, w.cl, c, &fakePlaceholders{}, record.NewFakeRecorder(10)); err != nil {
 				t.Fatal(err)
+			}
+			if tc.away {
+				w.now = w.now.Add(2 * releaseWait)
+				w.expect("", "Released")
+				w.expect("", "NoCluster")
+				if len(w.px.fakeVolumes.deleted) != 0 {
+					t.Errorf("deleted %v", w.px.fakeVolumes.deleted)
+				}
+				return
 			}
 			if policy == "Delete" {
 				if _, err := w.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: w.key}); err != nil {
@@ -383,9 +467,11 @@ func TestDeletionOfTakenVolume(t *testing.T) {
 		policy  string
 		leaving bool
 		status  int
+		away    bool // the owner takes it away while the cluster is asked
 		deleted bool
 		retried bool
 	}{
+		"taken away meanwhile":   {uid: "uid-web", policy: "Delete", away: true, retried: true},
 		"says Delete":            {uid: "uid-web", policy: "Delete", deleted: true},
 		"says Retain by now":     {uid: "uid-web", policy: "Retain"},
 		"no volume names it":     {uid: "uid-web"},
@@ -406,6 +492,9 @@ func TestDeletionOfTakenVolume(t *testing.T) {
 				w.exists = []string{inCluster("db", tc.policy, "")}
 			}
 			w.status = tc.status
+			if tc.away {
+				w.onAsk = func() { w.want("other") }
+			}
 			cm := w.request(tc.uid)
 			r := &VolumeDeletionReconciler{Client: w.cl, Live: w.cl, Recorder: record.NewFakeRecorder(10), Volumes: w.r.Volumes,
 				Proxmox: func(context.Context, *kurnikv1.ProxmoxEnvironment) (VolumeAPI, error) { return w.px, nil }}

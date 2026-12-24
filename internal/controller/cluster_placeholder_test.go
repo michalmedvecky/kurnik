@@ -28,6 +28,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -179,6 +180,24 @@ func TestClusterGetsPlaceholder(t *testing.T) {
 		if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(c)}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// The guard knows its cluster by the UID, and may read which cluster has a
+	// retained volume, whether or not the tenant's own reconcile got so far.
+	var csi appsv1.Deployment
+	var role rbacv1.Role
+	if err := errors.Join(cl.Get(t.Context(), client.ObjectKey{Namespace: c.GetNamespace(), Name: "web-proxmox-csi"}, &csi),
+		cl.Get(t.Context(), client.ObjectKey{Namespace: c.GetNamespace(), Name: VolumeGuardServiceAccount}, &role)); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(csi.Spec.Template.Spec.Containers, func(ct corev1.Container) bool {
+		return ct.Name == "volume-guard" && slices.Contains(ct.Args, "--cluster-uid=uid-web")
+	}) {
+		t.Error("the guard does not know its cluster's UID")
+	}
+	if !slices.ContainsFunc(role.Rules, func(p rbacv1.PolicyRule) bool {
+		return slices.Contains(p.Resources, "retainedvolumes") && slices.Equal(p.Verbs, []string{"list"})
+	}) {
+		t.Errorf("the guard's rights: %+v", role.Rules)
 	}
 	want := "[pve1 pve2] [san] 7390 kurnik-x7k2p-team-a-web-volumes kurnik-x7k2p/volume_owners kurnik-x7k2p"
 	if len(ph.ensured) != 2 || ph.ensured[0] != want {

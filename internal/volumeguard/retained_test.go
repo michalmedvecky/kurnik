@@ -89,6 +89,9 @@ func TestRetained(t *testing.T) {
 	onNode := object("me", false)
 	onNode.Status.ProxmoxNode = "pve2"
 
+	elsewhere := object("other", false)
+	elsewhere.Status.ProxmoxNode = "pve2"
+
 	const attach, detach, expand, snapshot, clone, remove = "attach", "detach", "expand", "snapshot", "clone", "remove"
 	call := func(c *Controller, what, id string, attributes map[string]string) error {
 		var err error
@@ -132,17 +135,21 @@ func TestRetained(t *testing.T) {
 		"mine, on a storage no longer ours": {object: object("me", false), id: kept, storages: []string{"nfs"}, passed: []string{detach}},
 		"leaving me":                        {object: object("me", true), id: kept, holder: 7101, passed: []string{detach}},
 		"leaving me, deleted since":         {object: object("me", true), id: kept, gone: true, passed: []string{detach}, answered: []string{remove}},
-		"nobody's":                          {object: object("", false), id: kept, answered: []string{detach}},
-		"another cluster's":                 {object: object("other", false), id: kept, holder: 7102, answered: []string{detach}},
+		// The guard sees nothing on such a storage, which does not mean gone.
+		"on a storage no longer ours": {object: object("me", true), id: kept, storages: []string{"nfs"}, gone: true, passed: []string{detach}},
+		"no VMID of the tenant":       {id: "lab//san/vm-8190-pvc-1", gone: true, answered: []string{detach}},
+		"nobody's":                    {object: object("", false), id: kept, answered: []string{detach}},
+		"another cluster's":           {object: object("other", false), id: kept, holder: 7102, answered: []string{detach}},
 		// After a restore of the management cluster the status is of an
 		// earlier time, but the VM has the volume.
-		"another cluster's, but on my VM":  {object: object("other", false), id: kept, holder: 7101, passed: []string{detach}},
-		"another's, Proxmox does not say":  {object: object("other", false), id: kept, proxmox: errors.New("no")},
-		"my own name, but given away":      {object: ownObject, id: own, answered: []string{detach}},
-		"mine, on another Proxmox node":    {object: onNode, id: "lab/pve1/san/vm-7190-pvc-1", answered: []string{detach}},
-		"mine, the ID names the right one": {object: onNode, id: "lab/pve2/san/vm-7190-pvc-1", passed: []string{attach, detach, expand, remove}},
-		"objects cannot be read":           {object: object("me", false), id: kept, unread: true},
-		"objects cannot be read, own":      {id: own, unread: true},
+		"another cluster's, but on my VM":                       {object: object("other", false), id: kept, holder: 7101, passed: []string{detach}},
+		"another's, Proxmox does not say":                       {object: object("other", false), id: kept, proxmox: errors.New("no")},
+		"my own name, but given away":                           {object: ownObject, id: own, answered: []string{detach}},
+		"mine, on another Proxmox node":                         {object: onNode, id: "lab/pve1/san/vm-7190-pvc-1", answered: []string{detach}},
+		"mine, the ID names the right one":                      {object: onNode, id: "lab/pve2/san/vm-7190-pvc-1", passed: []string{attach, detach, expand, remove}},
+		"another's, my VM has one of that name on another node": {object: elsewhere, id: "lab/pve2/san/vm-7190-pvc-1", holder: 7101, answered: []string{detach}},
+		"objects cannot be read":                                {object: object("me", false), id: kept, unread: true},
+		"objects cannot be read, own":                           {id: own, unread: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := runtime.NewScheme()
