@@ -131,8 +131,17 @@ spec:
 
 func tail(s string, n int) string { return s[max(0, len(s)-n):] }
 
+// oneLine is the end of a text, on one line: the CI's report leaves out most
+// lines of a message.
+func oneLine(s string, n int) string { return tail(strings.Join(strings.Fields(s), " "), n) }
+
+type junitFailure struct {
+	Message string `xml:"message,attr"`
+	Text    string `xml:",chardata"`
+}
+
 // junitResults reads how many conformance tests passed and the names of those
-// that did not. The file lists every other test of Kubernetes as skipped.
+// that did not, the failed ones with their message and the end of their log. The file lists every other test of Kubernetes as skipped.
 func junitResults(path string) (passed int, skipped, failed []string, err error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -141,11 +150,12 @@ func junitResults(path string) (passed int, skipped, failed []string, err error)
 	var res struct {
 		Suites []struct {
 			Cases []struct {
-				Name    string    `xml:"name,attr"`
-				Status  string    `xml:"status,attr"`
-				Skipped *struct{} `xml:"skipped"`
-				Failure *struct{} `xml:"failure"`
-				Error   *struct{} `xml:"error"`
+				Name    string        `xml:"name,attr"`
+				Status  string        `xml:"status,attr"`
+				Skipped *struct{}     `xml:"skipped"`
+				Failure *junitFailure `xml:"failure"`
+				Error   *junitFailure `xml:"error"`
+				Log     string        `xml:"system-err"`
 			} `xml:"testcase"`
 		} `xml:"testsuite"`
 	}
@@ -156,7 +166,11 @@ func junitResults(path string) (passed int, skipped, failed []string, err error)
 		for _, c := range s.Cases {
 			switch {
 			case c.Failure != nil || c.Error != nil:
-				failed = append(failed, c.Name)
+				why := c.Failure
+				if why == nil {
+					why = c.Error
+				}
+				failed = append(failed, fmt.Sprintf("%s\n  %s\n  %s", c.Name, oneLine(why.Message+" "+why.Text, 1200), oneLine(c.Log, 2000)))
 			case !strings.Contains(c.Name, "[Conformance]"):
 			case c.Skipped != nil:
 				skipped = append(skipped, c.Name)
