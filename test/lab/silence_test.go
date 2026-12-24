@@ -112,7 +112,9 @@ func lookAtAddress(address string, wl func(...string) (string, error)) string {
 		})
 	}
 	for i, l := range looks {
-		run(i, l.what, l.keep, func(context.Context) (string, error) { return wl(append([]string{"--request-timeout=8s"}, l.args...)...) })
+		run(i, l.what, l.keep, func(context.Context) (string, error) {
+			return wl(append([]string{"--request-timeout=8s"}, l.args...)...)
+		})
 	}
 	// The router of the tenant's network is Proxmox, in CI a container here.
 	run(len(looks), "the router's neighbour", "", func(ctx context.Context) (string, error) {
