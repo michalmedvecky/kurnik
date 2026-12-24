@@ -281,9 +281,10 @@ func (c *Controller) ControllerPublishVolume(ctx context.Context, r *csi.Control
 	if err != nil {
 		return nil, err
 	}
-	// With it the plugin would move the VM that owns the volume.
-	if _, ok := r.GetVolumeContext()["replicate"]; ok {
-		return nil, status.Error(codes.InvalidArgument, "the volume attribute replicate is not allowed by kurnik's volume guard; "+
+	// Turned on, the plugin would move the VM that owns the volume. The plugin
+	// writes "0" on every volume it makes and reads what is no bool as off.
+	if on, _ := strconv.ParseBool(r.GetVolumeContext()["replicate"]); on {
+		return nil, status.Error(codes.InvalidArgument, "replication, the volume attribute replicate, is not allowed by kurnik's volume guard; "+
 			"remove it from the PersistentVolume")
 	}
 	// The volume context is the PersistentVolume's, which the tenant

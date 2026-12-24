@@ -15,7 +15,7 @@ What it checks, per call:
 | --- | --- |
 | CreateVolume | the StorageClass `storage` is the tenant's; no `replicate*` or `resize*` parameter, no value with `,` `=` `;` or a newline; a snapshot or clone source is the cluster's |
 | DeleteVolume | the volume is the cluster's (one of the tenant's that is no longer on Proxmox counts as deleted); kurnik's operator deletes it (below), the plugin never sees the call |
-| ControllerPublishVolume | the volume is the cluster's, no `replicate` attribute; a retained volume is on no other VM |
+| ControllerPublishVolume | the volume is the cluster's, its `replicate` attribute is off; a retained volume is on no other VM |
 | ValidateVolumeCapabilities, ControllerExpandVolume, ControllerGetVolume, ControllerModifyVolume | the volume is the cluster's |
 | CreateSnapshot | the source volume is the cluster's and not a retained one, the storage the tenant's |
 | DeleteSnapshot | the snapshot is the cluster's |
