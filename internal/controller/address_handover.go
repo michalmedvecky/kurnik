@@ -194,7 +194,7 @@ func (r *AddressHandoverReconciler) settle(ctx context.Context, m, c *unstructur
 			}
 			node, _, _ := unstructured.NestedString(m.Object, "status", "nodeRef", "name")
 			if err := r.NetworkUp(ctx, c, node); err != nil {
-				logf.FromContext(ctx).Info("A new worker takes no addresses yet: its network does not answer", "node", node, "reason", printable(brief(err)))
+				logf.FromContext(ctx).Info("A new worker takes no addresses yet: nothing says that its network works", "node", node, "reason", printable(brief(err)))
 				return ctrl.Result{RequeueAfter: settlePoll}, nil
 			}
 		}

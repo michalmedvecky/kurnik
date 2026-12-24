@@ -21,6 +21,7 @@ package lab
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -107,9 +108,10 @@ func (l *lab) addressHandoverCheck(cluster, smoke string, wl func(string, ...str
 	time.Sleep(time.Minute)
 	close(stop)
 	l.networkAnswersCheck(wl)
-	// The operator gives up after 4 minutes (settleGiveUp).
-	if t.Logf("the new worker took addresses %s after it was Ready", settled); settled == 0 || settled >= 4*time.Minute {
-		t.Error("the operator got no answer from Cilium on the new worker")
+	// Sooner than nodeSettle, or later than settleGiveUp, it goes without.
+	t.Logf("the new worker took addresses %s after it was Ready", settled)
+	if settled < 45*time.Second || settled >= 4*time.Minute {
+		t.Error("the operator let the new worker take addresses without an answer from Cilium")
 	}
 	silent := <-done
 	t.Logf("address %s: longest silence %s", addr, silent.Round(100*time.Millisecond))
@@ -136,8 +138,13 @@ func (l *lab) settledAfter(selector, old string) time.Duration {
 		`{.metadata.labels.node\.cluster\.x-k8s\.io/kurnik-settled}={.status.conditions[?(@.type=="NodeReady")].lastTransitionTime} {end}`)
 	for _, m := range strings.Fields(out) {
 		f := strings.Split(m, "=")
-		if ready, err := time.Parse(time.RFC3339, f[2]); f[0] != old && f[1] != "" && err == nil {
-			return time.Since(ready).Round(time.Second)
+		if len(f) != 3 || f[0] == old {
+			continue
+		}
+		// The label's value is the time at which the operator set it.
+		at, err := strconv.ParseInt(f[1], 10, 64)
+		if ready, notReady := time.Parse(time.RFC3339, f[2]); err == nil && notReady == nil {
+			return time.Unix(at, 0).Sub(ready)
 		}
 	}
 	return 0
