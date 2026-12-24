@@ -117,16 +117,17 @@ func (c *Client) OwnerOfPlaceholder(ctx context.Context, vm VMResource) (o Place
 }
 
 // own checks that placeholder vm is of p.Owner, and writes that down if it is
-// not there yet and the VMID owns no volumes. adopt says that the volumes on the VMID are known to be the
-// owner's, so another owner is replaced: the management cluster was moved, and
-// its objects got new UIDs.
+// not there yet and the VMID owns no volumes. adopt says that the volumes on
+// the VMID are known to be the owner's, so another owner is replaced: the
+// management cluster was moved, and its objects got new UIDs. Volumes once
+// found to be of nobody known are adopted by nobody.
 func (c *Client) own(ctx context.Context, res *ClusterResources, vm VMResource, nodes, storages []string, p Placeholder,
 	adopt bool) error {
+	if slices.Contains(vm.Tags, TagUnknownVolumes) {
+		return fmt.Errorf("%w: VM %d is tagged %s", ErrOrphanVolumes, vm.VMID, TagUnknownVolumes)
+	}
 	if p.Owner == (PlaceholderOwner{}) {
 		return nil
-	}
-	if !adopt && slices.Contains(vm.Tags, TagUnknownVolumes) {
-		return fmt.Errorf("%w: VM %d is tagged %s", ErrOrphanVolumes, vm.VMID, TagUnknownVolumes)
 	}
 	have, err := c.OwnerOfPlaceholder(ctx, vm)
 	if err != nil || have == p.Owner {
@@ -150,9 +151,9 @@ func (c *Client) own(ctx context.Context, res *ClusterResources, vm VMResource, 
 }
 
 // MarkLostVolumes tags the placeholder, see TagLostVolumes. One that is
-// missing is made.
-func (c *Client) MarkLostVolumes(ctx context.Context, nodes []string, p Placeholder) error {
-	if err := c.EnsurePlaceholder(ctx, nodes, nil, p, true); err != nil {
+// missing is made. adopt is as for EnsurePlaceholder.
+func (c *Client) MarkLostVolumes(ctx context.Context, nodes, storages []string, p Placeholder, adopt bool) error {
+	if err := c.EnsurePlaceholder(ctx, nodes, storages, p, adopt); err != nil {
 		return err
 	}
 	defer lockPlaceholder(p.VMID)()
@@ -394,6 +395,9 @@ func (c *Client) placeholderOn(ctx context.Context, vmid int, tag, node string) 
 	if vm == nil || !IsPlaceholder(*vm, tag) || (vm.Pool != VolumeOwnerPool(tag+"-") && vm.Pool != legacyVolumeOwnerPool(tag)) {
 		return "", fmt.Errorf("no placeholder VM on VMID %d in pool %s", vmid, VolumeOwnerPool(tag+"-"))
 	}
+	if slices.Contains(vm.Tags, TagUnknownVolumes) {
+		return "", fmt.Errorf("%w: VM %d is tagged %s", ErrOrphanVolumes, vmid, TagUnknownVolumes)
+	}
 	if node == "" || vm.Node == node {
 		return vm.Node, nil
 	}
@@ -591,7 +595,7 @@ func (c *Client) ownedVolumes(ctx context.Context, res *ClusterResources, nodes,
 // nodes. A missing placeholder is made again first if the
 // VMID has volumes; a VM on the VMID that is not this placeholder is
 // ErrForeignVM. It returns the volumes it deleted and those that stay.
-func (c *Client) DeletePlaceholder(ctx context.Context, p Placeholder, nodes, storages []string,
+func (c *Client) DeletePlaceholder(ctx context.Context, p Placeholder, nodes, storages []string, adopt bool,
 	remove func(volid string) bool) (deleted []string, stay []OwnedVolume, err error) {
 	defer lockPlaceholder(p.VMID)()
 	res, err := c.Resources(ctx)
@@ -612,6 +616,9 @@ func (c *Client) DeletePlaceholder(ctx context.Context, p Placeholder, nodes, st
 			return nil, nil, err
 		}
 		vm = &VMResource{VMID: p.VMID, Node: node}
+	}
+	if err := c.own(ctx, res, *vm, nodes, storages, p, adopt); err != nil {
+		return nil, nil, err
 	}
 	vols, err := c.ownedVolumes(ctx, res, nodes, storages, p.VMID, p.VMID, true)
 	if err != nil {

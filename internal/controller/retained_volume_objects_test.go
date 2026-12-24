@@ -202,6 +202,17 @@ func deletedRetainedVolume(t *testing.T, cl client.Client, ns, volid string, wit
 	return v
 }
 
+// staleNamespaces is a cache that has not heard of a namespace's deletion yet.
+type staleNamespaces struct{ client.Client }
+
+func (s staleNamespaces) Get(ctx context.Context, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+	err := s.Client.Get(ctx, key, o, opts...)
+	if n, ok := o.(*corev1.Namespace); ok {
+		n.DeletionTimestamp = nil
+	}
+	return err
+}
+
 func TestRetainedVolumeDeletion(t *testing.T) {
 	const volid = "san:vm-7390-pvc-a"
 	for name, c := range map[string]struct {
@@ -221,6 +232,7 @@ func TestRetainedVolumeDeletion(t *testing.T) {
 		"Proxmox fails":      {volid: volid, err: errors.New("no route"), reason: "DeletionFailed", fails: true},
 		"not the tenant's":   {volid: "san:vm-7200-pvc-a", reason: "NotDeleted"},
 		"never got a status": {},
+		"namespace deleted":  {volid: volid, nsGone: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cl, cluster := placeholderWorld(t, false)
@@ -245,7 +257,7 @@ func TestRetainedVolumeDeletion(t *testing.T) {
 			}
 			px := &fakeRetainedPVE{have: have, fakePlaceholders: fakePlaceholders{err: c.err}, fakeVolumes: fakeVolumes{vms: c.vms,
 				configs: map[string]map[string]any{"/nodes/pve1/qemu/7301/config": {"scsi1": volid + ",size=1G"}}}}
-			r := &RetainedVolumeReconciler{Client: cl,
+			r := &RetainedVolumeReconciler{Client: staleNamespaces{cl}, Live: cl,
 				Proxmox: func(context.Context, *kurnikv1.ProxmoxEnvironment) (RetainedVolumeAPI, error) { return px, nil }}
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(v)}); (err != nil) != c.fails {
 				t.Fatal(err)

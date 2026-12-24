@@ -223,7 +223,7 @@ func (r *RetainedVolumeReconciler) dropLost(ctx context.Context, v *kurnikv1.Ret
 	if err != nil {
 		return false, err
 	}
-	if err := giveUpLost(ctx, r.Client, w.px, w.tenant, w.env, w.placeholder(v)); err != nil {
+	if err := giveUpLost(ctx, r.Client, w.px, w.tenant, w.env, w.placeholder(v), true); err != nil {
 		return false, err
 	}
 	logf.FromContext(ctx).Info("dropped a retained volume on a lost storage", "namespace", v.Namespace, "volume", v.Status.VolumeID)
@@ -342,7 +342,7 @@ func (r *RetainedVolumeReconciler) deleteDisk(ctx context.Context, v *kurnikv1.R
 			return err
 		}
 	}
-	_, _, err = w.px.DeletePlaceholder(ctx, w.placeholder(v), searchedNodes(w.tenant, w.env), searchedStorages(w.tenant, w.env), keepAll)
+	_, _, err = w.px.DeletePlaceholder(ctx, w.placeholder(v), searchedNodes(w.tenant, w.env), searchedStorages(w.tenant, w.env), true, keepAll)
 	return err
 }
 

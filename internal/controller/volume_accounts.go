@@ -224,7 +224,7 @@ func (r *TenantReconciler) accountVolumes(ctx context.Context, px volumeAccountA
 		}
 		// It looks for volumes again itself, and leaves the VM if there is one.
 		_, stay, err := px.DeletePlaceholder(ctx, placeholderOf(inst, t.Name, o.Cluster, id), searchedNodes(t, env),
-			searchedStorages(t, env), keepAll)
+			searchedStorages(t, env), true, keepAll)
 		if err != nil {
 			return out, err
 		}
@@ -387,13 +387,14 @@ func lostWithVolumes(t *kurnikv1.Tenant) []string {
 	})
 }
 
-// giveUpLost marks a placeholder that may own volumes on a lost storage.
+// giveUpLost marks a placeholder that may own volumes on a lost storage. adopt
+// says that its volumes are known to be ph.Owner's.
 func giveUpLost(ctx context.Context, c client.Client, px PlaceholderAPI, t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment,
-	ph proxmox.Placeholder) error {
+	ph proxmox.Placeholder, adopt bool) error {
 	if err := holdControllerVMID(ctx, c, t.Name, ph.VMID); err != nil {
 		return err
 	}
-	return px.MarkLostVolumes(ctx, env.Status.Nodes, ph)
+	return px.MarkLostVolumes(ctx, searchedNodes(t, env), searchedStorages(t, env), ph, adopt)
 }
 
 // vmidLeftovers tells why no tenant may get the VMIDs from first to last: "" if

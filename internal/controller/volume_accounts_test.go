@@ -121,14 +121,26 @@ func TestAccountVolumes(t *testing.T) {
 		t.Errorf("held %v", held)
 	}
 
-	// The next look makes nothing twice, and the condition names the rest.
-	r.setVolumesAccounted(t.Context(), px, Installation{ID: "x7k2p"}, env, tenant, time.Now())
+	// The next look makes nothing twice, and the condition names the rest. It
+	// counts only once its result is saved.
+	saved := r.setVolumesAccounted(t.Context(), px, Installation{ID: "x7k2p"}, env, tenant, time.Now())
 	if n := len(retainedOf(t, cl)); n != 3 {
 		t.Errorf("%d objects, want 3", n)
 	}
 	c := meta.FindStatusCondition(tenant.Status.Conditions, ConditionVolumesAccounted)
 	if c == nil || c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, "vm-7397-pvc-no-owner") || !strings.Contains(c.Message, "VMs 7395 ") {
 		t.Errorf("condition %+v", c)
+	}
+	looks := func() bool {
+		px.looked = ""
+		r.setVolumesAccounted(t.Context(), px, Installation{ID: "x7k2p"}, env, tenant, time.Now())
+		return px.looked != ""
+	}
+	if !looks() {
+		t.Error("a look whose result was not saved is not repeated")
+	}
+	if saved(); looks() {
+		t.Error("looked again at once")
 	}
 }
 

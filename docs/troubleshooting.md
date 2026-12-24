@@ -312,7 +312,10 @@ tenant, delete its clusters and then the `Tenant`, never the namespace.
 - `CannotLook`: a storage or node with volumes of the tenant does not answer.
   Deleting a cluster or the tenant waits for it. If a node is offline, bring it
   back, or remove it from the Proxmox cluster if it is lost: its own disks are
-  lost then. If the whole storage is gone for good, see [Retained volumes](poc-quickstart.md#retained-volumes).
+  lost then. Move the placeholder VMs (`kurnik-<ID>-...-volumes`) that were on
+  it to another node first: they have no disks of their own, so an admin moves
+  their files from `/etc/pve/nodes/<lost node>/qemu-server/` to the same folder
+  of a node that runs. If the whole storage is gone for good, see [Retained volumes](poc-quickstart.md#retained-volumes).
 - `UnknownOwner`: Proxmox has volumes or placeholder VMs on the tenant's
   controller VMIDs, and nothing says that they are this tenant's. That happens
   when a management cluster was restored without a tenant it once had. Find out
@@ -328,7 +331,12 @@ does not know of them until a cluster gets that VMID.
 kurnik found volumes on the new cluster's controller VMID that it did not know
 of, and gives them to nobody: the placeholder VM gets the tag
 `kurnik-unknown-volumes`. Find out whose the volumes are. When nobody needs
-them, delete them and the VM on Proxmox; the cluster goes on by itself.
+them, delete them and the VM on Proxmox; the cluster goes on by itself. If the
+cluster is deleted instead, the volumes and the VM stay, and no other cluster
+gets that VMID until an admin has dealt with them.
+
+kurnik looks at the storages of the environment, on nodes that are online. After
+a restore, bring all nodes up before you create clusters.
 
 ### A new tenant gets no VMIDs: `VMIDRangeExhausted`
 

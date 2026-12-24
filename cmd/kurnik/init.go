@@ -778,8 +778,12 @@ func (o initOptions) proxmoxAndToken(ctx string, env map[string]any, id, tokenSe
 	if err != nil {
 		return fmt.Errorf("listing tenants: %w", err)
 	}
+	former, err := formerStorages([]byte(tenants), env)
+	if err != nil {
+		return err
+	}
 	storeID, storeSecret, err := ensureProxmoxInstallation(env, o.environment, id, tokenID, secret, o.bootstrap,
-		mode, o.newPlatformToken, formerStorages([]byte(tenants), env),
+		mode, o.newPlatformToken, former,
 		func() (string, string) { return storedToken(ctx, tokenSecret) })
 	if err != nil {
 		return err
@@ -841,10 +845,10 @@ func platformMode(ctx, asked string) (string, error) {
 
 // formerStorages are the storages on which the environment's tenants, given as
 // a list in JSON, may still have volumes although env no longer names them.
-func formerStorages(list []byte, env map[string]any) []string {
+func formerStorages(list []byte, env map[string]any) ([]string, error) {
 	var l kurnikv1.TenantList
-	if json.Unmarshal(list, &l) != nil {
-		return nil
+	if err := json.Unmarshal(list, &l); err != nil {
+		return nil, fmt.Errorf("reading the tenants: %w", err)
 	}
 	md, _ := env["metadata"].(map[string]any)
 	spec, _ := env["spec"].(map[string]any)
@@ -860,7 +864,7 @@ func formerStorages(list []byte, env map[string]any) []string {
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // legacyTenants names the tenants of a tenant list (JSON) made before
