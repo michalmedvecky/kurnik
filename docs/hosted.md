@@ -24,6 +24,9 @@ Know this before you choose it:
   for up to 10 seconds each time one of the two stops, also in an upgrade
   (`connect: no route to host`). Hosted clusters cannot change their class: make
   a new one to get rid of that.
+  From `hosted-v0.5.0` on, do not delete the EndpointSlice and the Endpoints
+  `kubernetes` in the namespace `default` of the cluster: nothing puts them back,
+  and pods need them to reach the API.
 - A cluster cannot change between `standard-*` and `hosted-*`. Make a new one.
 
 ## Prepare the installation

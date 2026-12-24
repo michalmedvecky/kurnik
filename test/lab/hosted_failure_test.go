@@ -149,7 +149,9 @@ func (l *lab) hostedStopCheck(wl func(string, ...string) (string, error)) {
 	l.hostedReady("")
 	name, uid, _ := strings.Cut(l.jsonpath("-n", l.ns, "get", "pods", "-l", "kamaji.clastix.io/name", "-o",
 		"jsonpath={.items[0].metadata.name} {.items[0].metadata.uid}"), " ")
-	stop, result := make(chan struct{}), make(chan [2]int)
+	stop, result := make(chan struct{}), make(chan [2]int, 1)
+	end := sync.OnceFunc(func() { close(stop) })
+	defer end()
 	go func() {
 		asked, empty := 0, 0
 		for {
@@ -173,7 +175,7 @@ func (l *lab) hostedStopCheck(wl func(string, ...string) (string, error)) {
 	l.must("", "-n", l.ns, "delete", "pod", name)
 	l.hostedReady(uid)
 	time.Sleep(15 * time.Second)
-	close(stop)
+	end()
 	r := <-result
 	measured(t, "stop of a control plane pod: the endpoint of the Service kubernetes was missing in %d of %d reads", r[1], r[0])
 	if r[1] > 0 || r[0] < 20 {
