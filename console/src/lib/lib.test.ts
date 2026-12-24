@@ -930,34 +930,34 @@ describe('restores', () => {
 
 describe('volumesToLose', () => {
   const refusal = 'admission webhook "cluster-delete.kurnik.run" denied the request: ';
-  it('says what is lost, without the command', () => {
+  it('says what stays, without the command', () => {
     expect(
       volumesToLose(
         refusal +
-          '[RetainedVolumes] Cluster "web" has volumes with reclaim policy Retain, and deleting the cluster deletes them ' +
-          'too: vm-1-pvc-a. Copy the data you need. Then agree to the loss and delete the cluster: kubectl annotate'
+          '[RetainedVolumes] Cluster "web" has volumes with reclaim policy Retain: vm-1-pvc-a. They stay when the cluster ' +
+          'is deleted. Agree, then delete the cluster: kubectl annotate'
       )
     ).toEqual({
       reason: 'RetainedVolumes',
       text:
-        'Cluster "web" has volumes with reclaim policy Retain, and deleting the cluster deletes them ' +
-        'too: vm-1-pvc-a. Copy the data you need.',
+        'Cluster "web" has volumes with reclaim policy Retain: vm-1-pvc-a. They stay when the cluster ' +
+        'is deleted.',
     });
     expect(
       volumesToLose(
         refusal +
-          '[VolumesUnknown] Cluster "web" did not say. Try again when its API answers. If it never will, or no data ' +
-          'of the cluster is needed, agree to the loss, then delete it: kubectl annotate'
+          '[VolumesUnknown] Cluster "web" did not say. Try again when its API answers. If it never will, agree, ' +
+          'then delete it: kubectl annotate'
       )?.text
     ).toBe('Cluster "web" did not say. Try again when its API answers.');
   });
-  it('is agreed to again when other volumes are lost', () => {
-    const lost = (reason: string, text: string) => ({ reason, text });
-    expect(sameVolumes(lost('RetainedVolumes', 'a'), lost('RetainedVolumes', 'a'))).toBe(true);
-    expect(sameVolumes(lost('RetainedVolumes', 'a, b'), lost('RetainedVolumes', 'a'))).toBe(false);
-    expect(sameVolumes(lost('VolumesUnknown', 'x'), lost('VolumesUnknown', 'y'))).toBe(true);
-    expect(sameVolumes(lost('RetainedVolumes', 'a'), lost('VolumesUnknown', 'a'))).toBe(false);
-    expect(sameVolumes(null, lost('RetainedVolumes', 'a'))).toBe(false);
+  it('is agreed to again when other volumes stay', () => {
+    const kept = (reason: string, text: string) => ({ reason, text });
+    expect(sameVolumes(kept('RetainedVolumes', 'a'), kept('RetainedVolumes', 'a'))).toBe(true);
+    expect(sameVolumes(kept('RetainedVolumes', 'a, b'), kept('RetainedVolumes', 'a'))).toBe(false);
+    expect(sameVolumes(kept('VolumesUnknown', 'x'), kept('VolumesUnknown', 'y'))).toBe(true);
+    expect(sameVolumes(kept('RetainedVolumes', 'a'), kept('VolumesUnknown', 'a'))).toBe(false);
+    expect(sameVolumes(null, kept('RetainedVolumes', 'a'))).toBe(false);
   });
   it('is not for other refusals', () => {
     expect(volumesToLose('[PartOfCluster] part')).toBeNull();

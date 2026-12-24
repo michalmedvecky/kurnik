@@ -516,6 +516,16 @@ func TestDeletePlaceholderKeepsVolumes(t *testing.T) {
 	}
 }
 
+// One name on two nodes: neither goes, whatever remove says of the name.
+func TestDeletePlaceholderKeepsAmbiguousVolumes(t *testing.T) {
+	f, c := newFakePVE(t)
+	f.volumes["pve1/local:vm-104900-pvc-a"], f.volumes["pve2/local:vm-104900-pvc-a"] = true, true
+	deleted, stay, err := c.DeletePlaceholder(t.Context(), testPH, testNodes, []string{"local"}, removeAll)
+	if err != nil || len(deleted) != 0 || len(stay) != 2 || len(f.volumes) != 2 {
+		t.Errorf("deleted %v, stay %v, %v", deleted, stay, err)
+	}
+}
+
 func TestPlaceholderName(t *testing.T) {
 	long := PlaceholderName("kurnik-x7k2p-", strings.Repeat("t", 30), strings.Repeat("c", 30))
 	other := PlaceholderName("kurnik-x7k2p-", strings.Repeat("t", 30), strings.Repeat("c", 29)+"d")

@@ -160,6 +160,18 @@ func (r *RetainedVolumeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if !deleting {
 		return r.look(ctx, &v)
 	}
+	var ns corev1.Namespace
+	if err := r.Get(ctx, client.ObjectKey{Name: v.Namespace}, &ns); err != nil {
+		return ctrl.Result{}, err
+	}
+	if !ns.DeletionTimestamp.IsZero() {
+		// Nobody asked for the data to go: somebody deleted the namespace. A
+		// tenant's own deletion waits until it has no retained volume.
+		logf.FromContext(ctx).Info("a volume stays without its RetainedVolume, because its namespace is being deleted",
+			"namespace", v.Namespace, "volume", v.Status.VolumeID)
+		controllerutil.RemoveFinalizer(&v, FinalizerRetainedVolume)
+		return ctrl.Result{}, r.Update(ctx, &v)
+	}
 	err := r.deleteDisk(ctx, &v)
 	if err == nil {
 		logf.FromContext(ctx).Info("deleted a retained volume", "namespace", v.Namespace, "volume", v.Status.VolumeID)

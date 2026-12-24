@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
-// Deleting a cluster deletes its volumes. The platform refuses that while a
-// volume has the reclaim policy Retain, or while the cluster does not say
-// whether one has, until the owner agrees with an annotation
+// Volumes with the reclaim policy Retain stay when their cluster is deleted,
+// and take quota. The platform refuses the deletion while there is one, or
+// while the cluster does not say, until the owner agrees with an annotation
 // (internal/webhook/cluster_delete.go).
 
 import { parseReason, ReasonedMessage } from './reasons';
@@ -24,7 +24,7 @@ import { parseReason, ReasonedMessage } from './reasons';
 export const annotationDeleteRetained = 'kurnik.run/allow-delete-with-retained-volumes';
 
 /**
- * What would be lost, when the refusal is one the owner can agree to, else
+ * What would stay, when the refusal is one the owner can agree to, else
  * null. Without the kubectl command: the dialog does what it says.
  */
 export function volumesToLose(error: string | null | undefined): ReasonedMessage | null {
@@ -32,10 +32,13 @@ export function volumesToLose(error: string | null | undefined): ReasonedMessage
   if (reason !== 'RetainedVolumes' && reason !== 'VolumesUnknown') {
     return null;
   }
-  return { reason, text: text.replace(/ (Then agree to the loss|If it never will, or) .*$/, '') };
+  return {
+    reason,
+    text: text.replace(/ (Agree, then delete|If it never will, agree, then delete) .*$/, ''),
+  };
 }
 
-/** Whether two answers say the same is lost. Why a cluster does not answer may differ. */
+/** Whether two answers say the same stays. Why a cluster does not answer may differ. */
 export function sameVolumes(a: ReasonedMessage | null, b: ReasonedMessage | null): boolean {
   return a?.reason === b?.reason && (a?.reason === 'VolumesUnknown' || a?.text === b?.text);
 }

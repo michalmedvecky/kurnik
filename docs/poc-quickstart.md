@@ -578,7 +578,7 @@ kubectl -n tenant-<tenant> delete machine <machine>
 
 Deleting the tenant deletes
 its Proxmox pool, user, tokens and network; it waits until the tenant has no
-cluster. With managed monitoring it also deletes the tenant's metrics, rules
+cluster and no [retained volume](#retained-volumes). With managed monitoring it also deletes the tenant's metrics, rules
 and alerting configuration in Mimir, and waits until Mimir has done so (the
 event `MonitoringDataNotDeleted` on the tenant says why it waits; the stored
 metrics themselves go within the next compaction). If Mimir is gone for

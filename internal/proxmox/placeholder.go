@@ -237,7 +237,7 @@ func (c *Client) createPlaceholder(ctx context.Context, res *ClusterResources, n
 	params := url.Values{
 		"vmid": {strconv.Itoa(p.VMID)}, "name": {p.Name}, "pool": {p.Pool},
 		"memory": {"16"}, "cores": {"1"}, "onboot": {"0"},
-		"description": {"kurnik: owner of the volumes of a cluster. Never started; kurnik deletes it with the cluster."},
+		"description": {"kurnik: owner of the volumes of a cluster. Never started; kurnik deletes it with the last of them."},
 	}
 	var upid string
 	if err := c.Post(ctx, "/nodes/"+url.PathEscape(nodes[i])+"/qemu", params, &upid); err != nil {
@@ -466,8 +466,9 @@ func (c *Client) ownedVolumes(ctx context.Context, res *ClusterResources, nodes,
 }
 
 // DeletePlaceholder deletes those volumes of the placeholder's VMID on the
-// given storages that remove names, one by one through the placeholder. Then
-// it deletes the placeholder, unless a volume is left that it owns. nodes are
+// given storages that remove names, one by one through the placeholder. Two
+// volumes of one name on different nodes both stay: nothing tells which of
+// them the name means. Then it deletes the placeholder, unless a volume is left that it owns. nodes are
 // the environment's nodes. A missing placeholder is made again first if the
 // VMID has volumes; a VM on the VMID that is not this placeholder is
 // ErrForeignVM. It returns the volumes it deleted and those that stay.
@@ -505,8 +506,12 @@ func (c *Client) DeletePlaceholder(ctx context.Context, p Placeholder, nodes, st
 			return nil, nil, err
 		}
 	}
+	count := map[string]int{}
 	for _, v := range vols {
-		if !remove(v.VolID) {
+		count[v.VolID]++
+	}
+	for _, v := range vols {
+		if count[v.VolID] > 1 || !remove(v.VolID) {
 			stay = append(stay, v)
 			continue
 		}

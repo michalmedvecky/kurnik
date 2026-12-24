@@ -36,7 +36,7 @@ const gone = { warnings: [], error: 'timeout', status: 504, unreachable: true };
 const failed = { warnings: [], error: 'etcdserver: request timed out', status: 500 };
 const keeps = (disk: string) => ({
   warnings: [],
-  error: `[RetainedVolumes] Deleting deletes them too: ${disk}. Copy the data you need. Then agree to the loss and delete the cluster: kubectl annotate`,
+  error: `[RetainedVolumes] They stay: ${disk}. Agree, then delete the cluster: kubectl annotate`,
 });
 
 function open() {
@@ -90,7 +90,7 @@ describe('DeleteClusterDialog', () => {
     expect(done()).toEqual(['delete']);
   });
 
-  it('wants agreement to lose volumes, and gives it before it deletes', async () => {
+  it('wants agreement that volumes stay, and gives it before it deletes', async () => {
     vi.mocked(deleteCluster).mockImplementation(async (_n, _c, dryRun) =>
       dryRun ? keeps('vm-1-a') : ok
     );
@@ -106,7 +106,7 @@ describe('DeleteClusterDialog', () => {
     expect(done()).toEqual(['agree', 'delete']);
   });
 
-  it('asks again when other volumes would be lost by now', async () => {
+  it('asks again when other volumes would stay by now', async () => {
     vi.mocked(deleteCluster)
       .mockResolvedValueOnce(keeps('vm-1-a'))
       .mockResolvedValue(keeps('vm-1-b'));
@@ -145,7 +145,7 @@ describe('DeleteClusterDialog', () => {
     return dialog;
   }
 
-  it('says that the volumes are not protected when the agreement stays', async () => {
+  it('says so when the agreement stays', async () => {
     vi.mocked(deleteCluster).mockImplementation(async (_n, _c, dryRun) =>
       dryRun ? keeps('vm-1-a') : gone
     );
@@ -153,8 +153,8 @@ describe('DeleteClusterDialog', () => {
     const { button } = await agreeAndDelete();
     await screen.findByText(/may have started/);
     expect(done()).toEqual(['agree', 'delete', 'take back', 'take back']);
-    screen.getByText(/are not protected/);
-    screen.getByText(/Could not protect the volumes again: timeout/);
+    screen.getByText(/has already agreed/);
+    screen.getByText(/Could not take the agreement back: timeout/);
     expect(button().disabled).toBe(true);
   });
 
@@ -189,21 +189,21 @@ describe('DeleteClusterDialog', () => {
     expect(done()).toEqual(['delete']);
   });
 
-  it('warns of a cluster that is already marked, and protects it again', async () => {
+  it('warns of a cluster that is already marked, and takes that back', async () => {
     vi.mocked(deleteCluster).mockResolvedValueOnce(ok).mockResolvedValue(keeps('vm-1-a'));
     vi.mocked(losesVolumes).mockResolvedValue(true);
     vi.mocked(agreeToLoseVolumes).mockResolvedValue(ok);
     const { button, type } = open();
-    await screen.findByText(/are not protected/);
+    await screen.findByText(/has already agreed/);
     type();
     expect(button().disabled).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Protect them again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Take the agreement back' }));
     await screen.findByText(/vm-1-a/);
     expect(button().disabled).toBe(true);
     expect(done()).toEqual(['take back']);
   });
 
-  it('warns when it cannot find out whether the volumes are protected', async () => {
+  it('warns when it cannot find out whether volumes stay', async () => {
     vi.mocked(deleteCluster).mockResolvedValue(gone);
     vi.mocked(losesVolumes).mockResolvedValue(null);
     const { button, type } = open();
@@ -220,7 +220,7 @@ describe('DeleteClusterDialog', () => {
     vi.mocked(deleteCluster).mockResolvedValueOnce(keeps('vm-1-a')).mockResolvedValue(ok);
     vi.mocked(losesVolumes).mockResolvedValue(true);
     const { button } = await agreeAndDelete();
-    await screen.findByText(/are not protected/);
+    await screen.findByText(/has already agreed/);
     expect(button().disabled).toBe(true);
     expect(done()).toEqual([]);
   });
@@ -231,11 +231,11 @@ describe('DeleteClusterDialog', () => {
     );
     vi.mocked(agreeToLoseVolumes).mockImplementation(async (_n, _c, agree) => (agree ? ok : gone));
     const { button } = await agreeAndDelete();
-    await screen.findByText(/Could not protect the volumes again/);
+    await screen.findByText(/Could not take the agreement back/);
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(button());
     await screen.findByText(/vm-1-a/);
-    expect(screen.queryByText(/Could not protect the volumes again/)).toBeNull();
+    expect(screen.queryByText(/Could not take the agreement back/)).toBeNull();
     expect(button().disabled).toBe(true);
   });
 });

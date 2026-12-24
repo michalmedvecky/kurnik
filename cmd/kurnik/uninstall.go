@@ -182,7 +182,8 @@ const retainedVolumes = "retainedvolumes.kurnik.run"
 
 // retainWarnings names the clusters whose users want to keep volumes, or that do
 // not say: the operator's own refusal of a deletion that is not carried out.
-func (o uninstallOptions) retainWarnings(ctx string, clusters []string) (warnings []string) {
+func (o uninstallOptions) retainWarnings(ctx string, clusters []string) string {
+	var warnings strings.Builder
 	for _, c := range clusters {
 		ns, name, _ := strings.Cut(c, "/")
 		_, err := uninstallOutput("kubectl", flagContext, ctx, "-n", ns,
@@ -193,13 +194,13 @@ func (o uninstallOptions) retainWarnings(ctx string, clusters []string) (warning
 		}
 		switch msg := string(ee.Stderr); {
 		case strings.Contains(msg, "[RetainedVolumes]"):
-			warnings = append(warnings, c+" has volumes with reclaim policy Retain; uninstall deletes them too")
+			fmt.Fprintf(&warnings, "    %s has volumes with reclaim policy Retain; uninstall deletes them too\n", c)
 		case strings.Contains(msg, "[VolumesUnknown]"):
-			warnings = append(warnings, c+" does not say whether it has volumes with reclaim policy Retain; "+
-				"uninstall deletes all")
+			fmt.Fprintf(&warnings, "    %s does not say whether it has volumes with reclaim policy Retain; "+
+				"uninstall deletes all\n", c)
 		}
 	}
-	return warnings
+	return warnings.String()
 }
 
 // deleteRetained deletes the volumes retained from deleted clusters, also
@@ -260,11 +261,9 @@ func (o uninstallOptions) run() error {
 			return err
 		}
 	}
-	fmt.Printf("kurnik uninstall deletes, in this order:\n  clusters, with all their volumes: %s\n"+
-		"  volumes retained from deleted clusters: %s\n  tenants:  %s\n", orNone(clusters), orNone(retained), orNone(tenants))
-	for _, w := range o.retainWarnings(ctx, clusters) {
-		fmt.Println("    " + w)
-	}
+	fmt.Printf("kurnik uninstall deletes, in this order:\n  clusters, with all their volumes: %s\n%s"+
+		"  volumes retained from deleted clusters: %s\n  tenants:  %s\n",
+		orNone(clusters), o.retainWarnings(ctx, clusters), orNone(retained), orNone(tenants))
 	for _, t := range targets {
 		fmt.Printf("  on Proxmox %s, every kurnik-%s object (the tenants' own go with the tenants):\n", t.url, id)
 		for _, l := range t.objects.List() {

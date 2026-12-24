@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -131,6 +132,38 @@ func TestRetainIsRepeatable(t *testing.T) {
 	if got := retainedOf(t, cl); len(got) != 1 {
 		t.Errorf("objects %v", got)
 	}
+	// A pass that stopped between the object and its status is finished.
+	half := &kurnikv1.RetainedVolume{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: "vm-7390-pvc-half"}}
+	if err := cl.Create(t.Context(), half); err != nil {
+		t.Fatal(err)
+	}
+	v.VolID = "san:vm-7390-pvc-half"
+	if name, err := r.retain(t.Context(), c, v, nil); err != nil || name != half.Name ||
+		retainedOf(t, cl)[half.Name].Status.VolumeID != v.VolID {
+		t.Errorf("%s, %v, objects %v", name, err, retainedOf(t, cl))
+	}
+}
+
+// refusesCreate is the API server for a namespace that is being deleted.
+type refusesCreate struct{ client.Client }
+
+func (refusesCreate) Create(context.Context, client.Object, ...client.CreateOption) error {
+	err := apierrors.NewForbidden(schema.GroupResource{Resource: "retainedvolumes"}, "v", errors.New("being terminated"))
+	err.ErrStatus.Details.Causes = []metav1.StatusCause{{Type: corev1.NamespaceTerminatingCause}}
+	return err
+}
+
+// The cleanup ends although no object can be made; the disk stays.
+func TestClusterDeletionInDeletedNamespace(t *testing.T) {
+	cl, c := placeholderWorld(t, true)
+	answer(t, cl, c, VolumePolicies{Answered: true})
+	ph := &fakePlaceholders{vols: []string{"san:vm-7390-pvc-a"}}
+	if _, err := reconcileWith(t, refusesCreate{cl}, c, ph, record.NewFakeRecorder(10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Get(t.Context(), client.ObjectKeyFromObject(c), c.DeepCopy()); !apierrors.IsNotFound(err) || len(ph.stay) != 1 {
+		t.Errorf("%v, left %v", err, ph.stay)
+	}
 }
 
 // fakeRetainedPVE adds to the placeholders what else a retained volume needs.
@@ -152,6 +185,7 @@ func TestRetainedVolumeDeletion(t *testing.T) {
 		err    error
 		reason string // of the condition while the object stays; "" when it goes
 		fails  bool
+		nsGone bool // the whole namespace is being deleted
 	}{
 		"free":               {volid: volid},
 		"a VM holds it":      {volid: volid, vms: []map[string]any{{"vmid": 7301, "node": "pve1", "type": "qemu"}}, reason: "InUse"},
@@ -178,6 +212,16 @@ func TestRetainedVolumeDeletion(t *testing.T) {
 			if err := cl.Delete(t.Context(), v); err != nil {
 				t.Fatal(err)
 			}
+			if c.nsGone {
+				ns := &corev1.Namespace{}
+				if err := cl.Get(t.Context(), client.ObjectKey{Name: cluster.GetNamespace()}, ns); err != nil {
+					t.Fatal(err)
+				}
+				ns.Finalizers = []string{"kubernetes"}
+				if err := errors.Join(cl.Update(t.Context(), ns), cl.Delete(t.Context(), ns)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			px := &fakeRetainedPVE{fakePlaceholders: fakePlaceholders{err: c.err}, fakeVolumes: fakeVolumes{vms: c.vms,
 				configs: map[string]map[string]any{"/nodes/pve1/qemu/7301/config": {"scsi1": volid + ",size=1G"}}}}
 			r := &RetainedVolumeReconciler{Client: cl,
@@ -196,7 +240,10 @@ func TestRetainedVolumeDeletion(t *testing.T) {
 			if !apierrors.IsNotFound(err) {
 				t.Errorf("the object stays: %v", err)
 			}
-			if c.volid == "" {
+			if c.volid == "" || c.nsGone {
+				if len(px.ensured)+len(px.fakeVolumes.deleted)+len(px.fakePlaceholders.deleted) != 0 {
+					t.Errorf("Proxmox was changed: %+v", px)
+				}
 				return
 			}
 			// The disk went through its placeholder, which goes when it is empty.
