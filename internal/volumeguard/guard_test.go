@@ -211,6 +211,25 @@ func TestController(t *testing.T) {
 				AccessibilityRequirements: &csi.TopologyRequirement{Preferred: []*csi.Topology{{Segments: map[string]string{"topology.kubernetes.io/zone": "pve1/qemu/100?"}}}}})
 			return err
 		}, false},
+		{"create on a node that is a path", func(c *Controller) error {
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
+				AccessibilityRequirements: &csi.TopologyRequirement{Requisite: []*csi.Topology{{Segments: map[string]string{"topology.proxmox.sinextra.dev/node": "pve1/qemu/100?"}}}}})
+			return err
+		}, false},
+		{"capacity of a node that is a path", func(c *Controller) error {
+			_, err := c.GetCapacity(ctx, &csi.GetCapacityRequest{Parameters: map[string]string{"storage": "san"},
+				AccessibleTopology: &csi.Topology{Segments: map[string]string{"topology.proxmox.sinextra.dev/node": "../x"}}})
+			return err
+		}, false},
+		{"capacity without a zone", func(c *Controller) error {
+			_, err := c.GetCapacity(ctx, &csi.GetCapacityRequest{Parameters: map[string]string{"storage": "san"},
+				AccessibleTopology: &csi.Topology{Segments: map[string]string{"topology.kubernetes.io/zone": ""}}})
+			return err
+		}, true},
+		{"snapshot with a name that is a path", func(c *Controller) error {
+			_, err := c.CreateSnapshot(ctx, &csi.CreateSnapshotRequest{Name: "../snap", SourceVolumeId: own})
+			return err
+		}, false},
 		{"create in a zone", func(c *Controller) error {
 			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
 				AccessibilityRequirements: &csi.TopologyRequirement{Requisite: []*csi.Topology{{Segments: map[string]string{"topology.kubernetes.io/region": "lab", "topology.kubernetes.io/zone": "pve-1"}}}}})

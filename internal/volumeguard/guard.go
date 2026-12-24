@@ -37,7 +37,6 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	corev1 "k8s.io/api/core/v1"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 )
@@ -61,11 +60,15 @@ func named(what, name string) error {
 	return nil
 }
 
-// zones checks the names of the Proxmox nodes that a request asks for.
+// zones checks the names of the Proxmox nodes that a request asks for. The
+// plugin reads them from more than one key.
 func zones(topologies ...*csi.Topology) error {
 	for _, t := range topologies {
-		if zone := t.GetSegments()[corev1.LabelTopologyZone]; zone != "" {
-			if err := named("the zone", zone); err != nil {
+		for key, name := range t.GetSegments() {
+			if name == "" {
+				continue
+			}
+			if err := named("the topology "+key, name); err != nil {
 				return err
 			}
 		}
