@@ -110,7 +110,7 @@ func (v *RetainedVolumes) asked(ctx context.Context, c *unstructured.Unstructure
 		return err
 	}
 	defer done()
-	config, err := workloadConfig(ctx, v.Reader, c)
+	config, err := v.access(ctx, c)
 	if err != nil {
 		return err
 	}

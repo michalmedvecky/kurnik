@@ -186,13 +186,18 @@ func (r *EtcdBackupReconciler) workloadConfig(ctx context.Context, c *unstructur
 }
 
 func workloadConfig(ctx context.Context, r client.Reader, c *unstructured.Unstructured) (*rest.Config, error) {
-	host, _, _ := unstructured.NestedString(c.Object, "spec", "controlPlaneEndpoint", "host")
-	port, _, _ := unstructured.NestedInt64(c.Object, "spec", "controlPlaneEndpoint", "port")
 	var s corev1.Secret
 	if err := r.Get(ctx, client.ObjectKey{Namespace: c.GetNamespace(), Name: c.GetName() + "-kubeconfig"}, &s); err != nil {
 		return nil, err
 	}
-	kc, err := clientcmd.Load(s.Data["value"])
+	return configFrom(c, s.Data["value"])
+}
+
+// configFrom is the access that a kubeconfig of c gives.
+func configFrom(c *unstructured.Unstructured, kubeconfig []byte) (*rest.Config, error) {
+	host, _, _ := unstructured.NestedString(c.Object, "spec", "controlPlaneEndpoint", "host")
+	port, _, _ := unstructured.NestedInt64(c.Object, "spec", "controlPlaneEndpoint", "port")
+	kc, err := clientcmd.Load(kubeconfig)
 	if err != nil {
 		return nil, fmt.Errorf("the cluster's kubeconfig: %w", err)
 	}

@@ -221,16 +221,16 @@ func main() {
 		os.Exit(1)
 	}
 	metrics.Registry.MustRegister(controller.ClassCollector{Reader: mgr.GetCache()})
+	// Its own turns: reading everything takes longer than the webhook's question.
+	volumesOf := controller.NewRetainedVolumes(mgr.GetAPIReader())
 	if err := (&controller.ClusterControllersReconciler{
 		Client: mgr.GetClient(), VolumeGuardImage: volumeGuardImage,
 		Recorder:   mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
-		WakeTenant: wakeTenant,
+		WakeTenant: wakeTenant, Volumes: volumesOf,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "cluster-controllers")
 		os.Exit(1)
 	}
-	// Its own turns: reading everything takes longer than the webhook's question.
-	volumesOf := controller.NewRetainedVolumes(mgr.GetAPIReader())
 	if err := (&controller.VolumePolicyReconciler{
 		Client: mgr.GetClient(), Volumes: volumesOf,
 		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above

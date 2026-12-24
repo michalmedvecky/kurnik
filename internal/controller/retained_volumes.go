@@ -23,7 +23,10 @@ import (
 	"sync"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/michalmedvecky/kurnik/internal/etcdsnapshot"
@@ -54,6 +57,41 @@ type RetainedVolumes struct {
 	// so that a tenant with slow clusters does not take every turn.
 	tenants map[string]bool
 	waiting map[string]int
+	// kubeconfigs has the last one of each Cluster, by its name. With a
+	// foreground deletion the garbage collector takes the Secret at once, often
+	// before anybody could ask the cluster (#263). It is lost with a restart;
+	// then a cluster whose Secret is gone counts as one that did not answer.
+	kubeconfigs sync.Map
+}
+
+// kubeconfigOf is a kubeconfig and the UID of the Cluster it is from.
+type kubeconfigOf struct {
+	uid   types.UID
+	value []byte
+}
+
+// keepKubeconfig remembers the kubeconfig of a cluster until forgetKubeconfig.
+func (v *RetainedVolumes) keepKubeconfig(c *unstructured.Unstructured, value []byte) {
+	if v != nil && len(value) > 0 {
+		v.kubeconfigs.Store(client.ObjectKeyFromObject(c), kubeconfigOf{c.GetUID(), value})
+	}
+}
+
+func (v *RetainedVolumes) forgetKubeconfig(cluster client.ObjectKey) {
+	if v != nil {
+		v.kubeconfigs.Delete(cluster)
+	}
+}
+
+// access is what it takes to ask c.
+func (v *RetainedVolumes) access(ctx context.Context, c *unstructured.Unstructured) (*rest.Config, error) {
+	config, err := workloadConfig(ctx, v.Reader, c)
+	if apierrors.IsNotFound(err) {
+		if last, ok := v.kubeconfigs.Load(client.ObjectKeyFromObject(c)); ok && last.(kubeconfigOf).uid == c.GetUID() {
+			return configFrom(c, last.(kubeconfigOf).value)
+		}
+	}
+	return config, err
 }
 
 // NewRetainedVolumes reads the clusters' kubeconfigs with r.

@@ -152,7 +152,8 @@ func placeholderWorld(t *testing.T, deleting bool) (client.Client, *unstructured
 	nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{LabelTenant: "team-a"}}}
 	inst := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: InstallationConfigMap},
 		Data: map[string]string{"id": "x7k2p"}}
-	kc := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web-kubeconfig"}}
+	kc := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web-kubeconfig"},
+		Data: map[string][]byte{"value": []byte("the kubeconfig")}}
 	objs := make([]client.Object, 0, 8)
 	objs = append(objs, c, tenant, env, nsObj, inst, kc)
 	for _, comp := range []string{"ccm", "csi"} {
@@ -171,7 +172,8 @@ func TestClusterGetsPlaceholder(t *testing.T) {
 	cl, c := placeholderWorld(t, false)
 	ph := &fakePlaceholders{}
 	var woken []string
-	r := &ClusterControllersReconciler{Client: cl, VolumeGuardImage: "guard", Recorder: record.NewFakeRecorder(10),
+	kept := NewRetainedVolumes(cl)
+	r := &ClusterControllersReconciler{Client: cl, VolumeGuardImage: "guard", Recorder: record.NewFakeRecorder(10), Volumes: kept,
 		Placeholders: func(context.Context, *kurnikv1.ProxmoxEnvironment) (PlaceholderAPI, error) { return ph, nil },
 		WakeTenant:   func(tenant string) { woken = append(woken, tenant) }}
 	// The second pass finds the placeholder again: the tenant was woken
@@ -180,6 +182,10 @@ func TestClusterGetsPlaceholder(t *testing.T) {
 		if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(c)}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	key := client.ObjectKeyFromObject(c)
+	if k, _ := kept.kubeconfigs.Load(key); k == nil || string(k.(kubeconfigOf).value) != "the kubeconfig" {
+		t.Errorf("the kubeconfig is not kept for the cluster's deletion: %v", k)
 	}
 	// The guard knows its cluster by the UID, and may read which cluster has a
 	// retained volume, whether or not the tenant's own reconcile got so far.
@@ -206,6 +212,25 @@ func TestClusterGetsPlaceholder(t *testing.T) {
 	if !slices.Equal(woken, []string{"team-a"}) {
 		t.Errorf("woken %v, want team-a once", woken)
 	}
+	if err := errors.Join(cl.Update(t.Context(), latest(t, cl, c)), cl.Delete(t.Context(), c)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if k, _ := kept.kubeconfigs.Load(key); k != nil {
+		t.Error("the kubeconfig is kept after the cluster is gone")
+	}
+}
+
+// latest is c as it is now, without finalizers.
+func latest(t *testing.T, cl client.Client, c *unstructured.Unstructured) *unstructured.Unstructured {
+	t.Helper()
+	if err := cl.Get(t.Context(), client.ObjectKeyFromObject(c), c); err != nil {
+		t.Fatal(err)
+	}
+	c.SetFinalizers(nil)
+	return c
 }
 
 func TestClusterPlaceholderOverForeignVM(t *testing.T) {
