@@ -140,6 +140,9 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 	c := &unstructured.Unstructured{}
 	c.SetGroupVersionKind(gvkCluster)
 	if err := r.Get(ctx, req.NamespacedName, c); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.Volumes.forgetKubeconfig(req.NamespacedName)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	ann := c.GetAnnotations()
@@ -456,7 +459,7 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 	if err := r.Update(ctx, c); err != nil {
 		return ctrl.Result{}, err
 	}
-	r.Volumes.forgetKubeconfig(c)
+	r.Volumes.forgetKubeconfig(client.ObjectKeyFromObject(c))
 	// One that stays after a failure here is replaced by the next cluster of
 	// this name.
 	answer := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: volumePoliciesName(c.GetName())}}

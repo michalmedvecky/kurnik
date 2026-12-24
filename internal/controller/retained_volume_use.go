@@ -110,12 +110,7 @@ func (v *RetainedVolumes) asked(ctx context.Context, c *unstructured.Unstructure
 		return err
 	}
 	defer done()
-	config, err := workloadConfig(ctx, v.Reader, c)
-	if apierrors.IsNotFound(err) {
-		if last, ok := v.kubeconfigs.Load(c.GetUID()); ok {
-			config, err = configFrom(c, last.([]byte))
-		}
-	}
+	config, err := v.access(ctx, c)
 	if err != nil {
 		return err
 	}
