@@ -359,6 +359,19 @@ func (r *TenantReconciler) delete(ctx context.Context, t *kurnikv1.Tenant, px *p
 			fmt.Errorf("the tenant still has %d cluster(s): %s; delete them first", n, strings.Join(names, ", ")))
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 	}
+	var volumes kurnikv1.RetainedVolumeList
+	if err := uncached(r.APIReader, r.Client).List(ctx, &volumes, client.InNamespace(ns)); err != nil {
+		return ctrl.Result{}, err
+	}
+	if n := len(volumes.Items); n > 0 {
+		names := make([]string, 0, n)
+		for i := range volumes.Items {
+			names = append(names, volumes.Items[i].Name)
+		}
+		_, _ = r.fail(ctx, t, "Ready", "DeletionBlocked", fmt.Errorf("the tenant still has %d retained volume(s): %s; "+
+			"copy the data you need, then delete them: kubectl -n %s delete retainedvolumes --all", n, listed(names), ns))
+		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+	}
 	if err := px.DeleteTenant(ctx, plan); err != nil {
 		res, _ := r.fail(ctx, t, "Ready", "DeletionBlocked", fmt.Errorf("removing the tenant from Proxmox: %w", err))
 		res.RequeueAfter = 15 * time.Second
@@ -604,6 +617,10 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 			{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: read},
 			// The stored backups of their clusters (decision 0039).
 			{APIGroups: []string{kurnikv1.GroupVersion.Group}, Resources: []string{"etcdsnapshots"}, Verbs: read},
+			// Volumes that outlived their cluster (decision 0045). Deleting
+			// the object deletes the data; the status is the operator's.
+			{APIGroups: []string{kurnikv1.GroupVersion.Group}, Resources: []string{"retainedvolumes"},
+				Verbs: append(slices.Clone(read), "delete")},
 		}
 		return nil
 	}); err != nil {

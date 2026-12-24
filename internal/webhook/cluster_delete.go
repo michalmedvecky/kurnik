@@ -39,11 +39,11 @@ const (
 )
 
 // ClusterDelete refuses to delete a Cluster that has volumes with reclaim
-// policy Retain: the operator deletes every volume with the cluster, and
-// Retain says that its user wants to keep the data. When the cluster cannot
-// say which volumes it has, that is a refusal too, because losing data is
-// worse than asking once more. The owner agrees to the loss with the
-// annotation kurnik.run/allow-delete-with-retained-volumes: "true".
+// policy Retain. They stay, count against the tenant's quota and keep one of
+// its controller VMIDs, so the owner should know. When the cluster cannot say
+// which volumes it has, that is a refusal too: all of them would stay. The
+// owner agrees with the annotation
+// kurnik.run/allow-delete-with-retained-volumes: "true".
 type ClusterDelete struct {
 	// Retained names the volumes of a cluster that its user wants to keep, ""
 	// for none.
@@ -71,13 +71,13 @@ func (d ClusterDelete) Handle(ctx context.Context, req admission.Request) admiss
 	agree := fmt.Sprintf("kubectl -n %s annotate cluster %s %s=true", c.GetNamespace(), c.GetName(), controller.AnnotationDeleteRetained)
 	switch {
 	case err != nil:
-		return admission.Denied(fmt.Sprintf("%s Cluster %q did not say whether it has volumes with reclaim policy Retain (%v), "+
-			"and deleting the cluster deletes all its volumes. Try again when its API answers. If it never will, or no data "+
-			"of the cluster is needed, agree to the loss, then delete it: %s", reasonVolumesUnknown, c.GetName(), err, agree))
+		return admission.Denied(fmt.Sprintf("%s Cluster %q did not say which reclaim policy its volumes have (%v). If it is deleted "+
+			"without an answer, all its volumes stay and count against the tenant's quota, until you delete them as RetainedVolumes. "+
+			"Try again when its API answers. If it never will, agree, then delete it: %s", reasonVolumesUnknown, c.GetName(), err, agree))
 	case disks != "":
-		return admission.Denied(fmt.Sprintf("%s Cluster %q has volumes with reclaim policy Retain, and deleting the cluster "+
-			"deletes them too: %s. Copy the data you need. Then agree to the loss and delete the cluster: %s",
-			reasonRetainedVolumes, c.GetName(), disks, agree))
+		return admission.Denied(fmt.Sprintf("%s Cluster %q has volumes with reclaim policy Retain: %s. They stay when the cluster "+
+			"is deleted, count against the tenant's quota and keep one of its places for clusters, until you delete them as "+
+			"RetainedVolumes. Agree, then delete the cluster: %s", reasonRetainedVolumes, c.GetName(), disks, agree))
 	}
 	return admission.Allowed("")
 }

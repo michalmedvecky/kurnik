@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -155,24 +154,9 @@ func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, cluster
 	if err != nil {
 		return err
 	}
-	cr := t.Status.Proxmox.ControllerVMIDs
-	owner := volumeguard.DiskOwner(id)
-	if cr == nil || owner < cr.Start || owner > cr.End {
-		return errRefused{fmt.Sprintf("the volume is not named after one of tenant %s's controller VMIDs", t.Name)}
-	}
-	p := volumeguard.Policy{VMID: owner, Storages: tenantStorages(t, env)}
-	if err := p.Owns(id); err != nil {
-		return errRefused{err.Error()}
-	}
-	parts := strings.SplitN(id, "/", 4)
-	// The zone is the node of a node-local storage, and empty for a shared
-	// one, which every node reaches.
-	node, volid := parts[1], parts[2]+":"+parts[3]
-	switch {
-	case len(env.Status.Nodes) == 0:
-		return fmt.Errorf("environment %s lists no Proxmox node", env.Name)
-	case node != "" && !slices.Contains(env.Status.Nodes, node):
-		return errRefused{fmt.Sprintf("node %q is not one of environment %s's nodes", node, env.Name)}
+	d, err := diskToDelete(t, env, id)
+	if err != nil {
+		return err
 	}
 	inst, err := readInstallation(ctx, r.Client)
 	if err != nil {
@@ -186,14 +170,14 @@ func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, cluster
 	if err != nil {
 		return err
 	}
-	vm, err := usedBy(ctx, px, t, volid, owner)
+	vm, err := usedBy(ctx, px, t, d.volid, d.owner)
 	if err != nil {
 		return err
 	}
 	if vm != 0 {
 		// The CSI provisioner deletes only detached volumes; a VM that
 		// still holds this one is a request to retry, not to refuse.
-		return fmt.Errorf("volume %s is still attached to VM %d", volid, vm)
+		return fmt.Errorf("volume %s: %w", d.volid, errInUse{vm})
 	}
 	// Asked again, as late as possible: the checks above take a while.
 	if err := r.stands(ctx, ns, cluster); err != nil {
@@ -201,8 +185,8 @@ func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, cluster
 	}
 	// Through the cluster's placeholder VM, the volume's owner: that needs
 	// no right on the whole storage (decision 0030, point 3).
-	if err := px.DeleteThroughPlaceholder(ctx, owner, installationTag(inst.ID), node, volid); err != nil {
-		return fmt.Errorf("deleting volume %s: %w", volid, err)
+	if err := px.DeleteThroughPlaceholder(ctx, d.owner, installationTag(inst.ID), d.node, d.volid); err != nil {
+		return fmt.Errorf("deleting volume %s: %w", d.volid, err)
 	}
 	return nil
 }

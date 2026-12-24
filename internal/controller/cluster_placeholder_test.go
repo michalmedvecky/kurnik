@@ -46,7 +46,8 @@ type fakePlaceholders struct {
 	adopt   []bool
 	orphans bool // the VMID owns volumes
 	deleted []string
-	vols    []string // volumes DeletePlaceholder reports deleted
+	vols    []string // volumes of the VMID
+	stay    []string // those that DeletePlaceholder was told to leave
 	err     error
 }
 
@@ -59,9 +60,19 @@ func (f *fakePlaceholders) EnsurePlaceholder(_ context.Context, nodes, storages 
 	return f.err
 }
 
-func (f *fakePlaceholders) DeletePlaceholder(_ context.Context, p proxmox.Placeholder, nodes, storages []string) ([]string, error) {
+func (f *fakePlaceholders) DeletePlaceholder(_ context.Context, p proxmox.Placeholder, nodes, storages []string,
+	remove func(string) bool) (deleted []string, stay []proxmox.OwnedVolume, err error) {
 	f.deleted = append(f.deleted, fmt.Sprintf("%d %s %s %s %v %v", p.VMID, p.Name, p.Pool, p.Tag, nodes, storages))
-	return f.vols, f.err
+	f.stay = nil
+	for _, v := range f.vols {
+		if remove(v) {
+			deleted = append(deleted, v)
+			continue
+		}
+		f.stay = append(f.stay, v)
+		stay = append(stay, proxmox.OwnedVolume{Node: "pve1", VolID: v, Size: 3<<30 + 1})
+	}
+	return deleted, stay, f.err
 }
 
 func reconcileWith(t *testing.T, cl client.Client, c *unstructured.Unstructured, ph *fakePlaceholders,
@@ -88,10 +99,11 @@ func controllerSecrets(t *testing.T, cl client.Client, ns string) []string {
 	return out
 }
 
-// policiesOf is the stored answer of a cluster without volumes.
+// policiesOf is the stored answer of a cluster whose one volume may go.
 func policiesOf(t *testing.T, c *unstructured.Unstructured) []byte {
 	t.Helper()
-	b, err := json.Marshal(VolumePolicies{Answered: true, ClusterUID: c.GetUID(), Asked: *c.GetDeletionTimestamp()})
+	b, err := json.Marshal(VolumePolicies{Answered: true, ClusterUID: c.GetUID(), Asked: *c.GetDeletionTimestamp(),
+		Disks: map[string]DiskPolicy{"san:vm-7390-pvc-a": {Delete: true}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +150,7 @@ func placeholderWorld(t *testing.T, deleting bool) (client.Client, *unstructured
 		objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: volumePoliciesName("web")},
 			Data: map[string][]byte{keyPolicies: policiesOf(t, c)}})
 	}
-	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
+	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(&kurnikv1.RetainedVolume{}).Build()
 	return cl, c
 }
 

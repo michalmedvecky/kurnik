@@ -217,7 +217,7 @@ func (c *Client) EnsurePlaceholder(ctx context.Context, nodes, storages []string
 	if len(vols) > 0 {
 		names := make([]string, 0, len(vols))
 		for _, v := range vols {
-			names = append(names, v.volid)
+			names = append(names, v.VolID)
 		}
 		return fmt.Errorf("%w: VMID %d owns %v", ErrOrphanVolumes, p.VMID, names)
 	}
@@ -237,7 +237,7 @@ func (c *Client) createPlaceholder(ctx context.Context, res *ClusterResources, n
 	params := url.Values{
 		"vmid": {strconv.Itoa(p.VMID)}, "name": {p.Name}, "pool": {p.Pool},
 		"memory": {"16"}, "cores": {"1"}, "onboot": {"0"},
-		"description": {"kurnik: owner of the volumes of a cluster. Never started; kurnik deletes it with the cluster."},
+		"description": {"kurnik: owner of the volumes of a cluster. Never started; kurnik deletes it with the last of them."},
 	}
 	var upid string
 	if err := c.Post(ctx, "/nodes/"+url.PathEscape(nodes[i])+"/qemu", params, &upid); err != nil {
@@ -325,7 +325,7 @@ func (c *Client) placeholderOn(ctx context.Context, vmid int, tag, node string) 
 func (c *Client) volumeGone(ctx context.Context, node string, vmid int, volid string) bool {
 	storage, _, _ := strings.Cut(volid, ":")
 	vols, err := c.ownedOn(ctx, node, storage, vmid)
-	return err == nil && !slices.Contains(vols, volid)
+	return err == nil && !slices.ContainsFunc(vols, func(v listedVolume) bool { return v.VolID == volid })
 }
 
 // DeleteThroughPlaceholder deletes volume volid by adding it to the
@@ -385,27 +385,34 @@ func (c *Client) deleteThrough(ctx context.Context, vmid int, tag, node, volid s
 	return nil
 }
 
+type listedVolume struct {
+	VolID string `json:"volid"`
+	VMID  int    `json:"vmid"`
+	Size  int64  `json:"size"`
+}
+
 // ownedOn lists the volumes of owner VMID vmid on storage, as seen from node.
-func (c *Client) ownedOn(ctx context.Context, node, storage string, vmid int) ([]string, error) {
-	var content []struct {
-		VolID string `json:"volid"`
-		VMID  int    `json:"vmid"`
-	}
+func (c *Client) ownedOn(ctx context.Context, node, storage string, vmid int) ([]listedVolume, error) {
+	var content []listedVolume
 	q := url.Values{"vmid": {strconv.Itoa(vmid)}}
 	if err := c.Get(ctx, "/nodes/"+url.PathEscape(node)+"/storage/"+url.PathEscape(storage)+"/content", q, &content); err != nil {
 		return nil, fmt.Errorf("listing storage %s on node %s: %w", storage, node, err)
 	}
-	var out []string
+	var out []listedVolume
 	for _, v := range content {
 		if owner, ok := VolumeOwner(v.VolID); ok && owner == vmid && v.VMID == vmid {
-			out = append(out, v.VolID)
+			out = append(out, v)
 		}
 	}
 	return out, nil
 }
 
-// ownedVolume is a volume and, on a node-local storage, its node.
-type ownedVolume struct{ node, volid string }
+// OwnedVolume is a volume and, on a node-local storage, its node.
+type OwnedVolume struct {
+	Node  string
+	VolID string // storage:disk
+	Size  int64  // bytes
+}
 
 // ownedVolumes lists the volumes of vmid on the given storages: a shared
 // storage from the first of nodes that is online, any other from each of
@@ -413,8 +420,8 @@ type ownedVolume struct{ node, volid string }
 // a storage no node lists (disabled, say), is an error, so nothing is left
 // behind unseen; otherwise they are skipped.
 func (c *Client) ownedVolumes(ctx context.Context, res *ClusterResources, nodes, storages []string, vmid int,
-	strict bool) ([]ownedVolume, error) {
-	var out []ownedVolume
+	strict bool) ([]OwnedVolume, error) {
+	var out []OwnedVolume
 	for _, s := range storages {
 		if strict && !slices.ContainsFunc(nodes, func(n string) bool { return slices.Contains(res.StorageNodes[s], n) }) {
 			return nil, fmt.Errorf("storage %s is on none of the nodes %v, or is disabled", s, nodes)
@@ -432,7 +439,7 @@ func (c *Client) ownedVolumes(ctx context.Context, res *ClusterResources, nodes,
 				return nil, err
 			}
 			for _, v := range vols {
-				out = append(out, ownedVolume{"", v})
+				out = append(out, OwnedVolume{"", v.VolID, v.Size})
 			}
 			continue
 		}
@@ -451,72 +458,85 @@ func (c *Client) ownedVolumes(ctx context.Context, res *ClusterResources, nodes,
 				return nil, err
 			}
 			for _, v := range vols {
-				out = append(out, ownedVolume{n, v})
+				out = append(out, OwnedVolume{n, v.VolID, v.Size})
 			}
 		}
 	}
 	return out, nil
 }
 
-// DeletePlaceholder deletes the volumes of the placeholder's VMID on the
-// given storages, one by one through the placeholder, and then the
-// placeholder. nodes are the environment's nodes. A missing placeholder is
-// made again first if volumes are left; a VM on the VMID that is not this
-// placeholder is ErrForeignVM. It returns the volumes it deleted.
-func (c *Client) DeletePlaceholder(ctx context.Context, p Placeholder, nodes, storages []string) ([]string, error) {
+// DeletePlaceholder deletes those volumes of the placeholder's VMID on the
+// given storages that remove names, one by one through the placeholder. Two
+// volumes of one name on different nodes both stay: nothing tells which of
+// them the name means. Then it deletes the placeholder, unless a volume is left that it owns. nodes are
+// the environment's nodes. A missing placeholder is made again first if the
+// VMID has volumes; a VM on the VMID that is not this placeholder is
+// ErrForeignVM. It returns the volumes it deleted and those that stay.
+func (c *Client) DeletePlaceholder(ctx context.Context, p Placeholder, nodes, storages []string,
+	remove func(volid string) bool) (deleted []string, stay []OwnedVolume, err error) {
 	defer lockPlaceholder(p.VMID)()
 	res, err := c.Resources(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	vm := vmOf(res, p.VMID)
 	if vm != nil {
 		if err := c.mine(ctx, vm, p); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	vols, err := c.ownedVolumes(ctx, res, nodes, storages, p.VMID, true)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Those the placeholder reaches where it is first: an unused disk left
 	// there by a pass that stopped keeps it from moving until it is gone.
 	if vm != nil {
-		slices.SortStableFunc(vols, func(a, b ownedVolume) int {
-			return boolRank(a.node == "" || a.node == vm.Node) - boolRank(b.node == "" || b.node == vm.Node)
+		slices.SortStableFunc(vols, func(a, b OwnedVolume) int {
+			return boolRank(a.Node == "" || a.Node == vm.Node) - boolRank(b.Node == "" || b.Node == vm.Node)
 		})
 	}
 	if vm == nil {
 		if len(vols) == 0 {
-			return nil, nil
+			return nil, nil, nil
 		}
 		// Volumes without their owner, from a placeholder deleted by hand:
-		// make it again to delete them.
+		// make it again to delete them, and to own those that stay.
 		if err := c.createPlaceholder(ctx, res, nodes, p); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	var deleted []string
+	count := map[string]int{}
 	for _, v := range vols {
-		if err := c.deleteThrough(ctx, p.VMID, p.Tag, v.node, v.volid); err != nil {
-			return deleted, err
+		count[v.VolID]++
+	}
+	for _, v := range vols {
+		if count[v.VolID] > 1 || !remove(v.VolID) {
+			stay = append(stay, v)
+			continue
 		}
-		deleted = append(deleted, v.volid)
+		if err := c.deleteThrough(ctx, p.VMID, p.Tag, v.Node, v.VolID); err != nil {
+			return deleted, nil, err
+		}
+		deleted = append(deleted, v.VolID)
+	}
+	if len(stay) > 0 {
+		return deleted, stay, nil
 	}
 	// Proxmox destroys a deleted VM's unused disks too: only those on the
 	// given storages, and any is left over only by a pass that stopped.
 	at, err := c.placeholderOn(ctx, p.VMID, p.Tag, "")
 	if err != nil {
-		return deleted, err
+		return deleted, nil, err
 	}
 	var cfg map[string]any
 	if err := c.Get(ctx, configPath(at, p.VMID), nil, &cfg); err != nil {
-		return deleted, err
+		return deleted, nil, err
 	}
 	for k, v := range unusedDisks(cfg) {
 		s, _, _ := strings.Cut(v, ":")
 		if owner, ok := VolumeOwner(v); !ok || owner != p.VMID || !slices.Contains(storages, s) {
-			return deleted, fmt.Errorf("placeholder VM %d holds %s=%s, which is not one of its volumes on %v; "+
+			return deleted, nil, fmt.Errorf("placeholder VM %d holds %s=%s, which is not one of its volumes on %v; "+
 				"not deleting it", p.VMID, k, v, storages)
 		}
 	}
@@ -524,18 +544,18 @@ func (c *Client) DeletePlaceholder(ctx context.Context, p Placeholder, nodes, st
 	if err := c.Delete(ctx, "/nodes/"+url.PathEscape(at)+"/qemu/"+strconv.Itoa(p.VMID),
 		url.Values{"purge": {"1"}, "destroy-unreferenced-disks": {"0"}}, &upid); err != nil {
 		if IsNotFound(err) {
-			return deleted, nil
+			return deleted, nil, nil
 		}
-		return deleted, fmt.Errorf("deleting placeholder VM %d: %w", p.VMID, err)
+		return deleted, nil, fmt.Errorf("deleting placeholder VM %d: %w", p.VMID, err)
 	}
 	if upid != "" {
 		if err := c.WaitTask(ctx, upid); err != nil {
-			return deleted, fmt.Errorf("deleting placeholder VM %d: %w", p.VMID, err)
+			return deleted, nil, fmt.Errorf("deleting placeholder VM %d: %w", p.VMID, err)
 		}
 	}
 	c.deletePoolIfEmpty(ctx, p.Pool)
 	c.deletePoolIfEmpty(ctx, legacyVolumeOwnerPool(p.Tag))
-	return deleted, nil
+	return deleted, nil, nil
 }
 
 // deletePoolIfEmpty removes the placeholders' pool with its last VM. A
@@ -562,18 +582,24 @@ func shortHash(s string) string {
 // OwnedVolumes lists the volumes of vmid on the given storages as the CSI
 // plugin names them after the region: "<node, empty when shared>/<storage>/<disk>".
 func (c *Client) OwnedVolumes(ctx context.Context, nodes, storages []string, vmid int) ([]string, error) {
-	res, err := c.Resources(ctx)
-	if err != nil {
-		return nil, err
-	}
-	owned, err := c.ownedVolumes(ctx, res, nodes, storages, vmid, true)
+	owned, err := c.VolumesOf(ctx, nodes, storages, vmid)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]string, 0, len(owned))
 	for _, v := range owned {
-		storage, disk, _ := strings.Cut(v.volid, ":")
-		out = append(out, v.node+"/"+storage+"/"+disk)
+		storage, disk, _ := strings.Cut(v.VolID, ":")
+		out = append(out, v.Node+"/"+storage+"/"+disk)
 	}
 	return out, nil
+}
+
+// VolumesOf lists the volumes of vmid on the given storages. A storage or
+// node that cannot be read is an error.
+func (c *Client) VolumesOf(ctx context.Context, nodes, storages []string, vmid int) ([]OwnedVolume, error) {
+	res, err := c.Resources(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.ownedVolumes(ctx, res, nodes, storages, vmid, true)
 }

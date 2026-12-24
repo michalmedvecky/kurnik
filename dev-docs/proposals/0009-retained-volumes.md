@@ -1,7 +1,7 @@
 # Proposal 0009: volumes that outlive their cluster
 
 Status: **accepted** by the product owner on 2026-12-24, all points of section 8 as recommended
-([decision 0045](../decisions/0045-retained-volumes.md)). Nothing is built yet.
+([decision 0045](../decisions/0045-retained-volumes.md)).
 
 Date: 2026-12-23. Issue #235. The product owner decided on 2026-12-23 that 0.1 waits for this.
 

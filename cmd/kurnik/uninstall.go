@@ -178,6 +178,47 @@ func (o uninstallOptions) list(ctx, kind string, all bool) ([]string, error) {
 	return strings.Fields(out), nil
 }
 
+const retainedVolumes = "retainedvolumes.kurnik.run"
+
+// retainWarnings names the clusters whose users want to keep volumes, or that do
+// not say: the operator's own refusal of a deletion that is not carried out.
+func (o uninstallOptions) retainWarnings(ctx string, clusters []string) string {
+	var warnings strings.Builder
+	for _, c := range clusters {
+		ns, name, _ := strings.Cut(c, "/")
+		_, err := uninstallOutput("kubectl", flagContext, ctx, "-n", ns,
+			"delete", "clusters.cluster.x-k8s.io", name, "--dry-run=server")
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) {
+			continue
+		}
+		switch msg := string(ee.Stderr); {
+		case strings.Contains(msg, "[RetainedVolumes]"):
+			fmt.Fprintf(&warnings, "    %s has volumes with reclaim policy Retain; uninstall deletes them too\n", c)
+		case strings.Contains(msg, "[VolumesUnknown]"):
+			fmt.Fprintf(&warnings, "    %s does not say whether it has volumes with reclaim policy Retain; "+
+				"uninstall deletes all\n", c)
+		}
+	}
+	return warnings.String()
+}
+
+// deleteRetained deletes the volumes retained from deleted clusters, also
+// those that the clusters have just left. Tenants wait for them.
+func (o uninstallOptions) deleteRetained(ctx string) error {
+	retained, err := o.list(ctx, retainedVolumes, true)
+	if err != nil || len(retained) == 0 {
+		return err
+	}
+	step("Deleting the volumes retained from deleted clusters (%d)", len(retained))
+	if err := uninstallRun("kubectl", flagContext, ctx, "delete", retainedVolumes, "--all", "-A",
+		"--wait=true", "--timeout=15m"); err != nil {
+		return fmt.Errorf("%w; see why with: kubectl %s %s describe retainedvolumes -A; "+
+			"run kurnik uninstall again when they are gone", err, flagContext, ctx)
+	}
+	return nil
+}
+
 func (o uninstallOptions) run() error {
 	out, err := uninstallOutput("kind", "get", "clusters")
 	if err != nil {
@@ -192,6 +233,10 @@ func (o uninstallOptions) run() error {
 		return err
 	}
 	tenants, err := o.list(ctx, "tenants.kurnik.run", false)
+	if err != nil {
+		return err
+	}
+	retained, err := o.list(ctx, retainedVolumes, true)
 	if err != nil {
 		return err
 	}
@@ -216,8 +261,9 @@ func (o uninstallOptions) run() error {
 			return err
 		}
 	}
-	fmt.Printf("kurnik uninstall deletes, in this order:\n  clusters, with all their volumes: %s\n  tenants:  %s\n",
-		orNone(clusters), orNone(tenants))
+	fmt.Printf("kurnik uninstall deletes, in this order:\n  clusters, with all their volumes: %s\n%s"+
+		"  volumes retained from deleted clusters: %s\n  tenants:  %s\n",
+		orNone(clusters), o.retainWarnings(ctx, clusters), orNone(retained), orNone(tenants))
 	for _, t := range targets {
 		fmt.Printf("  on Proxmox %s, every kurnik-%s object (the tenants' own go with the tenants):\n", t.url, id)
 		for _, l := range t.objects.List() {
@@ -240,7 +286,8 @@ func (o uninstallOptions) run() error {
 	if len(clusters) > 0 {
 		step("Deleting the clusters (%d), with their VMs and all their volumes", len(clusters))
 		// The operator refuses to delete a cluster with volumes that its owner
-		// wants to keep; --yes agreed to that. An operator that does not know
+		// wants to keep. With the annotation they stay as RetainedVolumes,
+		// which go next; --yes agreed to that. An operator that does not know
 		// the annotation refuses it, and does not need it.
 		if err := kubectl("annotate", "clusters.cluster.x-k8s.io", "--all", "-A", "--overwrite",
 			controller.AnnotationDeleteRetained+"=true"); err != nil {
@@ -250,6 +297,9 @@ func (o uninstallOptions) run() error {
 			return fmt.Errorf("%w; see why with: kubectl %s %s describe clusters -A; "+
 				"run kurnik uninstall again when they are gone", err, flagContext, ctx)
 		}
+	}
+	if err := o.deleteRetained(ctx); err != nil {
+		return err
 	}
 	if len(tenants) > 0 {
 		step("Deleting the tenants (%d), with their Proxmox pools, users, tokens and networks", len(tenants))

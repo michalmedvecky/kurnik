@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
+	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
 
 // Annotations the platform keeps on a Cluster.
@@ -569,12 +570,26 @@ func (r *ClusterReconciler) decide(ctx context.Context, c *unstructured.Unstruct
 		return 0, "OverQuota", "over the quota of tenant " + t.Name + " (" + strings.Join(over, "; ") +
 			"); lower replicas or sizes, or ask for a larger quota", nil
 	}
+	// A deleted cluster's VMID still owns the volumes that stayed.
+	var retained kurnikv1.RetainedVolumeList
+	if err := uncached(r.APIReader, r.Client).List(ctx, &retained, client.InNamespace(c.GetNamespace())); err != nil {
+		return 0, "", "", err
+	}
+	for i := range retained.Items {
+		id, _ := proxmox.VolumeOwner(retained.Items[i].Status.VolumeID)
+		usedVMIDs[id] = true
+	}
 	if cr := t.Status.Proxmox.ControllerVMIDs; cr != nil {
 		for id := cr.Start; id <= cr.End; id++ {
 			if !usedVMIDs[id] {
 				return id, "", "", nil
 			}
 		}
+	}
+	if len(retained.Items) > 0 {
+		return 0, "NoControllerVMID", "the tenant has no free controller VMID: a tenant has 10, one for each cluster and for " +
+			"each deleted cluster with retained volumes. Delete the retained volumes you no longer need: kubectl -n " +
+			c.GetNamespace() + " get retainedvolumes", nil
 	}
 	return 0, "NoControllerVMID", "the tenant has no free controller VMID", nil
 }

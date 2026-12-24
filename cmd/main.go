@@ -244,6 +244,10 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "volume-deletion")
 		os.Exit(1)
 	}
+	if err := (&controller.RetainedVolumeReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "retained-volume")
+		os.Exit(1)
+	}
 	if err := (&controller.MonitoringLimitsReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "monitoring-limits")
 		os.Exit(1)
