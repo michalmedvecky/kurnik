@@ -1282,10 +1282,15 @@ func (l *lab) deleteRetained(disk string) {
 // placeholder VM says whose the disk is.
 func (l *lab) forgottenVolumeCheck(disk string) {
 	l.t.Helper()
+	const operator = "deploy/kurnik-controller-manager"
+	// A running operator gives the object its finalizer back, and then its
+	// deletion deletes the disk.
+	l.must("", "-n", "kurnik-system", "scale", operator, "--replicas=0")
+	l.must("", "-n", "kurnik-system", "wait", "--for=delete", "pod", "-l", "control-plane=controller-manager", "--timeout=2m")
 	l.must("", "-n", l.ns, "patch", "retainedvolume", diskName(disk), "--type=merge", "-p", `{"metadata":{"finalizers":null}}`)
 	l.must("", "-n", l.ns, "delete", "retainedvolume", diskName(disk), "--wait=true", "--timeout=1m")
-	// Another set of lost storages makes the operator look at once.
-	l.must("", "annotate", "tenant", l.tenant, controller.AnnotationLostStorages+"=no-such-storage")
+	l.must("", "-n", "kurnik-system", "scale", operator, "--replicas=1")
+	l.must("", "-n", "kurnik-system", "rollout", "status", operator, "--timeout=5m")
 	l.eventually("the forgotten volume has a RetainedVolume again", 5*time.Minute, func() string {
 		out, err := l.kubectl("", "-n", l.ns, "get", "retainedvolume", diskName(disk), "-o", "jsonpath={.status.fromClusterName}")
 		if err != nil || out != "app" {
@@ -1293,7 +1298,6 @@ func (l *lab) forgottenVolumeCheck(disk string) {
 		}
 		return ""
 	})
-	l.must("", "annotate", "tenant", l.tenant, controller.AnnotationLostStorages+"-")
 }
 
 // onProxmox looks for the disk on the tenant's storage.
