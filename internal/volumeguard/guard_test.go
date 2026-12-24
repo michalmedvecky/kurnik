@@ -201,6 +201,69 @@ func TestController(t *testing.T) {
 			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san", "cache": "none,file=x"}})
 			return err
 		}, false},
+		{"create with a separator in a mutable value", func(c *Controller) error {
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
+				MutableParameters: map[string]string{"discard": "on,file=x"}})
+			return err
+		}, false},
+		{"create in a zone that is a path", func(c *Controller) error {
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
+				AccessibilityRequirements: &csi.TopologyRequirement{Preferred: []*csi.Topology{{Segments: map[string]string{"topology.kubernetes.io/zone": "pve1/qemu/100?"}}}}})
+			return err
+		}, false},
+		{"create on a node that is a path", func(c *Controller) error {
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
+				AccessibilityRequirements: &csi.TopologyRequirement{Requisite: []*csi.Topology{{Segments: map[string]string{"topology.proxmox.sinextra.dev/node": "pve1/qemu/100?"}}}}})
+			return err
+		}, false},
+		{"capacity of a node that is a path", func(c *Controller) error {
+			_, err := c.GetCapacity(ctx, &csi.GetCapacityRequest{Parameters: map[string]string{"storage": "san"},
+				AccessibleTopology: &csi.Topology{Segments: map[string]string{"topology.proxmox.sinextra.dev/node": "../x"}}})
+			return err
+		}, false},
+		{"capacity without a zone", func(c *Controller) error {
+			_, err := c.GetCapacity(ctx, &csi.GetCapacityRequest{Parameters: map[string]string{"storage": "san"},
+				AccessibleTopology: &csi.Topology{Segments: map[string]string{"topology.kubernetes.io/zone": ""}}})
+			return err
+		}, true},
+		{"snapshot with a name that is a path", func(c *Controller) error {
+			_, err := c.CreateSnapshot(ctx, &csi.CreateSnapshotRequest{Name: "../snap", SourceVolumeId: own})
+			return err
+		}, false},
+		{"create in a zone", func(c *Controller) error {
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
+				AccessibilityRequirements: &csi.TopologyRequirement{Requisite: []*csi.Topology{{Segments: map[string]string{"topology.kubernetes.io/region": "lab", "topology.kubernetes.io/zone": "pve-1"}}}}})
+			return err
+		}, true},
+		{"create with a name that is a path", func(c *Controller) error {
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc/n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"}})
+			return err
+		}, false},
+		{"capacity of a zone that is a path", func(c *Controller) error {
+			_, err := c.GetCapacity(ctx, &csi.GetCapacityRequest{Parameters: map[string]string{"storage": "san"},
+				AccessibleTopology: &csi.Topology{Segments: map[string]string{"topology.kubernetes.io/zone": "../x"}}})
+			return err
+		}, false},
+		{"snapshot into a zone that is a path", func(c *Controller) error {
+			_, err := c.CreateSnapshot(ctx, &csi.CreateSnapshotRequest{Name: "snap", SourceVolumeId: own, Parameters: map[string]string{"zone": "pve1#"}})
+			return err
+		}, false},
+		{"modify onto another storage", func(c *Controller) error {
+			_, err := c.ControllerModifyVolume(ctx, &csi.ControllerModifyVolumeRequest{VolumeId: own, MutableParameters: map[string]string{"storage": "local-lvm"}})
+			return err
+		}, false},
+		{"modify with a separator in a value", func(c *Controller) error {
+			_, err := c.ControllerModifyVolume(ctx, &csi.ControllerModifyVolumeRequest{VolumeId: own, MutableParameters: map[string]string{"discard": "on,file=x"}})
+			return err
+		}, false},
+		{"modify with plain values", func(c *Controller) error {
+			_, err := c.ControllerModifyVolume(ctx, &csi.ControllerModifyVolumeRequest{VolumeId: own, MutableParameters: map[string]string{"backup": "true", "diskIOPS": "500"}})
+			return err
+		}, true},
+		{"attach with a separator in an attribute", func(c *Controller) error {
+			_, err := c.ControllerPublishVolume(ctx, &csi.ControllerPublishVolumeRequest{VolumeId: own, VolumeContext: map[string]string{"cache": "none,file=x"}})
+			return err
+		}, false},
 		{"snapshot onto another storage", func(c *Controller) error {
 			_, err := c.CreateSnapshot(ctx, &csi.CreateSnapshotRequest{Name: "snap", SourceVolumeId: own, Parameters: map[string]string{"storage": "local-lvm"}})
 			return err

@@ -48,6 +48,34 @@ const ParamStorage = "storage"
 // storages <vmid>/vm-<vmid>-<name>.<format>.
 var reDisk = regexp.MustCompile(`^(?:([1-9][0-9]*)/)?vm-([1-9][0-9]*)-[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
+// reName is a name of a volume, a snapshot or a Proxmox node. The plugin puts
+// them into the paths of Proxmox's API as they are.
+var reName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+func named(what, name string) error {
+	if !reName.MatchString(name) || strings.Contains(name, "..") {
+		return status.Errorf(codes.InvalidArgument, "%s %q is refused by kurnik's volume guard: it may hold only "+
+			"letters, digits, dots, dashes and underscores", what, name)
+	}
+	return nil
+}
+
+// zones checks the names of the Proxmox nodes that a request asks for. The
+// plugin reads them from more than one key.
+func zones(topologies ...*csi.Topology) error {
+	for _, t := range topologies {
+		for key, name := range t.GetSegments() {
+			if name == "" {
+				continue
+			}
+			if err := named("the topology "+key, name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Policy is what one cluster may use.
 type Policy struct {
 	// VMID is the cluster's controller VMID; its volumes are named after it.
@@ -94,24 +122,46 @@ func (p Policy) storage(name string) error {
 var refusedParams = []string{"replicate", "replicateSchedule", "replicateZones", "resizeRequired", "resizeSizeBytes"}
 
 // Refused tells whether the guard refuses a volume with this attribute.
-func Refused(attribute string) bool { return slices.Contains(refusedParams, attribute) }
+func Refused(attribute, value string) bool {
+	return slices.Contains(refusedParams, attribute) || strings.ContainsAny(value, separators)
+}
+
+// separators are the characters that separate Proxmox options.
+const separators = ",=;\n"
 
 // params checks the storage a StorageClass names, if it names one, and
-// refuses what would reach past it. Values go into Proxmox option strings,
-// so they may not carry a separator.
+// refuses what would reach past it. A VolumeAttributesClass has the same
+// parameters, as far as a volume can change.
 func (p Policy) params(params map[string]string) error {
-	for k, v := range params {
+	for k := range params {
 		if slices.Contains(refusedParams, k) {
-			return status.Errorf(codes.InvalidArgument, "the StorageClass parameter %s is not allowed by kurnik's volume guard; "+
-				"remove it from the StorageClass", k)
+			return status.Errorf(codes.InvalidArgument, "the parameter %s is not allowed by kurnik's volume guard; "+
+				"remove it from the StorageClass or VolumeAttributesClass", k)
 		}
-		if strings.ContainsAny(v, ",=;\n") {
-			return status.Errorf(codes.InvalidArgument, "the StorageClass parameter %s=%q holds a separator (, = ;) and is "+
-				"refused by kurnik's volume guard", k, v)
+	}
+	if err := plain(params); err != nil {
+		return err
+	}
+	// A snapshot may name the node of its copy.
+	if zone := params["zone"]; zone != "" {
+		if err := named("the zone", zone); err != nil {
+			return err
 		}
 	}
 	if s, ok := params[ParamStorage]; ok {
 		return p.storage(s)
+	}
+	return nil
+}
+
+// plain refuses values with a separator: the plugin copies some of them as they
+// are into a Proxmox option string, where they would add options of their own.
+func plain(options map[string]string) error {
+	for k, v := range options {
+		if strings.ContainsAny(v, separators) {
+			return status.Errorf(codes.InvalidArgument, "%s=%q of a StorageClass, VolumeAttributesClass or PersistentVolume holds "+
+				"a separator (, = ;) and is refused by kurnik's volume guard", k, v)
+		}
 	}
 	return nil
 }
@@ -204,7 +254,15 @@ func requested(r *csi.CapacityRange) (int64, error) {
 
 // CreateVolume checks the storage and the source of the new volume.
 func (c *Controller) CreateVolume(ctx context.Context, r *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
-	if err := c.Policy.params(r.GetParameters()); err != nil {
+	for _, params := range []map[string]string{r.GetParameters(), r.GetMutableParameters()} {
+		if err := c.Policy.params(params); err != nil {
+			return nil, err
+		}
+	}
+	if err := zones(slices.Concat(r.GetAccessibilityRequirements().GetRequisite(), r.GetAccessibilityRequirements().GetPreferred())...); err != nil {
+		return nil, err
+	}
+	if err := named("the volume name", r.GetName()); err != nil {
 		return nil, err
 	}
 	var source string
@@ -281,6 +339,9 @@ func (c *Controller) ControllerPublishVolume(ctx context.Context, r *csi.Control
 	if err != nil {
 		return nil, err
 	}
+	if err := plain(r.GetVolumeContext()); err != nil {
+		return nil, err
+	}
 	// Turned on, the plugin would move the VM that owns the volume. The plugin
 	// writes "0" on every volume it makes and reads what is no bool as off.
 	if on, _ := strconv.ParseBool(r.GetVolumeContext()["replicate"]); on {
@@ -350,6 +411,9 @@ func (c *Controller) GetCapacity(ctx context.Context, r *csi.GetCapacityRequest)
 	if err := c.Policy.params(r.GetParameters()); err != nil {
 		return nil, err
 	}
+	if err := zones(r.GetAccessibleTopology()); err != nil {
+		return nil, err
+	}
 	return c.Next.GetCapacity(ctx, r)
 }
 
@@ -366,8 +430,8 @@ func (c *Controller) CreateSnapshot(ctx context.Context, r *csi.CreateSnapshotRe
 	if err := c.Policy.params(r.GetParameters()); err != nil {
 		return nil, err
 	}
-	if r.GetName() == "" {
-		return nil, status.Error(codes.InvalidArgument, "a snapshot needs a name")
+	if err := named("the snapshot name", r.GetName()); err != nil {
+		return nil, err
 	}
 	// The plugin copies the whole volume, so a snapshot takes its size.
 	release, err := c.checkQuota(ctx, Ask{Target: c.target(r.GetName()), Source: r.GetSourceVolumeId()})
@@ -414,6 +478,9 @@ func (c *Controller) ControllerGetVolume(ctx context.Context, r *csi.ControllerG
 // ControllerModifyVolume checks the volume.
 func (c *Controller) ControllerModifyVolume(ctx context.Context, r *csi.ControllerModifyVolumeRequest) (*csi.ControllerModifyVolumeResponse, error) {
 	if err := c.may(ctx, r.GetVolumeId()); err != nil {
+		return nil, err
+	}
+	if err := c.Policy.params(r.GetMutableParameters()); err != nil {
 		return nil, err
 	}
 	return c.Next.ControllerModifyVolume(ctx, r)

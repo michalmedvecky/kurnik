@@ -325,7 +325,7 @@ func persistentVolumeFor(v *kurnikv1.RetainedVolume, region string, size int64) 
 		had = &kurnikv1.RetainedPersistentVolume{}
 	}
 	attributes := maps.Clone(had.Attributes)
-	maps.DeleteFunc(attributes, func(k, _ string) bool { return volumeguard.Refused(k) })
+	maps.DeleteFunc(attributes, volumeguard.Refused)
 	place := []corev1.NodeSelectorRequirement{{Key: corev1.LabelTopologyRegion, Operator: corev1.NodeSelectorOpIn, Values: []string{region}}}
 	if node := v.Status.ProxmoxNode; node != "" {
 		place = append(place, corev1.NodeSelectorRequirement{Key: corev1.LabelTopologyZone, Operator: corev1.NodeSelectorOpIn, Values: []string{node}})
