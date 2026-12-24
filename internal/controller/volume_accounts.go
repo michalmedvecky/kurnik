@@ -82,9 +82,15 @@ func searchedStorages(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment) []st
 		func(s string) bool { return slices.Contains(lost, s) })
 }
 
+// environmentNodes are the nodes whose VMs the environment may use:
+// status.nodes also has those that an administrator left out.
+func environmentNodes(env *kurnikv1.ProxmoxEnvironment) []string {
+	return orElse(env.Spec.Nodes, env.Status.Nodes)
+}
+
 // searchedNodes are the environment's nodes, and those it had before.
 func searchedNodes(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment) []string {
-	return union(orElse(env.Status.Nodes, env.Spec.Nodes), t.Status.Proxmox.VolumeNodes)
+	return union(environmentNodes(env), t.Status.Proxmox.VolumeNodes)
 }
 
 // volumeAccountAPI is what accountVolumes needs from Proxmox.
@@ -186,7 +192,7 @@ func (r *TenantReconciler) accountVolumes(ctx context.Context, px volumeAccountA
 		}
 		if o.TenantUID == string(t.UID) && o.Tenant == t.Name {
 			ours[id] = o
-		} else if !owned[id] {
+		} else if !owned[id] && !slices.Contains(vm.Tags, proxmox.TagLostVolumes) {
 			out.foreign = append(out.foreign, id)
 		}
 	}
@@ -206,7 +212,7 @@ func (r *TenantReconciler) accountVolumes(ctx context.Context, px volumeAccountA
 			out.unclaimed = append(out.unclaimed, v.VolID)
 			continue
 		}
-		name, err := r.claim(ctx, t, o.Cluster, v)
+		name, err := r.claim(ctx, t, o, v)
 		if err != nil {
 			return out, err
 		}
@@ -233,12 +239,12 @@ func (r *TenantReconciler) accountVolumes(ctx context.Context, px volumeAccountA
 
 // claim makes the object of a volume that has none. Somebody may have deleted
 // the namespace of a Tenant that is being deleted.
-func (r *TenantReconciler) claim(ctx context.Context, t *kurnikv1.Tenant, cluster string, v proxmox.OwnedVolume) (string, error) {
+func (r *TenantReconciler) claim(ctx context.Context, t *kurnikv1.Tenant, from proxmox.PlaceholderOwner, v proxmox.OwnedVolume) (string, error) {
 	ns := TenantNamespace(t.Name)
 	if err := r.ensureNamespace(ctx, t, ns); err != nil {
 		return "", err
 	}
-	return retainVolume(ctx, r.Client, ns, t.Name, cluster, v, nil)
+	return retainVolume(ctx, r.Client, ns, from, v, nil)
 }
 
 func keepAll(string) bool { return false }
@@ -248,7 +254,7 @@ func keepAll(string) bool { return false }
 func (r *TenantReconciler) forgetEmpty(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment, vols []proxmox.OwnedVolume,
 	objects []kurnikv1.RetainedVolume, now time.Time) {
 	st := &t.Status.Proxmox
-	current, nodes := tenantStorages(t, env), orElse(env.Status.Nodes, env.Spec.Nodes)
+	current, nodes := tenantStorages(t, env), environmentNodes(env)
 	used := map[string]bool{}
 	var former int64
 	note := func(node, volid string) string {
@@ -291,27 +297,28 @@ func (r *TenantReconciler) forgetEmpty(t *kurnikv1.Tenant, env *kurnikv1.Proxmox
 // before anything can be made on them, and tells whether one was new.
 func rememberVolumePlaces(t *kurnikv1.Tenant, env *kurnikv1.ProxmoxEnvironment) bool {
 	st := &t.Status.Proxmox
-	storages, nodes := union(st.VolumeStorages, tenantStorages(t, env)), union(st.VolumeNodes, orElse(env.Status.Nodes, env.Spec.Nodes))
+	storages, nodes := union(st.VolumeStorages, tenantStorages(t, env)), union(st.VolumeNodes, environmentNodes(env))
 	grown := len(storages) > len(st.VolumeStorages) || len(nodes) > len(st.VolumeNodes)
 	st.VolumeStorages, st.VolumeNodes = storages, nodes
 	return grown
 }
 
 // setVolumesAccounted runs accountVolumes at most once per measureInterval and
-// writes the condition.
+// writes the condition. done is called once the status is saved: a sweep whose
+// result was lost to a conflict has to run again.
 func (r *TenantReconciler) setVolumesAccounted(ctx context.Context, px volumeAccountAPI, inst Installation,
-	env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant, now time.Time) {
+	env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant, now time.Time) (done func()) {
+	done = func() {}
 	key := string(t.UID) + " " + t.Annotations[AnnotationLostStorages]
 	if at, ok := r.accounted.Load(key); ok && now.Sub(at.(time.Time)) < measureInterval {
-		return
+		return done
 	}
 	acc, err := r.accountVolumes(ctx, px, inst, env, t, now)
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "looking for volumes without a cluster", "tenant", t.Name)
 		setCond(&t.Status.Conditions, t.Generation, ConditionVolumesAccounted, false, "CannotLook", cannotLook(t, err))
-		return
+		return done
 	}
-	r.accounted.Store(key, now)
 	if len(acc.made) > 0 {
 		logf.FromContext(ctx).Info("made RetainedVolumes for volumes without one", "tenant", t.Name, "volumes", acc.made)
 	}
@@ -321,6 +328,7 @@ func (r *TenantReconciler) setVolumesAccounted(ctx context.Context, px volumeAcc
 		reason = "UnknownOwner"
 	}
 	setCond(&t.Status.Conditions, t.Generation, ConditionVolumesAccounted, msg == "", reason, msg)
+	return func() { r.accounted.Store(key, now) }
 }
 
 func (a volumeAccounts) problem() string {
@@ -343,7 +351,10 @@ func (a volumeAccounts) problem() string {
 
 // cannotLook is for owners too, so it names a storage but no address or node.
 func cannotLook(t *kurnikv1.Tenant, err error) string {
-	if s, ok := errors.AsType[*proxmox.StorageError](err); ok {
+	if s, ok := errors.AsType[*proxmox.StorageError](err); ok && s.Node != "" {
+		return fmt.Sprintf("The tenant may have volumes on storage %s of a Proxmox node that is offline. A platform administrator can "+
+			"find its name in the operator's log, and brings it back, or removes it from the Proxmox cluster if it is lost.", s.Storage)
+	} else if ok {
 		return fmt.Sprintf("The tenant may have volumes on storage %s, which could not be read. A platform administrator can find the "+
 			"cause in the operator's log. If the storage is lost for good: kubectl annotate tenant %s %s=%s", s.Storage, t.Name,
 			AnnotationLostStorages, strings.Join(append(lostStorages(t), s.Storage), ","))
@@ -366,6 +377,13 @@ func holdControllerVMID(ctx context.Context, c client.Client, tenant string, vmi
 		st.HeldControllerVMIDs = append(st.HeldControllerVMIDs, vmid)
 		slices.Sort(st.HeldControllerVMIDs)
 		return c.Status().Update(ctx, &t)
+	})
+}
+
+// lostWithVolumes are the lost storages that the tenant ever had.
+func lostWithVolumes(t *kurnikv1.Tenant) []string {
+	return slices.DeleteFunc(lostStorages(t), func(s string) bool {
+		return !slices.Contains(t.Status.Proxmox.VolumeStorages, s) && !slices.Contains(t.Spec.Storage, s)
 	})
 }
 

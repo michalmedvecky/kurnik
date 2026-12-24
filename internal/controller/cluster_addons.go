@@ -109,6 +109,13 @@ func placeholderOf(inst Installation, tenant, cluster string, vmid int) proxmox.
 		Pool: proxmox.VolumeOwnerPool(inst.Prefix()), Tag: installationTag(inst.ID)}
 }
 
+// ownedPlaceholder is placeholderOf with the UIDs that go into its notes.
+func ownedPlaceholder(inst Installation, t *kurnikv1.Tenant, cluster, clusterUID string, vmid int) proxmox.Placeholder {
+	p := placeholderOf(inst, t.Name, cluster, vmid)
+	p.Owner = proxmox.PlaceholderOwner{Tenant: t.Name, TenantUID: string(t.UID), Cluster: cluster, ClusterUID: clusterUID}
+	return p
+}
+
 func (r *ClusterControllersReconciler) placeholders(ctx context.Context, env *kurnikv1.ProxmoxEnvironment) (PlaceholderAPI, error) {
 	if r.Placeholders != nil {
 		return r.Placeholders(ctx, env)
@@ -283,9 +290,7 @@ func (r *ClusterControllersReconciler) placeholder(ctx context.Context, c *unstr
 	if err != nil {
 		return nil, nil, err
 	}
-	p := placeholderOf(inst, t.Name, c.GetName(), vmid)
-	p.Owner = proxmox.PlaceholderOwner{Tenant: t.Name, TenantUID: string(t.UID), Cluster: c.GetName(), ClusterUID: string(c.GetUID())}
-	phErr := ph.EnsurePlaceholder(ctx, nodes, env.Spec.Storage, p, adopt)
+	phErr := ph.EnsurePlaceholder(ctx, nodes, env.Spec.Storage, ownedPlaceholder(inst, t, c.GetName(), string(c.GetUID()), vmid), adopt)
 	csi := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + "-proxmox-csi"}}
 	switch {
 	case phErr == nil:
@@ -463,8 +468,8 @@ func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *uns
 	// The volumes on the tenant's storages go one by one through the
 	// placeholder's configuration, then the placeholder if none stays. What
 	// was deleted before a failure is reported too.
-	ph := placeholderOf(inst, t.Name, c.GetName(), vmid)
-	if policies.maybeOn(lostStorages(t)) {
+	ph := ownedPlaceholder(inst, t, c.GetName(), string(c.GetUID()), vmid)
+	if policies.maybeOn(lostWithVolumes(t)) {
 		if err := giveUpLost(ctx, r.Client, px, t, env, ph); err != nil {
 			return nil, nil, err
 		}
@@ -479,7 +484,7 @@ func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *uns
 		logf.FromContext(ctx).Info("deleted the cluster's volumes", "cluster", c.GetName(), "volumes", deleted)
 	}
 	for _, v := range stay {
-		name, rerr := retainVolume(ctx, r.Client, c.GetNamespace(), t.Name, c.GetName(), v, policies.Disks[v.VolID].Volume)
+		name, rerr := retainVolume(ctx, r.Client, c.GetNamespace(), ph.Owner, v, policies.Disks[v.VolID].Volume)
 		if terminating(rerr) {
 			// Nothing can be made in a namespace that is being deleted. The
 			// volume stays on Proxmox all the same, with its placeholder.

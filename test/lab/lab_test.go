@@ -1289,7 +1289,7 @@ func (l *lab) forgottenVolumeCheck(disk string) {
 	l.eventually("the forgotten volume has a RetainedVolume again", 5*time.Minute, func() string {
 		out, err := l.kubectl("", "-n", l.ns, "get", "retainedvolume", diskName(disk), "-o", "jsonpath={.status.fromClusterName}")
 		if err != nil || out != "app" {
-			return out
+			return fmt.Sprintf("%q, %v", out, err)
 		}
 		return ""
 	})

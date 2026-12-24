@@ -244,7 +244,9 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "volume-deletion")
 		os.Exit(1)
 	}
-	if err := (&controller.RetainedVolumeReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&controller.RetainedVolumeReconciler{
+		Client: mgr.GetClient(), Live: mgr.GetAPIReader(),
+	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "retained-volume")
 		os.Exit(1)
 	}

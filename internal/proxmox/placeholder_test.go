@@ -38,6 +38,7 @@ type fakePVE struct {
 	pools   map[string]bool
 	vms     map[int]*fakeVM
 	volumes map[string]bool // "san:..." or "<node>/local:..."
+	seesAll bool            // the token has rights on every volume, also of no VM
 	calls   []string        // "METHOD path"
 	// putErr, when set, answers the next config PUT that adds a disk.
 	putErr string
@@ -240,6 +241,9 @@ func (f *fakePVE) content(r *http.Request, parts []string) []map[string]any {
 			continue
 		}
 		owner, _ := VolumeOwner(volid)
+		if f.vms[owner] == nil && !f.seesAll {
+			continue // the narrow platform token has no right on such a volume
+		}
 		if id := r.Form.Get("vmid"); id == "" || owner == atoi(id) {
 			out = append(out, map[string]any{"volid": volid, "vmid": owner, "size": 1 << 30})
 		}
@@ -466,6 +470,7 @@ func TestPlaceholderRefusesForeignVM(t *testing.T) {
 func TestPlaceholderRefusesOrphanVolumes(t *testing.T) {
 	ctx := context.Background()
 	f, c := newFakePVE(t)
+	f.seesAll = true
 	f.volumes["pve2/local:vm-104900-pvc-old"] = true
 	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); !errors.Is(err, ErrOrphanVolumes) {
 		t.Fatalf("ensure over orphan volumes: %v", err)
@@ -579,8 +584,38 @@ func TestPlaceholderOwner(t *testing.T) {
 	}
 }
 
+// Volumes on a VMID without a VM do not show until the placeholder is there: a
+// new cluster must not get them, nor may anyone take them for gone.
+func TestHiddenVolumes(t *testing.T) {
+	f, c := newFakePVE(t)
+	const old = "san:vm-104900-pvc-old"
+	f.volumes[old] = true
+	p := testPH
+	p.Owner = PlaceholderOwner{Tenant: "team-a", TenantUID: "t-1", Cluster: "web", ClusterUID: "c-1"}
+	for i := range 3 {
+		if err := c.EnsurePlaceholder(t.Context(), testNodes, []string{"san"}, p, false); !errors.Is(err, ErrOrphanVolumes) {
+			t.Fatalf("pass %d: %v", i, err)
+		}
+	}
+	if vm := f.vms[p.VMID]; vm == nil || !strings.Contains(vm.tags, TagUnknownVolumes) || strings.Contains(vm.desc, "c-1") {
+		t.Errorf("placeholder %+v", vm)
+	}
+	// A pass that stopped before it had looked is no way around that.
+	f.vms[p.VMID].tags = "kurnik-x7k2p;kurnik-volumes"
+	if err := c.EnsurePlaceholder(t.Context(), testNodes, []string{"san"}, p, false); !errors.Is(err, ErrOrphanVolumes) {
+		t.Error(err)
+	}
+
+	delete(f.vms, p.VMID)
+	deleted, stay, err := c.DeletePlaceholder(t.Context(), p, testNodes, []string{"san"}, func(string) bool { return false })
+	if err != nil || len(deleted) != 0 || len(stay) != 1 || stay[0].VolID != old || f.vms[p.VMID] == nil {
+		t.Errorf("deleted %v, stay %v, %v", deleted, stay, err)
+	}
+}
+
 func TestVolumesIn(t *testing.T) {
 	f, c := newFakePVE(t)
+	f.seesAll = true
 	for _, v := range []string{"san:vm-104899-pvc-a", "san:vm-104900-pvc-a", "pve2/local:vm-104901-pvc-a", "san:vm-104902-pvc-a"} {
 		f.volumes[v] = true
 	}

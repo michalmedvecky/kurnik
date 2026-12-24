@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -95,9 +96,9 @@ func retainedVolumeNames(v proxmox.OwnedVolume) []string {
 
 // retainVolume makes the object of a disk that outlives the cluster. It may run
 // again for the same disk.
-func retainVolume(ctx context.Context, c client.Client, ns, tenant, cluster string, v proxmox.OwnedVolume,
+func retainVolume(ctx context.Context, c client.Client, ns string, from proxmox.PlaceholderOwner, v proxmox.OwnedVolume,
 	d *VolumeDetails) (string, error) {
-	want := kurnikv1.RetainedVolumeStatus{FromClusterName: cluster, VolumeID: v.VolID, ProxmoxNode: v.Node,
+	want := kurnikv1.RetainedVolumeStatus{FromClusterName: from.Cluster, FromClusterUID: types.UID(from.ClusterUID), VolumeID: v.VolID, ProxmoxNode: v.Node,
 		SizeGiB: ceilGiB(v.Size)}
 	if d != nil {
 		// The claim is shown in lists: only what can be one.
@@ -114,7 +115,7 @@ func retainVolume(ctx context.Context, c client.Client, ns, tenant, cluster stri
 		err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, o)
 		if apierrors.IsNotFound(err) {
 			o = &kurnikv1.RetainedVolume{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name,
-				Labels: map[string]string{LabelTenant: tenant}, Finalizers: []string{FinalizerRetainedVolume}}}
+				Labels: map[string]string{LabelTenant: from.Tenant}, Finalizers: []string{FinalizerRetainedVolume}}}
 			err = c.Create(ctx, o)
 		}
 		if err != nil {
@@ -143,6 +144,8 @@ type RetainedVolumeAPI interface {
 // keeps the status of the others.
 type RetainedVolumeReconciler struct {
 	client.Client
+	// Live reads past the cache whether the namespace is being deleted.
+	Live client.Reader
 	// Proxmox returns the platform client; nil means platformClient.
 	Proxmox func(ctx context.Context, env *kurnikv1.ProxmoxEnvironment) (RetainedVolumeAPI, error)
 }
@@ -176,7 +179,7 @@ func (r *RetainedVolumeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return r.look(ctx, &v)
 	}
 	var ns corev1.Namespace
-	if err := r.Get(ctx, client.ObjectKey{Name: v.Namespace}, &ns); err != nil {
+	if err := uncached(r.Live, r.Client).Get(ctx, client.ObjectKey{Name: v.Namespace}, &ns); err != nil {
 		return ctrl.Result{}, err
 	}
 	if !ns.DeletionTimestamp.IsZero() {
@@ -220,7 +223,7 @@ func (r *RetainedVolumeReconciler) dropLost(ctx context.Context, v *kurnikv1.Ret
 	if err != nil {
 		return false, err
 	}
-	if err := giveUpLost(ctx, r.Client, w.px, w.tenant, w.env, placeholderOf(w.inst, w.tenant.Name, v.Status.FromClusterName, w.vmid)); err != nil {
+	if err := giveUpLost(ctx, r.Client, w.px, w.tenant, w.env, w.placeholder(v)); err != nil {
 		return false, err
 	}
 	logf.FromContext(ctx).Info("dropped a retained volume on a lost storage", "namespace", v.Namespace, "volume", v.Status.VolumeID)
@@ -238,7 +241,7 @@ func (r *RetainedVolumeReconciler) look(ctx context.Context, v *kurnikv1.Retaine
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	have, err := w.px.VolumesOf(ctx, searchedNodes(w.tenant, w.env), searchedStorages(w.tenant, w.env), w.vmid)
+	have, err := w.volumes(ctx, v)
 	if err != nil {
 		return ctrl.Result{}, errors.Join(err, r.sayNot(ctx, v, "CannotLook", cannotLook(w.tenant, err)))
 	}
@@ -294,6 +297,22 @@ func (r *RetainedVolumeReconciler) world(ctx context.Context, v *kurnikv1.Retain
 	return w, err
 }
 
+// placeholder is the VM that owns the volume.
+func (w retainedWorld) placeholder(v *kurnikv1.RetainedVolume) proxmox.Placeholder {
+	return ownedPlaceholder(w.inst, w.tenant, v.Status.FromClusterName, string(v.Status.FromClusterUID), w.vmid)
+}
+
+// volumes lists what is on the volume's VMID. The placeholder is made again
+// first if someone deleted it by hand: Proxmox shows the platform's token no
+// volume whose VMID has no VM.
+func (w retainedWorld) volumes(ctx context.Context, v *kurnikv1.RetainedVolume) ([]proxmox.OwnedVolume, error) {
+	nodes, storages := searchedNodes(w.tenant, w.env), searchedStorages(w.tenant, w.env)
+	if err := w.px.EnsurePlaceholder(ctx, nodes, storages, w.placeholder(v), true); err != nil {
+		return nil, err
+	}
+	return w.px.VolumesOf(ctx, nodes, storages, w.vmid)
+}
+
 // deleteDisk deletes the disk with the same checks as one that a cluster
 // released, and then the placeholder if it owns no disk any more.
 func (r *RetainedVolumeReconciler) deleteDisk(ctx context.Context, v *kurnikv1.RetainedVolume) error {
@@ -312,24 +331,18 @@ func (r *RetainedVolumeReconciler) deleteDisk(ctx context.Context, v *kurnikv1.R
 	} else if vm != 0 {
 		return errInUse{vm}
 	}
-	// The placeholder is made again if someone deleted it by hand.
-	ph := placeholderOf(w.inst, w.tenant.Name, v.Status.FromClusterName, d.owner)
-	nodes, storages := searchedNodes(w.tenant, w.env), searchedStorages(w.tenant, w.env)
-	have, err := w.px.VolumesOf(ctx, nodes, storages, d.owner)
+	have, err := w.volumes(ctx, v)
 	if err != nil {
 		return err
 	}
 	// One that Proxmox no longer has, perhaps because its node is gone, needs
 	// no deletion.
 	if slices.ContainsFunc(have, func(o proxmox.OwnedVolume) bool { return o.VolID == d.volid && o.Node == d.node }) {
-		if err := w.px.EnsurePlaceholder(ctx, w.env.Status.Nodes, storages, ph, true); err != nil {
-			return err
-		}
-		if err := w.px.DeleteThroughPlaceholder(ctx, d.owner, ph.Tag, d.node, d.volid); err != nil {
+		if err := w.px.DeleteThroughPlaceholder(ctx, d.owner, w.placeholder(v).Tag, d.node, d.volid); err != nil {
 			return err
 		}
 	}
-	_, _, err = w.px.DeletePlaceholder(ctx, ph, nodes, storages, keepAll)
+	_, _, err = w.px.DeletePlaceholder(ctx, w.placeholder(v), searchedNodes(w.tenant, w.env), searchedStorages(w.tenant, w.env), keepAll)
 	return err
 }
 

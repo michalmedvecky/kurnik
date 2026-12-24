@@ -123,7 +123,7 @@ func TestClusterDeletionWithoutAnswerRetainsAll(t *testing.T) {
 func TestRetainIsRepeatable(t *testing.T) {
 	cl, c := placeholderWorld(t, true)
 	retain := func(v proxmox.OwnedVolume) (string, error) {
-		return retainVolume(t.Context(), cl, c.GetNamespace(), "team-a", "web", v, nil)
+		return retainVolume(t.Context(), cl, c.GetNamespace(), proxmox.PlaceholderOwner{Tenant: "team-a", Cluster: "web"}, v, nil)
 	}
 	v := proxmox.OwnedVolume{VolID: "san:vm-7390-pvc-UPPER_case", Size: 1}
 	for range 2 {
@@ -280,7 +280,7 @@ func TestRetainedVolumeDeletion(t *testing.T) {
 			if c.missing {
 				through = nil
 			}
-			if !slices.Equal(px.fakeVolumes.deleted, through) || len(px.ensured) != len(through) ||
+			if !slices.Equal(px.fakeVolumes.deleted, through) || len(px.ensured) != 1 || !px.adopt[0] ||
 				!slices.Equal(px.fakePlaceholders.deleted, []string{"7390 kurnik-x7k2p-team-a-web-volumes kurnik-x7k2p/volume_owners kurnik-x7k2p [pve1 pve2] [san]"}) {
 				t.Errorf("deleted %v, placeholder made %v, deleted %v", px.fakeVolumes.deleted, px.ensured, px.fakePlaceholders.deleted)
 			}

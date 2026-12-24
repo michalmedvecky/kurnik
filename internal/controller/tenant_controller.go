@@ -239,7 +239,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		setCond(&t.Status.Conditions, t.Generation, ConditionWithinQuota, true, "WithinQuota", "")
 	}
 	measureTenant(ctx, px, &env, &t, plan.Pool(), time.Now())
-	r.setVolumesAccounted(ctx, px, inst, &env, &t, time.Now())
+	accounted := r.setVolumesAccounted(ctx, px, inst, &env, &t, time.Now())
 	t.Status.Proxmox.Pool = plan.Pool()
 	t.Status.Proxmox.User = statusUser(plan)
 	t.Status.Proxmox.Vnet = st.Bridge
@@ -254,6 +254,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.Status().Update(ctx, &t); err != nil {
 		return ctrl.Result{}, err
 	}
+	accounted()
 	return ctrl.Result{RequeueAfter: min(next, tenantRequeue(&t, time.Now()))}, nil
 }
 
@@ -462,7 +463,7 @@ func (r *TenantReconciler) allocateVMIDs(ctx context.Context, px volumeAccountAP
 	if err != nil {
 		return nil, err
 	}
-	vols, err := px.VolumesIn(ctx, res, orElse(env.Status.Nodes, env.Spec.Nodes), env.Spec.Storage, env.Spec.VMIDRange.Start, env.Spec.VMIDRange.End)
+	vols, err := px.VolumesIn(ctx, res, environmentNodes(env), env.Spec.Storage, env.Spec.VMIDRange.Start, env.Spec.VMIDRange.End)
 	if err != nil {
 		return nil, fmt.Errorf("a new tenant must not get the VMIDs of volumes that are still on Proxmox, and these could not be listed: %w", err)
 	}
