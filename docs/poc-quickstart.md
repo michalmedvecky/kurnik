@@ -57,16 +57,17 @@ make docker-build IMG=kurnik-operator:dev
 docker build -t kurnik-console:dev console/
 ```
 
-kurnik carries two patches against the Proxmox provider (CAPMOX), listed in
+kurnik carries three patches against the Proxmox provider (CAPMOX), listed in
 [PATCHES.md](../PATCHES.md): without the first, clusters on Proxmox VE 9.2.31
 and later can get the same VMID; the second turns the firewall on for node
-network devices, which tenant isolation needs. Build that image from the
-release with the patches applied:
+network devices, which tenant isolation needs; the third keeps new nodes from
+being replaced when the Proxmox node is busy. Build that image from the release
+with the patches applied:
 
 ```shell
 git clone --branch v0.9.2 https://github.com/ionos-cloud/cluster-api-provider-proxmox ~/src/capmox
 git -C ~/src/capmox apply ~/src/kurnik/patches/capmox-v0.9.2/*.patch
-docker build -t capmox:v0.9.2-kurnik.3 ~/src/capmox
+docker build -t capmox:v0.9.2-kurnik.4 ~/src/capmox
 ```
 
 ## Node templates
@@ -157,7 +158,7 @@ readable only by you, one line `user@realm!name=secret`, and run:
 ```shell
 kurnik init --environment environment.yaml --token-file token \
   --operator-image kurnik-operator:dev \
-  --capmox-image capmox:v0.9.2-kurnik.3 --load-images
+  --capmox-image capmox:v0.9.2-kurnik.4 --load-images
 ```
 
 `--load-images` copies the two images you built from Docker into the
