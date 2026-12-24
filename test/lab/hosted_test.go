@@ -287,6 +287,7 @@ spec:
 		l.t.Errorf("an owner drops the finalizers: %v %s", err, out)
 	}
 	l.must("", "-n", l.ns, "delete", "cluster", "other", "--cascade=foreground", "--wait=true", "--timeout=10m")
+	l.policiesWereRead("other")
 	left := l.jsonpath("-n", l.ns, "get", "statefulsets,persistentvolumeclaims,networkpolicies,tenantcontrolplanes,pods",
 		"-o", "name") + "\n" + l.jsonpath("get", "datastores.kamaji.clastix.io", "-o", "name")
 	for o := range strings.Lines(left) {

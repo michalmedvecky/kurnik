@@ -58,6 +58,7 @@ func TestVolumePolicies(t *testing.T) {
 		volumes  []string
 		status   int
 		busy     bool
+		moved    bool
 		neverUp  bool
 		machines bool
 		waited   time.Duration
@@ -99,6 +100,8 @@ func TestVolumePolicies(t *testing.T) {
 			want: &VolumePolicies{Why: tooMany},
 		},
 		"never had an API":             {neverUp: true, want: &VolumePolicies{Why: "the cluster never had an API"}},
+		"answered another deletion":    {moved: true, want: &VolumePolicies{Answered: true}},
+		"never its turn":               {busy: true, waited: 11 * time.Minute, want: &VolumePolicies{}},
 		"not its turn":                 {busy: true, waited: 6 * time.Minute},
 		"no answer yet":                {status: 503},
 		"no answer, machines are left": {status: 503, machines: true, waited: 4 * time.Minute},
@@ -121,9 +124,15 @@ func TestVolumePolicies(t *testing.T) {
 			c.SetAnnotations(map[string]string{AnnotationControllerVMID: "7390"})
 			c.SetFinalizers([]string{FinalizerVolumes})
 			c.SetDeletionTimestamp(&metav1.Time{Time: start})
-			// Left by an earlier cluster of the same name.
-			old := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: volumePoliciesName("web"),
-				OwnerReferences: []metav1.OwnerReference{{UID: "uid-before"}}}, Data: map[string][]byte{keyPolicies: []byte(`{"answered":true}`)}}
+			// Left by an earlier cluster of the same name, or an earlier deletion.
+			before := c.DeepCopy()
+			if tc.moved {
+				before.SetDeletionTimestamp(&metav1.Time{Time: start.Add(-time.Hour)})
+			} else {
+				before.SetUID("uid-before")
+			}
+			old := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: volumePoliciesName("web")},
+				Data: map[string][]byte{keyPolicies: policiesOf(t, before)}}
 			s := vmFirewallScheme(t)
 			gv := gvkCluster.GroupVersion()
 			s.AddKnownTypeWithName(gv.WithKind("Machine"), &unstructured.Unstructured{})
@@ -174,7 +183,7 @@ func TestVolumePolicies(t *testing.T) {
 			if !got.Asked.Time.Equal(start) {
 				t.Errorf("asked %s, want %s", got.Asked, start)
 			}
-			got.Asked = metav1.Time{}
+			got.Asked, got.ClusterUID = metav1.Time{}, ""
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("got  %+v\nwant %+v", got, tc.want)
 			}

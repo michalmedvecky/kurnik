@@ -28,6 +28,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -90,7 +91,7 @@ func controllerSecrets(t *testing.T, cl client.Client, ns string) []string {
 // policiesOf is the stored answer of a cluster without volumes.
 func policiesOf(t *testing.T, c *unstructured.Unstructured) []byte {
 	t.Helper()
-	b, err := json.Marshal(VolumePolicies{Answered: true, Asked: *c.GetDeletionTimestamp()})
+	b, err := json.Marshal(VolumePolicies{Answered: true, ClusterUID: c.GetUID(), Asked: *c.GetDeletionTimestamp()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,8 +135,7 @@ func placeholderWorld(t *testing.T, deleting bool) (client.Client, *unstructured
 			Data: map[string][]byte{"url": []byte("https://192.0.2.10:8006"), "token": []byte("t"), "secret": []byte("s")}})
 	}
 	if deleting {
-		objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: volumePoliciesName("web"),
-			OwnerReferences: []metav1.OwnerReference{{UID: c.GetUID()}}},
+		objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: volumePoliciesName("web")},
 			Data: map[string][]byte{keyPolicies: policiesOf(t, c)}})
 	}
 	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
@@ -216,7 +216,9 @@ func TestClusterDeletionWaitsForPolicies(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Another cluster's of the same name do not count.
-	s.OwnerReferences[0].UID = "uid-before"
+	before := c.DeepCopy()
+	before.SetUID("uid-before")
+	s.Data[keyPolicies] = policiesOf(t, before)
 	if err := cl.Update(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
@@ -238,11 +240,15 @@ func TestClusterDeletionWaitsForPolicies(t *testing.T) {
 	if err := cl.Delete(t.Context(), ns); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := settledPolicies(t.Context(), cl, c); err != nil || p == nil || p.Answered {
-		t.Errorf("namespace being deleted: %+v, %v", p, err)
-	}
-	if _, err := reconcileWith(t, cl, c, ph, record.NewFakeRecorder(10)); err != nil || len(ph.deleted) != 1 {
+	rec := record.NewFakeRecorder(10)
+	if _, err := reconcileWith(t, cl, c, ph, rec); err != nil || len(ph.deleted) != 1 {
 		t.Errorf("err %v, deleted %v", err, ph.deleted)
+	}
+	if events := drain(rec); len(events) != 1 || !strings.HasPrefix(events[0], "Warning VolumePoliciesUnknown ") {
+		t.Errorf("events %q", events)
+	}
+	if err := cl.Get(t.Context(), client.ObjectKeyFromObject(s), s); !apierrors.IsNotFound(err) {
+		t.Errorf("the policies stay after the cluster: %v", err)
 	}
 
 	// Nor when it fails for long.
@@ -250,11 +256,12 @@ func TestClusterDeletionWaitsForPolicies(t *testing.T) {
 	if err := cl.Delete(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := settledPolicies(t.Context(), cl, c); err != nil || p != nil {
+	r := &ClusterControllersReconciler{Client: cl}
+	if p, err := r.settledPolicies(t.Context(), c); err != nil || p != nil {
 		t.Errorf("gave up at once: %+v, %v", p, err)
 	}
 	c.SetDeletionTimestamp(&metav1.Time{Time: time.Now().Add(-policiesGiveUp - time.Minute)})
-	if p, err := settledPolicies(t.Context(), cl, c); err != nil || p == nil || p.Answered {
+	if p, err := r.settledPolicies(t.Context(), c); err != nil || p == nil || p.Answered {
 		t.Errorf("held forever: %+v, %v", p, err)
 	}
 }

@@ -554,7 +554,7 @@ StatefulSet or a claim keeps: their policy is `Delete`.
 While the cluster goes away, kurnik asks it once more for the reclaim policies
 of its volumes. The event `VolumePoliciesRead` says that it answered, and
 `VolumePoliciesUnknown` that it did not. A cluster whose API is broken
-therefore takes up to five minutes longer to delete.
+therefore takes longer to delete: usually up to five minutes, at most 15.
 
 Once the VMs are gone, the cluster stays until kurnik has deleted its
 volumes: the event `VolumesDeleted` lists them, and `VolumeCleanupFailed`
