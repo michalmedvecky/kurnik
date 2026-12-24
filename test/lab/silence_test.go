@@ -53,6 +53,11 @@ func explainSilences(address string, wl func(...string) (string, error), stop <-
 		looked = true
 		note("silence", fmt.Sprintf("%s has not answered since %s\n%s",
 			address, last.UTC().Format(time.TimeOnly), lookAtAddress(address, wl)))
+		// Spike: whole answers go to the job's log, now and 10 s later.
+		for range 2 {
+			fmt.Printf("\nSPIKE %s %s\n%s\n", time.Now().UTC().Format(time.TimeOnly), address, lookAtAddress(address, wl))
+			time.Sleep(10 * time.Second)
+		}
 	}
 }
 
@@ -98,6 +103,26 @@ func lookAtAddress(address string, wl func(...string) (string, error)) string {
 		looks = append(looks,
 			look{node + " sends it to", func(out string) string { return serviceOf(out, address) }, append(agent[:10:10], "service", "list")},
 			look{node + " dropped so far", drops, append(agent[:10:10], "bpf", "metrics", "list")})
+		last = append(last, look{node + " ipcache", func(o string) string {
+			var k strings.Builder
+			for l := range strings.Lines(o) {
+				if strings.Contains(l, "10.244.") || strings.Contains(l, "198.51.100.") {
+					k.WriteString(l)
+				}
+			}
+			return k.String()
+		}, append(agent[:10:10], "bpf", "ipcache", "list")},
+			look{node + " status", all, append(agent[:10:10], "status", "--verbose")},
+			look{node + " service map", func(o string) string { return o }, append(agent[:10:10], "bpf", "lb", "list")},
+			look{node + " conntrack", func(o string) string {
+				var k strings.Builder
+				for l := range strings.Lines(o) {
+					if strings.Contains(l, address) {
+						k.WriteString(l)
+					}
+				}
+				return k.String()
+			}, append(agent[:10:10], "bpf", "ct", "list", "global")})
 		last = append(last, look{node + " knows the nodes", all, append(agent[:10:10], "node", "list")})
 	}
 	looks = append(looks, last...)

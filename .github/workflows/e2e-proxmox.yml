@@ -72,6 +72,8 @@ jobs:
         include:
           - { suite: move-ha-1, node_os: ubuntu, control_planes: 3, memory: 2 }
           - { suite: move-ha-2, node_os: ubuntu, control_planes: 3, memory: 2 }
+          - { suite: move-ha-3, node_os: ubuntu, control_planes: 3, memory: 2 }
+          - { suite: move-ha-4, node_os: ubuntu, control_planes: 3, memory: 2 }
     permissions:
       contents: read
     runs-on: ubuntu-latest
