@@ -237,7 +237,7 @@ func (f *fakePVE) content(r *http.Request, parts []string) []map[string]any {
 		}
 		owner, _ := VolumeOwner(volid)
 		if owner == atoi(r.Form.Get("vmid")) {
-			out = append(out, map[string]any{"volid": volid, "vmid": owner})
+			out = append(out, map[string]any{"volid": volid, "vmid": owner, "size": 1 << 30})
 		}
 	}
 	return out
@@ -323,7 +323,7 @@ func TestPlaceholderLifecycle(t *testing.T) {
 	f.volumes["san:vm-104900-pvc-3"] = true
 	f.volumes["pve2/local:vm-104900-pvc-5"] = true
 	f.volumes["pve2/local:vm-104999-pvc-1"] = true // another cluster's
-	deleted, err := c.DeletePlaceholder(ctx, p, testNodes, []string{"san", "local"})
+	deleted, _, err := c.DeletePlaceholder(ctx, p, testNodes, []string{"san", "local"}, removeAll)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +364,7 @@ func TestPlaceholderMovesFromLegacyPool(t *testing.T) {
 	if vm := f.vms[104900]; vm.pool != testPH.Pool || f.pools[legacy] || !f.pools["kurnik-x7k2p"] {
 		t.Fatalf("pool %q, pools %v", vm.pool, f.pools)
 	}
-	if _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}); err != nil {
+	if _, _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}, removeAll); err != nil {
 		t.Fatal(err)
 	}
 	if f.pools[testPH.Pool] || !f.pools["kurnik-x7k2p"] {
@@ -376,11 +376,11 @@ func TestPlaceholderMovesFromLegacyPool(t *testing.T) {
 func TestDeletePlaceholderRemakesMissing(t *testing.T) {
 	ctx := context.Background()
 	f, c := newFakePVE(t)
-	if deleted, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}); err != nil || len(deleted) != 0 || len(f.vms) != 0 {
+	if deleted, _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}, removeAll); err != nil || len(deleted) != 0 || len(f.vms) != 0 {
 		t.Fatalf("nothing to delete: %v, %v, VMs %v", deleted, err, f.vms)
 	}
 	f.volumes["san:vm-104900-pvc-1"] = true
-	deleted, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"})
+	deleted, _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}, removeAll)
 	if err != nil || !slices.Equal(deleted, []string{"san:vm-104900-pvc-1"}) || len(f.volumes) != 0 || len(f.vms) != 0 {
 		t.Fatalf("deleted %v, %v; volumes %v, VMs %v", deleted, err, f.volumes, f.vms)
 	}
@@ -395,7 +395,7 @@ func TestDeletePlaceholderWaitsForOfflineNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.nodes["pve2"] = false
-	if _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"local"}); err == nil || f.vms[104900] == nil {
+	if _, _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"local"}, removeAll); err == nil || f.vms[104900] == nil {
 		t.Fatalf("deleted with a node offline: %v", err)
 	}
 }
@@ -436,7 +436,7 @@ func TestPlaceholderRefusesForeignVM(t *testing.T) {
 		if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); !errors.Is(err, ErrForeignVM) {
 			t.Errorf("%s: ensure over a foreign VM: %v", name, err)
 		}
-		if _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}); !errors.Is(err, ErrForeignVM) {
+		if _, _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}, removeAll); !errors.Is(err, ErrForeignVM) {
 			t.Errorf("%s: delete of a foreign VM: %v", name, err)
 		}
 		if f.vms[104900] == nil {
@@ -490,9 +490,29 @@ func TestDeletePlaceholderStartsWhereItIs(t *testing.T) {
 	f.volumes["pve1/local:vm-104900-pvc-a"] = true
 	f.volumes["pve2/local:vm-104900-pvc-b"] = true
 	f.vms[104900].cfg["unused0"] = "local:vm-104900-pvc-b" // left by a pass that stopped
-	deleted, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"local"})
+	deleted, _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"local"}, removeAll)
 	if err != nil || len(deleted) != 2 || len(f.volumes) != 0 || len(f.vms) != 0 {
 		t.Fatalf("deleted %v, %v; volumes %v", deleted, err, f.volumes)
+	}
+}
+
+func removeAll(string) bool { return true }
+
+// A volume that stays keeps its owner, also one that was deleted by hand.
+func TestDeletePlaceholderKeepsVolumes(t *testing.T) {
+	f, c := newFakePVE(t)
+	const kept, gone = "san:vm-104900-pvc-kept", "san:vm-104900-pvc-gone"
+	f.volumes[kept], f.volumes[gone] = true, true
+	for range 2 {
+		deleted, stay, err := c.DeletePlaceholder(t.Context(), testPH, testNodes, []string{"san"}, func(v string) bool { return v == gone })
+		if err != nil || !slices.Equal(stay, []OwnedVolume{{VolID: kept, Size: 1 << 30}}) || !f.volumes[kept] || f.volumes[gone] ||
+			f.vms[104900] == nil {
+			t.Fatalf("deleted %v, stay %v, %v; volumes %v, VMs %v", deleted, stay, err, f.volumes, f.vms)
+		}
+	}
+	if _, stay, err := c.DeletePlaceholder(t.Context(), testPH, testNodes, []string{"san"}, removeAll); err != nil || len(stay) != 0 ||
+		len(f.volumes) != 0 || len(f.vms) != 0 {
+		t.Errorf("stay %v, %v; volumes %v, VMs %v", stay, err, f.volumes, f.vms)
 	}
 }
 

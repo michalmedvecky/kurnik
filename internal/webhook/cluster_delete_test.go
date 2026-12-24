@@ -32,7 +32,7 @@ import (
 )
 
 // The owner can agree, on a new cluster and on a running one.
-func TestOwnerAgreesToLoseVolumes(t *testing.T) {
+func TestOwnerAgreesToRetainedVolumes(t *testing.T) {
 	agreed := map[string]string{controller.AnnotationDeleteRetained: annotationTrue}
 	if k := changedPlatformAnnotation(nil, agreed); k != "" {
 		t.Errorf("the owner may not set %s", k)
@@ -60,7 +60,7 @@ func TestClusterDelete(t *testing.T) {
 		want        []string // parts of the refusal; none: allowed
 	}{
 		"nothing to keep":     {asks: true},
-		"a volume to keep":    {disks: "vm-1-pvc-a", asks: true, want: []string{"[RetainedVolumes]", "too: vm-1-pvc-a.", agree}},
+		"a volume to keep":    {disks: "vm-1-pvc-a", asks: true, want: []string{"[RetainedVolumes]", "Retain: vm-1-pvc-a.", agree}},
 		"no answer":           {err: errors.New("no route"), asks: true, want: []string{"[VolumesUnknown]", "no route", agree}},
 		"agreed":              {disks: "a", annotations: map[string]string{"kurnik.run/allow-delete-with-retained-volumes": "true"}},
 		"agreed to nothing":   {disks: "a", asks: true, annotations: map[string]string{"kurnik.run/allow-delete-with-retained-volumes": "false"}, want: []string{"[RetainedVolumes]"}},

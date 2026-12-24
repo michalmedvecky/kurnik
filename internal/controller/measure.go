@@ -56,7 +56,7 @@ func nodeResources(nodes []proxmox.NodeResource, vms []proxmox.VMResource, tag s
 				mem += v.MemoryBytes
 			}
 		}
-		r.AllocatedMemoryGiB = int(ceilDiv(mem, gib))
+		r.AllocatedMemoryGiB = ceilGiB(mem)
 		out = append(out, r)
 	}
 	return out
@@ -75,7 +75,7 @@ func poolUsage(vms []proxmox.VMResource, pool string) (int, int64) {
 	return cpus, mem
 }
 
-func ceilDiv(a, b int64) int64 { return (a + b - 1) / b }
+func ceilGiB(bytes int64) int { return int((bytes + gib - 1) / gib) }
 
 // measureInterval is how often a tenant's usage is read from Proxmox at
 // most; the tenant controller requeues every ten minutes.
@@ -122,7 +122,7 @@ func measureTenant(ctx context.Context, px *proxmox.Client, env *kurnikv1.Proxmo
 		return
 	}
 	at := metav1.NewTime(now)
-	u.Measured = &kurnikv1.MeasuredUsage{VCPUs: cpus, MemoryGiB: int(ceilDiv(mem, gib)), DiskGiB: int(ceilDiv(disk, gib))}
+	u.Measured = &kurnikv1.MeasuredUsage{VCPUs: cpus, MemoryGiB: ceilGiB(mem), DiskGiB: ceilGiB(disk)}
 	u.MeasuredTime = &at
 	setCond(&t.Status.Conditions, t.Generation, ConditionUsageMeasured, true, "Measured", "")
 }

@@ -39,6 +39,9 @@ func fakeUninstall(t *testing.T, kinds string, out map[string]string, failRun st
 		}
 		for k, v := range out {
 			if strings.Contains(line, k) {
+				if strings.HasPrefix(v, "refused") {
+					return "", &exec.ExitError{Stderr: []byte(v)}
+				}
 				if v == "no-crd" {
 					return "", &exec.ExitError{Stderr: []byte(`error: the server doesn't have a resource type "` + k + `"`)}
 				}
@@ -86,6 +89,37 @@ func TestUninstallOrder(t *testing.T) {
 		if !strings.Contains((*ran)[i], w) {
 			t.Errorf("step %d: %q, want %q", i, (*ran)[i], w)
 		}
+	}
+}
+
+// Volumes retained from deleted clusters go after the clusters, which may
+// leave more of them, and before the tenants, which wait for them.
+func TestUninstallRetainedVolumes(t *testing.T) {
+	ran := fakeUninstall(t, "kurnik\n", map[string]string{
+		"get clusters.cluster.x-k8s.io": "tenant-a/web\n", "tenants.kurnik.run": "/a\n",
+		"get retainedvolumes.kurnik.run": "tenant-a/vm-7390-pvc-a\n"}, "")
+	if err := (uninstallOptions{kindName: "kurnik", yes: true}).run(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"annotate clusters", "delete clusters",
+		"delete retainedvolumes.kurnik.run --all -A", "delete tenants", "kind delete"}
+	if len(*ran) != len(want) {
+		t.Fatalf("ran %v", *ran)
+	}
+	for i, w := range want {
+		if !strings.Contains((*ran)[i], w) {
+			t.Errorf("step %d: %q, want %q", i, (*ran)[i], w)
+		}
+	}
+}
+
+func TestUninstallRetainWarnings(t *testing.T) {
+	fakeUninstall(t, "kurnik\n", map[string]string{
+		"-n tenant-a delete clusters.cluster.x-k8s.io web --dry-run=server": "refused: [RetainedVolumes] Cluster",
+		"-n tenant-a delete clusters.cluster.x-k8s.io db --dry-run=server":  "refused: [VolumesUnknown] Cluster"}, "")
+	got := (uninstallOptions{}).retainWarnings("kind-kurnik", []string{"tenant-a/web", "tenant-a/db", "tenant-a/plain"})
+	if len(got) != 2 || !strings.HasPrefix(got[0], "tenant-a/web has ") || !strings.HasPrefix(got[1], "tenant-a/db does not say ") {
+		t.Errorf("%q", got)
 	}
 }
 

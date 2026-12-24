@@ -294,14 +294,15 @@ all. The worker goes on once that is put right.
 
 ### A cluster or a tenant's namespace is not deleted: `[VolumesUnknown]`
 
-Deleting a cluster deletes its volumes, so kurnik first asks the cluster
-whether any of them has the reclaim policy `Retain`. Without an answer it
-refuses. Bring the cluster's API back, or agree to lose the volumes, see
+Before a cluster is deleted, kurnik asks it whether any of its volumes has the
+reclaim policy `Retain`. Without an answer it refuses, because then all volumes
+stay and take quota. Bring the cluster's API back, or agree to that, see
 [Delete a cluster](poc-quickstart.md#delete-a-cluster).
 
 If somebody deleted the namespace `tenant-<tenant>` itself, the cluster's
 kubeconfig and machines are gone and it will never answer; the volumes are
-still on Proxmox. Copy what you need from there, then agree. To remove a
+still on Proxmox and stay there, but no `RetainedVolume` can show them in that
+namespace. Copy what you need from there, then agree. To remove a
 tenant, delete its clusters and then the `Tenant`, never the namespace.
 
 ### A volume claim stays Pending

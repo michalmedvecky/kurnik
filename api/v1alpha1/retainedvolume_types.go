@@ -1,0 +1,109 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// RetainedVolumeStatus says what the volume is. Only the operator writes it.
+type RetainedVolumeStatus struct {
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// fromClusterName is the Cluster the volume was made in.
+	// +optional
+	FromClusterName string `json:"fromClusterName,omitempty"`
+	// volumeID is the disk's name on Proxmox, storage:disk.
+	// +optional
+	VolumeID string `json:"volumeID,omitempty"`
+	// proxmoxNode holds the disk of a node-local storage; empty for a
+	// shared one.
+	// +optional
+	ProxmoxNode string `json:"proxmoxNode,omitempty"`
+	// sizeGiB is what the volume takes from the tenant's quota.
+	// +optional
+	SizeGiB int `json:"sizeGiB,omitempty"`
+	// claimNamespace and claimName are of the claim that used the volume in
+	// its cluster; empty when that is not known.
+	// +optional
+	ClaimNamespace string `json:"claimNamespace,omitempty"`
+	// +optional
+	ClaimName string `json:"claimName,omitempty"`
+	// persistentVolume is what else the volume's PersistentVolume said.
+	// +optional
+	PersistentVolume *RetainedPersistentVolume `json:"persistentVolume,omitempty"`
+}
+
+// RetainedPersistentVolume is taken from the PersistentVolume that the volume
+// had in its cluster. It is the cluster's text, which kurnik did not check.
+type RetainedPersistentVolume struct {
+	// +optional
+	Name string `json:"name,omitempty"`
+	// +optional
+	StorageClassName string `json:"storageClassName,omitempty"`
+	// +optional
+	AccessModes []corev1.PersistentVolumeAccessMode `json:"accessModes,omitempty"`
+	// +optional
+	VolumeMode *corev1.PersistentVolumeMode `json:"volumeMode,omitempty"`
+	// +optional
+	MountOptions []string `json:"mountOptions,omitempty"`
+	// +optional
+	FSType string `json:"fsType,omitempty"`
+	// +optional
+	Attributes map[string]string `json:"attributes,omitempty"`
+	// nodeStageSecret and nodeExpandSecret name the Secrets with the
+	// passphrase of an encrypted volume. kurnik does not keep the passphrase.
+	// +optional
+	NodeStageSecret *corev1.SecretReference `json:"nodeStageSecret,omitempty"`
+	// +optional
+	NodeExpandSecret *corev1.SecretReference `json:"nodeExpandSecret,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Namespaced
+// +kubebuilder:printcolumn:name="From",type=string,JSONPath=`.status.fromClusterName`
+// +kubebuilder:printcolumn:name="Claim namespace",type=string,JSONPath=`.status.claimNamespace`
+// +kubebuilder:printcolumn:name="Claim",type=string,JSONPath=`.status.claimName`
+// +kubebuilder:printcolumn:name="GiB",type=integer,JSONPath=`.status.sizeGiB`
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+
+// RetainedVolume is a disk on Proxmox that outlived the cluster it was made in
+// (decision 0045). The operator makes the objects. Deleting one deletes the
+// disk with its data. It counts against the tenant's quota until then, and the
+// cluster's controller VMID stays taken.
+type RetainedVolume struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Status RetainedVolumeStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// RetainedVolumeList contains a list of RetainedVolume.
+type RetainedVolumeList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []RetainedVolume `json:"items"`
+}
+
+func init() {
+	knownTypes = append(knownTypes, &RetainedVolume{}, &RetainedVolumeList{})
+}

@@ -199,8 +199,9 @@ spec:
 	} else {
 		l.upgradeRestoreCheck(to, smoke, wl)
 	}
+	var kept string
 	if console() != "" {
-		// Its owner agrees to lose a volume that is to be kept.
+		// Its owner agrees that a volume stays.
 		pv, err := wl("", "get", "pvc", "smoke", "-o", "jsonpath={.spec.volumeName}")
 		if err != nil {
 			t.Fatalf("the volume's claim: %v %s", err, pv)
@@ -210,6 +211,7 @@ spec:
 			t.Fatalf("the volume: %v %s", err, handle)
 		}
 		disk := l.retain(pv, handle, wl)
+		kept = disk
 		// The dialog asks once, and on a slow machine the cluster may not answer.
 		l.eventually("kurnik names the volume", 5*time.Minute, func() string {
 			out, _ := l.kubectl("", "-n", l.ns, "delete", "cluster", "app", "--dry-run=server")
@@ -226,6 +228,18 @@ spec:
 	l.policiesWereRead("app")
 	if left, err := poolMembers(ctx, px, pool); err != nil || len(left) > 0 {
 		t.Errorf("pool %s after the cluster is gone: %+v %v", pool, left, err)
+	}
+	if kept != "" {
+		// A tenant with retained volumes is not deleted.
+		l.must("", "delete", "tenant", l.tenant, "--wait=false")
+		l.eventually("the tenant's deletion waits for the volume", 2*time.Minute, func() string {
+			out := l.jsonpath("get", "tenant", l.tenant, "-o", `jsonpath={.status.conditions[?(@.type=="Ready")].message}`)
+			if !strings.Contains(out, diskName(kept)) {
+				return out
+			}
+			return ""
+		})
+		l.deleteRetained(kept)
 	}
 	l.must("", "delete", "tenant", l.tenant, "--wait=true", "--timeout=10m")
 }

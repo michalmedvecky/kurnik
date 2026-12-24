@@ -28,8 +28,8 @@ import (
 	"github.com/michalmedvecky/kurnik/internal/etcdsnapshot"
 )
 
-// AnnotationDeleteRetained is on a Cluster whose owner agrees that deleting it
-// also deletes the volumes with reclaim policy Retain.
+// AnnotationDeleteRetained is on a Cluster whose owner knows that its volumes
+// with reclaim policy Retain stay when it is deleted, and agrees.
 const AnnotationDeleteRetained = "kurnik.run/allow-delete-with-retained-volumes"
 
 const (
@@ -104,8 +104,8 @@ func (v *RetainedVolumes) turn(ctx context.Context, namespace string) (done func
 	}
 }
 
-// Of names the disks on Proxmox that go with the cluster (see cleanup)
-// although a PersistentVolume of the cluster says Retain; "" when there are
+// Of names the cluster's disks on Proxmox that stay when it is deleted (see
+// cleanup), because a PersistentVolume says Retain; "" when there are
 // none. The answer is the cluster's own, so an error means that nobody knows.
 // Both end in a terminal and are safe to show.
 func (v *RetainedVolumes) Of(ctx context.Context, c *unstructured.Unstructured) (string, error) {
