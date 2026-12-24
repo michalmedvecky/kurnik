@@ -350,6 +350,16 @@ The message names what is in the way.
 means the tenant's `diskGiB` is used up (volumes and node disks together).
 `Unavailable` means a node of the environment cannot be read.
 
+### A volume does not attach: "holds a separator"
+
+kurnik refuses `,`, `=`, `;` and line breaks in the attributes of a
+PersistentVolume, and in the parameters of a StorageClass or
+VolumeAttributesClass, because some of them become options of the disk on
+Proxmox. The event of the pod names the attribute. The attributes of a
+PersistentVolume cannot be changed: set its reclaim policy to `Retain`, delete
+it and its claim, and create both again with the same `volumeHandle` and
+without that attribute.
+
 ## Monitoring
 
 ### No metrics
