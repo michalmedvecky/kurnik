@@ -634,6 +634,42 @@ func TestHiddenVolumes(t *testing.T) {
 	}
 }
 
+// While a node is offline nothing tells whether there are such volumes on it, so
+// a cluster's deletion says nothing of whose they are.
+func TestHiddenVolumesOnOfflineNode(t *testing.T) {
+	const old = "pve2/local:vm-104900-pvc-old"
+	p := testPH
+	p.Owner = PlaceholderOwner{Tenant: "team-a", TenantUID: "t-1", Cluster: "web", ClusterUID: "c-1"}
+	for name, pass := range map[string]func(c *Client) error{
+		"deleted": func(c *Client) error {
+			_, stay, err := c.DeletePlaceholder(t.Context(), p, testNodes, []string{"local"}, false, removeAll)
+			if stay != nil {
+				t.Errorf("gives away %v", stay)
+			}
+			return err
+		},
+		"given up as lost": func(c *Client) error {
+			return c.MarkLostVolumes(t.Context(), testNodes, []string{"local"}, p, false)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, c := newFakePVE(t)
+			f.volumes[old] = true
+			f.nodes["pve2"] = false
+			if err := pass(c); err == nil || errors.Is(err, ErrOrphanVolumes) {
+				t.Fatalf("with the node offline: %v", err)
+			}
+			f.nodes["pve2"] = true
+			if err := pass(c); !errors.Is(err, ErrOrphanVolumes) {
+				t.Errorf("with the node back: %v", err)
+			}
+			if vm := f.vms[p.VMID]; !f.volumes[old] || vm == nil || !strings.Contains(vm.tags, TagUnknownVolumes) {
+				t.Errorf("placeholder %+v, volumes %v", vm, f.volumes)
+			}
+		})
+	}
+}
+
 func TestVolumesIn(t *testing.T) {
 	f, c := newFakePVE(t)
 	f.seesAll = true
