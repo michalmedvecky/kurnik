@@ -78,6 +78,33 @@ builds. Clusters of class `hosted` cannot move between releases yet
 from 1.36.7 to 1.37.4; the step to 1.36.8 passed with v0.4.0 and is not run any
 more.
 
+`standard/standard-v0.7.0.yaml` is v0.6.0 with the settings the
+[CIS benchmark](../docs/cis-benchmark.md) found missing and spec section 8 asks
+for: an audit log, Pod Security `baseline` in every namespace that does not
+choose otherwise, the kubelets' certificates checked by the API server, the
+runtime's seccomp profile and a limit of 4096 process IDs for every pod, no new
+Service with `externalIPs`, and no TLS 1.2 ciphers without forward secrecy and
+authenticated encryption. Its API server reads the identity provider from a file,
+`/etc/kubernetes/kurnik/authentication.yaml`, instead of the `--oidc-*` flags, which
+cannot limit the life of a token (`maxTokenLifetimeMinutes` in the variable `oidc`,
+[decision 0040](../dev-docs/decisions/0040-sign-in-that-ends.md)). Its images, and those of its add-on set, are pinned by
+digest. `hosted/hosted-v0.3.0.yaml` is hosted-v0.2.0 with the same; its API
+server reads the settings from the ConfigMap `<cluster>-apiserver`, which the
+operator writes (`internal/controller/hosted_admission.yaml` and
+`hosted_audit_policy.yaml`, the same text as the files in class standard), and
+its audit log is the container's output in the management cluster. A change of
+either file changes running hosted clusters, so treat both as released too.
+
+`standard/standard-v0.8.0.yaml` is v0.7.0 whose nodes announce `LoadBalancer`
+addresses with MetalLB instead of Cilium
+([decision 0043](../dev-docs/decisions/0043-metallb-announces-addresses.md)): they
+agree among themselves who answers, so an address stays up while the cluster's API
+is away. Cilium still gives the addresses to services. The class itself is v0.7.0's
+but for the names. A new worker announces nothing until the operator has labelled it
+`kurnik-settled` (`internal/controller/address_handover.go`). `hosted/hosted-v0.4.0.yaml` is hosted-v0.3.0 with the same. Every
+later release keeps the names of the three charts, or a move would uninstall one
+while it announces.
+
 ## Releases never change
 
 A class release and its add-on set never change once they are on `main`

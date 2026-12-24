@@ -35,12 +35,15 @@ gives it three control-plane nodes (`KURNIK_LAB_CONTROL_PLANES=3`) and an S3
 store outside the installation.
 
 `lab/move_test.go` (`KURNIK_LAB_MOVE=1`, a leg of its own in CI) moves a
-running cluster from the oldest class release to a copy of the newest one:
+running cluster from the oldest class release the newest one takes to a copy of
+the newest one:
 first to a copy with a broken chart, where no node may change, then on to a
 good one. An application and the API are asked all the while. CI runs it with
 one control-plane node and with three; three start from `standard-v0.3.0`, the
 first class whose kubeadm waits long enough for a slow machine, so a move of
-three from an older class is not tested. The cluster with three then loses a
+three from an older class is not tested. The one with one control-plane node has
+two workers; after the move the worker that announces an address is restarted at
+once, and another must take the address over. The cluster with three then loses a
 control-plane node and its worker, one after the other: the VMs are switched
 off, and the class's health checks must replace them
 (`lab/node_failure_test.go`).
@@ -69,6 +72,10 @@ tests of Kubernetes with
 cluster with two workers. `.github/workflows/conformance.yml` runs it weekly
 for the classes `standard` and `hosted`.
 
+`lab/rancher_test.go` (`KURNIK_LAB_RANCHER=<kubectl context>`) follows
+`docs/rancher.md` with a Rancher outside the management cluster.
+`.github/workflows/rancher.yml` runs it weekly.
+
 `lab/sizing_test.go` (`KURNIK_LAB_SIZING=1`) measures what managed monitoring
 costs on an installation, for `docs/monitoring-sizing.md`: series and
 collector memory per cluster, and memory, CPU and volume use of Mimir, the
@@ -84,6 +91,9 @@ safe if Proxmox wrongly allows it (see the file's header). Its logic has
 unit checks against a fake Proxmox that need no lab:
 `go test -tags=lab -run 'TestPrivilege|TestClassify|TestForeign|TestChangeForm' ./test/lab/`, run by
 `scripts/check`.
+
+`full-install/` follows `docs/install.md` from its first step to its last in
+one installation of the default size, weekly in CI; see its README.
 
 `nested/` runs `lab/` in CI against a Proxmox VE that runs in a virtual
 machine on the runner; see its README.

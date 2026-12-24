@@ -73,7 +73,7 @@ spec:
 `, l.tenant, l.environment, l.subnet, l.storage, l.owners), "apply", "-f", "-")
 	t.Cleanup(func() {
 		if os.Getenv("KURNIK_LAB_KEEP") == "" {
-			_, _ = l.kubectl("", "delete", "cluster", "--all", "-n", l.ns, "--wait=true", "--timeout=15m")
+			l.deleteAllClusters()
 			_, _ = l.kubectl("", "delete", "tenant", l.tenant, "--wait=true", "--timeout=10m")
 		}
 	})
@@ -136,7 +136,7 @@ spec:
 	}
 
 	// The address is watched in two parts, because they fail for different
-	// reasons: without an API its node cannot renew the lease on it, and the
+	// reasons: its node must go on announcing it without an API, and the
 	// worker that announces it goes later.
 	watch := func(what string) func() {
 		stop, silent := make(chan struct{}), make(chan time.Duration, 1)
@@ -199,7 +199,30 @@ spec:
 	} else {
 		l.upgradeRestoreCheck(to, smoke, wl)
 	}
-	l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
+	if console() != "" {
+		// Its owner agrees to lose a volume that is to be kept.
+		pv, err := wl("", "get", "pvc", "smoke", "-o", "jsonpath={.spec.volumeName}")
+		if err != nil {
+			t.Fatalf("the volume's claim: %v %s", err, pv)
+		}
+		handle, err := wl("", "get", "pv", pv, "-o", "jsonpath={.spec.csi.volumeHandle}")
+		if err != nil {
+			t.Fatalf("the volume: %v %s", err, handle)
+		}
+		disk := l.retain(pv, handle, wl)
+		// The dialog asks once, and on a slow machine the cluster may not answer.
+		l.eventually("kurnik names the volume", 5*time.Minute, func() string {
+			out, _ := l.kubectl("", "-n", l.ns, "delete", "cluster", "app", "--dry-run=server")
+			if !strings.Contains(out, "[RetainedVolumes]") || !strings.Contains(out, disk) {
+				return out
+			}
+			return ""
+		})
+		l.inConsole("app", "delete", disk)()
+		l.must("", "-n", l.ns, "wait", "cluster/app", "--for=delete", "--timeout=15m")
+	} else {
+		l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
+	}
 	if left, err := poolMembers(ctx, px, pool); err != nil || len(left) > 0 {
 		t.Errorf("pool %s after the cluster is gone: %+v %v", pool, left, err)
 	}

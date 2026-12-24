@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/michalmedvecky/kurnik/internal/controller"
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
 
@@ -215,7 +216,7 @@ func (o uninstallOptions) run() error {
 			return err
 		}
 	}
-	fmt.Printf("kurnik uninstall deletes, in this order:\n  clusters: %s\n  tenants:  %s\n",
+	fmt.Printf("kurnik uninstall deletes, in this order:\n  clusters, with all their volumes: %s\n  tenants:  %s\n",
 		orNone(clusters), orNone(tenants))
 	for _, t := range targets {
 		fmt.Printf("  on Proxmox %s, every kurnik-%s object (the tenants' own go with the tenants):\n", t.url, id)
@@ -237,7 +238,14 @@ func (o uninstallOptions) run() error {
 		return uninstallRun("kubectl", append([]string{flagContext, ctx}, args...)...)
 	}
 	if len(clusters) > 0 {
-		step("Deleting the clusters (%d), with their VMs and volumes", len(clusters))
+		step("Deleting the clusters (%d), with their VMs and all their volumes", len(clusters))
+		// The operator refuses to delete a cluster with volumes that its owner
+		// wants to keep; --yes agreed to that. An operator that does not know
+		// the annotation refuses it, and does not need it.
+		if err := kubectl("annotate", "clusters.cluster.x-k8s.io", "--all", "-A", "--overwrite",
+			controller.AnnotationDeleteRetained+"=true"); err != nil {
+			fmt.Printf("  going on without the annotation %s: %v\n", controller.AnnotationDeleteRetained, err)
+		}
 		if err := kubectl("delete", "clusters.cluster.x-k8s.io", "--all", "-A", "--wait=true", "--timeout=30m"); err != nil {
 			return fmt.Errorf("%w; see why with: kubectl %s %s describe clusters -A; "+
 				"run kurnik uninstall again when they are gone", err, flagContext, ctx)

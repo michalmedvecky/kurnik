@@ -37,7 +37,7 @@ kind: Cluster
 metadata: {name: %s, namespace: %s}
 spec:
   topology:
-    classRef: {name: hosted-v0.2.0, namespace: kurnik-system}
+    classRef: {name: hosted-v0.4.0, namespace: kurnik-system}
     version: v1.36.7
     workers:
       machineDeployments:
@@ -78,7 +78,7 @@ spec:
 `, l.tenant, l.environment, l.subnet, l.storage, l.owners), "apply", "-f", "-")
 	t.Cleanup(func() {
 		if os.Getenv("KURNIK_LAB_KEEP") == "" {
-			_, _ = l.kubectl("", "delete", "cluster", "--all", "-n", l.ns, "--wait=true", "--timeout=15m")
+			l.deleteAllClusters()
 			_, _ = l.kubectl("", "delete", "tenant", l.tenant, "--wait=true", "--timeout=10m")
 		}
 	})
@@ -107,6 +107,13 @@ spec:
 		}
 		return ""
 	})
+	admin := filepath.Join(t.TempDir(), "admin.kubeconfig")
+	if out, err := exec.Command("kurnik", "kubeconfig", "app", "--tenant", l.tenant, "--context", l.context,
+		"--admin", "--output", admin).CombinedOutput(); err != nil {
+		t.Errorf("kurnik kubeconfig --admin: %v %s", err, out)
+	} else if out, err := exec.Command("kubectl", "--kubeconfig", admin, "get", "nodes").CombinedOutput(); err != nil {
+		t.Errorf("the administrator's certificate: %v %.300s", err, out)
+	}
 	if q := l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.status.usage.reserved.vcpus} "+
 		"{.status.usage.reserved.memoryGiB} {.status.usage.reserved.diskGiB}"); q != "7 11 100" {
 		t.Errorf("reserved %q, want 7 11 100", q)
@@ -129,6 +136,8 @@ spec:
 		}
 		return ""
 	})
+	l.cisChecks("app", "hosted", wl)
+	l.hardeningChecks("app", "hosted", wl)
 	if out, err := wl(smokeYAML, "apply", "-f", "-"); err != nil {
 		t.Fatalf("smoke workload: %v\n%s", err, out)
 	}
@@ -154,7 +163,8 @@ spec:
 	// Sign-in: the API server asks the provider from the tenant's network.
 	if issuer := l.jsonpath("-n", "kurnik-system", "get", "configmap", "kurnik-installation",
 		"-o", "jsonpath={.data.oidcIssuerURL}"); issuer != "" {
-		l.signInChecks(issuer, wl)
+		l.signInChecks("app", issuer, wl)
+		l.hostedTokenLimitCheck(issuer)
 	}
 	l.isolationChecks(ctx, px, installPrefix(pool, l.tenant), pool, lb, wl)
 	l.hostedOther(wl)
@@ -258,7 +268,7 @@ kind: Cluster
 metadata: {name: other, namespace: %s}
 spec:
   topology:
-    classRef: {name: hosted-v0.2.0, namespace: kurnik-system}
+    classRef: {name: hosted-v0.4.0, namespace: kurnik-system}
     version: v1.36.7
 `, l.ns), "apply", "-f", "-")
 	l.eventually("the second hosted control plane is up", 15*time.Minute, func() string {

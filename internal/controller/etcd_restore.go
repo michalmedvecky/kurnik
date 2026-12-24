@@ -95,8 +95,14 @@ const (
 	// prepareFor is how long errors are tried again while nothing has changed
 	// in the cluster yet; then the restore is called off.
 	prepareFor = 15 * time.Minute
-	// saveFor bounds the wait for the snapshot of the present state.
-	saveFor = snapshotTime + time.Minute
+	// saveFor bounds the wait for the snapshot of the present state: that of a
+	// slow cluster is begun twice and may wait for two other slow ones.
+	saveFor = quickTime + 3*snapshotTime + 2*time.Minute
+	// askAfter is when a restore stops waiting for a cluster that is dead. It
+	// asks for askFor only, not all the time until saveFor: that would be many
+	// more chances to take a short silence for death.
+	askAfter = snapshotTime + time.Minute
+	askFor   = time.Minute
 	// downloadFor is the longest S3 allows. The object is deleted long before.
 	downloadFor = 7 * 24 * time.Hour
 
@@ -288,12 +294,17 @@ func (r *EtcdRestoreReconciler) save(ctx context.Context, c *unstructured.Unstru
 	}
 	if saved == "" && !m.WithoutCopy {
 		failed := r.Backups.failedSince(c, etcdarchive.ReasonRestore, m.Started.Time)
-		if !failed && time.Since(m.Since.Time) < saveFor {
-			return "a snapshot of the present state is taken first, if etcd still answers", nil
+		waited := time.Since(m.Since.Time)
+		const waits = "a snapshot of the present state is taken first, if etcd still answers"
+		if !failed && (waited < askAfter || waited >= askAfter+askFor && waited < saveFor) {
+			return waits, nil
 		}
 		dead, err := r.dead(ctx, c)
 		if err != nil {
 			return "", err
+		}
+		if !dead && !failed && waited < saveFor {
+			return waits, nil
 		}
 		if !dead {
 			return "", r.callOff(ctx, c, m, "etcd answers, but no snapshot of its present state could be stored; the condition "+
@@ -1006,7 +1017,7 @@ func (r *EtcdRestoreReconciler) compareVolumes(ctx context.Context, c *unstructu
 	}
 	var msg string
 	if left := without(before, known); len(left) > 0 {
-		msg += " Disks made since the snapshot, which the cluster no longer knows and kurnik does not delete: " + listed(left) + "."
+		msg += " Disks made since the snapshot, which the cluster no longer knows and kurnik deletes only with the cluster: " + listed(left) + "."
 	}
 	if lost := without(known, after); len(lost) > 0 {
 		msg += " Volumes whose disks were deleted since the snapshot, so pods that use them do not start: " + listed(lost) + "."
@@ -1031,15 +1042,19 @@ func listed(volumes []string) string {
 		if len(v) > 150 {
 			v = strings.ToValidUTF8(v[:150], "") + "..."
 		}
-		// It ends in a terminal, so no control characters.
-		names = append(names, strings.Map(func(r rune) rune {
-			if !unicode.IsPrint(r) {
-				return '?'
-			}
-			return r
-		}, v))
+		names = append(names, printable(v))
 	}
 	return strings.Join(names, ", ") + more
+}
+
+// printable is for text that ends in a terminal: no control characters.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return '?'
+		}
+		return r
+	}, s)
 }
 
 // disks lists the cluster's volumes on Proxmox. As when a cluster is deleted,

@@ -427,7 +427,7 @@ func (w *restoreWorld) reported(saved string) {
 	if c.Status != metav1.ConditionTrue || c.Reason != ReasonRestored {
 		t.Errorf("condition %+v", c)
 	}
-	for _, want := range []string{"2026-12-21 18:00 UTC", saved, "does not delete: n1/s/vm-1-young.", "do not start: n1/s/vm-1-lost."} {
+	for _, want := range []string{"2026-12-21 18:00 UTC", saved, "deletes only with the cluster: n1/s/vm-1-young.", "do not start: n1/s/vm-1-lost."} {
 		if !strings.Contains(c.Message, want) {
 			t.Errorf("the report lacks %q: %s", want, c.Message)
 		}
@@ -467,6 +467,35 @@ func TestRestoreWithoutPresentState(t *testing.T) {
 	}
 	w.round()
 	w.until(RestoreRemoving)
+}
+
+// While the snapshot of a slow cluster waits, only a cluster that is silent
+// when it is asked is restored without it.
+func TestRestoreWaitsForSlowCopy(t *testing.T) {
+	probePause = 0
+	t.Cleanup(func() { probePause = 5 * time.Second })
+	for _, tc := range []struct {
+		waited time.Duration
+		up     bool
+		want   EtcdRestorePhase
+	}{
+		{askAfter - time.Second, false, RestoreSaving},
+		{askAfter, true, RestoreSaving},
+		{askAfter, false, RestorePreparing},
+		{askAfter + askFor, false, RestoreSaving},
+		{saveFor, false, RestorePreparing},
+		{saveFor, true, ""},
+	} {
+		w := newRestoreWorld(t)
+		w.apiUp = tc.up
+		w.ask(w.snapshot)
+		w.step()
+		w.state(func(m *EtcdRestore) { m.Since = metav1.NewTime(time.Now().Add(-tc.waited)) })
+		w.step()
+		if got := w.phase(); got != tc.want {
+			t.Errorf("after %s, up %v: phase %q, want %q", tc.waited, tc.up, got, tc.want)
+		}
+	}
 }
 
 // One whose etcd lives is not, unless its owner has agreed to that.

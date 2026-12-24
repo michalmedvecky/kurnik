@@ -19,6 +19,7 @@
 
 import { ApiProxy, Utils } from '@kinvolk/headlamp-plugin/lib';
 import { useEffect, useState } from 'react';
+import { annotationDeleteRetained } from './lib/deleteCluster';
 import { annotationRestoreConfirm, annotationRestoreSnapshot } from './lib/etcdRestore';
 import { apiErrorMessage, parseWarningHeader } from './lib/reasons';
 import {
@@ -258,6 +259,32 @@ export function clearRestore(
 ): Promise<AdmissionAnswer> {
   const annotations = { [annotationRestoreSnapshot]: null, [annotationRestoreConfirm]: null };
   return patchCluster(namespace, name, { metadata: { resourceVersion, annotations } }, false);
+}
+
+/** Agrees that the volumes a user wants to keep go with the cluster, or takes that back. */
+export function agreeToLoseVolumes(
+  namespace: string,
+  name: string,
+  agree: boolean
+): Promise<AdmissionAnswer> {
+  const annotations = { [annotationDeleteRetained]: agree ? 'true' : null };
+  return patchCluster(namespace, name, { metadata: { annotations } }, false);
+}
+
+/**
+ * Whether the cluster is marked so that volumes to be kept go with it; null
+ * when it cannot be read. Read now: a page's own copy of the cluster can be old.
+ */
+export async function losesVolumes(namespace: string, name: string): Promise<boolean | null> {
+  const path =
+    `/apis/cluster.x-k8s.io/v1beta2/namespaces/${encodeURIComponent(namespace)}` +
+    `/clusters/${encodeURIComponent(name)}`;
+  try {
+    const cluster = await ApiProxy.request(path);
+    return cluster.metadata.annotations?.[annotationDeleteRetained] === 'true';
+  } catch {
+    return null;
+  }
 }
 
 /**

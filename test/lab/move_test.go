@@ -40,12 +40,22 @@ const (
 	moveName   = "mover"
 )
 
-// moveStart is the release the cluster starts on, and its file: the oldest, or
-// the first one that does for Flatcar nodes or for several control-plane nodes.
+// moveWorkers is how many workers the cluster has: two, between which addresses
+// go to and fro, unless the control plane takes the room.
+func moveWorkers(t *testing.T) int {
+	if controlPlanes(t) > 1 {
+		return 1
+	}
+	return 2
+}
+
+// moveStart is the release the cluster starts on, and its file: the oldest the
+// newest one takes, or the first one that does for Flatcar nodes or for several
+// control-plane nodes.
 // Those before standard-v0.4.0 have no variable nodeOS.
 func (l *lab) moveStart() (release, file string) {
-	file = l.clusterFile(moveName, 1)
-	release = oldestClass
+	file = l.clusterFile(moveName, moveWorkers(l.t))
+	release = "standard-v0.2.0"
 	if nodeOS() == "flatcar" {
 		release = "standard-v0.4.0"
 	} else {
@@ -137,7 +147,7 @@ spec:
 	}
 	marker := markVolume(t, wl)
 	l.eventually("add-ons and machines settled", 15*time.Minute, func() string {
-		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != controlPlanes(t)+1 {
+		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != controlPlanes(t)+moveWorkers(t) {
 			return fmt.Sprintf("machines %v (%v)", m, err)
 		}
 		if out := l.chartsNotReady(from, 5); out != "" {
@@ -155,13 +165,23 @@ spec:
 	}
 	ciliumBefore := cilium()
 
-	stop, app, api := make(chan struct{}), make(chan time.Duration), make(chan time.Duration)
-	go func() { app <- longestSilence("http://"+address["roll"], stop) }()
+	stop, app, api := make(chan struct{}), make(chan []silence), make(chan time.Duration)
+	go func() { app <- silencesOf(newConnections(), "http://"+address["roll"], stop) }()
+	announced := make(chan string)
+	go func() { announced <- announcements(wl, stop) }()
 	endpoint := l.jsonpath("-n", l.ns, "get", "cluster", moveName, "-o", "jsonpath={.spec.controlPlaneEndpoint.host}")
 	go func() { api <- longestAPISilence("https://"+endpoint+":6443/readyz", stop) }()
 
+	// The tenant's status says which release the cluster is behind.
+	l.eventually("the status names the newest release", time.Minute, func() string {
+		if lag := l.classLag(); lag != from+" "+moveFixed {
+			return "it says " + lag
+		}
+		return ""
+	})
+
 	// 1. A release that does not take the cluster refuses it.
-	if out, err := l.moveTo("standard-v0.2.0"); err == nil || !refusesMove(out, "[ClassChange]") {
+	if out, err := l.moveTo("standard-v0.3.1"); err == nil || !refusesMove(out, "[ClassChange]") {
 		t.Errorf("a move to a release that does not take it was not refused: %v %s", err, out)
 	}
 
@@ -220,8 +240,11 @@ spec:
 	}
 
 	// 4. All of it is new, and nothing was uninstalled on the way.
+	if lag := l.classLag(); lag != moveFixed+" " {
+		t.Errorf("the tenant's status says %q after the move, want class %s and no newer one", lag, moveFixed)
+	}
 	now, all, err := l.machines(moveName)
-	if err != nil || !all || len(now) != controlPlanes(t)+1 {
+	if err != nil || !all || len(now) != controlPlanes(t)+moveWorkers(t) {
 		t.Errorf("machines after the move: %v, all Running: %v (%v)", now, all, err)
 	}
 	for _, m := range now {
@@ -229,24 +252,51 @@ spec:
 			t.Errorf("machine %s was not replaced", m)
 		}
 	}
-	if out := l.chartsNotReady(moveFixed, 6); out != "" {
+	if out := l.chartsNotReady(moveFixed, 8); out != "" {
 		t.Errorf("add-ons after the move: %s", out)
+	}
+	// The platform's sign-in settings came along, and the limit with them.
+	if issuer := l.jsonpath("-n", "kurnik-system", "get", "configmap", "kurnik-installation",
+		"-o", "jsonpath={.data.oidcIssuerURL}"); issuer != "" {
+		if v := l.oidcVariable(moveName); !strings.Contains(v, issuer) || !strings.Contains(v, `"maxTokenLifetimeMinutes":1440`) {
+			t.Errorf("variable oidc after the move: %s", v)
+		}
+		if mark := l.oidcMark(moveName); mark != "platform" {
+			t.Errorf("the move took the mark of the platform's provider away: %q", mark)
+		}
+		l.signInChecks(moveName, issuer, func(_ string, args ...string) (string, error) { return wl(args...) })
 	}
 	if after := cilium(); ciliumBefore == "" || after != ciliumBefore {
 		t.Errorf("Cilium's DaemonSet was made anew: %q, was %q", after, ciliumBefore)
+	}
+	// One of the two announces the addresses, never both.
+	if out, err := wl("get", "ciliuml2announcementpolicies", "-o", "name"); err != nil || strings.TrimSpace(out) != "" {
+		t.Errorf("Cilium still announces addresses: %v %s", err, out)
+	}
+	if out, err := wl("get", "servicel2statuses", "-A", "-o", "jsonpath={.items[*].status.serviceName}"); err != nil ||
+		!strings.Contains(out, "roll") {
+		t.Errorf("MetalLB does not announce service roll: %v %s", err, out)
 	}
 	l.eventually("the workload with a volume is back", 10*time.Minute, func() string {
 		return volumeKept(address["smoke"], marker)
 	})
 	close(stop)
-	appSilent, apiSilent := <-app, <-api
-	t.Logf("longest silence: application %s, API %s", appSilent.Round(100*time.Millisecond), apiSilent.Round(100*time.Millisecond))
-	if appSilent > maxSilence {
-		t.Errorf("the application did not answer for %s; want at most %s", appSilent.Round(time.Second), maxSilence)
+	appSilent, apiSilent, history := <-app, <-api, <-announced
+	measured(t, "during the move the application was silent: %s; the API for at most %s", silences(appSilent), apiSilent.Round(100*time.Millisecond))
+	for _, s := range appSilent {
+		if s.lasted() > maxSilence {
+			t.Errorf("the application did not answer for %s from %s on; want at most %s. Who announced its address:\n%s", s.lasted().Round(time.Second),
+				s.from.UTC().Format(time.TimeOnly), maxSilence, linesAround(history, s))
+		}
 	}
 	l.classPruneCheck(from)
 
-	// 5. Not about the move: this is the cluster that can lose any one node.
+	// 5. Not about the move: a worker that restarts, on the cluster that has two.
+	if moveWorkers(t) == 2 {
+		l.workerRestartCheck(address["roll"], wl)
+	}
+
+	// 6. Not about the move: this is the cluster that can lose any one node.
 	if controlPlanes(t) == 3 {
 		l.nodeFailureCheck(moveName, address["roll"], address["smoke"], marker, wl)
 	}
@@ -280,7 +330,7 @@ func (l *lab) classPruneCheck(old string) {
 	if out, err := l.kubectl(file, "apply", "--dry-run=server", "-f", "-"); err == nil || !strings.Contains(out, "[ClassNotFound]") {
 		t.Errorf("a cluster of the removed release: %v %s", err, out)
 	}
-	if out := l.chartsNotReady(moveFixed, 6); out != "" {
+	if out := l.chartsNotReady(moveFixed, 8); out != "" {
 		t.Errorf("add-ons after the removal: %s", out)
 	}
 	if state := l.moveState(); state != moveFixed+" " {
@@ -306,6 +356,8 @@ func (l *lab) testRelease(name, movesFrom, badChart string) (class, addons strin
 	}
 	class = change(read("classes/standard/"+newestClass+".yaml"), "    kurnik.run/moves-from: ",
 		"    kurnik.run/moves-from: "+movesFrom+",")
+	class = change(class, "    kurnik.run/release: "+strings.TrimPrefix(newestClass, "standard-")+"\n",
+		"    kurnik.run/release: "+strings.TrimPrefix(name, "standard-")+"\n")
 	// A command of the control plane's nodes and of the workers' before they join.
 	class = change(class, ` > /etc/default/kubelet"`, ` > /etc/default/kubelet; echo `+name+`"`)
 	addons = read("addons/" + newestClass + "/addons.yaml")
@@ -352,6 +404,16 @@ func (l *lab) moveState() string {
 	return out
 }
 
+// classLag returns "<class> <newer class>" of the cluster in the Tenant.
+func (l *lab) classLag() string {
+	out, err := l.kubectl("", "get", "tenant", l.tenant, "-o",
+		`jsonpath={range .status.clusters[?(@.name=="`+moveName+`")]}{.class} {.newerClass}{end}`)
+	if err != nil {
+		return err.Error() + " " + out
+	}
+	return out
+}
+
 // moveCondition returns "<reason>: <message>" of the condition ClassMove.
 func (l *lab) moveCondition() string {
 	return l.jsonpath("-n", l.ns, "get", "cluster", moveName,
@@ -369,6 +431,49 @@ func (l *lab) machineParts() map[string]string {
 		}
 	}
 	return parts
+}
+
+// announcements collects what MetalLB's speakers say about addresses and about
+// each other until stop is closed. Those of old nodes are gone at the end.
+func announcements(wl func(...string) (string, error), stop <-chan struct{}) string {
+	seen := map[string]bool{}
+	var lines []string
+	tick := time.NewTicker(10 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-stop:
+			slices.Sort(lines)
+			return strings.Join(lines, "\n")
+		case <-tick.C:
+			// It fails before MetalLB is there and while the API is away.
+			out, _ := wl("-n", "metallb-system", "logs", "-l", "app.kubernetes.io/component=speaker", "--prefix", "--timestamps",
+				"--since=2m", "--tail=-1", "--request-timeout=8s")
+			for line := range strings.Lines(out) {
+				pod, rest, _ := strings.Cut(line, " ")
+				if !strings.Contains(rest, "serviceAnnounced") && !strings.Contains(rest, "serviceWithdrawn") &&
+					!strings.Contains(rest, "node event") && !strings.Contains(rest, "startup") {
+					continue
+				}
+				if line = strings.TrimSpace(rest) + " " + pod; !seen[line] {
+					seen[line] = true
+					lines = append(lines, line)
+				}
+			}
+		}
+	}
+}
+
+// linesAround returns the lines that begin with a time near s.
+func linesAround(log string, s silence) string {
+	var near []string
+	for line := range strings.Lines(log) {
+		at, _, _ := strings.Cut(line, " ")
+		if ts, err := time.Parse(time.RFC3339Nano, at); err == nil && ts.After(s.from.Add(-15*time.Second)) && ts.Before(s.to.Add(5*time.Second)) {
+			near = append(near, line)
+		}
+	}
+	return strings.Join(near, "")
 }
 
 // chartsNotReady says which charts of a release are not deployed, or whether

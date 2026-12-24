@@ -125,6 +125,16 @@ spec:
                 required:
                 - subnets
                 type: object
+              oidcClientID:
+                description: |-
+                  oidcClientID is the client ID the tenant's clusters expect at the
+                  installation's identity provider, so that a token is good only in the
+                  tenant's own clusters. Register the client there first. Without it, the
+                  clusters expect the installation's client ID. It reaches new clusters,
+                  and running ones when they move to a newer class.
+                maxLength: 255
+                minLength: 1
+                type: string
               owners:
                 description: 'owners: group:<name> or user:<name>.'
                 items:
@@ -230,6 +240,9 @@ spec:
                   description: TenantClusterStatus is one cluster of the tenant (console
                     contract, C2).
                   properties:
+                    class:
+                      description: Class the cluster names.
+                      type: string
                     controllerVMID:
                       type: integer
                     granted:
@@ -240,6 +253,12 @@ spec:
                       description: Message of the pending refusal, for people.
                       type: string
                     name:
+                      type: string
+                    newerClass:
+                      description: |-
+                        NewerClass is the newest installed release of the cluster's class;
+                        empty when the cluster has it, and when the class has no releases or is
+                        not installed.
                       type: string
                     reason:
                       description: |-

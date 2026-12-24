@@ -37,7 +37,7 @@ the product owner decided.
 
 | Who | Object | Fields |
 | --- | --- | --- |
-| Tenant owner | `Cluster` (`cluster.x-k8s.io/v1beta2`) in `tenant-<tenant>`: create, update, delete | `metadata.name`; `spec.topology.classRef.name`; `spec.topology.classRef.namespace`, always `kurnik-system`; `spec.topology.version`; `spec.topology.controlPlane.replicas` and variable `controlPlaneSize`, neither for a class `hosted-*`; variable `nodeOS` ([decision 0036](../decisions/0036-node-os-variable.md)); `spec.topology.workers.machineDeployments[]`: `class`, `name`, `replicas`, the autoscaler annotations `cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size` and `-max-size`, the override of `workerSize`; to restore a cluster, the annotations `kurnik.run/etcd-restore-snapshot` and `kurnik.run/etcd-restore-confirm`, and to change its backup schedule `kurnik.run/etcd-backup-every-hours` and `kurnik.run/etcd-backup-keep` ([decision 0039](../decisions/0039-workload-etcd-backup.md)) |
+| Tenant owner | `Cluster` (`cluster.x-k8s.io/v1beta2`) in `tenant-<tenant>`: create, update, delete | `metadata.name`; `spec.topology.classRef.name`; `spec.topology.classRef.namespace`, always `kurnik-system`; `spec.topology.version`; `spec.topology.controlPlane.replicas` and variable `controlPlaneSize`, neither for a class `hosted-*`; variable `nodeOS` ([decision 0036](../decisions/0036-node-os-variable.md)); `spec.topology.workers.machineDeployments[]`: `class`, `name`, `replicas`, the autoscaler annotations `cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size` and `-max-size`, the override of `workerSize`; to delete a cluster with volumes to keep (reasons `RetainedVolumes` and `VolumesUnknown`), the annotation `kurnik.run/allow-delete-with-retained-volumes`; to restore a cluster, the annotations `kurnik.run/etcd-restore-snapshot` and `kurnik.run/etcd-restore-confirm`, and to change its backup schedule `kurnik.run/etcd-backup-every-hours` and `kurnik.run/etcd-backup-keep` ([decision 0039](../decisions/0039-workload-etcd-backup.md)) |
 | Platform administrator | `Tenant` (`kurnik.run/v1alpha1`) | the whole `spec` |
 | Platform administrator | `ProxmoxEnvironment` | nothing in the first console; read only |
 
@@ -86,6 +86,8 @@ written today. Each entry gets:
 
 ```yaml
 - name: prod
+  class: standard-v0.5.0
+  newerClass: standard-v0.6.0           # the newest installed release of the class; absent when the cluster has it, or the class has no releases
   granted: false                        # reserved is absent until the grant
   reason: OverQuota                     # why the cluster still waits for its grant; empty once granted
   message: Cluster "prod" needs ...     # conventions section 7
@@ -165,8 +167,14 @@ group gets `cluster-admin` in the workload cluster. The classes carry the
 variable `oidc`.
 
 Implemented ([decision 0025](../decisions/0025-oidc-for-workload-clusters.md)):
-the keys of `<cluster>-access` are `server`, `ca.crt`, `oidcIssuerURL` and
-`oidcClientID`; the last two only when the cluster trusts a provider. User
+the keys of `<cluster>-access` are `server`, `ca.crt`, `oidcIssuerURL`,
+`oidcClientID`, `oidcCA` and `oidcScopes`. The `oidc*` keys are there only when
+the cluster trusts a provider: `oidcCA` when the provider's certificate is not
+from a public authority, `oidcScopes` (separated by spaces) when the platform
+set the provider. Without `oidcScopes`, ask for `email groups`. From `standard-v0.7.0` and
+`hosted-v0.3.0` on, the variable `oidc` has `maxTokenLifetimeMinutes` (5 to
+1440; without it 1440 counts). With the installation's issuer an owner cannot
+change it or the client ID; the refusal starts with `[IdentityProvider]`. User
 and group names in a workload cluster are prefixed with `oidc:`. Owners read
 every ConfigMap in their namespace, so no ConfigMap there may hold a secret.
 A cluster can set its own `oidc`; the console marks an issuer in

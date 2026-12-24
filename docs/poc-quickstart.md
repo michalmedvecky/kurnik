@@ -170,7 +170,7 @@ kubectl get proxmoxenvironment,clusterclass -A
 ```
 
 The environment shows `READY True` and the Proxmox version; the classes
-`standard-v0.1.0` to `standard-v0.6.0` are ready. Use
+`standard-v0.1.0` to `standard-v0.8.0` are ready. Use
 the newest for new clusters. A cluster keeps the class release it was
 created with until its owner [moves it](class-moves.md): running `kurnik init`
 of a newer kurnik adds new releases and never changes a cluster's.
@@ -198,8 +198,12 @@ safe and keeps the installation ID.
 To let tenant owners sign in to their clusters with your OpenID Connect
 provider, add `--oidc-issuer-url https://idp.example.com --oidc-client-id
 kubernetes`. Options: `--oidc-username-claim` (default `email`),
-`--oidc-groups-claim` (default `groups`) and `--oidc-ca-file` when the
-issuer's certificate is not from a public authority. Every cluster created
+`--oidc-groups-claim` (default `groups`), `--oidc-scopes` (default
+`email,groups`: what a sign-in asks for next to `openid`),
+`--oidc-max-token-lifetime` (default and most `24h`: clusters refuse a token
+that lives longer; `1h` is a good choice when your provider gives such tokens)
+and `--oidc-ca-file` when the issuer's certificate is not from a public
+authority. Every cluster created
 afterwards trusts the provider; clusters created before keep the admin
 kubeconfig only. The clusters' API servers must reach the issuer. To add or
 change the provider later, run `kurnik init` again with the same options and
@@ -347,7 +351,7 @@ metadata:
   namespace: tenant-team-a
 spec:
   topology:
-    classRef: { name: standard-v0.6.0, namespace: kurnik-system }
+    classRef: { name: standard-v0.8.0, namespace: kurnik-system }
     version: v1.36.7
     controlPlane: { replicas: 1 }
     workers:
@@ -406,38 +410,58 @@ through the management cluster's API, for example:
 kubectl get --raw '/apis/monitoring.kurnik.run/v1alpha1/tenants/team-a/prometheus/api/v1/query?query=up'
 ```
 
-With an identity provider, the tenant's owners are `cluster-admin` in the
-cluster under their provider names with the prefix `oidc:`: the owner
-`group:team-a-admins` is the group `oidc:team-a-admins`. What a kubeconfig
-needs is in the ConfigMap `web-access`, which owners can read: `server`,
-`ca.crt`, `oidcIssuerURL` and `oidcClientID`. With the
-[kubelogin](https://github.com/int128/kubelogin) plugin:
+The platform's administrator gets into the cluster with a certificate that
+ends by itself, after an hour or after `--lifetime` (at most `24h`):
 
 ```shell
-kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.ca\.crt}' > web-ca.crt
-kubectl config set-cluster web --server "$(kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.server}')" \
-  --certificate-authority web-ca.crt --embed-certs
-kubectl config set-credentials web-oidc --exec-api-version client.authentication.k8s.io/v1 \
-  --exec-command kubectl --exec-arg oidc-login,get-token \
-  --exec-arg --oidc-issuer-url="$(kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.oidcIssuerURL}')" \
-  --exec-arg --oidc-client-id="$(kubectl -n tenant-team-a get configmap web-access -o jsonpath='{.data.oidcClientID}')" \
-  --exec-arg --oidc-extra-scope=email --exec-arg --oidc-extra-scope=groups
-kubectl config set-context web --cluster web --user web-oidc
-kubectl --context web get nodes
+kurnik kubeconfig web --tenant team-a --admin --output web-admin.kubeconfig
+KUBECONFIG=web-admin.kubeconfig kubectl get nodes
 ```
 
-The extra scopes ask the provider to put the e-mail and the groups into the
-token (leave out `groups` where the provider has no such scope); add
-`--exec-arg --oidc-client-secret=...` if your provider treats the client as
-confidential.
+It cannot be withdrawn before it ends, so ask for no more time than you need.
+Its user name is `kurnik:admin:` and your name in the management cluster. The
+Secret `web-kubeconfig` holds Cluster API's own kubeconfig, valid for a year:
+do not copy it out.
 
-The admin kubeconfig is in the Secret `web-kubeconfig`, key `value`, for
-break-glass use; only the platform's administrator can read it:
+With an identity provider (`--oidc-*` options of `kurnik init`), the tenant's
+owners are `cluster-admin` in the cluster under their provider names with the
+prefix `oidc:`: the owner `group:team-a-admins` is the group
+`oidc:team-a-admins`. Write them a kubeconfig and hand it over; an owner who
+can reach the management cluster runs the same command, or downloads the file
+in the console:
 
 ```shell
-kubectl -n tenant-team-a get secret web-kubeconfig -o jsonpath='{.data.value}' | base64 -d > web.kubeconfig
+kurnik kubeconfig web --tenant team-a --output web.kubeconfig
+```
+
+The file holds no secret. It needs the kubectl plugin
+[oidc-login](https://github.com/int128/kubelogin) (`kubectl krew install
+oidc-login`), which opens the browser for the sign-in:
+
+```shell
 KUBECONFIG=web.kubeconfig kubectl get nodes
 ```
+
+- **At the provider**, the client must be public (no secret) and allow the
+  redirect addresses `http://localhost:8000` and `http://localhost:18000`. The
+  plugin uses PKCE when the provider says it supports it; if yours needs it
+  without saying so, add `--oidc-pkce-method=S256` to `args`. For a client
+  with a secret, each person adds `--oidc-client-secret=...` to `args` in
+  their own copy of the file.
+- **How long it lasts** is the provider's setting: an ID token works until it
+  expires, also after the person has left the group. Set it to an hour or
+  less there. Clusters of class `standard-v0.7.0`, `hosted-v0.3.0` and newer
+  refuse a token that lives longer than `--oidc-max-token-lifetime`. With
+  `--check`, the command signs you in and compares the two. When it ends, the plugin opens the browser again; with
+  `offline_access` in `--oidc-scopes`, where the provider gives refresh tokens
+  for it, it gets a new one without asking. The plugin keeps tokens in
+  `~/.kube/cache/oidc-login`; `kubectl oidc-login clean` removes them.
+- **A provider the owner chose** (`oidc` in the cluster's own variables) is
+  refused, because the sign-in would go there. `--own-provider` accepts it,
+  and `--scopes` says what to ask it for.
+- **Without kurnik**, everything the file needs is in the ConfigMap
+  `web-access`, which owners can read: `server`, `ca.crt`, `oidcIssuerURL`,
+  `oidcClientID`, `oidcCA` and `oidcScopes`.
 
 The cluster comes with Cilium, a `LoadBalancer` implementation on the
 tenant's addresses and the default StorageClass `kurnik-default` on the
@@ -465,7 +489,7 @@ tries to attach it, with `PermissionDenied` in the VolumeAttachment, and a
 StorageClass with another `storage` provisions nothing:
 
 ```shell
-KUBECONFIG=web.kubeconfig kubectl get volumeattachment \
+KUBECONFIG=web-admin.kubeconfig kubectl get volumeattachment \
   -o custom-columns=PV:.spec.source.persistentVolumeName,ERROR:.status.attachError.message
 ```
 
@@ -475,7 +499,7 @@ does not fit is refused with `ResourceExhausted`; the claim's events say how
 much is left:
 
 ```shell
-KUBECONFIG=web.kubeconfig kubectl describe pvc <claim>
+KUBECONFIG=web-admin.kubeconfig kubectl describe pvc <claim>
 ```
 
 To count volumes on a storage that is local to each node, kurnik reads it on
@@ -498,14 +522,48 @@ removed the volume is deleted. To keep the volume instead, set the
 PersistentVolume's `persistentVolumeReclaimPolicy` to `Retain` in the
 workload cluster, then delete the request.
 
-Deleting the cluster deletes its VMs and volumes. Once its VMs are gone,
-the cluster stays until kurnik has deleted its volumes: the event
-`VolumesDeleted` lists them, and `VolumeCleanupFailed` says why it cannot yet
+### Delete a cluster
+
+```shell
+kubectl -n tenant-<tenant> delete cluster <cluster>
+```
+
+This deletes the cluster's VMs and all its volumes. When a
+PersistentVolume of the cluster has the reclaim policy `Retain`, kurnik
+refuses with `[RetainedVolumes]` and names the volumes. It refuses with
+`[VolumesUnknown]` when the cluster's API does not answer, because then nobody
+knows. Copy the data you want to keep: kurnik cannot keep a volume without
+its cluster yet. Then agree to the loss, and delete the cluster again:
+
+```shell
+kubectl -n tenant-<tenant> annotate cluster <cluster> \
+  kurnik.run/allow-delete-with-retained-volumes=true
+```
+
+Set the annotation only when you delete the cluster, not in its file in Git:
+while it is there, nothing protects the volumes. If you change your mind,
+remove it (`kurnik.run/allow-delete-with-retained-volumes-`).
+
+In the web console, **Delete cluster** names the volumes and asks for the same
+agreement. If the deletion then fails, it removes the annotation again, and
+says so when it cannot.
+
+kurnik looks at the PersistentVolumes of the cluster. It does not warn of a
+disk whose PersistentVolume you deleted, nor of volumes that only a
+StatefulSet or a claim keeps: their policy is `Delete`.
+
+Once the VMs are gone, the cluster stays until kurnik has deleted its
+volumes: the event `VolumesDeleted` lists them, and `VolumeCleanupFailed`
+says why it cannot yet
 (`kubectl -n tenant-<tenant> events --for cluster/<cluster>`). kurnik retries
-by itself. Delete the `Cluster`
-itself, not one of its parts: deleting a `ProxmoxCluster`, control plane,
-`Machine` or other object of a running cluster is refused with
-`[PartOfCluster]`, because it would leave the cluster half deleted. To
+by itself. `VolumesNotDeleted` says that kurnik left the volumes alone,
+because a VM that is not its own has the number they are named after: an
+administrator looks at that VM and the volumes on Proxmox.
+
+Delete the `Cluster` itself, not one of its parts: deleting a
+`ProxmoxCluster`, control plane, `Machine` or other object of a running
+cluster is refused with `[PartOfCluster]`, because it would leave the cluster
+half deleted. To
 replace a broken node on purpose, an admin annotates its `Machine` and then
 deletes it; Cluster API creates a new one:
 
@@ -529,6 +587,28 @@ kubectl patch tenant <tenant> --type=json -p '[
   {"op":"test","path":"/metadata/finalizers/<index>","value":"kurnik.run/monitoring-data"},
   {"op":"remove","path":"/metadata/finalizers/<index>"}]'
 ```
+
+### One client ID per tenant
+
+Without more, all clusters of the installation expect tokens for the client ID
+of `kurnik init`. Where tenants do not trust each other, register a client for
+each tenant at the provider and name it in the Tenant; its tokens are then
+good in the tenant's own clusters only:
+
+```yaml
+spec:
+  oidcClientID: kubernetes-team-a
+```
+
+New clusters get it. A running one gets the present client ID when it
+[moves to a newer class](class-moves.md), and the limit if it has none yet.
+Otherwise an administrator changes the variable `oidc` of the cluster, for
+example to a new `maxTokenLifetimeMinutes`; on class `standard` that replaces the
+control-plane nodes. After a new client ID, write the owners a new
+kubeconfig. If `kurnik init` names another provider, running clusters keep the
+one they have. Owners cannot change the client ID or the limit while the
+cluster uses the platform's provider (`[IdentityProvider]`); they may use a
+provider of their own instead.
 
 ## Tenant isolation
 
@@ -780,7 +860,8 @@ kurnik uninstall --all --token-file token        # shows what it would delete
 kurnik uninstall --all --token-file token --yes
 ```
 
-It deletes every cluster (their VMs and volumes), then every tenant (their
+It deletes every cluster (their VMs and all their volumes, also those with
+reclaim policy `Retain`), then every tenant (their
 Proxmox pools, users, tokens and networks). With `--all` it then stops the
 operator and deletes what the installation itself keeps on Proxmox, every
 object named `kurnik-<installation ID>-*`: the platform user and its token,

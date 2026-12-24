@@ -114,6 +114,41 @@ once on one machine. They are harmless if no new ones appear and every pod
 is `Running`. Headlamp keeps showing them until they expire, about an hour
 later.
 
+### Rancher was installed in the management cluster
+
+Rancher's Turtles brings an older Cluster API of its own and lets it take over: two
+Deployments `capi-controller-manager` exist, and Cluster API's webhooks belong to
+the namespace `cattle-capi-system`:
+
+```shell
+kubectl get deploy -A -l cluster.x-k8s.io/provider=cluster-api
+kubectl get validatingwebhookconfiguration capi-validating-webhook-configuration -o jsonpath='{.webhooks[0].clientConfig.service.namespace}{"\n"}'   # want capi-system
+```
+
+Clusters keep running, and `kurnik init` does not repair it. First turn Rancher's
+Cluster API off and wait until its Deployment is gone:
+
+```shell
+kubectl -n cattle-system patch configmap rancher-config --type=merge -p '{"data":{"rancher-turtles":"cluster-api-operator: {cluster-api: {enabled: false}}"}}'
+kubectl -n cattle-system rollout restart deploy/rancher
+kubectl -n cattle-capi-system wait deploy/capi-controller-manager --for=delete --timeout=5m
+```
+
+Then put kurnik's Cluster API back, with the `clusterctl` of
+[Tested versions](compatibility.md):
+
+```shell
+clusterctl generate provider --core cluster-api:v1.15.0 --target-namespace capi-system | kubectl apply --server-side --force-conflicts -f -
+kubectl -n capi-system rollout restart deploy/capi-controller-manager
+```
+
+While Rancher is there, new tenants do not get ready either: its webhook refuses their
+namespace (`rancher.cattle.io.namespaces.create-non-kubesystem`, `Unauthorized`). Remove it
+with Rancher's own instructions, which nobody has tested beside kurnik, and run it in a
+cluster of its own, see [Import a cluster into Rancher](rancher.md). Its administrators
+could read everything in the management cluster: if they should not have, replace the Proxmox
+tokens.
+
 ## Tenants and clusters
 
 ### A tenant stays not Ready
@@ -152,7 +187,7 @@ see [above](#a-tenant-stays-not-ready).
   version. `kubectl get clusterclass -n kurnik-system <class> -o
   jsonpath='{.metadata.annotations.kurnik\.run/kubernetes-versions}'`.
 - `[ClassNotFound]`: an old example names a class release that is not
-  installed, or a wrong namespace; use `standard-v0.6.0` in
+  installed, or a wrong namespace; use `standard-v0.8.0` in
   `kurnik-system`.
 - `[NameTooLong]`: cluster names are at most 32 characters.
 - `[PlatformField]`: the file sets a field, label or annotation that only the
@@ -160,6 +195,9 @@ see [above](#a-tenant-stays-not-ready).
 - `[ClassChange]`: a running cluster cannot move to that class release; the
   message says why, and which releases take the cluster, if any do. Until one
   does, create a new cluster.
+- `[IdentityProvider]`: the cluster uses the platform's identity provider
+  with another client ID, or another limit on a token's life, than the
+  platform set. The message names the right value.
 - `[EtcdBackup]`: a [backup annotation](cluster-backup.md#change-the-schedule)
   is not a whole number within its limits.
 - `[EtcdRestore]`: a [restore](cluster-backup.md#restore-a-cluster) cannot
@@ -178,6 +216,21 @@ DNS not reachable from the tenant network, or a slow host. A node that
 never comes up is replaced after 15 minutes. The first configure attempt
 of a new VM failing with `Permission check failed (/vms/<id>,
 VM.Config.Network)` is expected and retried.
+
+### Sign-in works, but the cluster answers `Unauthorized`
+
+`You must be logged in to the server` is all that the API server says. Ask
+for the reason:
+
+```shell
+kurnik kubeconfig web --tenant team-a --output web.kubeconfig --check
+```
+
+Usual cause: the provider's ID tokens live longer than the cluster accepts
+(`--oidc-max-token-lifetime` of `kurnik init`, 24 hours by default). The
+command names both times; lower the one at the provider. After a change of
+the tenant's `oidcClientID`, a file written before has the old client ID:
+write a new one. The administrator gets in meanwhile with `--admin`.
 
 ### The workload cluster cannot be reached
 
@@ -199,19 +252,31 @@ address is in the tenant's `loadBalancerAddresses`.
 One node announces each address. When a node is replaced, for example in a
 Kubernetes upgrade, a cluster of class `standard-v0.3.1` or newer first moves
 its addresses to another node. In a cluster of an older class an address can
-stay silent for up to about 40 seconds then. A node that dies takes its
-addresses with it for about as long in every class. A service with
+stay silent for up to about 40 seconds then. When a node dies, another
+announces its addresses after about 10 seconds, in a class older than
+`standard-v0.8.0` or `hosted-v0.4.0` after about 20. A service with
 `externalTrafficPolicy: Local` is announced only from nodes that run its pods:
 give it two or more replicas on different nodes.
 
-<a id="load-balancer-without-api"></a>All addresses of a cluster can go silent when
-its API is away for longer than about a minute: a node may announce an address
-only while it can renew its claim with the API, and after that the address
-answers only as long as your router remembers the node. The applications still
-run and answer inside the cluster. The addresses come back by themselves some
-seconds after the API does. Three control-plane nodes keep the API up when one
-of them is lost; [a restore](cluster-backup.md#restore-a-cluster) takes it away
-for two to three minutes, and for longer when the control plane was dead before.
+<a id="load-balancer-without-api"></a>From class `standard-v0.8.0` and
+`hosted-v0.4.0` on, the nodes agree among themselves who announces an address,
+and go on while the cluster's API is away. In an older class all addresses can go
+silent when the API is away for longer than about a minute: a node may announce
+an address only while it can renew its claim with the API, and after that the
+address answers only as long as your router remembers the node. The applications
+still run and answer inside the cluster. The addresses come back by themselves
+some seconds after the API does.
+[Move the cluster to a newer class](class-moves.md) to end that, or make a new
+cluster if it is a hosted one, which cannot move. Until then, three
+control-plane nodes keep the API up when one of them is lost;
+[a restore](cluster-backup.md#restore-a-cluster) takes it away for two to three
+minutes, and for longer when the control plane was dead before.
+
+If every address stays silent, look whether MetalLB runs on the workers:
+`kubectl -n metallb-system get pods -o wide` in the cluster. A new worker
+announces addresses 45 seconds after it is `Ready`, when the operator gives it the
+label `node.cluster.x-k8s.io/kurnik-settled`. An address whose Service has no ready pod is not announced at all:
+the connection times out instead of being refused.
 
 From class `standard-v0.3.1` on, control-plane nodes announce no addresses, so
 a cluster needs a worker for its `LoadBalancer` services.
@@ -226,6 +291,18 @@ ready. If it stays, the kurnik operator is not running
 (`spec.paused` of the Cluster, annotation `cluster.x-k8s.io/paused` on the
 Machine). A cluster paused before the worker was deleted shows no message at
 all. The worker goes on once that is put right.
+
+### A cluster or a tenant's namespace is not deleted: `[VolumesUnknown]`
+
+Deleting a cluster deletes its volumes, so kurnik first asks the cluster
+whether any of them has the reclaim policy `Retain`. Without an answer it
+refuses. Bring the cluster's API back, or agree to lose the volumes, see
+[Delete a cluster](poc-quickstart.md#delete-a-cluster).
+
+If somebody deleted the namespace `tenant-<tenant>` itself, the cluster's
+kubeconfig and machines are gone and it will never answer; the volumes are
+still on Proxmox. Copy what you need from there, then agree. To remove a
+tenant, delete its clusters and then the `Tenant`, never the namespace.
 
 ### A volume claim stays Pending
 

@@ -154,6 +154,11 @@ func TestAddressHandoverMatchesTheOperator(t *testing.T) {
 			t.Errorf("%s: workers wait for the hand-over: %t, but its announcement policy skips leaving nodes: %t",
 				name, known > 0, skips)
 		}
+		// Without the first, MetalLB gives an address to a node that has just joined.
+		if settled := strings.Contains(string(addons), "key: "+controller.LabelNodeSettled+", operator: Exists"); settled !=
+			strings.Contains(string(addons), "kind: L2Advertisement") {
+			t.Errorf("%s: MetalLB has to announce only from nodes with the label %s", name, controller.LabelNodeSettled)
+		}
 		found = found || known > 0
 	}
 	if !found {

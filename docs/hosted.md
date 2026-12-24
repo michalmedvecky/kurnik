@@ -9,9 +9,10 @@ Know this before you choose it:
 
 - **All hosted API servers run on the management host.** While it is off or
   restarts, `kubectl` does not answer in any hosted cluster, and nothing in
-  them is rescheduled. Pods that run keep running and serving, but
-  [`LoadBalancer` addresses](troubleshooting.md#load-balancer-without-api) can go
-  silent when it lasts longer than about a minute.
+  them is rescheduled. Pods that run keep running and serving, also at their
+  `LoadBalancer` addresses. In a class older than `hosted-v0.4.0` those
+  [can go silent](troubleshooting.md#load-balancer-without-api) when it lasts
+  longer than about a minute.
 - Each control plane takes about 0.75 GB of memory there when idle, and 1.3 GB
   in our test with eight clients that list 15 MB over and over. Size the
   management host for the number of clusters you expect. One installation runs
@@ -41,7 +42,7 @@ kurnik init --environment environment.yaml --token-file token \
   `kurnik init` says so. Move it by
   [backup and restore](backup.md#adding-hosted-control-planes).
 
-**Check:** `kubectl -n kurnik-system get clusterclass` lists `hosted-v0.2.0`.
+**Check:** `kubectl -n kurnik-system get clusterclass` lists `hosted-v0.4.0`.
 
 ## Make a cluster
 
@@ -51,7 +52,7 @@ kind: Cluster
 metadata: { name: api, namespace: tenant-team-a }
 spec:
   topology:
-    classRef: { name: hosted-v0.2.0, namespace: kurnik-system }
+    classRef: { name: hosted-v0.4.0, namespace: kurnik-system }
     version: v1.36.7
     workers:
       machineDeployments:
@@ -71,7 +72,7 @@ kubeconfig as for [any other cluster](install.md).
 ## Upgrade Kubernetes
 
 As for [any other cluster](upgrade-kubernetes.md). The control plane needs no
-template, the workers do. Kubernetes 1.37 needs class `hosted-v0.2.0`: a hosted
+template, the workers do. Kubernetes 1.37 needs class `hosted-v0.2.0` or newer: a hosted
 cluster made from `hosted-v0.1.0` stays on 1.36, because hosted clusters cannot
 move to a newer class yet.
 

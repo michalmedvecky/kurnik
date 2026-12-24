@@ -26,6 +26,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"filippo.io/age"
@@ -53,6 +54,13 @@ const (
 	maxArchive  = 2 * gib
 	// snapshotTime bounds one snapshot with its upload.
 	snapshotTime = 10 * time.Minute
+	// quickTime is how long a cluster has to send its etcd before it is slow,
+	// and slowPoll how often a slow one asks for the place there is for such.
+	quickTime = 2 * time.Minute
+	slowPoll  = 30 * time.Second
+	// slowTurnKept is how long a tenant that does not ask again keeps its turn:
+	// it may wait for a worker, or be busy with another of its clusters.
+	slowTurnKept = 30 * time.Minute
 
 	// backupKeyPrefix and the tenant's UID name the Secret, in the system
 	// namespace, with the key that opens the tenant's snapshots.
@@ -60,10 +68,17 @@ const (
 	keyIdentity     = "identity"
 )
 
-// snapshot takes one snapshot of a cluster and stores it.
+// snapshot takes one snapshot of a cluster and stores it. After errSlow the
+// cluster is known as slow and its turn comes again.
 func (r *EtcdBackupReconciler) snapshot(ctx context.Context, b *tenantBackups, c backedUpCluster, reason string) (etcdarchive.Snapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, snapshotTime)
 	defer cancel()
+	begun := false
+	defer func() {
+		if !begun {
+			r.passTurn(b.tenant.UID)
+		}
+	}()
 	s := etcdarchive.Snapshot{Owner: b.owner, Time: r.now().UTC().Truncate(time.Second), Reason: reason,
 		KubernetesVersion: c.running, Class: runningClass(c.Unstructured)}
 	s.Cluster, s.ClusterUID = c.GetName(), string(c.GetUID())
@@ -104,13 +119,29 @@ func (r *EtcdBackupReconciler) snapshot(ctx context.Context, b *tenantBackups, c
 	if take == nil {
 		take = etcdsnapshot.Take
 	}
+	limit, done, err := r.beginTake(b.tenant.UID, c)
+	if err != nil {
+		return s, err
+	}
+	begun = true
+	began := time.Now()
+	taken := sync.OnceFunc(func() { done(time.Since(began) >= quickTime) })
+	defer taken() // also after a panic
+	// Without its upload, whose time is the store's and not the tenant's.
+	taking, stop := context.WithTimeout(ctx, limit)
+	defer stop()
 	manifest := etcdarchive.Manifest{Created: s.Time, Installation: s.Installation, Tenant: s.Tenant, Cluster: s.Cluster,
 		ClusterUID: s.ClusterUID, Class: s.Class, KubernetesVersion: s.KubernetesVersion}
-	if err := etcdarchive.Write(out, manifest, pki, recipients, func(w io.Writer, m *etcdarchive.Manifest) error {
-		info, err := take(ctx, config, etcdsnapshot.CA{Certificate: pki["etcd/ca.crt"], Key: pki["etcd/ca.key"]}, maxSnapshot, w)
+	err = etcdarchive.Write(out, manifest, pki, recipients, func(w io.Writer, m *etcdarchive.Manifest) error {
+		info, err := take(taking, config, etcdsnapshot.CA{Certificate: pki["etcd/ca.crt"], Key: pki["etcd/ca.key"]}, maxSnapshot, w)
 		m.EtcdVersion, m.Revision = info.Version, info.Revision
 		return err
-	}); err != nil {
+	})
+	taken()
+	if err != nil && limit < snapshotTime && taking.Err() != nil && ctx.Err() == nil {
+		return s, errSlow
+	}
+	if err != nil {
 		return s, err
 	}
 	s.Size = out.n
@@ -151,6 +182,10 @@ func runningClass(c *unstructured.Unstructured) string {
 // certificates are taken from the kubeconfig: a kubeconfig can also name
 // files and programs of the host that reads it.
 func (r *EtcdBackupReconciler) workloadConfig(ctx context.Context, c *unstructured.Unstructured) (*rest.Config, error) {
+	return workloadConfig(ctx, r.Client, c)
+}
+
+func workloadConfig(ctx context.Context, r client.Reader, c *unstructured.Unstructured) (*rest.Config, error) {
 	host, _, _ := unstructured.NestedString(c.Object, "spec", "controlPlaneEndpoint", "host")
 	port, _, _ := unstructured.NestedInt64(c.Object, "spec", "controlPlaneEndpoint", "port")
 	var s corev1.Secret

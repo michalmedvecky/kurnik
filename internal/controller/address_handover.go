@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -42,12 +43,16 @@ const (
 	// policy skips nodes that carry it. The value is when it was set, in
 	// seconds since 1970.
 	LabelNodeLeaving = "node.cluster.x-k8s.io/kurnik-leaving"
+	// LabelNodeSettled goes on a worker's Machine, and so on its node, when the
+	// node can take addresses. MetalLB announces only from nodes that have it.
+	// The value is when it was set, in seconds since 1970.
+	LabelNodeSettled = "node.cluster.x-k8s.io/kurnik-settled"
 	// addressHandover is how long a leaving node has to give its addresses
 	// up: the label reaches the node, Cilium there releases its leases, and
 	// another node takes them at its next try, every 2 seconds.
 	addressHandover = 10 * time.Second
-	// nodeSettle is how long a node must have been Ready before a leaving
-	// one gives its addresses up. Cilium's agent stands for the leases as
+	// nodeSettle is how long a node must have been Ready before it takes
+	// addresses, and before a leaving one gives them up. Cilium's agent stands for the leases as
 	// soon as it starts, before its programs answer on the node's network
 	// device: a node that wins one then keeps the address silent, for up to
 	// 24 seconds after the node was Ready in CI (issue #176).
@@ -71,7 +76,7 @@ var gvkMachine = gvkCluster.GroupVersion().WithKind("Machine")
 // address is silent until the lease runs out. It waits until the cluster's
 // other workers can take over, unless the node is dead, then a fixed time.
 // Both waits are bounded. Only a paused cluster waits longer: nothing moves
-// there.
+// there. It also marks the workers that can take addresses.
 type AddressHandoverReconciler struct {
 	client.Client
 	Recorder record.EventRecorder
@@ -81,13 +86,14 @@ type AddressHandoverReconciler struct {
 
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machines,verbs=get;list;watch;patch
 
-// Reconcile labels a Machine being deleted, then lets its drain begin.
+// Reconcile labels a worker's Machine when its node can take addresses. It
+// labels a Machine being deleted, then lets its drain begin.
 func (r *AddressHandoverReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	m := newMachine()
 	if err := r.Get(ctx, req.NamespacedName, m); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !awaitsHandover(m) {
+	if !awaitsHandover(m) && !awaitsSettling(m) {
 		return ctrl.Result{}, nil
 	}
 	// Cluster API copies no label to the node of a paused cluster.
@@ -97,6 +103,9 @@ func (r *AddressHandoverReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	now := time.Now
 	if r.Now != nil {
 		now = r.Now
+	}
+	if !awaitsHandover(m) {
+		return r.settle(ctx, m, now())
 	}
 	base := client.MergeFrom(m.DeepCopy())
 	since, err := strconv.ParseInt(m.GetLabels()[LabelNodeLeaving], 10, 64)
@@ -150,24 +159,69 @@ func (r *AddressHandoverReconciler) paused(ctx context.Context, m *unstructured.
 	return clusterPaused(c), nil
 }
 
-// othersSettled tells whether every other worker that has a node, and is not
-// leaving too, has been Ready for nodeSettle: any of them may take an address.
-// Control-plane nodes announce none.
-func (r *AddressHandoverReconciler) othersSettled(ctx context.Context, m *unstructured.Unstructured, now time.Time) (bool, error) {
+// settle labels the Machine once its node has been Ready for nodeSettle, or at
+// once when no other worker can have the cluster's addresses.
+func (r *AddressHandoverReconciler) settle(ctx context.Context, m *unstructured.Unstructured, now time.Time) (ctrl.Result, error) {
+	since, ready := nodeReadySince(m)
+	if !ready {
+		return ctrl.Result{}, nil // The Machine changes when its node is.
+	}
+	if now.Before(since.Add(nodeSettle)) {
+		others, err := r.otherWorkers(ctx, m)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if slices.ContainsFunc(others, func(o *unstructured.Unstructured) bool {
+			_, settled := o.GetLabels()[LabelNodeSettled]
+			_, leaving := o.GetLabels()[LabelNodeLeaving]
+			_, alive := nodeReadySince(o)
+			return settled && !leaving && alive
+		}) {
+			return ctrl.Result{RequeueAfter: settlePoll}, nil
+		}
+	}
+	base := client.MergeFrom(m.DeepCopy())
+	labels := m.GetLabels()
+	labels[LabelNodeSettled] = strconv.FormatInt(now.Unix(), 10)
+	m.SetLabels(labels)
+	return ctrl.Result{}, client.IgnoreNotFound(r.Patch(ctx, m, base))
+}
+
+// otherWorkers lists the workers of the Machine's cluster that have a node.
+func (r *AddressHandoverReconciler) otherWorkers(ctx context.Context, m *unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
 	l := &unstructured.UnstructuredList{}
 	l.SetGroupVersionKind(gvkMachine.GroupVersion().WithKind("MachineList"))
 	if err := r.List(ctx, l, client.InNamespace(m.GetNamespace()),
 		client.MatchingLabels{LabelClusterName: m.GetLabels()[LabelClusterName]}); err != nil {
-		return false, fmt.Errorf("listing the machines of the cluster: %w", err)
+		return nil, fmt.Errorf("listing the machines of the cluster: %w", err)
 	}
+	var others []*unstructured.Unstructured
 	for i := range l.Items {
 		o := &l.Items[i]
 		_, controlPlane := o.GetLabels()[labelCAPIControlPlane]
 		node, _, _ := unstructured.NestedString(o.Object, "status", "nodeRef", "name")
-		if o.GetName() == m.GetName() || controlPlane || node == "" || !o.GetDeletionTimestamp().IsZero() {
+		if o.GetName() != m.GetName() && !controlPlane && node != "" {
+			others = append(others, o)
+		}
+	}
+	return others, nil
+}
+
+// othersSettled tells whether every other worker that has a node, and is not
+// leaving too, is Ready and has been able to take addresses for
+// addressHandover: any of them may take one. Control-plane nodes announce none.
+func (r *AddressHandoverReconciler) othersSettled(ctx context.Context, m *unstructured.Unstructured, now time.Time) (bool, error) {
+	others, err := r.otherWorkers(ctx, m)
+	if err != nil {
+		return false, err
+	}
+	for _, o := range others {
+		if !o.GetDeletionTimestamp().IsZero() {
 			continue
 		}
-		if since, ready := nodeReadySince(o); !ready || now.Before(since.Add(nodeSettle)) {
+		_, ready := nodeReadySince(o)
+		at, err := strconv.ParseInt(o.GetLabels()[LabelNodeSettled], 10, 64)
+		if !ready || err != nil || now.Before(time.Unix(at, 0).Add(addressHandover)) {
 			logf.FromContext(ctx).Info("Address hand-over waits for a worker to settle", "worker", o.GetName(), "ready", ready)
 			return false, nil
 		}
@@ -198,6 +252,15 @@ func awaitsHandover(o client.Object) bool {
 	return hook && !o.GetDeletionTimestamp().IsZero()
 }
 
+// awaitsSettling tells whether the Machine is a worker that stays and is not
+// known yet to be able to take addresses.
+func awaitsSettling(o client.Object) bool {
+	_, controlPlane := o.GetLabels()[labelCAPIControlPlane]
+	_, settled := o.GetLabels()[LabelNodeSettled]
+	_, ofCluster := o.GetLabels()[LabelClusterName]
+	return ofCluster && !controlPlane && !settled && o.GetDeletionTimestamp().IsZero()
+}
+
 func newMachine() *unstructured.Unstructured {
 	m := &unstructured.Unstructured{}
 	m.SetGroupVersionKind(gvkMachine)
@@ -208,6 +271,8 @@ func newMachine() *unstructured.Unstructured {
 func (r *AddressHandoverReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("address-handover").
-		For(newMachine(), builder.WithPredicates(predicate.NewPredicateFuncs(awaitsHandover))).
+		For(newMachine(), builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
+			return awaitsHandover(o) || awaitsSettling(o)
+		}))).
 		Complete(r)
 }

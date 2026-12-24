@@ -6,12 +6,13 @@ name: End-to-end on nested Proxmox
 # Of the documentation, only what the suite reads starts it.
 on:
   # The console has its own workflow. Two legs work in it, but a change of the
-  # console alone does not take the whole suite.
+  # console alone does not take the whole suite. The full install has its own
+  # workflow too, and the suite uses nothing of it.
   push:
     branches: [main]
-    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
+    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!test/full-install/**', '!.github/workflows/full-install.yml', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
   pull_request:
-    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
+    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!test/full-install/**', '!.github/workflows/full-install.yml', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
   workflow_dispatch:
 
 permissions: {}
@@ -28,6 +29,7 @@ env:
   CAPMOX_REF: v0.9.2
   CAPMOX_IMAGE: capmox:v0.9.2-kurnik.4
   KIND_VERSION: v0.33.0
+  KUBELOGIN_VERSION: v1.36.5
   CLUSTERCTL_VERSION: v1.15.0
   CLUSTERCTL_SHA256: 7294fd8af691a586a7b66c300afc8938ff27918ed5e53d95c97e778589b5617c
 
@@ -78,8 +80,9 @@ jobs:
           - { suite: ubuntu, node_os: ubuntu }
           - { suite: flatcar, node_os: flatcar, image: flatcar-next }
           # A running cluster moves to a newer class release (decision 0038).
-          # Its owner works in the web console, with a browser.
-          - { suite: move, node_os: ubuntu, console: true }
+          # Its owner works in the web console, with a browser. It has two
+          # workers, which are smaller to fit.
+          - { suite: move, node_os: ubuntu, console: true, memory: 2 }
           # The same with three control-plane nodes, which are smaller to fit.
           - { suite: move-ha, node_os: ubuntu, control_planes: 3, memory: 2 }
           # Restores of such a cluster's etcd (decision 0039), also after most
@@ -129,6 +132,9 @@ jobs:
             "https://github.com/kubernetes-sigs/cluster-api/releases/download/${CLUSTERCTL_VERSION}/clusterctl-linux-amd64"
           echo "${CLUSTERCTL_SHA256}  /tmp/clusterctl" | sha256sum -c -
           sudo install /tmp/clusterctl /usr/local/bin/clusterctl
+          # The kubectl plugin people sign in with; it needs a newer Go than kurnik.
+          GOTOOLCHAIN=auto GOBIN=/tmp/kubelogin go install "github.com/int128/kubelogin@${KUBELOGIN_VERSION}"
+          sudo install /tmp/kubelogin/kubelogin /usr/local/bin/kubectl-oidc_login
           kind version; clusterctl version; kubectl version --client
 
       - name: Start Proxmox VE
@@ -285,6 +291,7 @@ jobs:
           # Users of test/nested/idp.sh: sign in to the workload cluster.
           KURNIK_LAB_OWNER_GROUP: ci-owners
           KURNIK_LAB_OIDC_CLIENT: kubernetes:kubernetes
+          KURNIK_LAB_OIDC_TENANT_CLIENT: kubernetes-tenant:tenant
           KURNIK_LAB_OIDC_OWNER: owner@example.com:password
           KURNIK_LAB_OIDC_OTHER: other@example.com:password
           # Destroy and restore the management cluster mid-test (decision 0034).
