@@ -12,6 +12,14 @@ pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o Co
   -i "$WORK/id_ed25519" root@192.0.2.10 "$@"; }
 
 { free -m; uptime; top -bn1 -o %CPU | sed -n 7,20p; } > "$OUT/runner-load.txt" 2>&1
+# A volume that a node does not find (#260): is it attached, still pending, or
+# did the guest miss it? Before a VM is stopped below.
+pve 'for id in $(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1}"); do
+    disks=$(qm pending $id | grep -E "scsi[1-9]") || continue
+    echo "== VM $id"; echo "$disks" | cut -c1-160
+    timeout 20 qm guest exec $id --timeout 15 -- sh -c "lsblk -dno NAME,SIZE,WWN; dmesg | grep -iE \"scsi|hotplug\" | tail -4" 2>/dev/null |
+      perl -MJSON -0777 -ne "print eval { decode_json(\$_)->{q(out-data)} } // qq(no answer from the guest agent\n)" | cut -c1-150
+  done' > "$OUT/volumes.txt" 2>&1
 # Why a node VM never answered: stop the first running node VM, or of more
 # than two (several control-plane nodes) the one started last, and read its
 # disk. Safe here because the suite has ended and the run keeps nothing.
@@ -105,12 +113,6 @@ for o in json.load(sys.stdin)["items"]:
     for id in $(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1}"); do
       echo "VM $id: $(qm status $id --verbose | grep -E "^(cpu|uptime|qmpstatus|agent)" | tr "\n" " ")"
       echo "  $(qm config $id | grep -E "^(cpu|cores|agent|boot|ide[02]|scsi0|net0|args):" | tr "\n" " " | cut -c1-300)"
-      # A volume that a node does not see (#260): attached, still pending, or
-      # missed by the guest.
-      qm pending $id | grep -E "scsi[1-9]" | cut -c1-200
-      qm config $id --current | grep -q "^scsi[1-9]" || continue
-      timeout 20 qm guest exec $id --timeout 15 -- sh -c "lsblk -dno NAME,SIZE,WWN; dmesg | grep -iE \"scsi|pci.*hotplug|virtio\" | tail -4" |
-        perl -MJSON -0777 -ne "print decode_json(\$_)->{q(out-data)}" | cut -c1-150
     done' 2>&1
   sed -n 2,7p "$OUT/runner-load.txt" | cut -c1-120
   pve 'uptime; top -bn1 -o %CPU | sed -n 8,12p' 2>&1 | cut -c1-120

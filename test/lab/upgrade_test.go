@@ -320,11 +320,12 @@ func (l *lab) logAddressState(cluster string, wl func(args ...string) (string, e
 		return !strings.Contains(line, `"level":"error"`) && !strings.Contains(line, `"level":"warn"`)
 	}), "\n"))
 	// A pod may wait for a volume that its node does not see (#260).
-	inCluster(3, 280, "get", "volumeattachments", "--no-headers", "-o",
+	inCluster(3, 180, "get", "volumeattachments", "--no-headers", "-o",
 		"custom-columns=N:.spec.nodeName,V:.spec.source.persistentVolumeName,A:.status.attached,M:.status.attachmentMetadata")
-	show(6, 200, "volumes on VMs:\n"+l.volumesOnVMs())
 	inCluster(3, 280, "get", "events", "--field-selector", "type=Warning", "--sort-by=.lastTimestamp", "--no-headers",
 		"-o", "custom-columns=O:.involvedObject.name,R:.reason,M:.message")
+	// Last: without the management cluster it ends the test.
+	show(4, 160, "volumes on VMs:\n"+l.volumesOnVMs())
 }
 
 // volumesOnVMs lists the disks that Proxmox has attached to the tenant's
