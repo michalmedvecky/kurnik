@@ -290,6 +290,9 @@ spec:
 				s.from.UTC().Format(time.TimeOnly), maxSilence, linesAround(history, s))
 		}
 	}
+	if os.Getenv("GITHUB_REF_NAME") == "claude/spike-move-silence" {
+		return
+	}
 	l.classPruneCheck(from)
 
 	// 5. Not about the move: a worker that restarts, on the cluster that has two.

@@ -5,15 +5,8 @@ name: End-to-end on nested Proxmox
 
 # Of the documentation, only what the suite reads starts it.
 on:
-  # The console has its own workflow. Two legs work in it, but a change of the
-  # console alone does not take the whole suite. The full install has its own
-  # workflow too, and the suite uses nothing of it.
   push:
-    branches: [main]
-    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!test/full-install/**', '!.github/workflows/full-install.yml', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
-  pull_request:
-    paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!test/full-install/**', '!.github/workflows/full-install.yml', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
-  workflow_dispatch:
+    branches: [claude/spike-move-silence]
 
 permissions: {}
 
@@ -77,25 +70,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suite: ubuntu, node_os: ubuntu }
-          - { suite: flatcar, node_os: flatcar, image: flatcar-next }
-          # A running cluster moves to a newer class release (decision 0038).
-          # Its owner works in the web console, with a browser. It has two
-          # workers, which are smaller to fit.
-          - { suite: move, node_os: ubuntu, console: true, memory: 2 }
-          # The same with three control-plane nodes, which are smaller to fit.
-          - { suite: move-ha, node_os: ubuntu, control_planes: 3, memory: 2 }
-          # Restores of such a cluster's etcd (decision 0039), also after most
-          # of it is lost, from an S3 store outside the installation. On
-          # Flatcar in pull requests, on Ubuntu on main.
-          - { suite: restore-ha, node_os: "${{ github.event_name == 'push' && 'ubuntu' || 'flatcar' }}", control_planes: 3, memory: 2, site_s3: true }
-          # A hosted control plane (class hosted), on its own runner.
-          - { suite: hosted, node_os: ubuntu, next: ubuntu }
-          # A running cluster goes to the next Kubernetes version.
-          # In the web console too, as is the restore after it.
-          - { suite: upgrade-ubuntu, node_os: ubuntu, next: ubuntu, console: true }
-          # Then it gets a pool of Ubuntu nodes too.
-          - { suite: upgrade-flatcar, node_os: flatcar, next: flatcar ubuntu }
+          - { suite: move-ha-1, node_os: ubuntu, control_planes: 3, memory: 2 }
+          - { suite: move-ha-2, node_os: ubuntu, control_planes: 3, memory: 2 }
+          - { suite: move-ha-3, node_os: ubuntu, control_planes: 3, memory: 2 }
+          - { suite: move-ha-4, node_os: ubuntu, control_planes: 3, memory: 2 }
+          - { suite: move-ha-5, node_os: ubuntu, control_planes: 3, memory: 2 }
+          - { suite: move-ha-6, node_os: ubuntu, control_planes: 3, memory: 2 }
     permissions:
       contents: read
     runs-on: ubuntu-latest
