@@ -58,7 +58,7 @@ with it. Code font only when it means the command.
 ## 2. The API
 
 - Group `kurnik.run`. Kinds are singular nouns in PascalCase
-  (`ProxmoxEnvironment`, `Tenant`; `Volume` is planned, #235). kurnik adds no kind for
+  (`ProxmoxEnvironment`, `Tenant`; `RetainedVolume` is planned, decision 0045). kurnik adds no kind for
   something Cluster API already has.
 - Fields are camelCase. An acronym keeps one case, as in Kubernetes: lower
   at the start of a name, upper inside it (`vmidRange`, `dnsServers`,
@@ -112,7 +112,7 @@ with it. Code font only when it means the command.
 | RBAC objects | `kurnik:<role>[:<object>]`, for example `kurnik:tenant-owner`, `kurnik:kubeconfig:<cluster>` |
 | Secrets with a Proxmox token | `proxmox-<component>`: `proxmox-capmox`, `proxmox-csi`, `proxmox-ccm` |
 | Other objects kurnik creates in a tenant namespace | start with `kurnik-`, or are named after their cluster as Cluster API does (`<cluster>-kubeconfig`) |
-| `Volume` objects (not built yet, #235) | the name of the disk on Proxmox, `vm-<controllerVMID>-pvc-<uid>` |
+| `RetainedVolume` objects (not built yet, decision 0045) | the name of the disk on Proxmox, without directory and extension: `vm-<controllerVMID>-pvc-<uid>` |
 | Classes | `<class>-v<release>`, see decisions [0018](decisions/0018-class-names-carry-the-release.md) and 0033 |
 | Field manager for server-side apply | `kurnik-<component>` |
 
@@ -309,7 +309,6 @@ A contract may depart from these conventions only when it is listed here.
 | Where | Departure | Reason |
 | --- | --- | --- |
 | Address pools in a tenant namespace | named `nodes` and `load-balancers`, without `kurnik-` | short names that users see in address claims; no user-written object is of that kind, so nothing can collide |
-| `Volume` (not built yet, #235) | has a `phase` next to its conditions | owners read it in `kubectl get`; nothing acts on it |
 
 ## 10. Applied to the drafts
 
