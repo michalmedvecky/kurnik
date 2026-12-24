@@ -271,6 +271,67 @@ export function agreeToLoseVolumes(
   return patchCluster(namespace, name, { metadata: { annotations } }, false);
 }
 
+function retainedVolumePath(namespace: string, name: string, dryRun: boolean): string {
+  return (
+    `/apis/kurnik.run/v1alpha1/namespaces/${encodeURIComponent(namespace)}` +
+    `/retainedvolumes/${encodeURIComponent(name)}` +
+    (dryRun ? '?dryRun=All' : '')
+  );
+}
+
+async function admission(path: string, request: object): Promise<AdmissionAnswer> {
+  try {
+    const res: Response = await ApiProxy.request(path, { ...request, isJSON: false });
+    return { warnings: parseWarningHeader(res.headers.get('Warning')), error: null };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    return {
+      warnings: [],
+      error: apiErrorMessage(err),
+      unreachable: isUnreachable(status),
+      status,
+    };
+  }
+}
+
+/**
+ * Gives a retained volume to a cluster of the tenant, or to none for ''. The API
+ * server refuses when the volume has changed since the user saw it.
+ */
+export function setVolumeCluster(
+  namespace: string,
+  name: string,
+  cluster: string,
+  resourceVersion: string | undefined,
+  dryRun: boolean
+): Promise<AdmissionAnswer> {
+  return admission(retainedVolumePath(namespace, name, dryRun), {
+    method: 'PATCH',
+    body: JSON.stringify({ metadata: { resourceVersion }, spec: { clusterName: cluster || null } }),
+    headers: { 'Content-Type': 'application/merge-patch+json' },
+  });
+}
+
+/**
+ * Deletes a retained volume with its data, as the user saw it: the API server
+ * refuses when it has changed since, for example gone to a cluster.
+ */
+export function deleteRetainedVolume(
+  namespace: string,
+  name: string,
+  seen: { uid?: string; resourceVersion?: string }
+): Promise<AdmissionAnswer> {
+  return admission(retainedVolumePath(namespace, name, false), {
+    method: 'DELETE',
+    body: JSON.stringify({
+      apiVersion: 'v1',
+      kind: 'DeleteOptions',
+      preconditions: { uid: seen.uid, resourceVersion: seen.resourceVersion },
+    }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
 /**
  * Whether the cluster is marked so that volumes to be kept go with it; null
  * when it cannot be read. Read now: a page's own copy of the cluster can be old.

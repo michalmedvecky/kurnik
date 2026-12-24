@@ -75,7 +75,7 @@ func accountsWorld(t *testing.T) (*TenantReconciler, client.Client, *kurnikv1.Te
 func TestAccountVolumes(t *testing.T) {
 	r, cl, tenant, env := accountsWorld(t)
 	known := &kurnikv1.RetainedVolume{ObjectMeta: metav1.ObjectMeta{Namespace: TenantNamespace("team-a"), Name: "vm-7391-pvc-known"},
-		Status: kurnikv1.RetainedVolumeStatus{VolumeID: "san:vm-7391-pvc-known"}}
+		Status: kurnikv1.RetainedVolumeStatus{VolumeID: "san:vm-7391-pvc-known", SizeGiB: 5}}
 	if err := cl.Create(t.Context(), known); err != nil {
 		t.Fatal(err)
 	}
@@ -123,6 +123,7 @@ func TestAccountVolumes(t *testing.T) {
 
 	// The next look makes nothing twice, and the condition names the rest. It
 	// counts only once its result is saved.
+	tenant.Status.Usage = &kurnikv1.TenantUsage{}
 	saved := r.setVolumesAccounted(t.Context(), px, Installation{ID: "x7k2p"}, env, tenant, time.Now())
 	if n := len(retainedOf(t, cl)); n != 3 {
 		t.Errorf("%d objects, want 3", n)
@@ -130,6 +131,13 @@ func TestAccountVolumes(t *testing.T) {
 	c := meta.FindStatusCondition(tenant.Status.Conditions, ConditionVolumesAccounted)
 	if c == nil || c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, "vm-7397-pvc-no-owner") || !strings.Contains(c.Message, "VMs 7395 ") {
 		t.Errorf("condition %+v", c)
+	}
+	total := 0
+	for _, v := range retainedOf(t, cl) {
+		total += v.Status.SizeGiB
+	}
+	if got := tenant.Status.Usage.RetainedVolumesGiB; got != total || got < 6 {
+		t.Errorf("retained %d GiB, want %d", got, total)
 	}
 	looks := func() bool {
 		px.looked = ""
