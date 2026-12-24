@@ -552,6 +552,21 @@ func TestVolumeTakenAwayUnseen(t *testing.T) {
 	if _, err := r.settleTaken(t.Context(), w.cluster(), says); !apierrors.IsConflict(err) {
 		t.Errorf("%v", err)
 	}
+	// The cleanup looks again soon, and does not call it a failure.
+	c := w.cluster()
+	_ = unstructured.SetNestedField(c.Object, true, "status", "initialization", "controlPlaneInitialized")
+	if err := errors.Join(w.cl.Update(t.Context(), c), w.cl.Delete(t.Context(), c)); err != nil {
+		t.Fatal(err)
+	}
+	w.exists = []string{inCluster("db", "Delete", "")}
+	policies := &VolumePolicyReconciler{Client: w.cl, Volumes: w.r.Volumes, Recorder: record.NewFakeRecorder(10)}
+	if _, err := policies.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(c)}); err != nil {
+		t.Fatal(err)
+	}
+	rec := record.NewFakeRecorder(10)
+	if res, err := reconcileWith(t, r.Client, c, &fakePlaceholders{}, rec); err != nil || res.RequeueAfter == 0 || len(rec.Events) != 0 {
+		t.Errorf("%+v, %v, %d events", res, err, len(rec.Events))
+	}
 	if !w.volume().DeletionTimestamp.IsZero() {
 		t.Error("deleted a volume that its owner has just taken away")
 	}

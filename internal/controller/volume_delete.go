@@ -196,22 +196,17 @@ func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, cluster
 		return err
 	}
 	if kept != nil {
-		var now kurnikv1.RetainedVolume
-		if err := r.Live.Get(ctx, client.ObjectKeyFromObject(kept), &now); err != nil {
+		// As it was read: the owner may have taken it away. From here on they
+		// cannot; what fails below, the object's own deletion does.
+		err := r.Delete(ctx, kept, client.Preconditions{UID: &kept.UID, ResourceVersion: &kept.ResourceVersion})
+		if client.IgnoreNotFound(err) != nil {
 			return err
-		}
-		if now.ResourceVersion != kept.ResourceVersion {
-			// The owner may have taken it away.
-			return fmt.Errorf("RetainedVolume %s has changed meanwhile", kept.Name)
 		}
 	}
 	// Through the cluster's placeholder VM, the volume's owner: that needs
 	// no right on the whole storage (decision 0030, point 3).
 	if err := px.DeleteThroughPlaceholder(ctx, d.owner, installationTag(inst.ID), d.node, d.volid); err != nil {
 		return fmt.Errorf("deleting volume %s: %w", d.volid, err)
-	}
-	if kept != nil {
-		return client.IgnoreNotFound(r.Delete(ctx, kept))
 	}
 	return nil
 }
