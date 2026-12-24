@@ -267,8 +267,10 @@ func (r *TenantReconciler) forgetEmpty(t *kurnikv1.Tenant, env *kurnikv1.Proxmox
 			former += v.Size
 		}
 	}
+	retained := 0
 	for i := range objects {
 		note(objects[i].Status.ProxmoxNode, objects[i].Status.VolumeID)
+		retained += objects[i].Status.SizeGiB
 	}
 	lost := lostStorages(t) // never read, so never empty
 	keep := func(kind string, have, had []string) []string {
@@ -290,6 +292,7 @@ func (r *TenantReconciler) forgetEmpty(t *kurnikv1.Tenant, env *kurnikv1.Proxmox
 	st.VolumeNodes = keep("node ", nodes, st.VolumeNodes)
 	if t.Status.Usage != nil {
 		t.Status.Usage.FormerStoragesGiB = ceilGiB(former)
+		t.Status.Usage.RetainedVolumesGiB = retained
 	}
 }
 

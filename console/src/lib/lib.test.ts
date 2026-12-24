@@ -19,6 +19,7 @@ import {
   ClusterClassObject,
   ClusterObject,
   EtcdSnapshotObject,
+  RetainedVolumeObject,
   TenantObject,
 } from '../resources/types';
 import {
@@ -72,6 +73,7 @@ import {
   parseRefusedAnnotation,
   parseWarningHeader,
 } from './reasons';
+import { clustersFor, sortVolumes, totalGiB, volumeProblem, volumeState } from './retainedVolumes';
 import { upgradeOf, upgradeVersions } from './upgrade';
 import { clusterLanding, ownedTenants } from './whoami';
 
@@ -962,5 +964,59 @@ describe('volumesToLose', () => {
   it('is not for other refusals', () => {
     expect(volumesToLose('[PartOfCluster] part')).toBeNull();
     expect(volumesToLose(null)).toBeNull();
+  });
+});
+
+describe('retained volumes', () => {
+  const vol = (
+    name: string,
+    status: RetainedVolumeObject['status'],
+    wanted = '',
+    deletionTimestamp?: string
+  ): RetainedVolumeObject => ({
+    metadata: { name, deletionTimestamp },
+    spec: { clusterName: wanted },
+    status,
+  });
+  const ready = (reason: string, status: 'True' | 'False' = 'True', message = 'm') => [
+    { type: 'Ready', status, reason, message },
+  ];
+  it('tells where a volume is', () => {
+    const state = (...args: Parameters<typeof vol>) => volumeState(vol(...args));
+    expect(state('a', { conditions: ready('Retained') })).toBe('free');
+    expect(state('a', { conditions: ready('CannotLook', 'False') })).toBe('problem');
+    expect(state('a', { conditions: ready('Released', 'False') })).toBe('free');
+    expect(state('a', { conditions: ready('NewCluster', 'False') }, 'web')).toBe('newCluster');
+    expect(state('a', { conditions: ready('NoCluster', 'False') }, 'web')).toBe('waiting');
+    expect(state('a', { clusterName: 'web', conditions: ready('InCluster') }, 'web')).toBe('used');
+    expect(
+      state('a', { clusterName: 'web', conditions: ready('CannotLook', 'False') }, 'web')
+    ).toBe('used');
+    expect(state('a', { clusterName: 'web' }, 'shop')).toBe('leaving');
+    expect(state('a', { clusterName: 'web', releasingSince: '2026-12-24T00:00:00Z' }, 'web')).toBe(
+      'leaving'
+    );
+    expect(state('a', { clusterName: 'web' }, 'web', '2026-12-24T00:00:00Z')).toBe('deleting');
+  });
+  it('says what it waits for, not what is well', () => {
+    expect(volumeProblem(vol('a', { conditions: ready('InCluster') }))).toBeUndefined();
+    expect(volumeProblem(vol('a', { conditions: ready('Retained', 'True', '') }))).toBeUndefined();
+    expect(volumeProblem(vol('a', { conditions: ready('InUse', 'False') }))?.message).toBe('m');
+  });
+  it('sorts and sums them, and offers the other clusters', () => {
+    const all = [
+      vol('c', { fromClusterName: 'web', sizeGiB: 3 }),
+      vol('b', { fromClusterName: 'api', claimNamespace: 'x', claimName: 'z', sizeGiB: 4 }),
+      vol('a', { fromClusterName: 'web' }),
+    ];
+    expect(sortVolumes(all).map(v => v.metadata.name)).toEqual(['b', 'a', 'c']);
+    expect(totalGiB(all)).toBe(7);
+    const clusters = [
+      { metadata: { name: 'web' }, spec: {} },
+      { metadata: { name: 'shop' }, spec: {} },
+      { metadata: { name: 'gone', deletionTimestamp: '2026-12-24T00:00:00Z' }, spec: {} },
+      { metadata: { name: 'api' }, spec: {} },
+    ] as ClusterObject[];
+    expect(clustersFor(vol('a', {}, 'web'), clusters)).toEqual(['api', 'shop']);
   });
 });

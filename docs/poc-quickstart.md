@@ -617,6 +617,9 @@ kubectl -n tenant-<tenant> delete retainedvolume <name>
 `kubectl describe retainedvolume <name>` says why a deletion waits. A tenant is
 not deleted while it has retained volumes.
 
+The web console lists them on the tenant's page, where you can also give one to
+a cluster, take it back and delete it.
+
 **To use one in another cluster of the tenant,** write the cluster's name into
 the object:
 

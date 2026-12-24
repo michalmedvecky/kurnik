@@ -35,10 +35,11 @@ import {
   workerCountLabel,
 } from '../lib/clusterState';
 import { clusterReserved, usageRows } from '../lib/quota';
-import { CapiCluster, EtcdSnapshot, Tenant } from '../resources/kubeObjects';
+import { CapiCluster, EtcdSnapshot, RetainedVolume, Tenant } from '../resources/kubeObjects';
 import { ClusterObject, TenantObject } from '../resources/types';
 import { TenantBackupsSection } from './Backups';
 import { ConditionAlert, PhaseLabel, ReasonAlert, UsageBar } from './common';
+import { RetainedVolumesSection } from './RetainedVolumes';
 
 export const routeCluster = 'kurnik-cluster';
 
@@ -46,6 +47,7 @@ export function QuotaSection({ tenant }: { tenant: TenantObject }) {
   const { t } = useTranslation();
   const conds = tenant.status?.conditions;
   const measuredTime = tenant.status?.usage?.measuredTime;
+  const retained = tenant.status?.usage?.retainedVolumesGiB;
   return (
     <SectionBox title={t('Tenant {{name}}', { name: tenant.metadata.name })}>
       <ConditionAlert condition={findCondition(conds, 'Ready')} />
@@ -67,6 +69,7 @@ export function QuotaSection({ tenant }: { tenant: TenantObject }) {
             t('Measured on Proxmox at {{time}}.', {
               time: new Date(measuredTime).toLocaleString(),
             })}
+        {!!retained && ' ' + t('Retained volumes take {{n}} GiB.', { n: retained })}
       </Typography>
     </SectionBox>
   );
@@ -156,11 +159,14 @@ export function TenantOverviewView({
   tenant,
   clusters,
   clustersError,
+  volumes,
   backups,
 }: {
   tenant: TenantObject;
   clusters: ClusterObject[] | null;
   clustersError?: string | null;
+  /** The section with the volumes that outlived their cluster. */
+  volumes?: ReactNode;
   /** The section with what the tenant's backups take. */
   backups?: ReactNode;
 }) {
@@ -185,6 +191,7 @@ export function TenantOverviewView({
         {clusters && <WaitingClusters clusters={clusters} />}
         <ClusterTable clusters={clusters} error={clustersError} />
       </SectionBox>
+      {volumes}
       {backups}
     </>
   );
@@ -221,12 +228,20 @@ export function TenantOverview({ name }: { name: string }) {
 function TenantClusters({ tenant, namespace }: { tenant: TenantObject; namespace: string }) {
   const { t } = useTranslation();
   const [clusters, error] = CapiCluster.useList({ namespace });
+  const [volumes, volumesError] = RetainedVolume.useList({ namespace });
   const [snapshots, snapshotsError] = EtcdSnapshot.useList({ namespace });
   return (
     <TenantOverviewView
       tenant={tenant}
       clusters={clusters?.map(c => c.jsonData) ?? null}
       clustersError={error ? t('Could not read the clusters.') : null}
+      volumes={
+        <RetainedVolumesSection
+          volumes={volumes?.map(v => v.jsonData) ?? null}
+          clusters={clusters?.map(c => c.jsonData) ?? null}
+          error={volumesError ? t('Could not read the retained volumes.') : null}
+        />
+      }
       backups={
         <TenantBackupsSection
           tenant={tenant}
