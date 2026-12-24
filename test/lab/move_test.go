@@ -145,7 +145,6 @@ spec:
 			return errText(err)
 		})
 	}
-	marker := markVolume(t, wl)
 	l.eventually("add-ons and machines settled", 15*time.Minute, func() string {
 		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != controlPlanes(t)+moveWorkers(t) {
 			return fmt.Sprintf("machines %v (%v)", m, err)
@@ -155,6 +154,9 @@ spec:
 		}
 		return l.notSettled()
 	})
+	// Not before: while control-plane nodes join, the API's address moves
+	// between them, which breaks a connection.
+	marker := markVolume(t, wl)
 	oldMachines, _, err := l.machines(moveName)
 	if err != nil {
 		t.Fatal(err)
