@@ -153,6 +153,7 @@ spec:
 		}
 		return ""
 	})
+	l.networkAnswersCheck(wl)
 	if out, err := wl("", "exec", "deploy/smoke", "--", "cat", "/usr/share/nginx/html/index.html"); err != nil || !strings.Contains(out, "kurnik-e2e") {
 		t.Errorf("kubectl exec: %v %q", err, out)
 	}

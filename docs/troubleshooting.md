@@ -274,8 +274,11 @@ minutes, and for longer when the control plane was dead before.
 
 If every address stays silent, look whether MetalLB runs on the workers:
 `kubectl -n metallb-system get pods -o wide` in the cluster. A new worker
-announces addresses 45 seconds after it is `Ready`, when the operator gives it the
-label `node.cluster.x-k8s.io/kurnik-settled`. An address whose Service has no ready pod is not announced at all:
+announces addresses when it has been `Ready` for 45 seconds and Cilium has set up
+its network: the operator then gives it the label
+`node.cluster.x-k8s.io/kurnik-settled`. The operator asks Cilium through the
+cluster's API, on port 4240 of the node. Without an answer the node gets the label
+after 4 minutes; the operator's log says why it waited. An address whose Service has no ready pod is not announced at all:
 the connection times out instead of being refused.
 
 From class `standard-v0.3.1` on, control-plane nodes announce no addresses, so

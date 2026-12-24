@@ -102,6 +102,7 @@ func (l *lab) addressHandoverCheck(cluster, smoke string, wl func(string, ...str
 	// What comes late, comes by then.
 	time.Sleep(time.Minute)
 	close(stop)
+	l.networkAnswersCheck(wl)
 	silent := <-done
 	t.Logf("address %s: longest silence %s", addr, silent.Round(100*time.Millisecond))
 	if silent > maxSilence {
@@ -118,6 +119,24 @@ func (l *lab) addressHandoverCheck(cluster, smoke string, wl func(string, ...str
 	if out, err := wl(rollYAML, "delete", "--wait=true", "-f", "-"); err != nil {
 		t.Errorf("deleting the roll workload: %v\n%s", err, out)
 	}
+}
+
+// networkAnswersCheck asks the workers what the operator asks before it lets
+// one take addresses (etcdsnapshot.NodeNetworkUp). When it never gets an
+// answer the operator only waits longer, so nothing else would tell.
+func (l *lab) networkAnswersCheck(wl func(string, ...string) (string, error)) {
+	l.eventually("Cilium's health port on the workers answers through the API", 2*time.Minute, func() string {
+		out, err := wl("", "get", "nodes", "-l", "!node-role.kubernetes.io/control-plane", "-o", "jsonpath={.items[*].metadata.name}")
+		if err != nil || out == "" {
+			return "nodes: " + out + " " + errText(err)
+		}
+		for _, node := range strings.Fields(out) {
+			if out, err := wl("", "get", "--raw", "/api/v1/nodes/http:"+node+":4240/proxy/hello"); err != nil {
+				return node + ": " + out + " " + errText(err)
+			}
+		}
+		return ""
+	})
 }
 
 // longestSilence asks url twice a second until stop is closed and returns

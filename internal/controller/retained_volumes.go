@@ -143,6 +143,25 @@ func (v *RetainedVolumes) turn(ctx context.Context, namespace string) (done func
 	}
 }
 
+// networkAnswer bounds the question to a node; the workers are for all tenants.
+const networkAnswer = 3 * time.Second
+
+// NetworkUp returns nil when Cilium has set up the network of c's node.
+func (v *RetainedVolumes) NetworkUp(ctx context.Context, c *unstructured.Unstructured, node string) error {
+	ctx, cancel := context.WithTimeout(ctx, networkAnswer)
+	defer cancel()
+	done, err := v.turn(ctx, c.GetNamespace())
+	if err != nil {
+		return err
+	}
+	defer done()
+	config, err := v.access(ctx, c)
+	if err != nil {
+		return err
+	}
+	return etcdsnapshot.NodeNetworkUp(ctx, config, node)
+}
+
 // Of names the cluster's disks on Proxmox that stay when it is deleted (see
 // cleanup), because a PersistentVolume says Retain; "" when there are
 // none. The answer is the cluster's own, so an error means that nobody knows.
