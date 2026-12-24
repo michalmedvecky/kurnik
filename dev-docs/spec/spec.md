@@ -87,7 +87,7 @@ kubectl apply -f cluster.yaml      # a new Kubernetes cluster exists a few minut
 | Autoscaling | `cluster-autoscaler`, Cluster API provider | min/max and capacity annotations on node pools |
 | Node ↔ VM integration | `proxmox-cloud-controller-manager` | provider ID, region and zone labels, node cleanup; runs in the management cluster (section 6) |
 | Persistent volumes | `proxmox-csi-plugin` | shared storage is region-scoped; expansion supported; snapshots need `root@pam` and are not in 0.1; shared LVM not documented, see section 6. Controller in the management cluster, node plugin in the workload cluster |
-| Pod network, LoadBalancer | Cilium (CNI, LB IPAM, L2 announcements) | MetalLB as a documented alternative |
+| Pod network, LoadBalancer | Cilium (CNI, LB IPAM), MetalLB (L2 announcements) | MetalLB announces because it goes on without the cluster's API (decision 0043) |
 | API server address | kube-vip | static pod on control-plane nodes |
 | Offline bundle | Hauler; `clusterctl` with a local provider repository | |
 
@@ -359,9 +359,9 @@ anything, and for the management cluster itself. The quota charges a hosted clus
 
 - Node addresses come from the tenant's `InClusterIPPool`. One more address per cluster with its own control-plane
   VMs is the API server's (kube-vip); the operator claims it from the same pool when the cluster is admitted.
-- Services of type LoadBalancer get addresses through Cilium LB IPAM with L2 announcements. A cluster asks for a number
+- Services of type LoadBalancer get addresses through Cilium LB IPAM; MetalLB announces them (layer 2). A cluster asks for a number
   of them (a class variable with a small default); the operator claims that many from the tenant's
-  `loadBalancerAddresses` and renders the Cilium pool from the claimed addresses. Nothing is sliced in advance.
+  `loadBalancerAddresses` and renders the pools of both from the claimed addresses. Nothing is sliced in advance.
 - The API server of a hosted cluster has an address from the environment's `hostedControlPlaneAddresses`, in the
   management network, or two ports on the management host's address while the management cluster runs in kind
   (section 4a, decision 0037).
@@ -467,7 +467,7 @@ call it untested (decided 2026-12-23, decision 0041).
 | **P5 releases** | signed releases, docs site | open: it was the release N-1 → N upgrade job, which is in 0.4 now (decision 0041) |
 | **P6 public 0.1** | governance files, contribution guide, security policy, example GitOps repository, dashboards | an outsider installs it from the docs on their own Proxmox |
 | **0.2** | customer-oriented web console, managed monitoring per tenant (section 13a) | a tenant user who has never used `kubectl` creates a cluster, sees its health and gets an alert |
-| **0.3 to 1.0** | Offline bundle (0.3, decision 0041); release N-1 → N upgrade job in CI and Flatcar as the default node OS (0.4, decision 0041); Day-2 features, a stable API and the criteria for 1.0, as planned in `dev-docs/roadmap.md` (decided 2026-12-21); Rancher Turtles import moves there from "Later" | install and upgrade with egress blocked (0.3); the suite passes on several Proxmox nodes with shared LVM, which makes that a supported storage (before 1.0); see the roadmap |
+| **0.3 to 1.0** | Offline bundle (0.3, decision 0041); release N-1 → N upgrade job in CI and Flatcar as the default node OS (0.4, decision 0041); Day-2 features, a stable API and the criteria for 1.0, as planned in `dev-docs/roadmap.md` (decided 2026-12-21); import into Rancher moves there from "Later", with Rancher outside the management cluster (decision 0044) | install and upgrade with egress blocked (0.3); the suite passes on several Proxmox nodes with shared LVM, which makes that a supported storage (before 1.0); see the roadmap |
 | **After 0.1, release not chosen** | the management cluster on Proxmox as system tenant; `standard-ha` with HA registration and anti-affinity (in CAPMOX upstream or as a carried patch) (decision 0041) | the management cluster changes class without an API outage; a Proxmox host is powered off and every cluster recovers without a person |
 | **Later** | volume snapshots, one shared address for hosted API servers, RKE2 flavour (CAPRKE2; names of classes and add-on sets leave room for it), k0rdent integration | on demand |
 

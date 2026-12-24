@@ -176,15 +176,19 @@ func topologyRules(u *unstructured.Unstructured) []string {
 
 // machineLabels are the labels by which Cluster API, and the operator, tell
 // which cluster, control plane or pool a machine belongs to, and whether it is
-// leaving.
+// new or leaving.
 var machineLabels = []string{labelClusterName, labelTopologyOwned, labelDeploymentName,
 	"cluster.x-k8s.io/control-plane", "cluster.x-k8s.io/control-plane-name",
 	"cluster.x-k8s.io/deployment-name", "cluster.x-k8s.io/set-name",
-	labelNodeLeaving}
+	labelNodeLeaving, labelNodeSettled}
 
 // labelNodeLeaving marks a node about to be removed; it announces no
 // LoadBalancer address. On a whole pool it would silence the addresses.
 const labelNodeLeaving = "node.cluster.x-k8s.io/kurnik-leaving"
+
+// labelNodeSettled marks a worker that may announce LoadBalancer addresses. On
+// a whole pool it would let workers do so before their network works.
+const labelNodeSettled = "node.cluster.x-k8s.io/kurnik-settled"
 
 // kamajiPrefix starts the labels and annotations Kamaji acts on. Its Cluster
 // API provider copies those of a control plane to Kamaji's object, where one

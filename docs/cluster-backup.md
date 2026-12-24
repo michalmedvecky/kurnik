@@ -103,11 +103,13 @@ What it means:
   knows it; one deleted since then is back in the list but has no disk. The
   message at the end names both.
 - **The API does not answer for some minutes**, and nothing is rescheduled
-  meanwhile. Applications on the workers keep running. All control-plane nodes
+  meanwhile. Applications on the workers keep running; a pod that was replaced
+  since the snapshot starts once more when the API is back. All control-plane nodes
   are replaced, and so are workers made since the snapshot.
-- **`LoadBalancer` addresses may go silent until the API is back.** Without it
-  no node may announce them, and they answer only as long as the router
-  remembers the node. In our tests that was enough for some restores; in others
+- **`LoadBalancer` addresses keep answering** in a cluster of class
+  `standard-v0.8.0` or newer. In an older class they may go silent until the API
+  is back: without it no node may announce them, and they answer only as long as
+  the router remembers the node. In our tests that was enough for some restores; in others
   the addresses were away for one to two minutes, and for up to four when the
   control plane had been dead before. See
   [troubleshooting](troubleshooting.md#load-balancer-without-api).

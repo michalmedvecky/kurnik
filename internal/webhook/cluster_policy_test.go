@@ -256,6 +256,7 @@ func TestTopologyMetadata(t *testing.T) {
 		"a pool's label":            {"labels", pool, true},
 		"the control plane's label": {"labels", "cluster.x-k8s.io/control-plane", true},
 		"the leaving nodes' label":  {"labels", "node.cluster.x-k8s.io/kurnik-leaving", true},
+		"the settled nodes' label":  {"labels", "node.cluster.x-k8s.io/kurnik-settled", true},
 		"a label for the nodes":     {"labels", "node.cluster.x-k8s.io/disk", false},
 		"an upgrade held back":      {"annotations", "topology.cluster.x-k8s.io/defer-upgrade", false},
 		"the user's own":            {"annotations", "example.com/a", false},

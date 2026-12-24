@@ -29,7 +29,7 @@ recent one with `kubectl get etcdsnapshots -n tenant-team-a` before you start. A
 cluster can be restored from its backups once it runs class `standard-v0.5.0`
 or newer.
 
-### Moving to `standard-v0.7.0`
+### Moving to `standard-v0.7.0` or newer
 
 A cluster of `standard-v0.1.0` cannot go there directly: move it to
 `standard-v0.6.0` first, and on from there when that move is over. If that release
@@ -68,6 +68,23 @@ because the move makes every pod again:
   identity provider also gets its present settings; if the tenant has a client ID
   of its own by now, owners need a [new kubeconfig](poc-quickstart.md#one-client-id-per-tenant).
 
+### Moving to `standard-v0.8.0`
+
+What the section above says holds here too. `LoadBalancer` addresses stay the
+same; MetalLB announces them from then on, instead of Cilium. Look at
+this before you move:
+
+- A Service with `spec.loadBalancerClass: io.cilium/l2-announcer` is not
+  announced any more. The field cannot be changed: make the Service again
+  without it, and ask for the same address with the annotation
+  `lbipam.cilium.io/ips`.
+- If you announce addresses with a MetalLB or a `CiliumL2AnnouncementPolicy` of
+  your own, remove it first.
+
+From then on an address can also change its node when a worker is added, also by
+the autoscaler, not only when one goes. Open connections through that address
+break then and new ones work at once.
+
 ## Start it
 
 See which releases there are, and which take yours:
@@ -84,7 +101,7 @@ apply it, or:
 
 ```shell
 kubectl patch cluster web -n tenant-team-a --type=merge \
-  -p '{"spec":{"topology":{"classRef":{"name":"standard-v0.7.0"}}}}'
+  -p '{"spec":{"topology":{"classRef":{"name":"standard-v0.8.0"}}}}'
 ```
 
 Change nothing else in the same edit. If the cluster cannot move, the answer

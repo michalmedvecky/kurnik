@@ -95,6 +95,16 @@ operator writes (`internal/controller/hosted_admission.yaml` and
 its audit log is the container's output in the management cluster. A change of
 either file changes running hosted clusters, so treat both as released too.
 
+`standard/standard-v0.8.0.yaml` is v0.7.0 whose nodes announce `LoadBalancer`
+addresses with MetalLB instead of Cilium
+([decision 0043](../dev-docs/decisions/0043-metallb-announces-addresses.md)): they
+agree among themselves who answers, so an address stays up while the cluster's API
+is away. Cilium still gives the addresses to services. The class itself is v0.7.0's
+but for the names. A new worker announces nothing until the operator has labelled it
+`kurnik-settled` (`internal/controller/address_handover.go`). `hosted/hosted-v0.4.0.yaml` is hosted-v0.3.0 with the same. Every
+later release keeps the names of the three charts, or a move would uninstall one
+while it announces.
+
 ## Releases never change
 
 A class release and its add-on set never change once they are on `main`

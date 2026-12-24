@@ -1,0 +1,183 @@
+name: Import into Rancher
+
+# docs/rancher.md with a Rancher in a cluster of its own beside the nested
+# Proxmox of e2e-proxmox.yml: an owner imports a cluster. Weekly, by hand, and
+# when the page or the test changes.
+
+on:
+  schedule:
+    - cron: '17 3 * * 0'
+  workflow_dispatch:
+  pull_request:
+    paths: ['.github/workflows/rancher.yml', 'docs/rancher.md', 'test/lab/rancher_test.go', 'test/nested/rancher.sh']
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CAPMOX_REF: v0.9.2
+  CAPMOX_IMAGE: capmox:v0.9.2-kurnik.3
+  KIND_VERSION: v0.33.0
+  CLUSTERCTL_VERSION: v1.15.0
+  CLUSTERCTL_SHA256: 7294fd8af691a586a7b66c300afc8938ff27918ed5e53d95c97e778589b5617c
+
+jobs:
+  node-image:
+    name: Node image
+    permissions:
+      contents: read
+    uses: ./.github/workflows/node-image.yml
+
+  rancher:
+    name: Import into Rancher
+    needs: node-image
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      WORK: /mnt/kurnik-ci
+      KUBERNETES_VERSION: ${{ needs.node-image.outputs.kubernetes-version }}
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af >/dev/null
+          sudo mkdir -p "$WORK/logs" && sudo chown -R "$USER" "$WORK" /mnt
+          df -h / /mnt
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install tools
+        run: |
+          test/nested/enable-kvm.sh
+          sudo apt-get install -yq qemu-utils lvm2 thin-provisioning-tools >/dev/null
+          go install "sigs.k8s.io/kind@${KIND_VERSION}"
+          curl -fsSLo /tmp/clusterctl \
+            "https://github.com/kubernetes-sigs/cluster-api/releases/download/${CLUSTERCTL_VERSION}/clusterctl-linux-amd64"
+          echo "${CLUSTERCTL_SHA256}  /tmp/clusterctl" | sha256sum -c -
+          sudo install /tmp/clusterctl /usr/local/bin/clusterctl
+          kind version; clusterctl version; kubectl version --client
+
+      - name: Start Proxmox VE
+        run: test/nested/pve-up.sh 2>&1 | tee "$WORK/logs/40-pve.log"
+
+      - name: Start an identity provider
+        run: test/nested/idp.sh 2>&1 | tee "$WORK/logs/45-idp.log"
+
+      - name: Restore the node image
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/node-image.qcow2
+          key: ${{ needs.node-image.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Build kurnik, the operator and the patched Proxmox provider
+        run: |
+          {
+            go build -o "$HOME/go/bin/kurnik" ./cmd/kurnik
+            make docker-build IMG=kurnik-operator:dev
+            git clone -q --depth 1 --branch "$CAPMOX_REF" https://github.com/ionos-cloud/cluster-api-provider-proxmox /tmp/capmox
+            git -C /tmp/capmox apply "$PWD"/patches/capmox-${CAPMOX_REF}/*.patch
+            docker build -q -t "$CAPMOX_IMAGE" /tmp/capmox
+            rm -rf /tmp/capmox
+            docker builder prune -af >/dev/null
+          } 2>&1 | tee "$WORK/logs/30-build.log"
+
+      - name: Import the node template
+        run: |
+          kurnik image import --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
+            --file /mnt/node-image.qcow2 --kubernetes-version "$KUBERNETES_VERSION" \
+            --os ubuntu --vmid 7001 --import-storage local 2>&1 | tee "$WORK/logs/50-import.log"
+          rm /mnt/node-image.qcow2
+
+      - name: kurnik init
+        run: |
+          kurnik init --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
+            --operator-image kurnik-operator:dev --capmox-image "$CAPMOX_IMAGE" --load-images --monitoring=false \
+            --oidc-issuer-url https://192.0.2.1:5556/dex --oidc-client-id kubernetes \
+            --oidc-ca-file "$WORK/idp-ca.crt" 2>&1 | tee "$WORK/logs/60-init.log"
+
+      - name: Start Rancher
+        run: test/nested/rancher.sh 2>&1 | tee "$WORK/logs/70-rancher.log"
+
+      - name: Import a cluster
+        timeout-minutes: 85
+        env:
+          KURNIK_LAB_CONTEXT: kind-kurnik
+          KURNIK_LAB_ENVIRONMENT: ci
+          KURNIK_LAB_SUBNET: 198.51.100.0/24
+          KURNIK_LAB_STORAGE: ci-thin
+          KURNIK_LAB_NODE_MEMORY_GIB: 2
+          KURNIK_LAB_KUBERNETES_VERSION: ${{ env.KUBERNETES_VERSION }}
+          KURNIK_LAB_RANCHER: kind-rancher
+          KURNIK_LAB_OWNER_GROUP: ci-owners
+          KURNIK_LAB_OIDC_CLIENT: kubernetes:kubernetes
+          KURNIK_LAB_OIDC_OWNER: owner@example.com:password
+          # Leave a failed run's objects for the diagnostics; the runner is thrown away.
+          KURNIK_LAB_KEEP: "1"
+        run: go test -tags=lab ./test/lab/ -run '^TestRancherImport$' -timeout 80m -v -count=1 2>&1 | tee "$WORK/logs/80-lab.log"
+
+      - name: Show how it went
+        if: always()
+        run: |
+          test/nested/results.sh "$WORK/logs/80-lab.log" > "$WORK/logs/result.txt" || true
+          LEVEL=notice test/nested/annotate.sh "$WORK/logs/result.txt" 60
+
+      - name: Show what was measured
+        if: always()
+        run: |
+          # As one notice, for readers who see the checks but not the logs.
+          m="$(sed -n 's/.*measured: //p' "$WORK/logs/80-lab.log" 2>/dev/null)" || true
+          [ -z "$m" ] || echo "::notice title=measured::${m//$'\n'/%0A}"
+
+      - name: Collect diagnostics
+        if: failure()
+        run: |
+          if [ -f "$WORK/logs/80-lab.log" ]; then
+            test/nested/results.sh "$WORK/logs/80-lab.log" > "$WORK/logs/81-lab-failures.log" || true
+          fi
+          test/nested/annotate.sh "$(ls "$WORK"/logs/*.log | tail -1)" 60
+          test/nested/collect.sh "$WORK/diagnostics"
+          {
+            kubectl --context kind-rancher get pods -A -o wide
+            kubectl --context kind-rancher get events -A --sort-by=.lastTimestamp | tail -40
+            # Never its tokens or the manifest.
+            kubectl --context kind-rancher get clusters.management.cattle.io -o yaml | grep -v -i token
+            kubectl --context kind-rancher -n cattle-system logs deploy/rancher --tail=300 | grep -v -i token
+            for ns in $(kubectl get clusters.cluster.x-k8s.io -A -o jsonpath='{.items[*].metadata.namespace}'); do
+              kubectl -n "$ns" get secret app-kubeconfig -o go-template='{{.data.value | base64decode}}' > /tmp/app.kubeconfig
+              kubectl --kubeconfig /tmp/app.kubeconfig get pods -A -o wide
+              kubectl --kubeconfig /tmp/app.kubeconfig -n cattle-system logs deploy/cattle-cluster-agent --tail=100 | grep -v -i token
+            done
+          } > "$WORK/diagnostics/rancher.txt" 2>&1 || true
+          test/nested/annotate.sh "$WORK/diagnostics/rancher.txt" 60
+          test/nested/annotate.sh "$WORK/diagnostics/summary.txt" 30
+          test/nested/annotate.sh "$WORK/diagnostics/machines.txt" 80
+          test/nested/annotate.sh "$WORK/diagnostics/guest.txt" 60
+          test/nested/annotate.sh "$WORK/diagnostics/timing.txt" 40
+          cp -r "$WORK/logs" "$WORK/diagnostics/"
+
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rancher-diagnostics
+          path: ${{ env.WORK }}/diagnostics
+          retention-days: 7

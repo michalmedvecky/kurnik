@@ -63,7 +63,7 @@ const (
 	oldestClass = "standard-v0.1.0"
 	// The newest release that takes clusters of the oldest one.
 	oldestMovesTo = "standard-v0.6.0"
-	newestClass   = "standard-v0.7.0"
+	newestClass   = "standard-v0.8.0"
 	upgradeRecord = "kurnik-lab-upgrade"
 	upgradeName   = "old"
 )
@@ -277,10 +277,49 @@ func (l *lab) workload(cluster string) func(args ...string) (string, error) {
 		}
 		return writeFile(kubeconfig, v)
 	})
-	return func(args ...string) (string, error) {
+	wl := func(args ...string) (string, error) {
 		out, err := exec.Command("kubectl", append([]string{"--kubeconfig", kubeconfig}, args...)...).CombinedOutput()
 		return string(out), err
 	}
+	l.t.Cleanup(func() {
+		if l.t.Failed() {
+			l.logAddressState(cluster, wl)
+		}
+	})
+	return wl
+}
+
+// logAddressState logs what a LoadBalancer address needs to answer: machines
+// and nodes that may announce it, the add-ons, MetalLB's speakers and a pod
+// behind the service. Short, and a message for each line: CI shows only so much
+// of a failure (test/nested/results.sh, annotate.sh).
+func (l *lab) logAddressState(cluster string, wl func(args ...string) (string, error)) {
+	show := func(lines, width int, out string) {
+		all := strings.Split(strings.TrimSpace(out), "\n")
+		for _, line := range all[max(0, len(all)-lines):] {
+			line = strings.Join(strings.Fields(line), " ")
+			l.t.Log(line[:min(len(line), width)])
+		}
+	}
+	inCluster := func(lines, width int, args ...string) {
+		out, err := wl(append(args, "--request-timeout=10s")...)
+		show(lines, width, out+errText(err))
+	}
+	const columns = `custom-columns=N:.metadata.name,S:.metadata.labels.node\.cluster\.x-k8s\.io/kurnik-settled,` +
+		`L:.metadata.labels.node\.cluster\.x-k8s\.io/kurnik-leaving`
+	show(4, 100, "machine, settled, leaving:\n"+l.jsonpath("-n", l.ns, "get", "machines", "-l",
+		"cluster.x-k8s.io/cluster-name="+cluster+",!cluster.x-k8s.io/control-plane", "--no-headers", "-o", columns))
+	show(3, 200, "add-ons not deployed:\n"+l.jsonpath("-n", l.ns, "get", "helmreleaseproxies", "-o",
+		`jsonpath={range .items[?(@.status.status!="deployed")]}{.spec.releaseName} {.status.status} {.status.conditions[0].message}{"\n"}{end}`))
+	inCluster(3, 100, "get", "nodes", "-l", "!node-role.kubernetes.io/control-plane", "--no-headers", "-o", columns)
+	inCluster(6, 110, "-n", "metallb-system", "get", "pods,l2advertisements,servicel2statuses", "--no-headers")
+	inCluster(3, 130, "get", "pods,endpointslices", "-l", "app=smoke", "--no-headers", "-o", "wide")
+	out, _ := wl("-n", "metallb-system", "logs", "-l", "app.kubernetes.io/component=speaker", "--prefix", "--tail=300", "--request-timeout=20s")
+	show(4, 280, strings.Join(slices.DeleteFunc(strings.Split(out, "\n"), func(line string) bool {
+		return !strings.Contains(line, `"level":"error"`) && !strings.Contains(line, `"level":"warn"`)
+	}), "\n"))
+	inCluster(3, 280, "get", "events", "--field-selector", "type=Warning", "--sort-by=.lastTimestamp", "--no-headers",
+		"-o", "custom-columns=O:.involvedObject.name,R:.reason,M:.message")
 }
 
 func (l *lab) deleteTenant() {
