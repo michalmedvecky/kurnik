@@ -169,6 +169,7 @@ jobs:
           } > "$WORK/diagnostics/rancher.txt" 2>&1 || true
           test/nested/annotate.sh "$WORK/diagnostics/rancher.txt" 60
           test/nested/annotate.sh "$WORK/diagnostics/summary.txt" 30
+          test/nested/annotate.sh "$WORK/diagnostics/volumes.txt" 40
           test/nested/annotate.sh "$WORK/diagnostics/machines.txt" 80
           test/nested/annotate.sh "$WORK/diagnostics/guest.txt" 60
           test/nested/annotate.sh "$WORK/diagnostics/timing.txt" 40

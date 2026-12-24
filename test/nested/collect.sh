@@ -12,6 +12,14 @@ pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o Co
   -i "$WORK/id_ed25519" root@192.0.2.10 "$@"; }
 
 { free -m; uptime; top -bn1 -o %CPU | sed -n 7,20p; } > "$OUT/runner-load.txt" 2>&1
+# A volume that a node does not find (#260): is it attached, still pending, or
+# did the guest miss it? Before a VM is stopped below.
+pve 'for id in $(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1}"); do
+    disks=$(qm pending $id | grep -E "scsi[1-9]") || continue
+    echo "== VM $id"; echo "$disks" | cut -c1-160
+    timeout 20 qm guest exec $id --timeout 15 -- sh -c "lsblk -dno NAME,SIZE,WWN; dmesg | grep -iE \"scsi|hotplug\" | tail -4" 2>/dev/null |
+      perl -MJSON -0777 -ne "print eval { decode_json(\$_)->{q(out-data)} } // qq(no answer from the guest agent\n)" | cut -c1-150
+  done' > "$OUT/volumes.txt" 2>&1
 # Why a node VM never answered: stop the first running node VM, or of more
 # than two (several control-plane nodes) the one started last, and read its
 # disk. Safe here because the suite has ended and the run keeps nothing.
