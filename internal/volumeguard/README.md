@@ -14,12 +14,13 @@ What it checks, per call:
 | Call | Check |
 | --- | --- |
 | CreateVolume | the StorageClass `storage` is the tenant's; no `replicate*` or `resize*` parameter, no value with `,` `=` `;` or a newline; a snapshot or clone source is the cluster's |
-| DeleteVolume | the volume is the cluster's; kurnik's operator deletes it (below), the plugin never sees the call |
-| ControllerPublishVolume, ValidateVolumeCapabilities, ControllerExpandVolume, ControllerGetVolume, ControllerModifyVolume | the volume is the cluster's |
-| CreateSnapshot | the source volume is the cluster's, the storage the tenant's |
+| DeleteVolume | the volume is the cluster's (one of the tenant's that is no longer on Proxmox counts as deleted); kurnik's operator deletes it (below), the plugin never sees the call |
+| ControllerPublishVolume | the volume is the cluster's, no `replicate` attribute; a retained volume is on no other VM |
+| ValidateVolumeCapabilities, ControllerExpandVolume, ControllerGetVolume, ControllerModifyVolume | the volume is the cluster's |
+| CreateSnapshot | the source volume is the cluster's and not a retained one, the storage the tenant's |
 | DeleteSnapshot | the snapshot is the cluster's |
 | GetCapacity | the storage is the tenant's |
-| ControllerUnpublishVolume | the cluster's volume is passed through; another one is answered by the guard, as it was never attached |
+| ControllerUnpublishVolume | the cluster's volume is passed through, also a retained one that is leaving the cluster, and one that is on the VM named in the call; another one is answered by the guard, as it was never attached |
 | ControllerGetCapabilities, Identity | passed through |
 | anything else | refused (Unimplemented) |
 
@@ -27,6 +28,22 @@ A volume or snapshot is the cluster's when its ID is
 `<region>/<zone>/<storage>/vm-<controller VMID>-<name>` (or
 `.../<controller VMID>/vm-<controller VMID>-<name>.<format>` on file
 storages), the storage is one of the tenant's, and the name holds no `..`.
+
+## Retained volumes
+
+A volume that outlived its cluster has a `RetainedVolume`
+([decision 0045](../../dev-docs/decisions/0045-retained-volumes.md)). It keeps
+its name with the VMID of that cluster, so for such a volume `status` of the
+object decides, and not the name: `status.clusterUID` is the cluster that has
+it, and with `status.releasingSince` that cluster may only detach it. The guard
+lists the objects at each call, without a cache. When it cannot read them it
+answers `Unavailable`, also to a detach: "detached" could put a volume on two
+VMs.
+
+After a restore of the management cluster the status may be older than the
+truth. So the guard looks on Proxmox which VM has a retained volume before it
+attaches it, and passes on a detach from the VM that has it, whoever the status
+names.
 
 ## Disk quota
 
@@ -62,7 +79,7 @@ The CSI token may not delete volumes: on a shared storage that right reaches
 every tenant's disks ([decision 0027](../../dev-docs/decisions/0027-operator-deletes-released-volumes.md)).
 For DeleteVolume of a volume of the cluster that is still on Proxmox, the
 guard writes the ConfigMap `kurnik-volume-delete-<hash of storage:disk>` (label
-`kurnik.run/volume-delete: <cluster>`, key `volumeID`) in the tenant
+`kurnik.run/volume-delete: <cluster>`, keys `volumeID` and `clusterUID`) in the tenant
 namespace and returns `Unavailable`, so the provisioner calls again. The
 operator deletes the volume with the platform token after its own checks
 and removes the ConfigMap; then the guard returns success. A refusal is in
