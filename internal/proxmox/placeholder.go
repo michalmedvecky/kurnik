@@ -120,9 +120,10 @@ func (c *Client) OwnerOfPlaceholder(ctx context.Context, vm VMResource) (o Place
 // not there yet and the VMID owns no volumes. adopt says that the volumes on
 // the VMID are known to be the owner's, so another owner is replaced: the
 // management cluster was moved, and its objects got new UIDs. Volumes once
-// found to be of nobody known are adopted by nobody.
+// found to be of nobody known are adopted by nobody. strict makes a node that
+// is offline, whose volumes cannot be seen, an error.
 func (c *Client) own(ctx context.Context, res *ClusterResources, vm VMResource, nodes, storages []string, p Placeholder,
-	adopt bool) error {
+	adopt, strict bool) error {
 	if slices.Contains(vm.Tags, TagUnknownVolumes) {
 		return fmt.Errorf("%w: VM %d is tagged %s", ErrOrphanVolumes, vm.VMID, TagUnknownVolumes)
 	}
@@ -137,7 +138,7 @@ func (c *Client) own(ctx context.Context, res *ClusterResources, vm VMResource, 
 		return fmt.Errorf("%w: VM %d owns the volumes of an earlier cluster %s of tenant %s", ErrForeignVM, vm.VMID, have.Cluster, have.Tenant)
 	}
 	if !adopt {
-		if err := c.noVolumes(ctx, res, nodes, storages, p.VMID); err != nil {
+		if err := c.noVolumes(ctx, res, nodes, storages, p.VMID, strict); err != nil {
 			if errors.Is(err, ErrOrphanVolumes) {
 				return errors.Join(err, c.setTags(ctx, vm.Node, p, TagUnknownVolumes))
 			}
@@ -153,7 +154,7 @@ func (c *Client) own(ctx context.Context, res *ClusterResources, vm VMResource, 
 // MarkLostVolumes tags the placeholder, see TagLostVolumes. One that is
 // missing is made. adopt is as for EnsurePlaceholder.
 func (c *Client) MarkLostVolumes(ctx context.Context, nodes, storages []string, p Placeholder, adopt bool) error {
-	if err := c.EnsurePlaceholder(ctx, nodes, storages, p, adopt); err != nil {
+	if err := c.ensurePlaceholder(ctx, nodes, storages, p, adopt, true); err != nil {
 		return err
 	}
 	defer lockPlaceholder(p.VMID)()
@@ -177,8 +178,8 @@ func (c *Client) setTags(ctx context.Context, node string, p Placeholder, more .
 }
 
 // noVolumes is ErrOrphanVolumes if vmid owns a volume that can be seen.
-func (c *Client) noVolumes(ctx context.Context, res *ClusterResources, nodes, storages []string, vmid int) error {
-	vols, err := c.ownedVolumes(ctx, res, nodes, storages, vmid, vmid, false)
+func (c *Client) noVolumes(ctx context.Context, res *ClusterResources, nodes, storages []string, vmid int, strict bool) error {
+	vols, err := c.ownedVolumes(ctx, res, nodes, storages, vmid, vmid, strict)
 	if err != nil || len(vols) == 0 {
 		return err
 	}
@@ -300,6 +301,12 @@ func (c *Client) mine(ctx context.Context, vm *VMResource, p Placeholder) error 
 // before placeholders existed). Storages on a node that is offline are not
 // looked at.
 func (c *Client) EnsurePlaceholder(ctx context.Context, nodes, storages []string, p Placeholder, adopt bool) error {
+	return c.ensurePlaceholder(ctx, nodes, storages, p, adopt, false)
+}
+
+// ensurePlaceholder is EnsurePlaceholder; strict makes a node that is offline
+// an error, for those who are about to say whose the volumes are.
+func (c *Client) ensurePlaceholder(ctx context.Context, nodes, storages []string, p Placeholder, adopt, strict bool) error {
 	res, err := c.Resources(ctx)
 	if err != nil {
 		return err
@@ -308,7 +315,7 @@ func (c *Client) EnsurePlaceholder(ctx context.Context, nodes, storages []string
 		if err := c.mine(ctx, vm, p); err != nil {
 			return err
 		}
-		if err := c.own(ctx, res, *vm, nodes, storages, p, adopt); err != nil {
+		if err := c.own(ctx, res, *vm, nodes, storages, p, adopt, strict); err != nil {
 			return err
 		}
 		if vm.Pool == p.Pool {
@@ -327,7 +334,7 @@ func (c *Client) EnsurePlaceholder(ctx context.Context, nodes, storages []string
 		return nil
 	}
 	if !adopt {
-		if err := c.noVolumes(ctx, res, nodes, storages, p.VMID); err != nil {
+		if err := c.noVolumes(ctx, res, nodes, storages, p.VMID, strict); err != nil {
 			return err
 		}
 	}
@@ -336,7 +343,7 @@ func (c *Client) EnsurePlaceholder(ctx context.Context, nodes, storages []string
 	if err != nil {
 		return err
 	}
-	return c.own(ctx, res, VMResource{VMID: p.VMID, Node: node}, nodes, storages, p, adopt)
+	return c.own(ctx, res, VMResource{VMID: p.VMID, Node: node}, nodes, storages, p, adopt, strict)
 }
 
 const volumeOwnerComment = "kurnik: placeholder VMs, the owners of clusters' volumes. No tenant has a grant here."
@@ -617,7 +624,7 @@ func (c *Client) DeletePlaceholder(ctx context.Context, p Placeholder, nodes, st
 		}
 		vm = &VMResource{VMID: p.VMID, Node: node}
 	}
-	if err := c.own(ctx, res, *vm, nodes, storages, p, adopt); err != nil {
+	if err := c.own(ctx, res, *vm, nodes, storages, p, adopt, true); err != nil {
 		return nil, nil, err
 	}
 	vols, err := c.ownedVolumes(ctx, res, nodes, storages, p.VMID, p.VMID, true)
