@@ -279,7 +279,7 @@ make docker-build IMG=kurnik-operator:dev
 docker build -t kurnik-console:dev console/
 git clone --branch v0.9.2 https://github.com/ionos-cloud/cluster-api-provider-proxmox ~/src/capmox
 git -C ~/src/capmox apply ~/src/kurnik/patches/capmox-v0.9.2/*.patch
-docker build -t capmox:v0.9.2-kurnik.3 ~/src/capmox
+docker build -t capmox:v0.9.2-kurnik.4 ~/src/capmox
 ```
 
 The last three lines build the Proxmox provider with the patches kurnik
@@ -298,7 +298,7 @@ patched.
 command -v kurnik                     # ~/.local/bin/kurnik, and that directory is on PATH
 kurnik uninstall -h 2>&1 | grep -c -- '-all'      # 1 or more: the CLI is current
 kurnik console -h >/dev/null 2>&1 && echo ok      # ok
-docker image inspect --format '{{.Id}}' kurnik-operator:dev kurnik-console:dev capmox:v0.9.2-kurnik.3
+docker image inspect --format '{{.Id}}' kurnik-operator:dev kurnik-console:dev capmox:v0.9.2-kurnik.4
 ```
 
 The last command prints three IDs. Check images this way, not by
@@ -408,7 +408,7 @@ If it stopped after creating the VM, it says so: delete that VM in Proxmox
 cd ~/kurnik-install
 kurnik init --environment environment.yaml --token-file token \
   --operator-image kurnik-operator:dev \
-  --capmox-image capmox:v0.9.2-kurnik.3 --load-images \
+  --capmox-image capmox:v0.9.2-kurnik.4 --load-images \
   --monitoring-address 192.0.2.10
 ```
 
@@ -780,7 +780,7 @@ On Proxmox, team-b has its own pool `kurnik-<ID>/team-b` and users
 ## 15. Uninstall
 
 **Destructive.** This deletes every cluster with its VMs and all its volumes,
-also those with reclaim policy `Retain`, every tenant, and the management cluster. Look at what it would delete first:
+also those with reclaim policy `Retain` and those retained from clusters deleted before, every tenant, and the management cluster. Look at what it would delete first:
 
 ```shell
 cd ~/kurnik-install

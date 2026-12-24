@@ -326,3 +326,19 @@ func TestIgnitionPatch(t *testing.T) {
 		t.Error("no error without feature gates")
 	}
 }
+
+// The platform user keeps its grants on storages where tenants had volumes.
+func TestFormerStorages(t *testing.T) {
+	env := map[string]any{"metadata": map[string]any{"name": "lab"}, "spec": map[string]any{"storage": []any{"san"}}}
+	got, err := formerStorages([]byte(`{"items":[
+		{"spec":{"environmentName":"lab"},"status":{"proxmox":{"volumeStorages":["san","old"]}}},
+		{"spec":{"environmentName":"lab"},"status":{"proxmox":{"volumeStorages":["old","older"]}}},
+		{"spec":{"environmentName":"other"},"status":{"proxmox":{"volumeStorages":["elsewhere"]}}},
+		{"spec":{"environmentName":"lab"}}]}`), env)
+	if err != nil || strings.Join(got, " ") != "old older" {
+		t.Errorf("former storages %v, %v", got, err)
+	}
+	if _, err := formerStorages([]byte("oops"), env); err == nil {
+		t.Error("an unreadable list passes for one without former storages")
+	}
+}

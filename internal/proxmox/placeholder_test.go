@@ -38,6 +38,7 @@ type fakePVE struct {
 	pools   map[string]bool
 	vms     map[int]*fakeVM
 	volumes map[string]bool // "san:..." or "<node>/local:..."
+	seesAll bool            // the token has rights on every volume, also of no VM
 	calls   []string        // "METHOD path"
 	// putErr, when set, answers the next config PUT that adds a disk.
 	putErr string
@@ -47,6 +48,7 @@ type fakeVM struct {
 	name, node, pool, tags string
 	cfgName                string // the name in its configuration; listed as name unless lagging
 	cfg                    map[string]string
+	desc                   string
 }
 
 // vol is the key of volid as seen from node.
@@ -101,7 +103,7 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.vms[id] = &fakeVM{name: r.Form.Get("name"), cfgName: r.Form.Get("name"), node: parts[1], pool: r.Form.Get("pool"),
-			tags: r.Form.Get("tags"), cfg: map[string]string{}}
+			tags: r.Form.Get("tags"), cfg: map[string]string{}, desc: r.Form.Get("description")}
 		reply(nil)
 	case len(parts) >= 4 && parts[2] == "qemu":
 		f.qemu(r, parts, reply, fail)
@@ -188,7 +190,7 @@ func (f *fakePVE) qemu(r *http.Request, parts []string, reply func(any), fail fu
 		vm.node = r.Form.Get("target")
 		reply(nil)
 	case len(parts) == 5 && parts[4] == "config" && r.Method == http.MethodGet:
-		cfg := map[string]string{"name": vm.cfgName, "tags": vm.tags}
+		cfg := map[string]string{"name": vm.cfgName, "tags": vm.tags, "description": vm.desc + "\n"}
 		maps.Copy(cfg, vm.cfg)
 		reply(cfg)
 	case len(parts) == 5 && parts[4] == "config":
@@ -198,6 +200,9 @@ func (f *fakePVE) qemu(r *http.Request, parts []string, reply func(any), fail fu
 		}
 		if tags, ok := r.Form["tags"]; ok {
 			vm.tags = tags[0]
+		}
+		if desc, ok := r.Form["description"]; ok {
+			vm.desc = desc[0]
 		}
 		for k := range r.Form {
 			if strings.HasPrefix(k, "unused") {
@@ -236,8 +241,11 @@ func (f *fakePVE) content(r *http.Request, parts []string) []map[string]any {
 			continue
 		}
 		owner, _ := VolumeOwner(volid)
-		if owner == atoi(r.Form.Get("vmid")) {
-			out = append(out, map[string]any{"volid": volid, "vmid": owner})
+		if f.vms[owner] == nil && !f.seesAll {
+			continue // the narrow platform token has no right on such a volume
+		}
+		if id := r.Form.Get("vmid"); id == "" || owner == atoi(id) {
+			out = append(out, map[string]any{"volid": volid, "vmid": owner, "size": 1 << 30})
 		}
 	}
 	return out
@@ -323,7 +331,7 @@ func TestPlaceholderLifecycle(t *testing.T) {
 	f.volumes["san:vm-104900-pvc-3"] = true
 	f.volumes["pve2/local:vm-104900-pvc-5"] = true
 	f.volumes["pve2/local:vm-104999-pvc-1"] = true // another cluster's
-	deleted, err := c.DeletePlaceholder(ctx, p, testNodes, []string{"san", "local"})
+	deleted, _, err := c.DeletePlaceholder(ctx, p, testNodes, []string{"san", "local"}, true, removeAll)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +372,7 @@ func TestPlaceholderMovesFromLegacyPool(t *testing.T) {
 	if vm := f.vms[104900]; vm.pool != testPH.Pool || f.pools[legacy] || !f.pools["kurnik-x7k2p"] {
 		t.Fatalf("pool %q, pools %v", vm.pool, f.pools)
 	}
-	if _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}); err != nil {
+	if _, _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}, true, removeAll); err != nil {
 		t.Fatal(err)
 	}
 	if f.pools[testPH.Pool] || !f.pools["kurnik-x7k2p"] {
@@ -376,11 +384,11 @@ func TestPlaceholderMovesFromLegacyPool(t *testing.T) {
 func TestDeletePlaceholderRemakesMissing(t *testing.T) {
 	ctx := context.Background()
 	f, c := newFakePVE(t)
-	if deleted, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}); err != nil || len(deleted) != 0 || len(f.vms) != 0 {
+	if deleted, _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}, true, removeAll); err != nil || len(deleted) != 0 || len(f.vms) != 0 {
 		t.Fatalf("nothing to delete: %v, %v, VMs %v", deleted, err, f.vms)
 	}
 	f.volumes["san:vm-104900-pvc-1"] = true
-	deleted, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"})
+	deleted, _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}, true, removeAll)
 	if err != nil || !slices.Equal(deleted, []string{"san:vm-104900-pvc-1"}) || len(f.volumes) != 0 || len(f.vms) != 0 {
 		t.Fatalf("deleted %v, %v; volumes %v, VMs %v", deleted, err, f.volumes, f.vms)
 	}
@@ -395,7 +403,7 @@ func TestDeletePlaceholderWaitsForOfflineNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.nodes["pve2"] = false
-	if _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"local"}); err == nil || f.vms[104900] == nil {
+	if _, _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"local"}, true, removeAll); err == nil || f.vms[104900] == nil {
 		t.Fatalf("deleted with a node offline: %v", err)
 	}
 }
@@ -436,7 +444,7 @@ func TestPlaceholderRefusesForeignVM(t *testing.T) {
 		if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); !errors.Is(err, ErrForeignVM) {
 			t.Errorf("%s: ensure over a foreign VM: %v", name, err)
 		}
-		if _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}); !errors.Is(err, ErrForeignVM) {
+		if _, _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"san"}, true, removeAll); !errors.Is(err, ErrForeignVM) {
 			t.Errorf("%s: delete of a foreign VM: %v", name, err)
 		}
 		if f.vms[104900] == nil {
@@ -462,6 +470,7 @@ func TestPlaceholderRefusesForeignVM(t *testing.T) {
 func TestPlaceholderRefusesOrphanVolumes(t *testing.T) {
 	ctx := context.Background()
 	f, c := newFakePVE(t)
+	f.seesAll = true
 	f.volumes["pve2/local:vm-104900-pvc-old"] = true
 	if err := c.EnsurePlaceholder(ctx, testNodes, testStorages, testPH, false); !errors.Is(err, ErrOrphanVolumes) {
 		t.Fatalf("ensure over orphan volumes: %v", err)
@@ -490,9 +499,194 @@ func TestDeletePlaceholderStartsWhereItIs(t *testing.T) {
 	f.volumes["pve1/local:vm-104900-pvc-a"] = true
 	f.volumes["pve2/local:vm-104900-pvc-b"] = true
 	f.vms[104900].cfg["unused0"] = "local:vm-104900-pvc-b" // left by a pass that stopped
-	deleted, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"local"})
+	deleted, _, err := c.DeletePlaceholder(ctx, testPH, testNodes, []string{"local"}, true, removeAll)
 	if err != nil || len(deleted) != 2 || len(f.volumes) != 0 || len(f.vms) != 0 {
 		t.Fatalf("deleted %v, %v; volumes %v", deleted, err, f.volumes)
+	}
+}
+
+func removeAll(string) bool { return true }
+
+// A volume that stays keeps its owner, also one that was deleted by hand.
+func TestDeletePlaceholderKeepsVolumes(t *testing.T) {
+	f, c := newFakePVE(t)
+	const kept, gone = "san:vm-104900-pvc-kept", "san:vm-104900-pvc-gone"
+	f.volumes[kept], f.volumes[gone] = true, true
+	for range 2 {
+		deleted, stay, err := c.DeletePlaceholder(t.Context(), testPH, testNodes, []string{"san"}, true, func(v string) bool { return v == gone })
+		if err != nil || !slices.Equal(stay, []OwnedVolume{{VolID: kept, Size: 1 << 30}}) || !f.volumes[kept] || f.volumes[gone] ||
+			f.vms[104900] == nil {
+			t.Fatalf("deleted %v, stay %v, %v; volumes %v, VMs %v", deleted, stay, err, f.volumes, f.vms)
+		}
+	}
+	if _, stay, err := c.DeletePlaceholder(t.Context(), testPH, testNodes, []string{"san"}, true, removeAll); err != nil || len(stay) != 0 ||
+		len(f.volumes) != 0 || len(f.vms) != 0 {
+		t.Errorf("stay %v, %v; volumes %v, VMs %v", stay, err, f.volumes, f.vms)
+	}
+}
+
+// One name on two nodes: neither goes, whatever remove says of the name.
+func TestDeletePlaceholderKeepsAmbiguousVolumes(t *testing.T) {
+	f, c := newFakePVE(t)
+	f.volumes["pve1/local:vm-104900-pvc-a"], f.volumes["pve2/local:vm-104900-pvc-a"] = true, true
+	deleted, stay, err := c.DeletePlaceholder(t.Context(), testPH, testNodes, []string{"local"}, true, removeAll)
+	if err != nil || len(deleted) != 0 || len(stay) != 2 || len(f.volumes) != 2 {
+		t.Errorf("deleted %v, stay %v, %v", deleted, stay, err)
+	}
+}
+
+// UIDs tell a cluster's placeholder from that of an earlier one of its name.
+func TestPlaceholderOwner(t *testing.T) {
+	f, c := newFakePVE(t)
+	p := testPH
+	p.Owner = PlaceholderOwner{Tenant: "team-a", TenantUID: "t-1", Cluster: "web", ClusterUID: "c-1"}
+	ensure := func(p Placeholder, adopt bool) error {
+		return c.EnsurePlaceholder(t.Context(), testNodes, []string{"san"}, p, adopt)
+	}
+	owner := func() PlaceholderOwner {
+		t.Helper()
+		res, err := c.Resources(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		o, err := c.OwnerOfPlaceholder(t.Context(), *vmOf(res, p.VMID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	if err := ensure(testPH, false); err != nil || owner() != (PlaceholderOwner{}) {
+		t.Fatalf("%v, owner %+v", err, owner())
+	}
+	// One from before kurnik wrote the owner down gets it.
+	if err := ensure(p, false); err != nil || owner() != p.Owner {
+		t.Fatalf("%v, owner %+v", err, owner())
+	}
+	later := p
+	later.Owner.ClusterUID = "c-2"
+	if err := ensure(later, false); !errors.Is(err, ErrForeignVM) || owner() != p.Owner {
+		t.Errorf("a new cluster took the placeholder of an earlier one: %v, %+v", err, owner())
+	}
+	// A cluster that moved to another management cluster keeps its volumes.
+	if err := ensure(later, true); err != nil || owner() != later.Owner {
+		t.Errorf("%v, owner %+v", err, owner())
+	}
+
+	// On a lost storage: the VM stays for good.
+	if err := c.MarkLostVolumes(t.Context(), testNodes, []string{"san"}, testPH, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.DeletePlaceholder(t.Context(), testPH, testNodes, []string{"san"}, true, removeAll); err != nil || f.vms[p.VMID] == nil {
+		t.Errorf("%v, VMs %v", err, f.vms)
+	}
+	if err := ensure(later, false); err != nil {
+		t.Errorf("a marked placeholder is not recognised: %v", err)
+	}
+}
+
+// Volumes on a VMID without a VM do not show until the placeholder is there: a
+// new cluster must not get them, nor may anyone take them for gone.
+func TestHiddenVolumes(t *testing.T) {
+	f, c := newFakePVE(t)
+	const old = "san:vm-104900-pvc-old"
+	f.volumes[old] = true
+	p := testPH
+	p.Owner = PlaceholderOwner{Tenant: "team-a", TenantUID: "t-1", Cluster: "web", ClusterUID: "c-1"}
+	for i := range 3 {
+		if err := c.EnsurePlaceholder(t.Context(), testNodes, []string{"san"}, p, false); !errors.Is(err, ErrOrphanVolumes) {
+			t.Fatalf("pass %d: %v", i, err)
+		}
+	}
+	if vm := f.vms[p.VMID]; vm == nil || !strings.Contains(vm.tags, TagUnknownVolumes) || strings.Contains(vm.desc, "c-1") {
+		t.Errorf("placeholder %+v", vm)
+	}
+	// A pass that stopped before it had looked is no way around that.
+	f.vms[p.VMID].tags = "kurnik-x7k2p;kurnik-volumes"
+	if err := c.EnsurePlaceholder(t.Context(), testNodes, []string{"san"}, p, false); !errors.Is(err, ErrOrphanVolumes) {
+		t.Error(err)
+	}
+
+	// Nor are the deletion of that cluster, a storage given up as lost, and a
+	// deletion that claims to know better. The same without the first pass.
+	for i, before := range []func(){func() {}, func() { delete(f.vms, p.VMID) }} {
+		before()
+		if _, stay, err := c.DeletePlaceholder(t.Context(), p, testNodes, []string{"san"}, false, removeAll); !errors.Is(err, ErrOrphanVolumes) || stay != nil {
+			t.Errorf("%d: stay %v, %v", i, stay, err)
+		}
+		if err := c.MarkLostVolumes(t.Context(), testNodes, []string{"san"}, p, false); !errors.Is(err, ErrOrphanVolumes) {
+			t.Errorf("%d: %v", i, err)
+		}
+		if err := c.EnsurePlaceholder(t.Context(), testNodes, []string{"san"}, p, true); !errors.Is(err, ErrOrphanVolumes) {
+			t.Errorf("%d: %v", i, err)
+		}
+		if err := c.DeleteThroughPlaceholder(t.Context(), p.VMID, p.Tag, "", old); !errors.Is(err, ErrOrphanVolumes) {
+			t.Errorf("%d: %v", i, err)
+		}
+		if vm := f.vms[p.VMID]; !f.volumes[old] || vm == nil || !strings.Contains(vm.tags, TagUnknownVolumes) || strings.Contains(vm.desc, "c-1") {
+			t.Errorf("%d: placeholder %+v, volumes %v", i, vm, f.volumes)
+		}
+	}
+
+	delete(f.vms, p.VMID)
+	deleted, stay, err := c.DeletePlaceholder(t.Context(), p, testNodes, []string{"san"}, true, func(string) bool { return false })
+	if err != nil || len(deleted) != 0 || len(stay) != 1 || stay[0].VolID != old || f.vms[p.VMID] == nil {
+		t.Errorf("deleted %v, stay %v, %v", deleted, stay, err)
+	}
+}
+
+// While a node is offline nothing tells whether there are such volumes on it, so
+// a cluster's deletion says nothing of whose they are.
+func TestHiddenVolumesOnOfflineNode(t *testing.T) {
+	const old = "pve2/local:vm-104900-pvc-old"
+	p := testPH
+	p.Owner = PlaceholderOwner{Tenant: "team-a", TenantUID: "t-1", Cluster: "web", ClusterUID: "c-1"}
+	for name, pass := range map[string]func(c *Client) error{
+		"deleted": func(c *Client) error {
+			_, stay, err := c.DeletePlaceholder(t.Context(), p, testNodes, []string{"local"}, false, removeAll)
+			if stay != nil {
+				t.Errorf("gives away %v", stay)
+			}
+			return err
+		},
+		"given up as lost": func(c *Client) error {
+			return c.MarkLostVolumes(t.Context(), testNodes, []string{"local"}, p, false)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, c := newFakePVE(t)
+			f.volumes[old] = true
+			f.nodes["pve2"] = false
+			if err := pass(c); err == nil || errors.Is(err, ErrOrphanVolumes) {
+				t.Fatalf("with the node offline: %v", err)
+			}
+			f.nodes["pve2"] = true
+			if err := pass(c); !errors.Is(err, ErrOrphanVolumes) {
+				t.Errorf("with the node back: %v", err)
+			}
+			if vm := f.vms[p.VMID]; !f.volumes[old] || vm == nil || !strings.Contains(vm.tags, TagUnknownVolumes) {
+				t.Errorf("placeholder %+v, volumes %v", vm, f.volumes)
+			}
+		})
+	}
+}
+
+func TestVolumesIn(t *testing.T) {
+	f, c := newFakePVE(t)
+	f.seesAll = true
+	for _, v := range []string{"san:vm-104899-pvc-a", "san:vm-104900-pvc-a", "pve2/local:vm-104901-pvc-a", "san:vm-104902-pvc-a"} {
+		f.volumes[v] = true
+	}
+	res, err := c.Resources(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.VolumesIn(t.Context(), res, testNodes, []string{"san", "local"}, 104900, 104901)
+	if err != nil || len(got) != 2 || got[0].VolID != "san:vm-104900-pvc-a" || got[1].Node != "pve2" {
+		t.Errorf("%+v, %v", got, err)
+	}
+	_, err = c.VolumesIn(t.Context(), res, testNodes, []string{"san", "gone"}, 104900, 104901)
+	if s, ok := errors.AsType[*StorageError](err); !ok || s.Storage != "gone" {
+		t.Errorf("a storage that Proxmox does not have: %v", err)
 	}
 }
 

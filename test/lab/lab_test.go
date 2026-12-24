@@ -505,9 +505,17 @@ spec:
 		!proxmox.IsPlaceholder(*ph, strings.TrimSuffix(prefix, "-")) {
 		t.Errorf("placeholder VM on controller VMID %s: %+v", vmid, ph)
 	}
-	l.retainedVolumeCheck("app", wl)
+	kept := l.retainedVolumeCheck("app", wl)
 	l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
 	l.policiesWereRead("app")
+	if ph := placeholder(); ph == nil {
+		t.Errorf("no placeholder VM %s owns the volume that stays", vmid)
+	}
+	if out := l.must("", "-n", l.ns, "get", "retainedvolumes", "-o", "jsonpath={.items[*].metadata.name}"); out != diskName(kept) {
+		t.Errorf("retained volumes %q, want only %s", out, diskName(kept))
+	}
+	l.forgottenVolumeCheck(kept)
+	l.deleteRetained(kept)
 	if ph := placeholder(); ph != nil {
 		t.Errorf("placeholder VM %s is left after the cluster: %+v", vmid, ph)
 	}
@@ -1245,11 +1253,74 @@ spec:
 func (l *lab) deleteAllClusters() {
 	_, _ = l.kubectl("", "annotate", "cluster", "--all", "-n", l.ns, "--overwrite", controller.AnnotationDeleteRetained+"=true")
 	_, _ = l.kubectl("", "delete", "cluster", "--all", "-n", l.ns, "--wait=true", "--timeout=15m")
+	_, _ = l.kubectl("", "delete", "retainedvolumes", "--all", "-n", l.ns, "--wait=true", "--timeout=5m")
+}
+
+// diskName is a disk's name without its extension, which names its
+// RetainedVolume.
+func diskName(disk string) string { return strings.TrimSuffix(disk, ".raw") }
+
+// deleteRetained expects the disk to have outlived its cluster, and deletes it
+// as the tenant's owner does.
+func (l *lab) deleteRetained(disk string) {
+	l.t.Helper()
+	owner := []string{"--as=e2e-owner", "--as-group=" + l.owners, "-n", l.ns}
+	// Ready means that the operator found the disk on Proxmox; from the start
+	// the condition says so because the cleanup had just listed it.
+	l.must("", append(owner, "wait", "retainedvolume", diskName(disk), "--for=condition=Ready", "--timeout=2m")...)
+	if !l.onProxmox(disk) {
+		l.t.Fatalf("volume %s is not on Proxmox although it was to stay", disk)
+	}
+	l.must("", append(owner, "delete", "retainedvolume", diskName(disk), "--wait=true", "--timeout=5m")...)
+	if l.onProxmox(disk) {
+		l.t.Errorf("volume %s is still on Proxmox after its RetainedVolume was deleted", disk)
+	}
+}
+
+// forgottenVolumeCheck takes the RetainedVolume away and expects a new one, as
+// after a restore of the management cluster from an older backup: the
+// placeholder VM says whose the disk is.
+func (l *lab) forgottenVolumeCheck(disk string) {
+	l.t.Helper()
+	l.must("", "-n", l.ns, "patch", "retainedvolume", diskName(disk), "--type=merge", "-p", `{"metadata":{"finalizers":null}}`)
+	l.must("", "-n", l.ns, "delete", "retainedvolume", diskName(disk), "--wait=true", "--timeout=1m")
+	// Another set of lost storages makes the operator look at once.
+	l.must("", "annotate", "tenant", l.tenant, controller.AnnotationLostStorages+"=no-such-storage")
+	l.eventually("the forgotten volume has a RetainedVolume again", 5*time.Minute, func() string {
+		out, err := l.kubectl("", "-n", l.ns, "get", "retainedvolume", diskName(disk), "-o", "jsonpath={.status.fromClusterName}")
+		if err != nil || out != "app" {
+			return fmt.Sprintf("%q, %v", out, err)
+		}
+		return ""
+	})
+	l.must("", "annotate", "tenant", l.tenant, controller.AnnotationLostStorages+"-")
+}
+
+// onProxmox looks for the disk on the tenant's storage.
+func (l *lab) onProxmox(disk string) bool {
+	l.t.Helper()
+	px := l.proxmoxReader()
+	var nodes []struct{ Node string }
+	if err := px.Get(context.Background(), "/nodes", nil, &nodes); err != nil || len(nodes) == 0 {
+		l.t.Fatalf("listing Proxmox nodes: %v", err)
+	}
+	for _, n := range nodes {
+		var vols []struct{ VolID string }
+		if err := px.Get(context.Background(), "/nodes/"+n.Node+"/storage/"+l.storage+"/content", nil, &vols); err != nil {
+			l.t.Fatalf("listing %s on %s: %v", l.storage, n.Node, err)
+		}
+		for _, v := range vols {
+			if strings.HasSuffix(v.VolID, disk) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // retainedVolumeCheck makes a volume with reclaim policy Retain: deleting the
-// cluster is refused and names it, until the owner agrees to lose it.
-func (l *lab) retainedVolumeCheck(cluster string, wl func(string, ...string) (string, error)) {
+// cluster is refused and names it, until the owner agrees. It returns the disk.
+func (l *lab) retainedVolumeCheck(cluster string, wl func(string, ...string) (string, error)) string {
 	const claim = `apiVersion: v1
 kind: PersistentVolumeClaim
 metadata: {name: e2e-retained}
@@ -1281,6 +1352,7 @@ spec:
 		l.t.Fatalf("deleting a cluster with the retained volume %s: %v\n%s", disk, err, out)
 	}
 	l.must("", append(owner, "annotate", "cluster", cluster, controller.AnnotationDeleteRetained+"=true")...)
+	return disk
 }
 
 // retain gives a PersistentVolume the reclaim policy Retain and returns the

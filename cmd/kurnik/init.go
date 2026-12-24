@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/michalmedvecky/kurnik"
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 	"github.com/michalmedvecky/kurnik/internal/controller"
 	"github.com/michalmedvecky/kurnik/internal/proxmox"
 )
@@ -408,8 +409,10 @@ func (o initOptions) loadLocalImages() error {
 // With mode narrow it also makes the platform user, its ACLs and its token
 // (decision 0030) and returns that token for the operator; stored is the
 // token the operator has now, kept when it is the platform token and works.
+// former are storages that the environment no longer has but tenants still have
+// volumes on: the platform user keeps its grants there.
 func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret string, bootstrap int,
-	mode string, newToken bool, stored func() (string, string)) (string, string, error) {
+	mode string, newToken bool, former []string, stored func() (string, string)) (string, string, error) {
 	ep, err := endpointOf(env, envFile)
 	if err != nil {
 		return "", "", err
@@ -437,7 +440,8 @@ func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret 
 		zone, _ = n["zone"].(string)
 	}
 	templatePool, _ = spec["templatePool"].(string)
-	px.Guard = &proxmox.Guard{Prefix: prefix, SharedStorage: storages, Zone: zone, TemplatePool: templatePool,
+	px.Guard = &proxmox.Guard{Prefix: prefix, SharedStorage: append(slices.Clone(storages), former...),
+		Zone: zone, TemplatePool: templatePool,
 		Install: true}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -490,7 +494,8 @@ func ensureProxmoxInstallation(env map[string]any, envFile, id, tokenID, secret 
 	if err != nil {
 		return "", "", err
 	}
-	scope := proxmox.PlatformScope{Zone: zone, TemplatePool: templatePool, Storages: storages,
+	scope := proxmox.PlatformScope{Zone: zone, TemplatePool: templatePool,
+		Storages:  append(slices.Clone(storages), former...),
 		Bootstrap: proxmox.SharedBootstrapStorages(prefix, ids)}
 	if err := px.EnsurePlatformUser(ctx, prefix, scope); err != nil {
 		return "", "", fmt.Errorf("could not make the platform user %s and its grants on %s: %w; run kurnik init "+
@@ -769,8 +774,17 @@ func (o initOptions) proxmoxAndToken(ctx string, env map[string]any, id, tokenSe
 	if err != nil {
 		return err
 	}
+	tenants, err := output("kubectl", flagContext, ctx, "get", "tenants.kurnik.run", "-o", "json")
+	if err != nil {
+		return fmt.Errorf("listing tenants: %w", err)
+	}
+	former, err := formerStorages([]byte(tenants), env)
+	if err != nil {
+		return err
+	}
 	storeID, storeSecret, err := ensureProxmoxInstallation(env, o.environment, id, tokenID, secret, o.bootstrap,
-		mode, o.newPlatformToken, func() (string, string) { return storedToken(ctx, tokenSecret) })
+		mode, o.newPlatformToken, former,
+		func() (string, string) { return storedToken(ctx, tokenSecret) })
 	if err != nil {
 		return err
 	}
@@ -827,6 +841,30 @@ func platformMode(ctx, asked string) (string, error) {
 		return platformGiven, nil
 	}
 	return platformNarrow, nil
+}
+
+// formerStorages are the storages on which the environment's tenants, given as
+// a list in JSON, may still have volumes although env no longer names them.
+func formerStorages(list []byte, env map[string]any) ([]string, error) {
+	var l kurnikv1.TenantList
+	if err := json.Unmarshal(list, &l); err != nil {
+		return nil, fmt.Errorf("reading the tenants: %w", err)
+	}
+	md, _ := env["metadata"].(map[string]any)
+	spec, _ := env["spec"].(map[string]any)
+	now := strings_(spec["storage"])
+	var out []string
+	for i := range l.Items {
+		if l.Items[i].Spec.EnvironmentName != md["name"] {
+			continue
+		}
+		for _, s := range l.Items[i].Status.Proxmox.VolumeStorages {
+			if !slices.Contains(now, s) && !slices.Contains(out, s) {
+				out = append(out, s)
+			}
+		}
+	}
+	return out, nil
 }
 
 // legacyTenants names the tenants of a tenant list (JSON) made before

@@ -1,4 +1,5 @@
 resources:
 - bases/kurnik.run_etcdsnapshots.yaml
 - bases/kurnik.run_proxmoxenvironments.yaml
+- bases/kurnik.run_retainedvolumes.yaml
 - bases/kurnik.run_tenants.yaml

@@ -44,10 +44,10 @@ import { ReasonAlert } from './common';
 /** What the platform says of the deletion, and what the user has to agree to. */
 interface Look {
   answer: AdmissionAnswer;
-  /** What would be lost, as the platform names it. */
+  /** What would stay, as the platform names it. */
   loss: ReasonedMessage | null;
   /**
-   * The cluster is marked so that its volumes go too ('yes'), or nobody knows
+   * The owner agreed already that volumes stay ('yes'), or nobody knows
    * ('unknown'): then the platform names none, and only a warning is possible.
    */
   marked: 'yes' | 'unknown' | null;
@@ -91,7 +91,7 @@ export function DeleteClusterDialog({
   const [agreed, setAgreed] = useState(false);
   // Why our own agreement could not be taken back.
   const [left, setLeft] = useState<string | null>(null);
-  // How often the user has to read again what would be lost.
+  // How often the user has to read again what would stay.
   const [again, setAgain] = useState(0);
   const warning = useRef<HTMLDivElement>(null);
 
@@ -134,7 +134,7 @@ export function DeleteClusterDialog({
     setAgain(n => n + 1);
   }
 
-  /** Protects the volumes of a cluster that stays. */
+  /** Takes back the agreement for a cluster that stays. */
   async function takeBack() {
     let answer = await agreeToLoseVolumes(namespace, name, false);
     if (answer.unreachable) {
@@ -216,7 +216,7 @@ export function DeleteClusterDialog({
       <DialogContent>
         <Typography paragraph>
           {t(
-            'The cluster, its nodes and their disks are deleted, with every workload and all data stored in the cluster. This cannot be undone. Its quota is freed once the deletion is finished.'
+            'The cluster, its nodes and their disks are deleted, with every workload. Its volumes are deleted too, except those with reclaim policy Retain. This cannot be undone. What is deleted is freed from the quota once the deletion is finished.'
           )}
         </Typography>
         {!look && <LinearProgress sx={{ mb: 2 }} />}
@@ -234,7 +234,7 @@ export function DeleteClusterDialog({
           <>
             <div ref={warning} tabIndex={-1}>
               {again > 0 && (
-                <Alert severity="info">{t('Read what would be lost before you agree.')}</Alert>
+                <Alert severity="info">{t('Read what would stay before you agree.')}</Alert>
               )}
               {loss && <ReasonAlert message={loss} severity="warning" />}
               {marked && (
@@ -243,16 +243,16 @@ export function DeleteClusterDialog({
                   sx={{ my: 1 }}
                   action={
                     <Button color="inherit" size="small" onClick={protectAgain} disabled={busy}>
-                      {t('Protect them again')}
+                      {t('Take the agreement back')}
                     </Button>
                   }
                 >
                   {marked === 'yes'
                     ? t(
-                        'The volumes of this cluster are not protected: it is marked so that volumes to be kept are deleted with it, and the platform does not say which there are.'
+                        'Somebody has already agreed that this cluster may be deleted while some of its volumes stay, and the platform does not say which there are.'
                       )
                     : t(
-                        'Could not find out whether the volumes of this cluster are protected. Volumes to be kept may be deleted with it.'
+                        'Could not find out whether volumes of this cluster stay when it is deleted.'
                       )}
                 </Alert>
               )}
@@ -265,7 +265,7 @@ export function DeleteClusterDialog({
                   disabled={busy}
                 />
               }
-              label={t('Delete all volumes too. I do not need their data.')}
+              label={t('I know that these volumes stay and count against the quota.')}
             />
           </>
         )}
@@ -284,7 +284,7 @@ export function DeleteClusterDialog({
         />
         {left && (
           <Alert severity="error" sx={{ mt: 2 }}>
-            {t('Could not protect the volumes again: {{error}}', { error: left })}
+            {t('Could not take the agreement back: {{error}}', { error: left })}
           </Alert>
         )}
         {result?.error && (

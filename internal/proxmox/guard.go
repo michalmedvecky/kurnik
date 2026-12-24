@@ -101,6 +101,8 @@ const (
 	nodeOnline         = "online"
 	roleDatastoreAdmin = "PVEDatastoreAdmin"
 	paramType          = "type"
+	paramTags          = "tags"
+	paramDescription   = "description"
 	paramGroups        = "groups"
 )
 
@@ -414,7 +416,7 @@ func (g *Guard) whyAppliance(method, p string, params url.Values) string {
 		return fmt.Sprintf("only the tags and notes of VMID %d may change", g.ApplianceVMID)
 	}
 	for k := range params {
-		if k != "tags" && k != "description" {
+		if k != paramTags && k != paramDescription {
 			return fmt.Sprintf("only the tags and notes of VMID %d may change, not %s", g.ApplianceVMID, k)
 		}
 	}
@@ -447,7 +449,7 @@ func (g *Guard) whyImage(method, p string, params url.Values) string {
 		if m[1] == "/template" && method == http.MethodPost {
 			return ""
 		}
-		if m[1] == "/config" && method == http.MethodPut && len(params) == 1 && params.Has("tags") {
+		if m[1] == "/config" && method == http.MethodPut && len(params) == 1 && params.Has(paramTags) {
 			return ""
 		}
 		if m[1] == "/firewall/options" && method == http.MethodPut && len(params) == 2 &&

@@ -86,14 +86,14 @@ func (c *Client) MarkAppliance(ctx context.Context, vm VMRef, note string) error
 	params := url.Values{}
 	tags := strings.FieldsFunc(cfg.Tags, func(r rune) bool { return r == ';' || r == ',' || r == ' ' })
 	if !slices.Contains(tags, ApplianceTag) {
-		params.Set("tags", strings.Join(append(tags, ApplianceTag), ";"))
+		params.Set(paramTags, strings.Join(append(tags, ApplianceTag), ";"))
 	}
 	if note != "" && !strings.Contains(cfg.Description, note) {
 		d := strings.TrimRight(cfg.Description, "\n")
 		if d != "" {
 			d += "\n\n"
 		}
-		params.Set("description", d+note)
+		params.Set(paramDescription, d+note)
 	}
 	if len(params) == 0 {
 		return nil

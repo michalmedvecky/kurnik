@@ -294,15 +294,55 @@ all. The worker goes on once that is put right.
 
 ### A cluster or a tenant's namespace is not deleted: `[VolumesUnknown]`
 
-Deleting a cluster deletes its volumes, so kurnik first asks the cluster
-whether any of them has the reclaim policy `Retain`. Without an answer it
-refuses. Bring the cluster's API back, or agree to lose the volumes, see
+Before a cluster is deleted, kurnik asks it whether any of its volumes has the
+reclaim policy `Retain`. Without an answer it refuses, because then all volumes
+stay and take quota. Bring the cluster's API back, or agree to that, see
 [Delete a cluster](poc-quickstart.md#delete-a-cluster).
 
 If somebody deleted the namespace `tenant-<tenant>` itself, the cluster's
 kubeconfig and machines are gone and it will never answer; the volumes are
-still on Proxmox. Copy what you need from there, then agree. To remove a
+still on Proxmox and stay there, but no `RetainedVolume` can show them in that
+namespace. Copy what you need from there, then agree. To remove a
 tenant, delete its clusters and then the `Tenant`, never the namespace.
+
+### A `Tenant` has the condition `VolumesAccounted` False
+
+`kubectl describe tenant <tenant>` says which of these it is:
+
+- `CannotLook`: a storage or node with volumes of the tenant does not answer.
+  Deleting a cluster or the tenant waits for it. If a node is offline, bring it
+  back, or remove it from the Proxmox cluster if it is lost: its own disks are
+  lost then. Move the placeholder VMs (`kurnik-<ID>-...-volumes`) that were on
+  it to another node first: they have no disks of their own, so an admin moves
+  their files from `/etc/pve/nodes/<lost node>/qemu-server/` to the same folder
+  of a node that runs. If the whole storage is gone for good, see [Retained volumes](poc-quickstart.md#retained-volumes).
+- `UnknownOwner`: Proxmox has volumes or placeholder VMs on the tenant's
+  controller VMIDs, and nothing says that they are this tenant's. That happens
+  when a management cluster was restored without a tenant it once had. Find out
+  whose they are before you delete them on Proxmox.
+
+kurnik's own token sees a volume only while a VM is on the VMID in the volume's
+name. So do not delete a placeholder VM (`kurnik-<ID>-...-volumes`) by hand
+while it owns volumes: without the VM and without a `RetainedVolume`, kurnik
+does not know of them until a cluster gets that VMID.
+
+### An event `PlaceholderBlocked` says that the VMID already owns volumes
+
+kurnik found volumes on the new cluster's controller VMID that it did not know
+of, and gives them to nobody: the placeholder VM gets the tag
+`kurnik-unknown-volumes`. Find out whose the volumes are. When nobody needs
+them, delete them and the VM on Proxmox; the cluster goes on by itself. If the
+cluster is deleted instead, the volumes and the VM stay, and no other cluster
+gets that VMID until an admin has dealt with them.
+
+kurnik looks at the storages of the environment, on nodes that are online. After
+a restore, bring all nodes up before you create clusters.
+
+### A new tenant gets no VMIDs: `VMIDRangeExhausted`
+
+kurnik skips VMIDs on which this installation still has VMs or volumes on
+Proxmox, and does not guess while a storage of the environment cannot be read.
+The message names what is in the way.
 
 ### A volume claim stays Pending
 

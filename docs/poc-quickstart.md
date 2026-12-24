@@ -57,16 +57,17 @@ make docker-build IMG=kurnik-operator:dev
 docker build -t kurnik-console:dev console/
 ```
 
-kurnik carries two patches against the Proxmox provider (CAPMOX), listed in
+kurnik carries three patches against the Proxmox provider (CAPMOX), listed in
 [PATCHES.md](../PATCHES.md): without the first, clusters on Proxmox VE 9.2.31
 and later can get the same VMID; the second turns the firewall on for node
-network devices, which tenant isolation needs. Build that image from the
-release with the patches applied:
+network devices, which tenant isolation needs; the third keeps new nodes from
+being replaced when the Proxmox node is busy. Build that image from the release
+with the patches applied:
 
 ```shell
 git clone --branch v0.9.2 https://github.com/ionos-cloud/cluster-api-provider-proxmox ~/src/capmox
 git -C ~/src/capmox apply ~/src/kurnik/patches/capmox-v0.9.2/*.patch
-docker build -t capmox:v0.9.2-kurnik.3 ~/src/capmox
+docker build -t capmox:v0.9.2-kurnik.4 ~/src/capmox
 ```
 
 ## Node templates
@@ -157,7 +158,7 @@ readable only by you, one line `user@realm!name=secret`, and run:
 ```shell
 kurnik init --environment environment.yaml --token-file token \
   --operator-image kurnik-operator:dev \
-  --capmox-image capmox:v0.9.2-kurnik.3 --load-images
+  --capmox-image capmox:v0.9.2-kurnik.4 --load-images
 ```
 
 `--load-images` copies the two images you built from Docker into the
@@ -527,37 +528,37 @@ workload cluster, then delete the request.
 kubectl -n tenant-<tenant> delete cluster <cluster>
 ```
 
-This deletes the cluster's VMs and all its volumes. When a
-PersistentVolume of the cluster has the reclaim policy `Retain`, kurnik
-refuses with `[RetainedVolumes]` and names the volumes. It refuses with
-`[VolumesUnknown]` when the cluster's API does not answer, because then nobody
-knows. Copy the data you want to keep: kurnik cannot keep a volume without
-its cluster yet. Then agree to the loss, and delete the cluster again:
+This deletes the cluster's VMs and its volumes, except those whose
+PersistentVolume has the reclaim policy `Retain`. These stay as
+[retained volumes](#retained-volumes) and keep counting against the quota, so
+kurnik first refuses with `[RetainedVolumes]` and names them. It refuses with
+`[VolumesUnknown]` when the cluster's API does not answer, because then all
+volumes of the cluster would stay. Agree, and delete the cluster again:
 
 ```shell
 kubectl -n tenant-<tenant> annotate cluster <cluster> \
   kurnik.run/allow-delete-with-retained-volumes=true
 ```
 
-Set the annotation only when you delete the cluster, not in its file in Git:
-while it is there, nothing protects the volumes. If you change your mind,
-remove it (`kurnik.run/allow-delete-with-retained-volumes-`).
+To delete a volume with the cluster, set its PersistentVolume's
+`persistentVolumeReclaimPolicy` to `Delete` before you delete the cluster.
 
 In the web console, **Delete cluster** names the volumes and asks for the same
 agreement. If the deletion then fails, it removes the annotation again, and
 says so when it cannot.
 
-kurnik looks at the PersistentVolumes of the cluster. It does not warn of a
-disk whose PersistentVolume you deleted, nor of volumes that only a
-StatefulSet or a claim keeps: their policy is `Delete`.
+kurnik looks at the PersistentVolumes of the cluster. Volumes that only a
+StatefulSet or a claim keeps are deleted: their policy is `Delete`. A disk
+whose PersistentVolume is gone stays, because nothing says that it may go.
 
 While the cluster goes away, kurnik asks it once more for the reclaim policies
 of its volumes. The event `VolumePoliciesRead` says that it answered, and
 `VolumePoliciesUnknown` that it did not. A cluster whose API is broken
 therefore takes longer to delete: usually up to five minutes, at most 15.
+Without an answer kurnik deletes none of the volumes.
 
 Once the VMs are gone, the cluster stays until kurnik has deleted its
-volumes: the event `VolumesDeleted` lists them, and `VolumeCleanupFailed`
+volumes: the events `VolumesDeleted` and `VolumesRetained` list them, and `VolumeCleanupFailed`
 says why it cannot yet
 (`kubectl -n tenant-<tenant> events --for cluster/<cluster>`). kurnik retries
 by itself. `VolumesNotDeleted` says that kurnik left the volumes alone,
@@ -578,7 +579,7 @@ kubectl -n tenant-<tenant> delete machine <machine>
 
 Deleting the tenant deletes
 its Proxmox pool, user, tokens and network; it waits until the tenant has no
-cluster. With managed monitoring it also deletes the tenant's metrics, rules
+cluster and no [retained volume](#retained-volumes). With managed monitoring it also deletes the tenant's metrics, rules
 and alerting configuration in Mimir, and waits until Mimir has done so (the
 event `MonitoringDataNotDeleted` on the tenant says why it waits; the stored
 metrics themselves go within the next compaction). If Mimir is gone for
@@ -591,6 +592,54 @@ kubectl patch tenant <tenant> --type=json -p '[
   {"op":"test","path":"/metadata/finalizers/<index>","value":"kurnik.run/monitoring-data"},
   {"op":"remove","path":"/metadata/finalizers/<index>"}]'
 ```
+
+### Retained volumes
+
+A volume that outlived its cluster is a `RetainedVolume` in the tenant's
+namespace, named like its disk on Proxmox:
+
+```shell
+kubectl -n tenant-<tenant> get retainedvolumes
+```
+
+The list shows the cluster it is from, the claim that used it, when kurnik
+knows it, and its size. It counts against the tenant's quota. All retained
+volumes of one deleted cluster together take one of the ten controller VMIDs of
+the tenant, so with many of them a new cluster is refused with
+`NoControllerVMID`.
+
+**Deleting a `RetainedVolume` deletes the disk with its data:**
+
+```shell
+kubectl -n tenant-<tenant> delete retainedvolume <name>
+```
+
+`kubectl describe retainedvolume <name>` says why a deletion waits. A tenant is
+not deleted while it has retained volumes. Using a retained volume in another
+cluster is not possible yet; until then an administrator can copy its data on
+Proxmox.
+
+**For the platform administrator.** On Proxmox, a stopped placeholder VM keeps
+owning the disks; its notes name the tenant and the cluster. Leave it there:
+kurnik deletes it with the last disk. A disk without a `RetainedVolume`, for
+example after a restore of the management cluster from an older backup, gets one
+again within about 15 minutes if the notes name this very tenant. What kurnik
+cannot assign, it reports in the `Tenant`'s condition `VolumesAccounted`, and
+does not touch.
+
+When you remove a storage from a tenant or an environment, kurnik keeps looking
+for the tenant's volumes there and counts them against its quota, until the
+storage holds none. If a storage is lost for good, say so, or clusters and
+tenants with volumes there cannot be deleted:
+
+```shell
+kubectl annotate tenant <tenant> kurnik.run/lost-storages=<storage>,<storage>
+```
+
+kurnik then drops the `RetainedVolume`s on it. The VMIDs of clusters that may
+have had volumes there are not used again, should the storage come back: their
+placeholder VMs stay, with the tag `kurnik-lost-volumes`. Delete such a VM on
+Proxmox when you are sure that no volume of it is left.
 
 ### One client ID per tenant
 
@@ -865,7 +914,8 @@ kurnik uninstall --all --token-file token --yes
 ```
 
 It deletes every cluster (their VMs and all their volumes, also those with
-reclaim policy `Retain`), then every tenant (their
+reclaim policy `Retain`), then the volumes retained from clusters deleted
+before, then every tenant (their
 Proxmox pools, users, tokens and networks). With `--all` it then stops the
 operator and deletes what the installation itself keeps on Proxmox, every
 object named `kurnik-<installation ID>-*`: the platform user and its token,

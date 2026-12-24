@@ -1,0 +1,209 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: retainedvolumes.kurnik.run
+spec:
+  group: kurnik.run
+  names:
+    kind: RetainedVolume
+    listKind: RetainedVolumeList
+    plural: retainedvolumes
+    singular: retainedvolume
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.fromClusterName
+      name: From
+      type: string
+    - jsonPath: .status.claimNamespace
+      name: Claim namespace
+      type: string
+    - jsonPath: .status.claimName
+      name: Claim
+      type: string
+    - jsonPath: .status.sizeGiB
+      name: GiB
+      type: integer
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          RetainedVolume is a disk on Proxmox that outlived the cluster it was made in
+          (decision 0045). The operator makes the objects. Deleting one deletes the
+          disk with its data. It counts against the tenant's quota until then, and the
+          cluster's controller VMID stays taken.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          status:
+            description: RetainedVolumeStatus says what the volume is. Only the operator
+              writes it.
+            properties:
+              claimName:
+                type: string
+              claimNamespace:
+                description: |-
+                  claimNamespace and claimName are of the claim that used the volume in
+                  its cluster; empty when that is not known.
+                type: string
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              fromClusterName:
+                description: fromClusterName is the Cluster the volume was made in.
+                type: string
+              fromClusterUID:
+                description: fromClusterUID tells that Cluster from a later one of
+                  the same name.
+                type: string
+              persistentVolume:
+                description: persistentVolume is what else the volume's PersistentVolume
+                  said.
+                properties:
+                  accessModes:
+                    items:
+                      type: string
+                    type: array
+                  attributes:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  fsType:
+                    type: string
+                  mountOptions:
+                    items:
+                      type: string
+                    type: array
+                  name:
+                    type: string
+                  nodeExpandSecret:
+                    description: |-
+                      SecretReference represents a Secret Reference. It has enough information to retrieve secret
+                      in any namespace
+                    properties:
+                      name:
+                        description: name is unique within a namespace to reference
+                          a secret resource.
+                        type: string
+                      namespace:
+                        description: namespace defines the space within which the
+                          secret name must be unique.
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  nodeStageSecret:
+                    description: |-
+                      nodeStageSecret and nodeExpandSecret name the Secrets with the
+                      passphrase of an encrypted volume. kurnik does not keep the passphrase.
+                    properties:
+                      name:
+                        description: name is unique within a namespace to reference
+                          a secret resource.
+                        type: string
+                      namespace:
+                        description: namespace defines the space within which the
+                          secret name must be unique.
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  storageClassName:
+                    type: string
+                  volumeMode:
+                    description: PersistentVolumeMode describes how a volume is intended
+                      to be consumed, either Block or Filesystem.
+                    type: string
+                type: object
+              proxmoxNode:
+                description: |-
+                  proxmoxNode holds the disk of a node-local storage; empty for a
+                  shared one.
+                type: string
+              sizeGiB:
+                description: sizeGiB is what the volume takes from the tenant's quota.
+                type: integer
+              volumeID:
+                description: volumeID is the disk's name on Proxmox, storage:disk.
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -98,6 +98,8 @@ type TenantReconciler struct {
 		Uncovered(ctx context.Context, except string, subnets []string) ([]string, error)
 	}
 
+	tenantTimes
+
 	// Wake reconciles the Tenant it carries; see Waker.
 	Wake chan event.GenericEvent
 }
@@ -164,19 +166,9 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 	}
 
-	if t.Status.Proxmox.VMIDRange == nil {
-		rng, err := r.allocateVMIDs(ctx, &env, &t)
-		if err != nil {
-			return r.fail(ctx, &t, "ProxmoxReady", "VMIDRangeExhausted", err)
-		}
-		t.Status.Proxmox.VMIDRange = rng
-		t.Status.Proxmox.MachineVMIDs = &kurnikv1.Range{Start: rng.Start, End: rng.End - controllerVMIDs}
-		t.Status.Proxmox.ControllerVMIDs = &kurnikv1.Range{Start: rng.End - controllerVMIDs + 1, End: rng.End}
-		if err := r.Status().Update(ctx, &t); err != nil {
-			return ctrl.Result{}, err
-		}
+	if res, err := r.ensureVMIDs(ctx, px, inst, &env, &t); res != nil || err != nil {
+		return orZero(res), err
 	}
-
 	if err := r.bootstrapStorage(ctx, px, inst, &env, &t); err != nil {
 		return r.fail(ctx, &t, "ProxmoxReady", "NoBootstrapStorage", err)
 	}
@@ -247,6 +239,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		setCond(&t.Status.Conditions, t.Generation, ConditionWithinQuota, true, "WithinQuota", "")
 	}
 	measureTenant(ctx, px, &env, &t, plan.Pool(), time.Now())
+	accounted := r.setVolumesAccounted(ctx, px, inst, &env, &t, time.Now())
 	t.Status.Proxmox.Pool = plan.Pool()
 	t.Status.Proxmox.User = statusUser(plan)
 	t.Status.Proxmox.Vnet = st.Bridge
@@ -261,6 +254,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.Status().Update(ctx, &t); err != nil {
 		return ctrl.Result{}, err
 	}
+	accounted()
 	return ctrl.Result{RequeueAfter: min(next, tenantRequeue(&t, time.Now()))}, nil
 }
 
@@ -282,7 +276,7 @@ func (r *TenantReconciler) deleteWithPlan(ctx context.Context, t *kurnikv1.Tenan
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	return r.delete(ctx, t, px, plan, ns)
+	return r.delete(ctx, t, px, plan, inst, env, ns)
 }
 
 // statusUser is the tenant's one user for its status, or "" for a tenant
@@ -341,7 +335,8 @@ func tenantPlan(inst Installation, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1
 	return p
 }
 
-func (r *TenantReconciler) delete(ctx context.Context, t *kurnikv1.Tenant, px *proxmox.Client, plan proxmox.TenantPlan, ns string) (ctrl.Result, error) {
+func (r *TenantReconciler) delete(ctx context.Context, t *kurnikv1.Tenant, px *proxmox.Client, plan proxmox.TenantPlan,
+	inst Installation, env *kurnikv1.ProxmoxEnvironment, ns string) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(t, FinalizerProxmox) {
 		return ctrl.Result{}, nil
 	}
@@ -358,6 +353,33 @@ func (r *TenantReconciler) delete(ctx context.Context, t *kurnikv1.Tenant, px *p
 		_, _ = r.fail(ctx, t, "Ready", "DeletionBlocked",
 			fmt.Errorf("the tenant still has %d cluster(s): %s; delete them first", n, strings.Join(names, ", ")))
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+	}
+	var volumes kurnikv1.RetainedVolumeList
+	if err := uncached(r.APIReader, r.Client).List(ctx, &volumes, client.InNamespace(ns)); err != nil {
+		return ctrl.Result{}, err
+	}
+	if n := len(volumes.Items); n > 0 {
+		names := make([]string, 0, n)
+		for i := range volumes.Items {
+			names = append(names, volumes.Items[i].Name)
+		}
+		_, _ = r.fail(ctx, t, "Ready", "DeletionBlocked", fmt.Errorf("the tenant still has %d retained volume(s): %s; "+
+			"copy the data you need, then delete them: kubectl -n %s delete retainedvolumes --all", n, listed(names), ns))
+		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+	}
+	// Proxmox may have volumes that no object names.
+	acc, err := r.accountVolumes(ctx, px, inst, env, t, time.Now())
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "looking for the volumes of a tenant to delete", "tenant", t.Name)
+		_, _ = r.fail(ctx, t, "Ready", "DeletionBlocked", errors.New(cannotLook(t, err)))
+		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+	}
+	if len(acc.made) > 0 {
+		return ctrl.Result{RequeueAfter: time.Second}, nil // blocked by them, as above
+	}
+	if len(acc.unclaimed) > 0 {
+		_, _ = r.fail(ctx, t, "Ready", "DeletionBlocked", errors.New(acc.problem()))
+		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 	if err := px.DeleteTenant(ctx, plan); err != nil {
 		res, _ := r.fail(ctx, t, "Ready", "DeletionBlocked", fmt.Errorf("removing the tenant from Proxmox: %w", err))
@@ -388,8 +410,40 @@ func (r *TenantReconciler) delete(ctx context.Context, t *kurnikv1.Tenant, px *p
 	return ctrl.Result{}, r.Update(ctx, t)
 }
 
-// allocateVMIDs gives the tenant the lowest free slot of the environment's range.
-func (r *TenantReconciler) allocateVMIDs(ctx context.Context, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) (*kurnikv1.Range, error) {
+// ensureVMIDs gives a new tenant its VMIDs, and writes down where its volumes
+// may be. A result means that it cannot go on.
+func (r *TenantReconciler) ensureVMIDs(ctx context.Context, px volumeAccountAPI, inst Installation, env *kurnikv1.ProxmoxEnvironment,
+	t *kurnikv1.Tenant) (*ctrl.Result, error) {
+	changed := rememberVolumePlaces(t, env)
+	if t.Status.Proxmox.VMIDRange == nil {
+		rng, err := r.allocateVMIDs(ctx, px, inst, env, t)
+		if err != nil {
+			res, err := r.fail(ctx, t, "ProxmoxReady", "VMIDRangeExhausted", err)
+			return &res, err
+		}
+		t.Status.Proxmox.VMIDRange = rng
+		t.Status.Proxmox.MachineVMIDs = &kurnikv1.Range{Start: rng.Start, End: rng.End - controllerVMIDs}
+		t.Status.Proxmox.ControllerVMIDs = &kurnikv1.Range{Start: rng.End - controllerVMIDs + 1, End: rng.End}
+		changed = true
+	}
+	if !changed {
+		return nil, nil
+	}
+	return nil, r.Status().Update(ctx, t)
+}
+
+func orZero(res *ctrl.Result) ctrl.Result {
+	if res == nil {
+		return ctrl.Result{}
+	}
+	return *res
+}
+
+// allocateVMIDs gives the tenant the lowest free slot of the environment's
+// range in which this installation has left nothing on Proxmox: after a
+// restore of the management cluster a tenant may be missing here while its VMs
+// and volumes are still there.
+func (r *TenantReconciler) allocateVMIDs(ctx context.Context, px volumeAccountAPI, inst Installation, env *kurnikv1.ProxmoxEnvironment, t *kurnikv1.Tenant) (*kurnikv1.Range, error) {
 	size := env.Spec.VMIDsPerTenant
 	if size <= controllerVMIDs {
 		size = 100
@@ -405,6 +459,15 @@ func (r *TenantReconciler) allocateVMIDs(ctx context.Context, env *kurnikv1.Prox
 		}
 	}
 	slices.SortFunc(used, func(a, b kurnikv1.Range) int { return a.Start - b.Start })
+	res, err := px.Resources(ctx)
+	if err != nil {
+		return nil, err
+	}
+	vols, err := px.VolumesIn(ctx, res, environmentNodes(env), env.Spec.Storage, env.Spec.VMIDRange.Start, env.Spec.VMIDRange.End)
+	if err != nil {
+		return nil, fmt.Errorf("a new tenant must not get the VMIDs of volumes that are still on Proxmox, and these could not be listed: %w", err)
+	}
+	var left []string
 	for start := env.Spec.VMIDRange.Start; start+size-1 <= env.Spec.VMIDRange.End; start += size {
 		free := true
 		for _, u := range used {
@@ -413,9 +476,19 @@ func (r *TenantReconciler) allocateVMIDs(ctx context.Context, env *kurnikv1.Prox
 				break
 			}
 		}
-		if free {
-			return &kurnikv1.Range{Start: start, End: start + size - 1}, nil
+		if !free {
+			continue
 		}
+		if what := vmidLeftovers(res, vols, installationTag(inst.ID), start, start+size-1); what != "" {
+			left = append(left, what)
+			continue
+		}
+		return &kurnikv1.Range{Start: start, End: start + size - 1}, nil
+	}
+	if len(left) > 0 {
+		return nil, fmt.Errorf("no free range of %d VMIDs left in %d-%d: no tenant has the VMIDs of %s, but they are still on Proxmox; "+
+			"find out whose they are and delete them there, or enlarge the environment's vmidRange",
+			size, env.Spec.VMIDRange.Start, env.Spec.VMIDRange.End, listed(left))
 	}
 	return nil, fmt.Errorf("no free range of %d VMIDs left in %d-%d; enlarge the environment's vmidRange", size, env.Spec.VMIDRange.Start, env.Spec.VMIDRange.End)
 }
@@ -604,6 +677,10 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 			{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: read},
 			// The stored backups of their clusters (decision 0039).
 			{APIGroups: []string{kurnikv1.GroupVersion.Group}, Resources: []string{"etcdsnapshots"}, Verbs: read},
+			// Volumes that outlived their cluster (decision 0045). Deleting
+			// the object deletes the data; the status is the operator's.
+			{APIGroups: []string{kurnikv1.GroupVersion.Group}, Resources: []string{"retainedvolumes"},
+				Verbs: append(slices.Clone(read), "delete")},
 		}
 		return nil
 	}); err != nil {
@@ -797,7 +874,7 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// cluster controller's usage patches, do not need Proxmox calls. It
 	// requeues itself every ten minutes for the measurement.
 	b := ctrl.NewControllerManagedBy(mgr).
-		For(&kurnikv1.Tenant{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(&kurnikv1.Tenant{}, builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, lostStoragesChanged))).
 		Watches(&corev1.Secret{}, secretToTenant).
 		// hostAccess reaches every tenant's firewall at once.
 		// So does a change of the environment's FirewallOn, which decides
