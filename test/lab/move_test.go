@@ -169,6 +169,7 @@ spec:
 	go func() { app <- silencesOf(newConnections(), "http://"+address["roll"], stop) }()
 	announced := make(chan string)
 	go func() { announced <- announcements(wl, stop) }()
+	note("silence", "a trial, nothing is silent\n"+lookAtAddress(address["roll"], wl))
 	go explainSilences(address["roll"], wl, stop)
 	endpoint := l.jsonpath("-n", l.ns, "get", "cluster", moveName, "-o", "jsonpath={.spec.controlPlaneEndpoint.host}")
 	go func() { api <- longestAPISilence("https://"+endpoint+":6443/readyz", stop) }()
