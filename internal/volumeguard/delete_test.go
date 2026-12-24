@@ -53,7 +53,7 @@ func TestDeletions(t *testing.T) {
 	key := client.ObjectKey{Namespace: "tenant-a", Name: DeletionName(id)}
 	exists := true
 	cl := fake.NewClientBuilder().WithScheme(s).Build()
-	d := &Deletions{K8s: cl, Namespace: "tenant-a", Cluster: "web", Nodes: []string{"pve1"},
+	d := &Deletions{K8s: cl, Namespace: "tenant-a", Cluster: "web", ClusterUID: "uid-web", Nodes: []string{"pve1"},
 		Exists: func(context.Context, string) (bool, error) { return exists, nil }}
 
 	// A volume that is there: the guard asks and the provisioner retries.
@@ -64,7 +64,7 @@ func TestDeletions(t *testing.T) {
 	if err := cl.Get(ctx, key, &cm); err != nil {
 		t.Fatalf("no request: %v", err)
 	}
-	if cm.Data[KeyVolumeID] != id || cm.Labels[LabelVolumeDelete] != "web" {
+	if cm.Data[KeyVolumeID] != id || cm.Labels[LabelVolumeDelete] != "web" || cm.Data[KeyClusterUID] != "uid-web" {
 		t.Errorf("request = %+v", cm)
 	}
 	// Asking again keeps the one request.

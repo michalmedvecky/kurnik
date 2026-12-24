@@ -1076,7 +1076,15 @@ func (r *EtcdRestoreReconciler) disks(ctx context.Context, c *unstructured.Unstr
 	if err != nil {
 		return nil, err
 	}
-	return px.OwnedVolumes(ctx, searchedNodes(t, env), searchedStorages(t, env), vmid)
+	disks, err := px.OwnedVolumes(ctx, searchedNodes(t, env), searchedStorages(t, env), vmid)
+	if err != nil {
+		return nil, err
+	}
+	taken, err := volumesIn(ctx, r.Client, c)
+	for i := range taken {
+		disks = append(disks, handleOf("", &taken[i])[1:])
+	}
+	return disks, err
 }
 
 // enter writes the next phase.

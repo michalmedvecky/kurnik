@@ -18,6 +18,7 @@ package etcdsnapshot
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 )
@@ -72,13 +74,13 @@ func TestObjects(t *testing.T) {
 	if v, err := Volumes(ctx, config, "d"); err != nil || !slices.Equal(v, []string{"r/n/s/vm-1-pvc", "r/n/s/vm-1-kept"}) {
 		t.Errorf("volumes %v, %v", v, err)
 	}
-	if v, err := RetainedDisks(ctx, config, "d", "vm-1-", 9); err != nil || !slices.Equal(v, []string{"vm-1-first", "vm-1-kept"}) {
+	if v, err := RetainedDisks(ctx, config, "d", named("vm-1-"), 9); err != nil || !slices.Equal(v, []string{"vm-1-first", "vm-1-kept"}) {
 		t.Errorf("retained disks %v, %v", v, err)
 	}
-	if v, err := RetainedDisks(ctx, config, "d", "vm-1-", 1); err != nil || !slices.Equal(v, []string{"vm-1-first"}) {
+	if v, err := RetainedDisks(ctx, config, "d", named("vm-1-"), 1); err != nil || !slices.Equal(v, []string{"vm-1-first"}) {
 		t.Errorf("at most one retained disk: %v, %v", v, err)
 	}
-	if v, err := RetainedDisks(ctx, config, "d", "vm-2-", 9); err != nil || len(v) != 0 {
+	if v, err := RetainedDisks(ctx, config, "d", named("vm-2-"), 9); err != nil || len(v) != 0 {
 		t.Errorf("another cluster's retained disks: %v, %v", v, err)
 	}
 	for name, ok := range map[string]bool{"web-1": true, "gone": true, "kept": false, "../../namespaces/kube-system": false} {
@@ -88,6 +90,39 @@ func TestObjects(t *testing.T) {
 	}
 	if len(deleted) != 3 {
 		t.Errorf("deletions %v", deleted)
+	}
+}
+
+// named wants the disks whose name starts with prefix.
+func named(prefix string) func(string) bool {
+	return func(handle string) bool { return strings.HasPrefix(handle[strings.LastIndex(handle, "/")+1:], prefix) }
+}
+
+func TestCreateVolume(t *testing.T) {
+	status := http.StatusCreated
+	var got corev1.PersistentVolume
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/persistentvolumes" {
+			t.Errorf("%s %s", r.Method, r.URL)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+	v := &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "db"}}
+	config := &rest.Config{Host: srv.URL}
+	if err := CreateVolume(t.Context(), config, v); err != nil || got.Name != "db" || got.Kind != "PersistentVolume" {
+		t.Errorf("%v, sent %+v", err, got)
+	}
+	status = http.StatusConflict
+	if err := CreateVolume(t.Context(), config, v); !errors.Is(err, ErrNameTaken) {
+		t.Error(err)
+	}
+	status = http.StatusUnprocessableEntity
+	if err := CreateVolume(t.Context(), config, v); err == nil || errors.Is(err, ErrNameTaken) {
+		t.Error(err)
 	}
 }
 
@@ -123,7 +158,7 @@ func TestHostileLists(t *testing.T) {
 		for what, f := range map[string]func() error{
 			"nodes":   func() error { _, err := Nodes(t.Context(), config); return err },
 			"volumes": func() error { _, err := Volumes(t.Context(), config, "d"); return err },
-			"disks":   func() error { _, err := RetainedDisks(t.Context(), config, "d", "vm-1-", 9); return err },
+			"disks":   func() error { _, err := RetainedDisks(t.Context(), config, "d", named("vm-1-"), 9); return err },
 		} {
 			var err error
 			if heap := peakHeap(func() { err = f() }); err == nil || heap > 96 {
@@ -136,7 +171,7 @@ func TestHostileLists(t *testing.T) {
 		_, _ = io.WriteString(w, `{"metadata":{"continue":"more"},"items":[]}`)
 	}))
 	defer endless.Close()
-	if _, err := RetainedDisks(t.Context(), &rest.Config{Host: endless.URL}, "d", "vm-1-", 9); err == nil {
+	if _, err := RetainedDisks(t.Context(), &rest.Config{Host: endless.URL}, "d", named("vm-1-"), 9); err == nil {
 		t.Error("a list without an end was read to its end")
 	}
 	// Names as large as a page, one on each. What is kept is what counts:
@@ -150,7 +185,7 @@ func TestHostileLists(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	disks, err := RetainedDisks(t.Context(), &rest.Config{Host: large.URL}, "d", "vm-1-", 60)
+	disks, err := RetainedDisks(t.Context(), &rest.Config{Host: large.URL}, "d", named("vm-1-"), 60)
 	runtime.GC()
 	runtime.ReadMemStats(&after)
 	if err != nil || len(disks) != 60 || len(disks[0]) != maxDiskName {

@@ -22,6 +22,17 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
+// RetainedVolumeSpec is what the tenant's owner says about the volume.
+type RetainedVolumeSpec struct {
+	// clusterName is the Cluster of this namespace that may use the volume;
+	// empty for none. kurnik makes a PersistentVolume for it there. When the
+	// name changes, the volume is first detached from the cluster it was in.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$`
+	ClusterName string `json:"clusterName,omitempty"`
+}
+
 // RetainedVolumeStatus says what the volume is. Only the operator writes it.
 type RetainedVolumeStatus struct {
 	// +optional
@@ -48,6 +59,22 @@ type RetainedVolumeStatus struct {
 	ClaimNamespace string `json:"claimNamespace,omitempty"`
 	// +optional
 	ClaimName string `json:"claimName,omitempty"`
+	// clusterName and clusterUID are of the Cluster that has the volume now.
+	// Only its pods can use it.
+	// +optional
+	ClusterName string `json:"clusterName,omitempty"`
+	// clusterUID tells that Cluster from a later one of the same name.
+	// +optional
+	ClusterUID types.UID `json:"clusterUID,omitempty"`
+	// takenGeneration is the generation of the object with which that Cluster,
+	// or the last one, got the volume. A later Cluster of the same name does
+	// not get it with the same one.
+	// +optional
+	TakenGeneration int64 `json:"takenGeneration,omitempty"`
+	// releasingSince is set while the volume leaves the Cluster that has it:
+	// no pod can start to use it any more.
+	// +optional
+	ReleasingSince *metav1.Time `json:"releasingSince,omitempty"`
 	// persistentVolume is what else the volume's PersistentVolume said.
 	// +optional
 	PersistentVolume *RetainedPersistentVolume `json:"persistentVolume,omitempty"`
@@ -85,17 +112,20 @@ type RetainedPersistentVolume struct {
 // +kubebuilder:printcolumn:name="Claim namespace",type=string,JSONPath=`.status.claimNamespace`
 // +kubebuilder:printcolumn:name="Claim",type=string,JSONPath=`.status.claimName`
 // +kubebuilder:printcolumn:name="GiB",type=integer,JSONPath=`.status.sizeGiB`
+// +kubebuilder:printcolumn:name="Cluster",type=string,JSONPath=`.status.clusterName`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // RetainedVolume is a disk on Proxmox that outlived the cluster it was made in
-// (decision 0045). The operator makes the objects. Deleting one deletes the
+// (decision 0045), and that another cluster of the tenant may use. The operator
+// makes the objects. Deleting one deletes the
 // disk with its data. It counts against the tenant's quota until then, and the
 // cluster's controller VMID stays taken.
 type RetainedVolume struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
+	Spec   RetainedVolumeSpec   `json:"spec,omitempty"`
 	Status RetainedVolumeStatus `json:"status,omitempty"`
 }
 

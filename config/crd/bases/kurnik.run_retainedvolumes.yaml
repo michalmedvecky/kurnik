@@ -27,6 +27,9 @@ spec:
     - jsonPath: .status.sizeGiB
       name: GiB
       type: integer
+    - jsonPath: .status.clusterName
+      name: Cluster
+      type: string
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
@@ -38,7 +41,8 @@ spec:
       openAPIV3Schema:
         description: |-
           RetainedVolume is a disk on Proxmox that outlived the cluster it was made in
-          (decision 0045). The operator makes the objects. Deleting one deletes the
+          (decision 0045), and that another cluster of the tenant may use. The operator
+          makes the objects. Deleting one deletes the
           disk with its data. It counts against the tenant's quota until then, and the
           cluster's controller VMID stays taken.
         properties:
@@ -59,6 +63,19 @@ spec:
             type: string
           metadata:
             type: object
+          spec:
+            description: RetainedVolumeSpec is what the tenant's owner says about
+              the volume.
+            properties:
+              clusterName:
+                description: |-
+                  clusterName is the Cluster of this namespace that may use the volume;
+                  empty for none. kurnik makes a PersistentVolume for it there. When the
+                  name changes, the volume is first detached from the cluster it was in.
+                maxLength: 63
+                pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$
+                type: string
+            type: object
           status:
             description: RetainedVolumeStatus says what the volume is. Only the operator
               writes it.
@@ -69,6 +86,15 @@ spec:
                 description: |-
                   claimNamespace and claimName are of the claim that used the volume in
                   its cluster; empty when that is not known.
+                type: string
+              clusterName:
+                description: |-
+                  clusterName and clusterUID are of the Cluster that has the volume now.
+                  Only its pods can use it.
+                type: string
+              clusterUID:
+                description: clusterUID tells that Cluster from a later one of the
+                  same name.
                 type: string
               conditions:
                 items:
@@ -195,8 +221,21 @@ spec:
                   proxmoxNode holds the disk of a node-local storage; empty for a
                   shared one.
                 type: string
+              releasingSince:
+                description: |-
+                  releasingSince is set while the volume leaves the Cluster that has it:
+                  no pod can start to use it any more.
+                format: date-time
+                type: string
               sizeGiB:
                 description: sizeGiB is what the volume takes from the tenant's quota.
+                type: integer
+              takenGeneration:
+                description: |-
+                  takenGeneration is the generation of the object with which that Cluster,
+                  or the last one, got the volume. A later Cluster of the same name does
+                  not get it with the same one.
+                format: int64
                 type: integer
               volumeID:
                 description: volumeID is the disk's name on Proxmox, storage:disk.

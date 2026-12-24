@@ -43,6 +43,8 @@ const (
 	LabelVolumeDelete = "kurnik.run/volume-delete"
 	// KeyVolumeID holds the CSI volume ID to delete.
 	KeyVolumeID = "volumeID"
+	// KeyClusterUID holds the UID of the Cluster whose guard asked.
+	KeyClusterUID = "clusterUID"
 	// AnnotationRefused says why the operator does not delete the volume.
 	AnnotationRefused = "kurnik.run/refused"
 )
@@ -77,6 +79,8 @@ type Deletions struct {
 	Namespace string
 	// Cluster is the cluster whose guard this is.
 	Cluster string
+	// ClusterUID tells it from another cluster of that name.
+	ClusterUID string
 	// Nodes are the environment's nodes: a zone in a volume ID must be one.
 	Nodes []string
 	// Exists reports whether a volume is on Proxmox.
@@ -109,7 +113,7 @@ func (d *Deletions) Delete(ctx context.Context, id string) error {
 		cm = corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: d.Namespace, Name: name,
 				Labels: map[string]string{LabelVolumeDelete: d.Cluster}},
-			Data: map[string]string{KeyVolumeID: id},
+			Data: map[string]string{KeyVolumeID: id, KeyClusterUID: d.ClusterUID},
 		}
 		if err := d.K8s.Create(ctx, &cm); err != nil && !apierrors.IsAlreadyExists(err) {
 			return status.Errorf(codes.Unavailable, "kurnik's volume guard cannot ask for the deletion of %s: %v", id, err)

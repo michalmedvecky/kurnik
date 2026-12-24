@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -41,6 +42,18 @@ func TestTenantMetricsReaderRole(t *testing.T) {
 	r := &TenantReconciler{Client: cl}
 	if err := r.ensureOwnerRBAC(ctx, tenant, "tenant-team-a"); err != nil {
 		t.Fatal(err)
+	}
+
+	// Owners say which cluster has a retained volume, and may delete it.
+	var owner rbacv1.Role
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: "tenant-team-a", Name: "kurnik:tenant-owner"}, &owner); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(owner.Rules, func(p rbacv1.PolicyRule) bool {
+		return slices.Equal(p.Resources, []string{"retainedvolumes"}) && slices.Contains(p.Verbs, "patch") &&
+			slices.Contains(p.Verbs, "delete") && !slices.Contains(p.Verbs, "create")
+	}) {
+		t.Errorf("owners' rights: %+v", owner.Rules)
 	}
 
 	var role rbacv1.ClusterRole
