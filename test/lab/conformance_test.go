@@ -113,8 +113,9 @@ spec:
 	}
 	measured(t, "conformance of %s %s: %d passed, %d failed, %d skipped, %s", l.jsonpath("-n", l.ns, "get", "cluster", cluster,
 		"-o", "jsonpath={.spec.topology.classRef.name}"), version, passed, len(failed), len(skipped), time.Since(start).Round(time.Minute))
-	for _, name := range failed {
-		t.Errorf("conformance test failed: %s", name)
+	for _, f := range failed {
+		t.Errorf("conformance test failed: %s", f.name)
+		note("conformance", f.name+"\n"+f.why)
 	}
 	// Nothing here asks to skip a conformance test: it skipped itself, or never ran.
 	for _, name := range skipped {
@@ -131,18 +132,19 @@ spec:
 
 func tail(s string, n int) string { return s[max(0, len(s)-n):] }
 
-// oneLine is the end of a text, on one line: the CI's report leaves out most
-// lines of a message.
-func oneLine(s string, n int) string { return tail(strings.Join(strings.Fields(s), " "), n) }
+func head(s string, n int) string { return s[:min(n, len(s))] }
+
+type failedTest struct{ name, why string }
 
 type junitFailure struct {
 	Message string `xml:"message,attr"`
 	Text    string `xml:",chardata"`
 }
 
-// junitResults reads how many conformance tests passed and the names of those
-// that did not, the failed ones with their message and the end of their log. The file lists every other test of Kubernetes as skipped.
-func junitResults(path string) (passed int, skipped, failed []string, err error) {
+// junitResults reads how many conformance tests passed and which of
+// them did not, the failed ones with their message and the end of their log.
+// The file lists every other test of Kubernetes as skipped.
+func junitResults(path string) (passed int, skipped []string, failed []failedTest, err error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return 0, nil, nil, err
@@ -170,7 +172,7 @@ func junitResults(path string) (passed int, skipped, failed []string, err error)
 				if why == nil {
 					why = c.Error
 				}
-				failed = append(failed, fmt.Sprintf("%s\n  %s\n  %s", c.Name, oneLine(why.Message+" "+why.Text, 1200), oneLine(c.Log, 2000)))
+				failed = append(failed, failedTest{c.Name, head(why.Message+"\n"+why.Text, 1300) + "\n...\n" + tail(c.Log, 2200)})
 			case !strings.Contains(c.Name, "[Conformance]"):
 			case c.Skipped != nil:
 				skipped = append(skipped, c.Name)
