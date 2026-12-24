@@ -416,6 +416,9 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 			}
 			r.event(c, "VolumesNotDeleted", fmt.Sprintf("kurnik deleted no volumes: %v. Nothing says that they are this "+
 				"cluster's. A platform administrator finds out whose they are.", err))
+		case apierrors.IsConflict(err):
+			// Somebody changed a RetainedVolume just now: look at it again.
+			return ctrl.Result{RequeueAfter: policiesRetry}, nil
 		case err != nil:
 			// The cluster stays until its volumes are gone, so say why
 			// (issue #78): the owner sees the events, not the operator log.

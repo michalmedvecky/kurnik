@@ -468,10 +468,15 @@ func TestDeletionOfTakenVolume(t *testing.T) {
 		leaving bool
 		status  int
 		away    bool // the owner takes it away while the cluster is asked
-		deleted bool
-		retried bool
+		// The owner has taken it away, and kurnik did not see to that yet.
+		awayBefore bool
+		busy       bool
+		deleted    bool
+		retried    bool
 	}{
 		"taken away meanwhile":   {uid: "uid-web", policy: "Delete", away: true, retried: true},
+		"taken away before":      {uid: "uid-web", policy: "Delete", awayBefore: true},
+		"others are asked":       {uid: "uid-web", policy: "Delete", busy: true},
 		"says Delete":            {uid: "uid-web", policy: "Delete", deleted: true},
 		"says Retain by now":     {uid: "uid-web", policy: "Retain"},
 		"no volume names it":     {uid: "uid-web"},
@@ -492,24 +497,63 @@ func TestDeletionOfTakenVolume(t *testing.T) {
 				w.exists = []string{inCluster("db", tc.policy, "")}
 			}
 			w.status = tc.status
+			if tc.awayBefore {
+				w.want("other")
+			}
+			if tc.busy {
+				w.r.Volumes.waiting[w.key.Namespace] = maxWaiting
+			}
 			if tc.away {
 				w.onAsk = func() { w.want("other") }
 			}
 			cm := w.request(tc.uid)
 			r := &VolumeDeletionReconciler{Client: w.cl, Live: w.cl, Recorder: record.NewFakeRecorder(10), Volumes: w.r.Volumes,
 				Proxmox: func(context.Context, *kurnikv1.ProxmoxEnvironment) (VolumeAPI, error) { return w.px, nil }}
-			_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cm)})
+			res, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cm)})
 			if (err != nil) != tc.retried || (len(w.px.fakeVolumes.deleted) == 1) != tc.deleted {
 				t.Fatalf("%v, deleted %v", err, w.px.fakeVolumes.deleted)
 			}
 			// Done or void, it does not stand in the way of a later one.
-			if err := w.cl.Get(t.Context(), client.ObjectKeyFromObject(cm), cm); apierrors.IsNotFound(err) == tc.retried {
+			if err := w.cl.Get(t.Context(), client.ObjectKeyFromObject(cm), cm); apierrors.IsNotFound(err) == (tc.retried || tc.busy) || tc.busy != (res.RequeueAfter > 0) {
 				t.Errorf("the request: %v", err)
 			}
 			if v := w.volume(); v.DeletionTimestamp.IsZero() == tc.deleted {
 				t.Errorf("the object is deleted: %v", v.DeletionTimestamp)
 			}
 		})
+	}
+}
+
+// staleVolumes is a cache that has not heard yet that the owner took the
+// volume away.
+type staleVolumes struct {
+	client.Client
+	cluster string
+}
+
+func (s staleVolumes) List(ctx context.Context, l client.ObjectList, opts ...client.ListOption) error {
+	err := s.Client.List(ctx, l, opts...)
+	if vs, ok := l.(*kurnikv1.RetainedVolumeList); ok {
+		for i := range vs.Items {
+			vs.Items[i].Spec.ClusterName = s.cluster
+			vs.Items[i].ResourceVersion = "1"
+		}
+	}
+	return err
+}
+
+func TestVolumeTakenAwayUnseen(t *testing.T) {
+	w := newUseWorld(t)
+	w.want("web")
+	w.expect("uid-web", "InCluster")
+	w.want("other")
+	r := &ClusterControllersReconciler{Client: staleVolumes{w.cl, "web"}}
+	says := &VolumePolicies{Answered: true, Disks: map[string]DiskPolicy{keptVolume: {Delete: true}}}
+	if _, err := r.settleTaken(t.Context(), w.cluster(), says); !apierrors.IsConflict(err) {
+		t.Errorf("%v", err)
+	}
+	if !w.volume().DeletionTimestamp.IsZero() {
+		t.Error("deleted a volume that its owner has just taken away")
 	}
 }
 

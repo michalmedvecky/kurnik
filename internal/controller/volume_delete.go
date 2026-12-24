@@ -195,6 +195,16 @@ func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, cluster
 	if err := r.stands(ctx, ns, cluster, uid); err != nil {
 		return err
 	}
+	if kept != nil {
+		var now kurnikv1.RetainedVolume
+		if err := r.Live.Get(ctx, client.ObjectKeyFromObject(kept), &now); err != nil {
+			return err
+		}
+		if now.ResourceVersion != kept.ResourceVersion {
+			// The owner may have taken it away.
+			return fmt.Errorf("RetainedVolume %s has changed meanwhile", kept.Name)
+		}
+	}
 	// Through the cluster's placeholder VM, the volume's owner: that needs
 	// no right on the whole storage (decision 0030, point 3).
 	if err := px.DeleteThroughPlaceholder(ctx, d.owner, installationTag(inst.ID), d.node, d.volid); err != nil {
@@ -237,14 +247,6 @@ func (r *VolumeDeletionReconciler) taken(ctx context.Context, ns, cluster, uid s
 	}
 	if len(pvs) == 0 || slices.ContainsFunc(pvs, func(p namingVolume) bool { return p.policy != corev1.PersistentVolumeReclaimDelete }) {
 		return nil, errVoid{gone: true}
-	}
-	// The question took a while: the owner may have taken the volume away.
-	var now kurnikv1.RetainedVolume
-	if err := r.Live.Get(ctx, client.ObjectKeyFromObject(v), &now); err != nil {
-		return nil, err
-	}
-	if now.ResourceVersion != v.ResourceVersion {
-		return nil, fmt.Errorf("RetainedVolume %s has changed meanwhile", v.Name)
 	}
 	return v, nil
 }
