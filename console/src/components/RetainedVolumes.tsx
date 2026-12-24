@@ -55,6 +55,11 @@ function stateText(t: T, v: RetainedVolumeObject): string {
       return t('In cluster {{name}}', { name: has });
     case 'leaving':
       return t('Leaving cluster {{name}}', { name: has });
+    case 'newCluster':
+      return t(
+        'Cluster {{name}} is a new one of that name. To give it the volume, take the volume back and give it again.',
+        { name: wanted }
+      );
     case 'waiting':
       return t('Waiting to go to cluster {{name}}', { name: wanted });
     case 'problem':
@@ -75,6 +80,22 @@ function VolumeText({ volume }: { volume: RetainedVolumeObject }) {
         claim: claimOf(volume) || t('not known'),
       })}
     </Typography>
+  );
+}
+
+/** Instead of a dialog whose volume is being deleted by now. */
+function BeingDeleted({ name, onClose }: { name: string; onClose: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>{name}</DialogTitle>
+      <DialogContent>
+        <Alert severity="info">{t('This volume is being deleted with its data.')}</Alert>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>{t('Close')}</Button>
+      </DialogActions>
+    </Dialog>
   );
 }
 
@@ -103,23 +124,28 @@ export function GiveVolumeDialog({
   onClose,
 }: {
   volume: RetainedVolumeObject;
-  clusters: ClusterObject[];
+  /** null while they are not known. */
+  clusters: ClusterObject[] | null;
   /** Takes it back instead of giving it to a cluster. */
   takeBack: boolean;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const { name, namespace = '' } = volume.metadata;
+  const { name, namespace = '', resourceVersion, deletionTimestamp } = volume.metadata;
   const [picked, setPicked] = useState('');
-  const offered = clustersFor(volume, clusters);
+  const offered = clustersFor(volume, clusters ?? []);
   // One that was deleted while the dialog is open is not offered any more.
   const target = !takeBack && offered.includes(picked) ? picked : '';
-  const asks = takeBack || target !== '';
+  const asks = !deletionTimestamp && (takeBack || target !== '');
   const change = useChange(
-    asks ? JSON.stringify([namespace, name, volume.spec?.clusterName, target]) : null,
-    dryRun => setVolumeCluster(namespace, name, target, dryRun),
+    asks ? JSON.stringify([namespace, name, resourceVersion, target]) : null,
+    dryRun => setVolumeCluster(namespace, name, target, resourceVersion, dryRun),
     onClose
   );
+  if (deletionTimestamp) {
+    return <BeingDeleted name={name} onClose={onClose} />;
+  }
+  const { nodeStageSecret, name: oldName } = volume.status?.persistentVolume ?? {};
   return (
     <Dialog open onClose={change.busy ? undefined : onClose} maxWidth="sm" fullWidth>
       <DialogTitle>
@@ -145,7 +171,13 @@ export function GiveVolumeDialog({
               value={target}
               onChange={e => setPicked(e.target.value)}
               disabled={change.busy || offered.length === 0}
-              helperText={offered.length === 0 ? t('The tenant has no other cluster.') : undefined}
+              helperText={
+                !clusters
+                  ? t('The clusters are not known yet.')
+                  : offered.length === 0
+                  ? t('The tenant has no other cluster.')
+                  : undefined
+              }
               fullWidth
               sx={{ my: 2 }}
             >
@@ -162,15 +194,31 @@ export function GiveVolumeDialog({
                     { claim: claimOf(volume) }
                   )
                 : t(
-                    'The platform makes a PersistentVolume in the cluster. A claim gets it by its name (volumeName) with an empty storageClassName.'
+                    'The platform makes a PersistentVolume in the cluster, named {{name}} or, if there is one, {{other}}. A claim gets it with that name as volumeName and an empty storageClassName.',
+                    { name: oldName || name, other: name }
                   )}
             </Typography>
+            {volume.status?.proxmoxNode && (
+              <Alert severity="info" sx={{ mb: 2 }}>
+                {t(
+                  'The disk is on one Proxmox node. Only pods on nodes of the cluster that run there can use it; others wait.'
+                )}
+              </Alert>
+            )}
+            {nodeStageSecret && (
+              <Alert severity="info" sx={{ mb: 2 }}>
+                {t(
+                  'The volume is encrypted. Make the Secret {{secret}} with its passphrase in the cluster yourself; the platform does not keep it.',
+                  { secret: `${nodeStageSecret.namespace ?? ''}/${nodeStageSecret.name ?? ''}` }
+                )}
+              </Alert>
+            )}
           </>
         )}
         {asks && (
           <ChangeAnswer
             change={change}
-            accepted={t('The platform accepts this change.')}
+            accepted={t('You may make this change. The list then says what it waits for.')}
             refused={t('The platform does not accept this change')}
           />
         )}
@@ -206,6 +254,9 @@ export function DeleteVolumeDialog({
   const [seen, setSeen] = useState(volume.metadata);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; unreachable?: boolean } | null>(null);
+  if (volume.metadata.deletionTimestamp) {
+    return <BeingDeleted name={name} onClose={onClose} />;
+  }
 
   async function remove() {
     setBusy(true);
@@ -283,23 +334,25 @@ export function RetainedVolumesSection({
 }: {
   /** null while they are read. */
   volumes: RetainedVolumeObject[] | null;
-  clusters: ClusterObject[];
+  /** null while they are not known. */
+  clusters: ClusterObject[] | null;
   error?: string | null;
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState<{ name: string; action: Action } | null>(null);
+  const [open, setOpen] = useState<{ uid?: string; action: Action } | null>(null);
   if (!error && !volumes?.length) {
     return null;
   }
   // As it is now, not as it was when the dialog was opened.
-  const volume = volumes?.find(v => v.metadata.name === open?.name);
+  const volume = volumes?.find(v => open && v.metadata.uid === open.uid);
   const close = () => setOpen(null);
   const button = (v: RetainedVolumeObject, action: Action, label: string) => (
     <Button
       key={action}
       size="small"
       color={action === 'delete' ? 'error' : 'primary'}
-      onClick={() => setOpen({ name: v.metadata.name, action })}
+      onClick={() => setOpen({ uid: v.metadata.uid, action })}
+      aria-label={`${label}: ${v.metadata.name}`}
     >
       {label}
     </Button>
@@ -358,11 +411,11 @@ export function RetainedVolumesSection({
         </>
       )}
       {volume && open?.action === 'delete' && (
-        <DeleteVolumeDialog key={open.name} volume={volume} onClose={close} />
+        <DeleteVolumeDialog key={open.uid} volume={volume} onClose={close} />
       )}
       {volume && open && open.action !== 'delete' && (
         <GiveVolumeDialog
-          key={open.name + open.action}
+          key={`${open.uid} ${open.action}`}
           volume={volume}
           clusters={clusters}
           takeBack={open.action === 'takeBack'}

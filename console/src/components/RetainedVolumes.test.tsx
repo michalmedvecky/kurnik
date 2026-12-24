@@ -85,15 +85,31 @@ describe('RetainedVolumesSection', () => {
       <RetainedVolumesSection volumes={[volume('1')]} clusters={clusters} />
     );
     screen.getByText('db/data');
-    expect(screen.queryByRole('button', { name: 'Take back' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Take back/ })).toBeNull();
     rerender(<RetainedVolumesSection volumes={[volume('1', 'web')]} clusters={clusters} />);
     screen.getByText('In cluster web');
-    press('Take back');
+    press('Take back: vm-1-a');
     screen.getByText('Take volume vm-1-a back');
   });
 });
 
 describe('GiveVolumeDialog', () => {
+  it('says nothing of clusters that it does not know', () => {
+    render(
+      <GiveVolumeDialog volume={volume('1')} clusters={null} takeBack={false} onClose={vi.fn()} />
+    );
+    screen.getByText('The clusters are not known yet.');
+  });
+
+  it('offers nothing for a volume that is being deleted', () => {
+    const v = volume('1', 'web');
+    v.metadata.deletionTimestamp = '2026-12-24T00:00:00Z';
+    render(<GiveVolumeDialog volume={v} clusters={clusters} takeBack onClose={vi.fn()} />);
+    screen.getByText(/is being deleted/);
+    expect(screen.queryByText(/stay/)).toBeNull();
+    expect(setVolumeCluster).not.toHaveBeenCalled();
+  });
+
   it('gives the volume to the cluster picked, after a dry run', async () => {
     vi.mocked(setVolumeCluster).mockResolvedValue(ok);
     const onClose = vi.fn();
@@ -114,8 +130,8 @@ describe('GiveVolumeDialog', () => {
     press('Give the volume');
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(vi.mocked(setVolumeCluster).mock.calls).toEqual([
-      ['tenant-a', 'vm-1-a', 'shop', true],
-      ['tenant-a', 'vm-1-a', 'shop', false],
+      ['tenant-a', 'vm-1-a', 'shop', '1', true],
+      ['tenant-a', 'vm-1-a', 'shop', '1', false],
     ]);
   });
 
@@ -133,7 +149,13 @@ describe('GiveVolumeDialog', () => {
     await waitFor(() => expect(enabled('Take the volume back')).toBe(true));
     press('Take the volume back');
     await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(vi.mocked(setVolumeCluster).mock.calls[1]).toEqual(['tenant-a', 'vm-1-a', '', false]);
+    expect(vi.mocked(setVolumeCluster).mock.calls[1]).toEqual([
+      'tenant-a',
+      'vm-1-a',
+      '',
+      '1',
+      false,
+    ]);
   });
 });
 
@@ -174,5 +196,24 @@ describe('DeleteVolumeDialog', () => {
     press('Delete volume');
     await screen.findByText(/may have started. timeout/);
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('is done when the volume is gone already', async () => {
+    vi.mocked(deleteRetainedVolume).mockResolvedValue({ warnings: [], error: 'x', status: 404 });
+    const onClose = vi.fn();
+    render(<DeleteVolumeDialog volume={volume('1')} onClose={onClose} />);
+    type('vm-1-a');
+    press('Delete volume');
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+  });
+
+  it('says so when the volume is being deleted by now', () => {
+    const { rerender } = render(<DeleteVolumeDialog volume={volume('1')} onClose={vi.fn()} />);
+    type('vm-1-a');
+    const v = volume('2');
+    v.metadata.deletionTimestamp = '2026-12-24T00:00:00Z';
+    rerender(<DeleteVolumeDialog volume={v} onClose={vi.fn()} />);
+    screen.getByText(/is being deleted/);
+    expect(screen.queryByRole('button', { name: 'Delete volume' })).toBeNull();
   });
 });

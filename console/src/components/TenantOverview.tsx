@@ -69,8 +69,7 @@ export function QuotaSection({ tenant }: { tenant: TenantObject }) {
             t('Measured on Proxmox at {{time}}.', {
               time: new Date(measuredTime).toLocaleString(),
             })}
-        {!!retained &&
-          ' ' + t('Of the disks in use, {{n}} GiB are retained volumes.', { n: retained })}
+        {!!retained && ' ' + t('Retained volumes take {{n}} GiB.', { n: retained })}
       </Typography>
     </SectionBox>
   );
@@ -239,7 +238,7 @@ function TenantClusters({ tenant, namespace }: { tenant: TenantObject; namespace
       volumes={
         <RetainedVolumesSection
           volumes={volumes?.map(v => v.jsonData) ?? null}
-          clusters={clusters?.map(c => c.jsonData) ?? []}
+          clusters={clusters?.map(c => c.jsonData) ?? null}
           error={volumesError ? t('Could not read the retained volumes.') : null}
         />
       }

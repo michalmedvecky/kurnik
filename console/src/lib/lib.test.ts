@@ -985,6 +985,8 @@ describe('retained volumes', () => {
     const state = (...args: Parameters<typeof vol>) => volumeState(vol(...args));
     expect(state('a', { conditions: ready('Retained') })).toBe('free');
     expect(state('a', { conditions: ready('CannotLook', 'False') })).toBe('problem');
+    expect(state('a', { conditions: ready('Released', 'False') })).toBe('free');
+    expect(state('a', { conditions: ready('NewCluster', 'False') }, 'web')).toBe('newCluster');
     expect(state('a', { conditions: ready('NoCluster', 'False') }, 'web')).toBe('waiting');
     expect(state('a', { clusterName: 'web', conditions: ready('InCluster') }, 'web')).toBe('used');
     expect(

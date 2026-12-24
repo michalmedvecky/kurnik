@@ -131,6 +131,9 @@ export interface RetainedVolumeObject {
     clusterName?: string;
     /** Set while the volume leaves that cluster. */
     releasingSince?: string;
+    /** Set for a disk of a storage that only one Proxmox node has. */
+    proxmoxNode?: string;
+    persistentVolume?: { name?: string; nodeStageSecret?: { name?: string; namespace?: string } };
   };
 }
 

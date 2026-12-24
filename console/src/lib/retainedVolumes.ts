@@ -25,6 +25,7 @@ export type VolumeState =
   | 'deleting' // being deleted, with its data
   | 'used' // the cluster that is to have it has it
   | 'leaving' // still at a cluster that is not to have it any more
+  | 'newCluster' // the cluster it is to go to is a later one of that name
   | 'waiting' // is to go to a cluster and is not there yet
   | 'problem' // no cluster is to have it, and something is wrong with it
   | 'free';
@@ -40,15 +41,18 @@ export function volumeState(v: RetainedVolumeObject): VolumeState {
     return has === wanted && !v.status?.releasingSince ? 'used' : 'leaving';
   }
   if (wanted) {
-    return 'waiting';
+    return ready?.reason === 'NewCluster' ? 'newCluster' : 'waiting';
   }
-  return ready?.status === 'False' ? 'problem' : 'free';
+  // Released: just taken back, and not looked at since.
+  return ready?.status === 'False' && ready.reason !== 'Released' ? 'problem' : 'free';
 }
 
 /** The condition with what the volume waits for; undefined when it says nothing. */
 export function volumeProblem(v: RetainedVolumeObject): Condition | undefined {
   const c = findCondition(v.status?.conditions, 'Ready');
-  return c && c.message && c.reason !== 'InCluster' && c.reason !== 'Released' ? c : undefined;
+  return c && c.message && !['InCluster', 'Released', 'NewCluster'].includes(c.reason ?? '')
+    ? c
+    : undefined;
 }
 
 /** The claim that used the volume, namespace/name; '' when it is not known. */

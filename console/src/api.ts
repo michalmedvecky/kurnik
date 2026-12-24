@@ -294,16 +294,20 @@ async function admission(path: string, request: object): Promise<AdmissionAnswer
   }
 }
 
-/** Gives a retained volume to a cluster of the tenant, or to none for ''. */
+/**
+ * Gives a retained volume to a cluster of the tenant, or to none for ''. The API
+ * server refuses when the volume has changed since the user saw it.
+ */
 export function setVolumeCluster(
   namespace: string,
   name: string,
   cluster: string,
+  resourceVersion: string | undefined,
   dryRun: boolean
 ): Promise<AdmissionAnswer> {
   return admission(retainedVolumePath(namespace, name, dryRun), {
     method: 'PATCH',
-    body: JSON.stringify({ spec: { clusterName: cluster || null } }),
+    body: JSON.stringify({ metadata: { resourceVersion }, spec: { clusterName: cluster || null } }),
     headers: { 'Content-Type': 'application/merge-patch+json' },
   });
 }

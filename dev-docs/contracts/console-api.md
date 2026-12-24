@@ -56,7 +56,7 @@ this from a tenant owner; the console does not offer it.
 | Nodes | `Machine` `status.nodeRef`, `status.phase`, `status.conditions`, `spec.infrastructureRef` | owners, administrators |
 | Problems, history | `Event`s on the `Cluster` and its machines, with the operator's reasons | owners, administrators |
 | Backups | `EtcdSnapshot` spec; the `Cluster`'s condition `EtcdBackup` ([decision 0039](../decisions/0039-workload-etcd-backup.md)) | owners, administrators |
-| Retained volumes | `RetainedVolume` spec; `status.fromClusterName`, `claimNamespace`, `claimName`, `sizeGiB`, `clusterName`, `releasingSince`, condition `Ready` | owners, administrators |
+| Retained volumes | `RetainedVolume` spec; `status.fromClusterName`, `claimNamespace`, `claimName`, `sizeGiB`, `clusterName`, `releasingSince`, whether `proxmoxNode` is set, `persistentVolume.name` and `.nodeStageSecret`, condition `Ready` | owners, administrators |
 | Tenant | `Tenant` spec, `status.conditions`, `status.namespace`, `status.proxmox` | administrators (owners with C4) |
 | Environment | `ProxmoxEnvironment` spec, `status.proxmoxVersion`, `status.nodes`, conditions | administrators |
 
