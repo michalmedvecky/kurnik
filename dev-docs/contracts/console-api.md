@@ -76,10 +76,13 @@ status:
     reserved: { vcpus: 106, memoryGiB: 212, diskGiB: 1600, clusters: 3 }  # sum of kurnik.run/reserved of the granted clusters
     measured: { vcpus: 44, memoryGiB: 88, diskGiB: 720 }                  # what runs on Proxmox (spec 3.3, item 5)
     measuredTime: "2026-12-16T14:05:00Z"
+    formerStoragesGiB: 0                                                  # volumes on storages the tenant no longer has (decision 0045)
 ```
 
 `reserved` is the number the grant and admission decide with. A failed
-measurement sets the condition `UsageMeasured` to `False`.
+measurement sets the condition `UsageMeasured` to `False`. The condition
+`VolumesAccounted` is `False` when Proxmox has volumes that kurnik cannot assign,
+or when it could not look.
 
 **C2 `Tenant.status.clusters`, filled.** The field is declared and never
 written today. Each entry gets:

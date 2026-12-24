@@ -362,6 +362,13 @@ spec:
                     - end
                     - start
                     type: object
+                  heldControllerVMIDs:
+                    description: |-
+                      HeldControllerVMIDs are controller VMIDs without a cluster that no new
+                      cluster gets, because Proxmox has a VM or volumes there.
+                    items:
+                      type: integer
+                    type: array
                   machineVMIDs:
                     description: Range is an inclusive range of integers.
                     properties:
@@ -423,11 +430,28 @@ spec:
                     type: object
                   vnet:
                     type: string
+                  volumeNodes:
+                    items:
+                      type: string
+                    type: array
+                  volumeStorages:
+                    description: |-
+                      VolumeStorages and VolumeNodes are where kurnik looks for the tenant's
+                      volumes: every storage the tenant has or had, and every node of its
+                      environment, until they were read and hold none.
+                    items:
+                      type: string
+                    type: array
                 type: object
               usage:
                 description: TenantUsage is what the tenant takes from its quota (console
                   contract, C1).
                 properties:
+                  formerStoragesGiB:
+                    description: |-
+                      FormerStoragesGiB is what volumes take on storages that the tenant had
+                      and has no longer. It counts against the quota.
+                    type: integer
                   measured:
                     description: |-
                       Measured is what exists on Proxmox for the tenant: vCPUs and memory of

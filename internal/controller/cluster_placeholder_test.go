@@ -48,6 +48,7 @@ type fakePlaceholders struct {
 	deleted []string
 	vols    []string // volumes of the VMID
 	stay    []string // those that DeletePlaceholder was told to leave
+	lost    []int    // VMIDs marked by MarkLostVolumes
 	err     error
 }
 
@@ -60,8 +61,11 @@ func (f *fakePlaceholders) EnsurePlaceholder(_ context.Context, nodes, storages 
 	return f.err
 }
 
-func (f *fakePlaceholders) DeletePlaceholder(_ context.Context, p proxmox.Placeholder, nodes, storages []string,
+func (f *fakePlaceholders) DeletePlaceholder(_ context.Context, p proxmox.Placeholder, nodes, storages []string, adopt bool,
 	remove func(string) bool) (deleted []string, stay []proxmox.OwnedVolume, err error) {
+	if f.orphans && !adopt {
+		return nil, nil, proxmox.ErrOrphanVolumes
+	}
 	f.deleted = append(f.deleted, fmt.Sprintf("%d %s %s %s %v %v", p.VMID, p.Name, p.Pool, p.Tag, nodes, storages))
 	f.stay = nil
 	for _, v := range f.vols {
@@ -73,6 +77,14 @@ func (f *fakePlaceholders) DeletePlaceholder(_ context.Context, p proxmox.Placeh
 		stay = append(stay, proxmox.OwnedVolume{Node: "pve1", VolID: v, Size: 3<<30 + 1})
 	}
 	return deleted, stay, f.err
+}
+
+func (f *fakePlaceholders) MarkLostVolumes(_ context.Context, _, _ []string, p proxmox.Placeholder, adopt bool) error {
+	if f.orphans && !adopt {
+		return proxmox.ErrOrphanVolumes
+	}
+	f.lost = append(f.lost, p.VMID)
+	return f.err
 }
 
 func reconcileWith(t *testing.T, cl client.Client, c *unstructured.Unstructured, ph *fakePlaceholders,
@@ -150,7 +162,7 @@ func placeholderWorld(t *testing.T, deleting bool) (client.Client, *unstructured
 		objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: volumePoliciesName("web")},
 			Data: map[string][]byte{keyPolicies: policiesOf(t, c)}})
 	}
-	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(&kurnikv1.RetainedVolume{}).Build()
+	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(&kurnikv1.RetainedVolume{}, &kurnikv1.Tenant{}).Build()
 	return cl, c
 }
 
@@ -390,6 +402,35 @@ func TestClusterDeletionOverForeignVM(t *testing.T) {
 	got := &unstructured.Unstructured{}
 	got.SetGroupVersionKind(gvkCluster)
 	err := cl.Get(context.Background(), client.ObjectKeyFromObject(c), got)
+	if err == nil && slices.Contains(got.GetFinalizers(), FinalizerVolumes) {
+		t.Error("the cluster is kept")
+	}
+}
+
+// Volumes that the VMID owned before the cluster are not given to its tenant
+// when the cluster goes.
+func TestClusterDeletionOverUnknownVolumes(t *testing.T) {
+	ctx := t.Context()
+	cl, c := placeholderWorld(t, true)
+	ph := &fakePlaceholders{orphans: true, vols: []string{"san:vm-7390-pvc-old"}}
+	rec := record.NewFakeRecorder(10)
+	if _, err := reconcileWith(t, cl, c, ph, rec); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.Events) != 1 || !strings.Contains(<-rec.Events, "VolumesNotDeleted") {
+		t.Error("no event")
+	}
+	if got := retainedOf(t, cl); len(got) != 0 {
+		t.Errorf("the tenant got %v", got)
+	}
+	var tenants kurnikv1.TenantList
+	if err := cl.List(ctx, &tenants); err != nil || len(tenants.Items) != 1 ||
+		!slices.Contains(tenants.Items[0].Status.Proxmox.HeldControllerVMIDs, 7390) {
+		t.Errorf("the VMID is free again: %v", err)
+	}
+	got := &unstructured.Unstructured{}
+	got.SetGroupVersionKind(gvkCluster)
+	err := cl.Get(ctx, client.ObjectKeyFromObject(c), got)
 	if err == nil && slices.Contains(got.GetFinalizers(), FinalizerVolumes) {
 		t.Error("the cluster is kept")
 	}

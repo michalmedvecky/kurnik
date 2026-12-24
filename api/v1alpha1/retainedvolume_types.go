@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // RetainedVolumeStatus says what the volume is. Only the operator writes it.
@@ -28,6 +29,9 @@ type RetainedVolumeStatus struct {
 	// fromClusterName is the Cluster the volume was made in.
 	// +optional
 	FromClusterName string `json:"fromClusterName,omitempty"`
+	// fromClusterUID tells that Cluster from a later one of the same name.
+	// +optional
+	FromClusterUID types.UID `json:"fromClusterUID,omitempty"`
 	// volumeID is the disk's name on Proxmox, storage:disk.
 	// +optional
 	VolumeID string `json:"volumeID,omitempty"`

@@ -1076,7 +1076,7 @@ func (r *EtcdRestoreReconciler) disks(ctx context.Context, c *unstructured.Unstr
 	if err != nil {
 		return nil, err
 	}
-	return px.OwnedVolumes(ctx, env.Status.Nodes, tenantStorages(t, env), vmid)
+	return px.OwnedVolumes(ctx, searchedNodes(t, env), searchedStorages(t, env), vmid)
 }
 
 // enter writes the next phase.

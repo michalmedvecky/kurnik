@@ -543,8 +543,8 @@ func (r *ClusterReconciler) releaseRefused(ctx context.Context, c *unstructured.
 	return r.Patch(ctx, c, patch)
 }
 
-// grantedSoFar sums the reservations of the namespace's granted clusters,
-// other than self, and collects their controller VMIDs.
+const reasonNoControllerVMID = "NoControllerVMID"
+
 // decide checks the quota and picks a free controller VMID against the
 // clusters granted so far, read from the API server (not the cache). It
 // returns a refusal reason and message, or the VMID.
@@ -579,6 +579,9 @@ func (r *ClusterReconciler) decide(ctx context.Context, c *unstructured.Unstruct
 		id, _ := proxmox.VolumeOwner(retained.Items[i].Status.VolumeID)
 		usedVMIDs[id] = true
 	}
+	for _, id := range t.Status.Proxmox.HeldControllerVMIDs {
+		usedVMIDs[id] = true
+	}
 	if cr := t.Status.Proxmox.ControllerVMIDs; cr != nil {
 		for id := cr.Start; id <= cr.End; id++ {
 			if !usedVMIDs[id] {
@@ -587,13 +590,19 @@ func (r *ClusterReconciler) decide(ctx context.Context, c *unstructured.Unstruct
 		}
 	}
 	if len(retained.Items) > 0 {
-		return 0, "NoControllerVMID", "the tenant has no free controller VMID: a tenant has 10, one for each cluster and for " +
+		return 0, reasonNoControllerVMID, "the tenant has no free controller VMID: a tenant has 10, one for each cluster and for " +
 			"each deleted cluster with retained volumes. Delete the retained volumes you no longer need: kubectl -n " +
 			c.GetNamespace() + " get retainedvolumes", nil
 	}
-	return 0, "NoControllerVMID", "the tenant has no free controller VMID", nil
+	if held := t.Status.Proxmox.HeldControllerVMIDs; len(held) > 0 {
+		return 0, reasonNoControllerVMID, fmt.Sprintf("the tenant has no free controller VMID: Proxmox still has VMs or volumes on %v, which "+
+			"belong to no cluster. A platform administrator finds more in the tenant's condition %s", held, ConditionVolumesAccounted), nil
+	}
+	return 0, reasonNoControllerVMID, "the tenant has no free controller VMID", nil
 }
 
+// grantedSoFar sums the reservations of the namespace's granted clusters,
+// other than self, and collects their controller VMIDs.
 func grantedSoFar(clusters []unstructured.Unstructured, self string) (kurnikv1.Quota, map[int]bool) {
 	var granted kurnikv1.Quota
 	used := map[int]bool{}

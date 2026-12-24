@@ -129,6 +129,10 @@ spec:
               fromClusterName:
                 description: fromClusterName is the Cluster the volume was made in.
                 type: string
+              fromClusterUID:
+                description: fromClusterUID tells that Cluster from a later one of
+                  the same name.
+                type: string
               persistentVolume:
                 description: persistentVolume is what else the volume's PersistentVolume
                   said.

@@ -514,6 +514,7 @@ spec:
 	if out := l.must("", "-n", l.ns, "get", "retainedvolumes", "-o", "jsonpath={.items[*].metadata.name}"); out != diskName(kept) {
 		t.Errorf("retained volumes %q, want only %s", out, diskName(kept))
 	}
+	l.forgottenVolumeCheck(kept)
 	l.deleteRetained(kept)
 	if ph := placeholder(); ph != nil {
 		t.Errorf("placeholder VM %s is left after the cluster: %+v", vmid, ph)
@@ -1274,6 +1275,25 @@ func (l *lab) deleteRetained(disk string) {
 	if l.onProxmox(disk) {
 		l.t.Errorf("volume %s is still on Proxmox after its RetainedVolume was deleted", disk)
 	}
+}
+
+// forgottenVolumeCheck takes the RetainedVolume away and expects a new one, as
+// after a restore of the management cluster from an older backup: the
+// placeholder VM says whose the disk is.
+func (l *lab) forgottenVolumeCheck(disk string) {
+	l.t.Helper()
+	l.must("", "-n", l.ns, "patch", "retainedvolume", diskName(disk), "--type=merge", "-p", `{"metadata":{"finalizers":null}}`)
+	l.must("", "-n", l.ns, "delete", "retainedvolume", diskName(disk), "--wait=true", "--timeout=1m")
+	// Another set of lost storages makes the operator look at once.
+	l.must("", "annotate", "tenant", l.tenant, controller.AnnotationLostStorages+"=no-such-storage")
+	l.eventually("the forgotten volume has a RetainedVolume again", 5*time.Minute, func() string {
+		out, err := l.kubectl("", "-n", l.ns, "get", "retainedvolume", diskName(disk), "-o", "jsonpath={.status.fromClusterName}")
+		if err != nil || out != "app" {
+			return fmt.Sprintf("%q, %v", out, err)
+		}
+		return ""
+	})
+	l.must("", "annotate", "tenant", l.tenant, controller.AnnotationLostStorages+"-")
 }
 
 // onProxmox looks for the disk on the tenant's storage.

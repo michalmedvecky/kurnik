@@ -165,6 +165,17 @@ type TenantProxmoxStatus struct {
 	VMIDRange        *Range `json:"vmidRange,omitempty"`
 	MachineVMIDs     *Range `json:"machineVMIDs,omitempty"`
 	ControllerVMIDs  *Range `json:"controllerVMIDs,omitempty"`
+	// VolumeStorages and VolumeNodes are where kurnik looks for the tenant's
+	// volumes: every storage the tenant has or had, and every node of its
+	// environment, until they were read and hold none.
+	// +optional
+	VolumeStorages []string `json:"volumeStorages,omitempty"`
+	// +optional
+	VolumeNodes []string `json:"volumeNodes,omitempty"`
+	// HeldControllerVMIDs are controller VMIDs without a cluster that no new
+	// cluster gets, because Proxmox has a VM or volumes there.
+	// +optional
+	HeldControllerVMIDs []int `json:"heldControllerVMIDs,omitempty"`
 	// Tokens are the tenant's Proxmox tokens, one per component.
 	// +optional
 	Tokens []TenantToken `json:"tokens,omitempty"`
@@ -221,6 +232,10 @@ type TenantUsage struct {
 	// its storages (spec 3.3, item 5).
 	// +optional
 	Measured *MeasuredUsage `json:"measured,omitempty"`
+	// FormerStoragesGiB is what volumes take on storages that the tenant had
+	// and has no longer. It counts against the quota.
+	// +optional
+	FormerStoragesGiB int `json:"formerStoragesGiB,omitempty"`
 	// MeasuredTime is when Measured was read.
 	// +optional
 	MeasuredTime *metav1.Time `json:"measuredTime,omitempty"`

@@ -122,10 +122,12 @@ func TestClusterDeletionWithoutAnswerRetainsAll(t *testing.T) {
 
 func TestRetainIsRepeatable(t *testing.T) {
 	cl, c := placeholderWorld(t, true)
-	r := &ClusterControllersReconciler{Client: cl}
+	retain := func(v proxmox.OwnedVolume) (string, error) {
+		return retainVolume(t.Context(), cl, c.GetNamespace(), proxmox.PlaceholderOwner{Tenant: "team-a", Cluster: "web"}, v, nil)
+	}
 	v := proxmox.OwnedVolume{VolID: "san:vm-7390-pvc-UPPER_case", Size: 1}
 	for range 2 {
-		if _, err := r.retain(t.Context(), c, v, nil); err != nil {
+		if _, err := retain(v); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -138,7 +140,7 @@ func TestRetainIsRepeatable(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.VolID = "san:vm-7390-pvc-half"
-	if name, err := r.retain(t.Context(), c, v, nil); err != nil || name != half.Name ||
+	if name, err := retain(v); err != nil || name != half.Name ||
 		retainedOf(t, cl)[half.Name].Status.VolumeID != v.VolID {
 		t.Errorf("%s, %v, objects %v", name, err, retainedOf(t, cl))
 	}
@@ -177,21 +179,60 @@ func (f *fakeRetainedPVE) VolumesOf(context.Context, []string, []string, int) ([
 	return f.have, nil
 }
 
+// deletedRetainedVolume makes a RetainedVolume and deletes it, alone or with
+// its namespace.
+func deletedRetainedVolume(t *testing.T, cl client.Client, ns, volid string, withNamespace bool) *kurnikv1.RetainedVolume {
+	t.Helper()
+	v := &kurnikv1.RetainedVolume{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "v", Finalizers: []string{FinalizerRetainedVolume}},
+		Status: kurnikv1.RetainedVolumeStatus{FromClusterName: "web", VolumeID: volid}}
+	if err := errors.Join(cl.Create(t.Context(), v), cl.Delete(t.Context(), v)); err != nil {
+		t.Fatal(err)
+	}
+	if !withNamespace {
+		return v
+	}
+	n := &corev1.Namespace{}
+	if err := cl.Get(t.Context(), client.ObjectKey{Name: ns}, n); err != nil {
+		t.Fatal(err)
+	}
+	n.Finalizers = []string{"kubernetes"}
+	if err := errors.Join(cl.Update(t.Context(), n), cl.Delete(t.Context(), n)); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// staleNamespaces is a cache that has not heard of a namespace's deletion yet.
+type staleNamespaces struct{ client.Client }
+
+func (s staleNamespaces) Get(ctx context.Context, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+	err := s.Client.Get(ctx, key, o, opts...)
+	if n, ok := o.(*corev1.Namespace); ok {
+		n.DeletionTimestamp = nil
+	}
+	return err
+}
+
 func TestRetainedVolumeDeletion(t *testing.T) {
 	const volid = "san:vm-7390-pvc-a"
 	for name, c := range map[string]struct {
-		volid  string
-		vms    []map[string]any
-		err    error
-		reason string // of the condition while the object stays; "" when it goes
-		fails  bool
-		nsGone bool // the whole namespace is being deleted
+		volid   string
+		vms     []map[string]any
+		err     error
+		reason  string // of the condition while the object stays; "" when it goes
+		fails   bool
+		nsGone  bool // the whole namespace is being deleted
+		missing bool // Proxmox does not have the disk
+		lost    bool // its storage is given up
 	}{
 		"free":               {volid: volid},
+		"gone already":       {volid: volid, missing: true},
+		"storage lost":       {volid: volid, lost: true},
 		"a VM holds it":      {volid: volid, vms: []map[string]any{{"vmid": 7301, "node": "pve1", "type": "qemu"}}, reason: "InUse"},
 		"Proxmox fails":      {volid: volid, err: errors.New("no route"), reason: "DeletionFailed", fails: true},
 		"not the tenant's":   {volid: "san:vm-7200-pvc-a", reason: "NotDeleted"},
 		"never got a status": {},
+		"namespace deleted":  {volid: volid, nsGone: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cl, cluster := placeholderWorld(t, false)
@@ -200,31 +241,23 @@ func TestRetainedVolumeDeletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			tenant.Status.Proxmox.VMIDRange = &kurnikv1.Range{Start: 7300, End: 7399}
-			if err := cl.Update(t.Context(), tenant); err != nil {
+			if err := cl.Status().Update(t.Context(), tenant); err != nil {
 				t.Fatal(err)
 			}
-			v := &kurnikv1.RetainedVolume{ObjectMeta: metav1.ObjectMeta{Namespace: cluster.GetNamespace(), Name: "v",
-				Finalizers: []string{FinalizerRetainedVolume}},
-				Status: kurnikv1.RetainedVolumeStatus{FromClusterName: "web", VolumeID: c.volid}}
-			if err := cl.Create(t.Context(), v); err != nil {
-				t.Fatal(err)
+			v := deletedRetainedVolume(t, cl, cluster.GetNamespace(), c.volid, c.nsGone)
+			have := []proxmox.OwnedVolume{{VolID: c.volid}}
+			if c.missing {
+				have = nil
 			}
-			if err := cl.Delete(t.Context(), v); err != nil {
-				t.Fatal(err)
-			}
-			if c.nsGone {
-				ns := &corev1.Namespace{}
-				if err := cl.Get(t.Context(), client.ObjectKey{Name: cluster.GetNamespace()}, ns); err != nil {
-					t.Fatal(err)
-				}
-				ns.Finalizers = []string{"kubernetes"}
-				if err := errors.Join(cl.Update(t.Context(), ns), cl.Delete(t.Context(), ns)); err != nil {
+			if c.lost {
+				tenant.Annotations = map[string]string{AnnotationLostStorages: "tape, san"}
+				if err := cl.Update(t.Context(), tenant); err != nil {
 					t.Fatal(err)
 				}
 			}
-			px := &fakeRetainedPVE{fakePlaceholders: fakePlaceholders{err: c.err}, fakeVolumes: fakeVolumes{vms: c.vms,
+			px := &fakeRetainedPVE{have: have, fakePlaceholders: fakePlaceholders{err: c.err}, fakeVolumes: fakeVolumes{vms: c.vms,
 				configs: map[string]map[string]any{"/nodes/pve1/qemu/7301/config": {"scsi1": volid + ",size=1G"}}}}
-			r := &RetainedVolumeReconciler{Client: cl,
+			r := &RetainedVolumeReconciler{Client: staleNamespaces{cl}, Live: cl,
 				Proxmox: func(context.Context, *kurnikv1.ProxmoxEnvironment) (RetainedVolumeAPI, error) { return px, nil }}
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(v)}); (err != nil) != c.fails {
 				t.Fatal(err)
@@ -246,8 +279,20 @@ func TestRetainedVolumeDeletion(t *testing.T) {
 				}
 				return
 			}
+			if c.lost {
+				err := cl.Get(t.Context(), client.ObjectKeyFromObject(tenant), tenant)
+				if held := tenant.Status.Proxmox.HeldControllerVMIDs; err != nil || !slices.Equal(held, []int{7390}) ||
+					!slices.Equal(px.lost, held) || len(px.fakeVolumes.deleted)+len(px.fakePlaceholders.deleted) != 0 {
+					t.Errorf("%v, held %v, %+v", err, held, px)
+				}
+				return
+			}
 			// The disk went through its placeholder, which goes when it is empty.
-			if !slices.Equal(px.fakeVolumes.deleted, []string{"7390 kurnik-x7k2p  " + volid}) || len(px.ensured) != 1 || !px.adopt[0] ||
+			through := []string{"7390 kurnik-x7k2p  " + volid}
+			if c.missing {
+				through = nil
+			}
+			if !slices.Equal(px.fakeVolumes.deleted, through) || len(px.ensured) != 1 || !px.adopt[0] ||
 				!slices.Equal(px.fakePlaceholders.deleted, []string{"7390 kurnik-x7k2p-team-a-web-volumes kurnik-x7k2p/volume_owners kurnik-x7k2p [pve1 pve2] [san]"}) {
 				t.Errorf("deleted %v, placeholder made %v, deleted %v", px.fakeVolumes.deleted, px.ensured, px.fakePlaceholders.deleted)
 			}
@@ -306,7 +351,7 @@ func TestTenantDeletionWaitsForRetainedVolumes(t *testing.T) {
 	tenant.Finalizers = []string{FinalizerProxmox}
 	r := &TenantReconciler{Client: cl}
 	// No Proxmox client: nothing may be asked of it.
-	res, err := r.delete(t.Context(), tenant, nil, proxmox.TenantPlan{}, c.GetNamespace())
+	res, err := r.delete(t.Context(), tenant, nil, proxmox.TenantPlan{}, Installation{}, nil, c.GetNamespace())
 	cond := meta.FindStatusCondition(tenant.Status.Conditions, "Ready")
 	if err != nil || res.RequeueAfter == 0 || cond == nil || !strings.Contains(cond.Message, "1 retained volume(s): vm-7390-pvc-a") {
 		t.Errorf("%+v, %v, condition %+v", res, err, cond)
