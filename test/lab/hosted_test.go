@@ -37,7 +37,7 @@ kind: Cluster
 metadata: {name: %s, namespace: %s}
 spec:
   topology:
-    classRef: {name: hosted-v0.4.0, namespace: kurnik-system}
+    classRef: {name: hosted-v0.5.0, namespace: kurnik-system}
     version: v1.36.7
     workers:
       machineDeployments:
@@ -269,7 +269,7 @@ kind: Cluster
 metadata: {name: other, namespace: %s}
 spec:
   topology:
-    classRef: {name: hosted-v0.4.0, namespace: kurnik-system}
+    classRef: {name: hosted-v0.5.0, namespace: kurnik-system}
     version: v1.36.7
 `, l.ns), "apply", "-f", "-")
 	l.eventually("the second hosted control plane is up", 15*time.Minute, func() string {

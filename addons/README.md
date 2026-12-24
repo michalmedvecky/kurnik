@@ -21,6 +21,8 @@ the addresses in place of Cilium. Two charts belong together: `kurnik-metallb`
 with the speakers, from our own manifest because MetalLB's chart cannot leave out
 its webhook (decision 0043), and `kurnik-loadbalancer` with the pool, which in a cluster that comes from an older set waits until the speakers run
 before it takes Cilium's announcement policy away.
+Set `hosted-v0.5.0` adds the chart `kurnik-api-endpoint`, the endpoint of the Service
+`default/kubernetes`.
 A released set never changes
 ([decision 0033](../dev-docs/decisions/0033-class-releases-never-change.md),
 `classes/released.sha256`).

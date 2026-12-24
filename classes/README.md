@@ -105,6 +105,12 @@ but for the names. A new worker announces nothing until the operator has labelle
 later release keeps the names of the three charts, or a move would uninstall one
 while it announces.
 
+`hosted/hosted-v0.5.0.yaml` is v0.4.0 whose API servers leave the endpoint of the
+Service `default/kubernetes` alone. The two replicas share one address, and each one that
+stopped took it out of the Service, so pods lost the API for up to 10 seconds. The
+chart `kurnik-api-endpoint` of its add-on set writes the endpoint instead. Nothing puts it back when a
+cluster's administrator deletes it.
+
 ## Releases never change
 
 A class release and its add-on set never change once they are on `main`
