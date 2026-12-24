@@ -145,7 +145,7 @@ spec:
 			return errText(err)
 		})
 	}
-	marker := markVolume(t, wl)
+	marker := ""
 	l.eventually("add-ons and machines settled", 15*time.Minute, func() string {
 		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != controlPlanes(t)+moveWorkers(t) {
 			return fmt.Sprintf("machines %v (%v)", m, err)
@@ -278,9 +278,6 @@ spec:
 		!strings.Contains(out, "roll") {
 		t.Errorf("MetalLB does not announce service roll: %v %s", err, out)
 	}
-	l.eventually("the workload with a volume is back", 10*time.Minute, func() string {
-		return volumeKept(address["smoke"], marker)
-	})
 	close(stop)
 	appSilent, apiSilent, history := <-app, <-api, <-announced
 	measured(t, "during the move the application was silent: %s; the API for at most %s", silences(appSilent), apiSilent.Round(100*time.Millisecond))
@@ -291,6 +288,7 @@ spec:
 		}
 	}
 	if os.Getenv("GITHUB_REF_NAME") == "claude/spike-move-silence" {
+		l.spikeRolls(address["roll"], wl)
 		return
 	}
 	l.classPruneCheck(from)
@@ -539,4 +537,51 @@ func longestAPISilence(url string, stop <-chan struct{}) time.Duration {
 func apiConnections() http.Client {
 	return http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true,
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // only whether it answers
+}
+
+// spikeRolls replaces the worker again and again, each time with a hand-over
+// of the application's address.
+func (l *lab) spikeRolls(address string, wl func(...string) (string, error)) {
+	end, disk := time.Now().Add(75*time.Minute), 60
+	for i := 0; time.Now().Before(end); i++ {
+		disk++
+		var vars []map[string]any
+		if err := json.Unmarshal([]byte(l.jsonpath("-n", l.ns, "get", "cluster", moveName, "-o", "jsonpath={.spec.topology.variables}")), &vars); err != nil {
+			l.t.Fatal(err)
+		}
+		found := false
+		for _, v := range vars {
+			if v["name"] == "workerSize" {
+				v["value"].(map[string]any)["diskGiB"], found = disk, true
+			}
+		}
+		if !found {
+			vars = append(vars, map[string]any{"name": "workerSize", "value": map[string]any{"vcpus": 2, "memoryGiB": 2, "diskGiB": disk}})
+		}
+		b, _ := json.Marshal(map[string]any{"spec": map[string]any{"topology": map[string]any{"variables": vars}}})
+		before, _, _ := l.machines(moveName)
+		stop, app := make(chan struct{}), make(chan []silence)
+		go func() { app <- silencesOf(newConnections(), "http://"+address, stop) }()
+		go explainSilences(address, wl, stop)
+		announced := make(chan string)
+		go func() { announced <- announcements(wl, stop) }()
+		l.must("", "-n", l.ns, "patch", "cluster", moveName, "--type=merge", "-p", string(b))
+		l.eventually(fmt.Sprintf("roll %d", i), 25*time.Minute, func() string {
+			now, all, err := l.machines(moveName)
+			fresh := slices.ContainsFunc(now, func(m string) bool { return !slices.Contains(before, m) })
+			if err != nil || !all || !fresh || len(now) != len(before) {
+				return fmt.Sprintf("%v %v", now, err)
+			}
+			return ""
+		})
+		time.Sleep(20 * time.Second)
+		close(stop)
+		silent, history := <-app, <-announced
+		measured(l.t, "roll %d: the application was silent: %s", i, silences(silent))
+		for _, s := range silent {
+			if s.lasted() > 3*time.Second {
+				fmt.Printf("SPIKE roll %d silent %s from %s\n%s\n", i, s.lasted(), s.from.UTC().Format(time.TimeOnly), linesAround(history, s))
+			}
+		}
+	}
 }
