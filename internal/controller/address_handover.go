@@ -65,7 +65,8 @@ const (
 	// maxSettleWait bounds that wait from the Machine's deletion, so a node
 	// that never gets Ready does not keep another from being removed. Time
 	// in which the operator was down or the cluster paused counts too. It is
-	// longer than settleGiveUp, or nobody would have the address in between.
+	// longer than settleGiveUp, so that a node which got Ready about when the
+	// old one was deleted has the address before that one gives it up.
 	maxSettleWait = 5 * time.Minute
 	settlePoll    = 5 * time.Second
 )
@@ -193,7 +194,7 @@ func (r *AddressHandoverReconciler) settle(ctx context.Context, m, c *unstructur
 			}
 			node, _, _ := unstructured.NestedString(m.Object, "status", "nodeRef", "name")
 			if err := r.NetworkUp(ctx, c, node); err != nil {
-				logf.FromContext(ctx).Info("A new worker takes no addresses yet: its network does not answer", "node", node, "reason", err.Error())
+				logf.FromContext(ctx).Info("A new worker takes no addresses yet: its network does not answer", "node", node, "reason", printable(brief(err)))
 				return ctrl.Result{RequeueAfter: settlePoll}, nil
 			}
 		}
@@ -292,7 +293,8 @@ func (r *AddressHandoverReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(newMachine(), builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
 			return awaitsHandover(o) || awaitsSettling(o)
 		}))).
-		// A cluster that answers slowly must not hold up the others.
+		// A tenant's clusters are asked one at a time, so one that answers
+		// slowly takes one of these and does not hold up other tenants.
 		WithOptions(controller.Options{MaxConcurrentReconciles: questions}).
 		Complete(r)
 }

@@ -30,9 +30,10 @@ import (
 const ciliumHealthPort = "4240"
 
 // NodeNetworkUp returns nil when Cilium's health port on the node answers. The
-// agent opens it only after it has loaded its programs onto the node's network
-// devices (runServer in Cilium's pkg/health), and nothing in the API tells
-// that: the node is Ready and the agent healthy before.
+// agent opens it only after its first load of its programs onto the node's
+// network devices (runServer in Cilium's pkg/health; also when that load
+// failed), and nothing in the API tells that: the node is Ready and the agent
+// healthy before.
 func NodeNetworkUp(ctx context.Context, config *rest.Config, node string) error {
 	if len(validation.IsDNS1123Subdomain(node)) > 0 {
 		return errors.New("the node has no valid name") // It becomes part of a path.

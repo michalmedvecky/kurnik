@@ -91,7 +91,11 @@ func (l *lab) addressHandoverCheck(cluster, smoke string, wl func(string, ...str
 		"-o", "name")
 	l.must("", "-n", l.ns, "patch", strings.TrimSpace(pool), "--type=merge",
 		"-p", `{"spec":{"rollout":{"after":"`+time.Now().UTC().Format(time.RFC3339)+`"}}}`)
+	var settled time.Duration
 	l.eventually("the worker is replaced", 20*time.Minute, func() string {
+		if settled == 0 {
+			settled = l.settledAfter(selector, old)
+		}
 		now := l.jsonpath("-n", l.ns, "get", "machines", "-l", selector,
 			"-o", `jsonpath={range .items[*]}{.metadata.name}={.status.phase} {end}`)
 		if strings.Contains(now, old) || !strings.HasSuffix(now, "=Running") || strings.Contains(now, " ") {
@@ -103,6 +107,10 @@ func (l *lab) addressHandoverCheck(cluster, smoke string, wl func(string, ...str
 	time.Sleep(time.Minute)
 	close(stop)
 	l.networkAnswersCheck(wl)
+	// The operator gives up after 4 minutes (settleGiveUp).
+	if t.Logf("the new worker took addresses %s after it was Ready", settled); settled == 0 || settled >= 4*time.Minute {
+		t.Error("the operator got no answer from Cilium on the new worker")
+	}
 	silent := <-done
 	t.Logf("address %s: longest silence %s", addr, silent.Round(100*time.Millisecond))
 	if silent > maxSilence {
@@ -119,6 +127,20 @@ func (l *lab) addressHandoverCheck(cluster, smoke string, wl func(string, ...str
 	if out, err := wl(rollYAML, "delete", "--wait=true", "-f", "-"); err != nil {
 		t.Errorf("deleting the roll workload: %v\n%s", err, out)
 	}
+}
+
+// settledAfter is how long the node of the worker that is not old has been
+// Ready, when the operator lets it take addresses; 0 before.
+func (l *lab) settledAfter(selector, old string) time.Duration {
+	out := l.jsonpath("-n", l.ns, "get", "machines", "-l", selector, "-o", `jsonpath={range .items[*]}{.metadata.name}=`+
+		`{.metadata.labels.node\.cluster\.x-k8s\.io/kurnik-settled}={.status.conditions[?(@.type=="NodeReady")].lastTransitionTime} {end}`)
+	for _, m := range strings.Fields(out) {
+		f := strings.Split(m, "=")
+		if ready, err := time.Parse(time.RFC3339, f[2]); f[0] != old && f[1] != "" && err == nil {
+			return time.Since(ready).Round(time.Second)
+		}
+	}
+	return 0
 }
 
 // networkAnswersCheck asks the workers what the operator asks before it lets

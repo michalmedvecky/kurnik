@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -136,5 +137,25 @@ func TestRetainedVolumesTakesTurns(t *testing.T) {
 	}
 	if len(v.waiting) != 1 {
 		t.Errorf("waiting %v", v.waiting)
+	}
+}
+
+// Asking whether a node's network works never waits for a turn, or the
+// clusters of one tenant would take every worker of the address controller.
+func TestNetworkUpDoesNotWait(t *testing.T) {
+	v := NewRetainedVolumes(nil)
+	done := v.turnNow("tenant-a")
+	c := &unstructured.Unstructured{}
+	c.SetNamespace("tenant-a")
+	start := time.Now()
+	if err := v.NetworkUp(t.Context(), c, "web-1"); !errors.Is(err, errBusy) {
+		t.Errorf("got %v, want busy", err)
+	}
+	if took := time.Since(start); took > networkAnswer/2 {
+		t.Errorf("waited %s", took)
+	}
+	done()
+	if v.turnNow("tenant-a") == nil {
+		t.Error("the turn was not given back")
 	}
 }

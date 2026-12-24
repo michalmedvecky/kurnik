@@ -288,7 +288,7 @@ a cluster needs a worker for its `LoadBalancer` services.
 
 `kubectl -n tenant-<tenant> describe machine <machine>` shows this for 10
 seconds to about a minute while the node's `LoadBalancer` addresses move to
-another node, and for up to four minutes when another worker does not get
+another node, and for up to six minutes when another worker does not get
 ready. If it stays, the kurnik operator is not running
 (`kubectl -n kurnik-system get pods`), or the cluster or the machine is paused
 (`spec.paused` of the Cluster, annotation `cluster.x-k8s.io/paused` on the
