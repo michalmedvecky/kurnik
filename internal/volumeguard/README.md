@@ -30,6 +30,10 @@ A volume or snapshot is the cluster's when its ID is
 `.../<controller VMID>/vm-<controller VMID>-<name>.<format>` on file
 storages), the storage is one of the tenant's, and the name holds no `..`.
 
+A zone (the name of a Proxmox node) and the name of a new volume or snapshot
+hold only letters, digits, dots, dashes and underscores, as the plugin puts
+them into the paths of Proxmox's API.
+
 ## Retained volumes
 
 A volume that outlived its cluster has a `RetainedVolume`

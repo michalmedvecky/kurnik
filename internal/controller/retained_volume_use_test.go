@@ -101,7 +101,7 @@ func newUseWorld(t *testing.T) *useWorld {
 		Finalizers: []string{FinalizerRetainedVolume}},
 		Status: kurnikv1.RetainedVolumeStatus{FromClusterName: "old", VolumeID: keptVolume, ClaimNamespace: "shop", ClaimName: "data-db-0",
 			PersistentVolume: &kurnikv1.RetainedPersistentVolume{Name: "pvc-kept", StorageClassName: "fast", FSType: "xfs",
-				Attributes: map[string]string{"cache": "none", "replicate": "true"}}}}
+				Attributes: map[string]string{"cache": "none", "replicate": "true", "note": "a,b"}}}}
 	if err := errors.Join(w.cl.Update(t.Context(), c), w.cl.Status().Update(t.Context(), tenant), w.cl.Update(t.Context(), kc),
 		w.cl.Create(t.Context(), v)); err != nil {
 		t.Fatal(err)

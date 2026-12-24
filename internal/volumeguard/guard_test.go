@@ -206,6 +206,33 @@ func TestController(t *testing.T) {
 				MutableParameters: map[string]string{"discard": "on,file=x"}})
 			return err
 		}, false},
+		{"create in a zone that is a path", func(c *Controller) error {
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
+				AccessibilityRequirements: &csi.TopologyRequirement{Preferred: []*csi.Topology{{Segments: map[string]string{"topology.kubernetes.io/zone": "pve1/qemu/100?"}}}}})
+			return err
+		}, false},
+		{"create in a zone", func(c *Controller) error {
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc-n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"},
+				AccessibilityRequirements: &csi.TopologyRequirement{Requisite: []*csi.Topology{{Segments: map[string]string{"topology.kubernetes.io/region": "lab", "topology.kubernetes.io/zone": "pve-1"}}}}})
+			return err
+		}, true},
+		{"create with a name that is a path", func(c *Controller) error {
+			_, err := c.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: "pvc/n", CapacityRange: oneGiB, Parameters: map[string]string{"storage": "san"}})
+			return err
+		}, false},
+		{"capacity of a zone that is a path", func(c *Controller) error {
+			_, err := c.GetCapacity(ctx, &csi.GetCapacityRequest{Parameters: map[string]string{"storage": "san"},
+				AccessibleTopology: &csi.Topology{Segments: map[string]string{"topology.kubernetes.io/zone": "../x"}}})
+			return err
+		}, false},
+		{"snapshot into a zone that is a path", func(c *Controller) error {
+			_, err := c.CreateSnapshot(ctx, &csi.CreateSnapshotRequest{Name: "snap", SourceVolumeId: own, Parameters: map[string]string{"zone": "pve1#"}})
+			return err
+		}, false},
+		{"modify onto another storage", func(c *Controller) error {
+			_, err := c.ControllerModifyVolume(ctx, &csi.ControllerModifyVolumeRequest{VolumeId: own, MutableParameters: map[string]string{"storage": "local-lvm"}})
+			return err
+		}, false},
 		{"modify with a separator in a value", func(c *Controller) error {
 			_, err := c.ControllerModifyVolume(ctx, &csi.ControllerModifyVolumeRequest{VolumeId: own, MutableParameters: map[string]string{"discard": "on,file=x"}})
 			return err

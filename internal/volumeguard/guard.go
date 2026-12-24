@@ -37,6 +37,7 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 )
@@ -47,6 +48,30 @@ const ParamStorage = "storage"
 // reDisk is a disk the CSI plugin created: vm-<vmid>-<name>, on file
 // storages <vmid>/vm-<vmid>-<name>.<format>.
 var reDisk = regexp.MustCompile(`^(?:([1-9][0-9]*)/)?vm-([1-9][0-9]*)-[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// reName is a name of a volume, a snapshot or a Proxmox node. The plugin puts
+// them into the paths of Proxmox's API as they are.
+var reName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+func named(what, name string) error {
+	if !reName.MatchString(name) || strings.Contains(name, "..") {
+		return status.Errorf(codes.InvalidArgument, "%s %q is refused by kurnik's volume guard: it may hold only "+
+			"letters, digits, dots, dashes and underscores", what, name)
+	}
+	return nil
+}
+
+// zones checks the names of the Proxmox nodes that a request asks for.
+func zones(topologies ...*csi.Topology) error {
+	for _, t := range topologies {
+		if zone := t.GetSegments()[corev1.LabelTopologyZone]; zone != "" {
+			if err := named("the zone", zone); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
 // Policy is what one cluster may use.
 type Policy struct {
@@ -94,7 +119,12 @@ func (p Policy) storage(name string) error {
 var refusedParams = []string{"replicate", "replicateSchedule", "replicateZones", "resizeRequired", "resizeSizeBytes"}
 
 // Refused tells whether the guard refuses a volume with this attribute.
-func Refused(attribute string) bool { return slices.Contains(refusedParams, attribute) }
+func Refused(attribute, value string) bool {
+	return slices.Contains(refusedParams, attribute) || strings.ContainsAny(value, separators)
+}
+
+// separators are the characters that separate Proxmox options.
+const separators = ",=;\n"
 
 // params checks the storage a StorageClass names, if it names one, and
 // refuses what would reach past it. A VolumeAttributesClass has the same
@@ -109,6 +139,12 @@ func (p Policy) params(params map[string]string) error {
 	if err := plain(params); err != nil {
 		return err
 	}
+	// A snapshot may name the node of its copy.
+	if zone := params["zone"]; zone != "" {
+		if err := named("the zone", zone); err != nil {
+			return err
+		}
+	}
 	if s, ok := params[ParamStorage]; ok {
 		return p.storage(s)
 	}
@@ -119,7 +155,7 @@ func (p Policy) params(params map[string]string) error {
 // are into a Proxmox option string, where they would add options of their own.
 func plain(options map[string]string) error {
 	for k, v := range options {
-		if strings.ContainsAny(v, ",=;\n") {
+		if strings.ContainsAny(v, separators) {
 			return status.Errorf(codes.InvalidArgument, "%s=%q of a StorageClass, VolumeAttributesClass or PersistentVolume holds "+
 				"a separator (, = ;) and is refused by kurnik's volume guard", k, v)
 		}
@@ -219,6 +255,12 @@ func (c *Controller) CreateVolume(ctx context.Context, r *csi.CreateVolumeReques
 		if err := c.Policy.params(params); err != nil {
 			return nil, err
 		}
+	}
+	if err := zones(slices.Concat(r.GetAccessibilityRequirements().GetRequisite(), r.GetAccessibilityRequirements().GetPreferred())...); err != nil {
+		return nil, err
+	}
+	if err := named("the volume name", r.GetName()); err != nil {
+		return nil, err
 	}
 	var source string
 	if src := r.GetVolumeContentSource(); src != nil {
@@ -366,6 +408,9 @@ func (c *Controller) GetCapacity(ctx context.Context, r *csi.GetCapacityRequest)
 	if err := c.Policy.params(r.GetParameters()); err != nil {
 		return nil, err
 	}
+	if err := zones(r.GetAccessibleTopology()); err != nil {
+		return nil, err
+	}
 	return c.Next.GetCapacity(ctx, r)
 }
 
@@ -382,8 +427,8 @@ func (c *Controller) CreateSnapshot(ctx context.Context, r *csi.CreateSnapshotRe
 	if err := c.Policy.params(r.GetParameters()); err != nil {
 		return nil, err
 	}
-	if r.GetName() == "" {
-		return nil, status.Error(codes.InvalidArgument, "a snapshot needs a name")
+	if err := named("the snapshot name", r.GetName()); err != nil {
+		return nil, err
 	}
 	// The plugin copies the whole volume, so a snapshot takes its size.
 	release, err := c.checkQuota(ctx, Ask{Target: c.target(r.GetName()), Source: r.GetSourceVolumeId()})
