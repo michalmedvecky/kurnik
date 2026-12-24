@@ -230,22 +230,23 @@ func main() {
 		os.Exit(1)
 	}
 	// Its own turns: reading everything takes longer than the webhook's question.
+	volumesOf := controller.NewRetainedVolumes(mgr.GetAPIReader())
 	if err := (&controller.VolumePolicyReconciler{
-		Client: mgr.GetClient(), Volumes: controller.NewRetainedVolumes(mgr.GetAPIReader()),
+		Client: mgr.GetClient(), Volumes: volumesOf,
 		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "volume-policies")
 		os.Exit(1)
 	}
 	if err := (&controller.VolumeDeletionReconciler{
-		Client: mgr.GetClient(), Live: mgr.GetAPIReader(),
+		Client: mgr.GetClient(), Live: mgr.GetAPIReader(), Volumes: volumesOf,
 		Recorder: mgr.GetEventRecorderFor("kurnik-operator"), //nolint:staticcheck // as above
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "volume-deletion")
 		os.Exit(1)
 	}
 	if err := (&controller.RetainedVolumeReconciler{
-		Client: mgr.GetClient(), Live: mgr.GetAPIReader(),
+		Client: mgr.GetClient(), Live: mgr.GetAPIReader(), Volumes: volumesOf,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "retained-volume")
 		os.Exit(1)

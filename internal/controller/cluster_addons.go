@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -202,7 +203,7 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{}, err
 	}
 	guard := guardSpec{Image: r.VolumeGuardImage, VMID: controllerVMID, Storages: tenantStorages(&t, &env),
-		Tenant: t.Name, Controllers: *t.Status.Proxmox.ControllerVMIDs, Nodes: nodes, Namespace: c.GetNamespace()}
+		Tenant: t.Name, Controllers: *t.Status.Proxmox.ControllerVMIDs, Nodes: nodes, Namespace: c.GetNamespace(), ClusterUID: c.GetUID()}
 
 	owner := metav1.OwnerReference{
 		APIVersion: gvkCluster.GroupVersion().String(), Kind: kindCluster,
@@ -492,6 +493,11 @@ func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *uns
 			return nil, nil, err
 		}
 	}
+	// Those that it took over from an earlier cluster, too.
+	kept, err := r.settleTaken(ctx, c, policies)
+	if err != nil {
+		return nil, nil, err
+	}
 	deleted, stay, err := px.DeletePlaceholder(ctx, ph, nodes, storages, adopt, policies.removable)
 	if err == nil {
 		// The next cluster on this VMID gets a new placeholder, whose
@@ -501,6 +507,7 @@ func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *uns
 	if len(deleted) > 0 {
 		logf.FromContext(ctx).Info("deleted the cluster's volumes", "cluster", c.GetName(), "volumes", deleted)
 	}
+	retained = kept
 	for _, v := range stay {
 		name, rerr := retainVolume(ctx, r.Client, c.GetNamespace(), ph.Owner, v, policies.Disks[v.VolID].Volume)
 		if terminating(rerr) {
@@ -552,7 +559,8 @@ type guardSpec struct {
 	Controllers kurnikv1.Range
 	Nodes       []string
 	// Namespace is the tenant namespace, where the guard asks for deletions.
-	Namespace string
+	Namespace  string
+	ClusterUID types.UID
 }
 
 // cloudConfig is the config file both Proxmox controllers read.
@@ -685,7 +693,8 @@ func controllerPod(comp, cluster string, guard guardSpec) corev1.PodSpec {
 				"--controller-vmid=" + strconv.Itoa(guard.VMID), "--storages=" + strings.Join(guard.Storages, ","),
 				"--tenant=" + guard.Tenant, "--nodes=" + strings.Join(guard.Nodes, ","),
 				fmt.Sprintf("--controller-vmids=%d-%d", guard.Controllers.Start, guard.Controllers.End),
-				"--proxmox-config=/etc/proxmox/config.yaml", "--namespace=" + guard.Namespace, "--cluster=" + cluster},
+				"--proxmox-config=/etc/proxmox/config.yaml", "--namespace=" + guard.Namespace, "--cluster=" + cluster,
+				"--cluster-uid=" + string(guard.ClusterUID)},
 			// The guard reads the tenant's quota with its own account, and
 			// Proxmox with the CSI token; it changes neither.
 			SecurityContext: restricted, VolumeMounts: []corev1.VolumeMount{socketMount, pluginMount, mounts[1],

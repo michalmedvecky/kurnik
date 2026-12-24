@@ -65,6 +65,7 @@ func run() error {
 		"the CSI plugin's config, for read access to Proxmox")
 	namespace := flag.String("namespace", "", "the tenant namespace, where the guard asks kurnik to delete volumes")
 	cluster := flag.String("cluster", "", "the cluster whose guard this is")
+	clusterUID := flag.String("cluster-uid", "", "the UID of that Cluster")
 	flag.Parse()
 	p := volumeguard.Policy{VMID: *vmid}
 	p.Storages = list(*storages)
@@ -75,11 +76,13 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if *namespace == "" || *cluster == "" {
-		return errors.New("--namespace and --cluster must be set")
+	if *namespace == "" || *cluster == "" || *clusterUID == "" {
+		return errors.New("--namespace, --cluster and --cluster-uid must be set")
 	}
-	del := &volumeguard.Deletions{K8s: k8s, Namespace: *namespace, Cluster: *cluster, Nodes: list(*nodes),
-		Exists: q.Exists}
+	del := &volumeguard.Deletions{K8s: k8s, Namespace: *namespace, Cluster: *cluster, ClusterUID: *clusterUID,
+		Nodes: list(*nodes), Exists: q.Exists}
+	kept := &volumeguard.Retained{K8s: k8s, Namespace: *namespace, ClusterUID: *clusterUID, Controllers: q.Controllers,
+		Proxmox: q.Proxmox, Exists: q.Exists}
 	conn, err := grpc.NewClient(*upstream, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return fmt.Errorf("CSI controller at %s: %w", *upstream, err)
@@ -94,7 +97,7 @@ func run() error {
 	}
 	srv := grpc.NewServer(grpc.UnaryInterceptor(logRefusals))
 	csi.RegisterIdentityServer(srv, &volumeguard.Identity{Next: csi.NewIdentityClient(conn)})
-	csi.RegisterControllerServer(srv, &volumeguard.Controller{Policy: p, Quota: q, Deleter: del,
+	csi.RegisterControllerServer(srv, &volumeguard.Controller{Policy: p, Quota: q, Deleter: del, Retained: kept,
 		Next: csi.NewControllerClient(conn)})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()

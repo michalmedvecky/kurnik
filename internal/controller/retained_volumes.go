@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -125,9 +126,16 @@ func (v *RetainedVolumes) Of(ctx context.Context, c *unstructured.Unstructured) 
 	if err != nil {
 		return "", errors.New(printable(brief(err)))
 	}
+	taken, err := volumesIn(ctx, v.Reader, c)
+	if err != nil {
+		return "", errors.New("the RetainedVolumes cannot be read")
+	}
 	// Volumes of other clusters, which only a hand-written PersistentVolume
 	// names, are not deleted with this one.
-	disks, err := etcdsnapshot.RetainedDisks(ctx, config, csiDriver, "vm-"+vmid+"-", maxRetained)
+	mine := func(handle string) bool {
+		return strings.HasPrefix(handle[strings.LastIndex(handle, "/")+1:], "vm-"+vmid+"-") || names(taken, handle)
+	}
+	disks, err := etcdsnapshot.RetainedDisks(ctx, config, csiDriver, mine, maxRetained)
 	if err != nil {
 		return "", errors.New(printable(brief(err)))
 	}

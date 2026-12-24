@@ -191,6 +191,9 @@ type storageEntry struct {
 	Size  int64  `json:"size"`
 }
 
+// VolumeID is the Proxmox volume ID, storage:disk, of a CSI volume ID, or "".
+func VolumeID(id string) string { return volID(id) }
+
 // volID is the Proxmox volume ID, storage:disk, of a CSI volume ID.
 func volID(id string) string {
 	parts := strings.SplitN(id, "/", 4)

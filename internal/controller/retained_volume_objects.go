@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -101,13 +102,7 @@ func retainVolume(ctx context.Context, c client.Client, ns string, from proxmox.
 	want := kurnikv1.RetainedVolumeStatus{FromClusterName: from.Cluster, FromClusterUID: types.UID(from.ClusterUID), VolumeID: v.VolID, ProxmoxNode: v.Node,
 		SizeGiB: ceilGiB(v.Size)}
 	if d != nil {
-		// The claim is shown in lists: only what can be one.
-		if len(validation.IsDNS1123Label(d.ClaimNamespace)) == 0 && len(validation.IsDNS1123Subdomain(d.ClaimName)) == 0 {
-			want.ClaimNamespace, want.ClaimName = d.ClaimNamespace, d.ClaimName
-		}
-		want.PersistentVolume = &kurnikv1.RetainedPersistentVolume{Name: d.Name, StorageClassName: d.StorageClassName,
-			AccessModes: d.AccessModes, VolumeMode: d.VolumeMode, MountOptions: d.MountOptions, FSType: d.FSType,
-			Attributes: d.Attributes, NodeStageSecret: d.NodeStageSecret, NodeExpandSecret: d.NodeExpandSecret}
+		remember(&want, d)
 	}
 	setCond(&want.Conditions, 1, "Ready", true, "Retained", "")
 	for _, name := range retainedVolumeNames(v) {
@@ -133,6 +128,21 @@ func retainVolume(ctx context.Context, c client.Client, ns string, from proxmox.
 	return "", fmt.Errorf("the names for an object of volume %s are taken", v.VolID)
 }
 
+// remember writes down what a PersistentVolume said, and tells whether that is
+// new.
+func remember(s *kurnikv1.RetainedVolumeStatus, d *VolumeDetails) bool {
+	before := s.DeepCopy()
+	s.ClaimNamespace, s.ClaimName = "", ""
+	// The claim is shown in lists: only what can be one.
+	if len(validation.IsDNS1123Label(d.ClaimNamespace)) == 0 && len(validation.IsDNS1123Subdomain(d.ClaimName)) == 0 {
+		s.ClaimNamespace, s.ClaimName = d.ClaimNamespace, d.ClaimName
+	}
+	s.PersistentVolume = &kurnikv1.RetainedPersistentVolume{Name: d.Name, StorageClassName: d.StorageClassName,
+		AccessModes: d.AccessModes, VolumeMode: d.VolumeMode, MountOptions: d.MountOptions, FSType: d.FSType,
+		Attributes: d.Attributes, NodeStageSecret: d.NodeStageSecret, NodeExpandSecret: d.NodeExpandSecret}
+	return !equality.Semantic.DeepEqual(before, s)
+}
+
 // RetainedVolumeAPI is what a retained volume needs from Proxmox.
 type RetainedVolumeAPI interface {
 	VolumeAPI
@@ -148,6 +158,10 @@ type RetainedVolumeReconciler struct {
 	Live client.Reader
 	// Proxmox returns the platform client; nil means platformClient.
 	Proxmox func(ctx context.Context, env *kurnikv1.ProxmoxEnvironment) (RetainedVolumeAPI, error)
+	// Volumes asks a cluster for its PersistentVolumes.
+	Volumes *RetainedVolumes
+	// Now is time.Now; tests replace it.
+	Now func() time.Time
 }
 
 // +kubebuilder:rbac:groups=kurnik.run,resources=retainedvolumes,verbs=get;list;watch;create;update;patch;delete
@@ -175,7 +189,16 @@ func (r *RetainedVolumeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if gone, err := r.dropLost(ctx, &v); gone || err != nil {
 		return ctrl.Result{}, err
 	}
+	if !deleting && controllerutil.AddFinalizer(&v, FinalizerRetainedVolume) {
+		// Owners may write the object: one without it would leave the disk.
+		if err := r.Update(ctx, &v); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	if !deleting {
+		if wait, err := r.settle(ctx, &v, v.Spec.ClusterName); wait != nil || err != nil {
+			return orZero(wait), err
+		}
 		return r.look(ctx, &v)
 	}
 	var ns corev1.Namespace
@@ -189,6 +212,9 @@ func (r *RetainedVolumeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			"namespace", v.Namespace, "volume", v.Status.VolumeID)
 		controllerutil.RemoveFinalizer(&v, FinalizerRetainedVolume)
 		return ctrl.Result{}, r.Update(ctx, &v)
+	}
+	if wait, err := r.settle(ctx, &v, ""); wait != nil || err != nil {
+		return orZero(wait), err
 	}
 	err := r.deleteDisk(ctx, &v)
 	if err == nil {
@@ -254,7 +280,11 @@ func (r *RetainedVolumeReconciler) look(ctx context.Context, v *kurnikv1.Retaine
 	}
 	before := v.Status.SizeGiB
 	v.Status.SizeGiB = ceilGiB(have[i].Size)
-	return ctrl.Result{RequeueAfter: recheckRetained}, r.say(ctx, v, before != v.Status.SizeGiB, true, "Retained", "")
+	reason, msg := "Retained", ""
+	if v.Status.ClusterUID != "" {
+		reason, msg = "InCluster", "Cluster "+v.Status.ClusterName+" has the volume."
+	}
+	return ctrl.Result{RequeueAfter: recheckRetained}, r.say(ctx, v, before != v.Status.SizeGiB, true, reason, msg)
 }
 
 // sayNot sets the condition Ready to False.
@@ -353,7 +383,10 @@ func (e errInUse) Error() string { return "VM " + strconv.Itoa(e.vm) + " still h
 
 // SetupWithManager watches the RetainedVolumes.
 func (r *RetainedVolumeReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).For(&kurnikv1.RetainedVolume{}).Named("retained-volume").Complete(r)
+	return ctrl.NewControllerManagedBy(mgr).For(&kurnikv1.RetainedVolume{}).
+		// A cluster that answers slowly must not hold up all others.
+		WithOptions(controller.Options{MaxConcurrentReconciles: questions}).
+		Named("retained-volume").Complete(r)
 }
 
 // terminating tells whether err is because the namespace is being deleted.

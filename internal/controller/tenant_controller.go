@@ -677,10 +677,11 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 			{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: read},
 			// The stored backups of their clusters (decision 0039).
 			{APIGroups: []string{kurnikv1.GroupVersion.Group}, Resources: []string{"etcdsnapshots"}, Verbs: read},
-			// Volumes that outlived their cluster (decision 0045). Deleting
-			// the object deletes the data; the status is the operator's.
-			{APIGroups: []string{kurnikv1.GroupVersion.Group}, Resources: []string{"retainedvolumes"},
-				Verbs: append(slices.Clone(read), "delete")},
+			// Volumes that outlived their cluster (decision 0045). The spec
+			// says which cluster uses one, deleting the object deletes the
+			// data; the status is the operator's.
+			{APIGroups: []string{kurnikv1.GroupVersion.Group}, Resources: []string{resourceRetainedVolumes},
+				Verbs: append(slices.Clone(read), verbUpdate, "patch", "delete")},
 		}
 		return nil
 	}); err != nil {
@@ -772,7 +773,9 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, gr, func() error {
 		gr.Labels = tenantLabels(t)
 		gr.Rules = []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"},
-			Verbs: []string{"get", "create"}}}
+			Verbs: []string{"get", "create"}},
+			// Which cluster has a retained volume (decision 0045).
+			{APIGroups: []string{kurnikv1.GroupVersion.Group}, Resources: []string{resourceRetainedVolumes}, Verbs: []string{"list"}}}
 		return nil
 	}); err != nil {
 		return err
@@ -810,6 +813,8 @@ const (
 	verbGet          = "get"
 	verbUpdate       = "update"
 	resourceMachines = "machines"
+
+	resourceRetainedVolumes = "retainedvolumes"
 )
 
 func readVerbs() []string { return []string{verbGet, "list", "watch"} }
