@@ -21,11 +21,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -40,9 +42,14 @@ type fakeVolumes struct {
 	vms     []map[string]any
 	configs map[string]map[string]any
 	deleted []string // "vmid tag node volid"
+	asked   func()   // called once, at the first question
 }
 
 func (f *fakeVolumes) Get(_ context.Context, path string, _ url.Values, out any) error {
+	if f.asked != nil {
+		f.asked()
+		f.asked = nil
+	}
 	var v any = f.vms
 	if path != "/cluster/resources" {
 		v = f.configs[path]
@@ -77,6 +84,9 @@ func TestVolumeDeletion(t *testing.T) {
 		{"node not the environment's", "lab/elsewhere/san/vm-7390-pvc-free", "", true},
 		{"not a volume ID", "san:vm-7390-pvc-free", "", true},
 		{"namespace of no tenant", "lab//san/vm-7390-pvc-free", "", true},
+		{"cluster being deleted", "lab//san/vm-7390-pvc-free", "", false},
+		{"cluster marked while Proxmox is asked", "lab//san/vm-7390-pvc-free", "", false},
+		{"cluster gone", "lab//san/vm-7390-pvc-free", "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,7 +110,24 @@ func TestVolumeDeletion(t *testing.T) {
 			}
 			inst := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: InstallationConfigMap},
 				Data: map[string]string{"id": "x7k2p"}}
-			cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(tenant, env, namespace, req, inst).Build()
+			cluster := &unstructured.Unstructured{}
+			cluster.SetGroupVersionKind(gvkCluster)
+			cluster.SetNamespace(ns)
+			cluster.SetName("web")
+			cluster.SetFinalizers([]string{FinalizerVolumes})
+			if tc.name == "cluster gone" {
+				cluster.SetName("api")
+			}
+			cl := fake.NewClientBuilder().WithScheme(vmFirewallScheme(t)).
+				WithObjects(tenant, env, namespace, req, inst, cluster).Build()
+			mark := func() {
+				if err := cl.Delete(ctx, cluster); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "cluster being deleted" {
+				mark()
+			}
 			px := &fakeVolumes{
 				vms: []map[string]any{
 					{"vmid": 7301, "node": "pve1", "type": "qemu"},
@@ -113,13 +140,24 @@ func TestVolumeDeletion(t *testing.T) {
 					"/nodes/pve1/qemu/7391/config": {"unused0": "san:vm-7391-pvc-left"},
 				},
 			}
-			r := &VolumeDeletionReconciler{Client: cl, Recorder: record.NewFakeRecorder(10),
+			if tc.name == "cluster marked while Proxmox is asked" {
+				px.asked = mark
+			}
+			r := &VolumeDeletionReconciler{Client: cl, Live: cl, Recorder: record.NewFakeRecorder(10),
 				Proxmox: func(context.Context, *kurnikv1.ProxmoxEnvironment) (VolumeAPI, error) { return px, nil }}
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(req)})
 
 			var got corev1.ConfigMap
 			getErr := cl.Get(ctx, client.ObjectKeyFromObject(req), &got)
 			switch {
+			case strings.HasPrefix(tc.name, "cluster "):
+				if err != nil || len(px.deleted) != 0 {
+					t.Fatalf("err = %v, deleted %v", err, px.deleted)
+				}
+				// The cleanup of the cluster removes the request, if there is one.
+				if gone := apierrors.IsNotFound(getErr); gone != (tc.name == "cluster gone") {
+					t.Errorf("request: %v", getErr)
+				}
 			case tc.deleted != "":
 				if err != nil || len(px.deleted) != 1 || px.deleted[0] != tc.deleted {
 					t.Fatalf("err = %v, deleted %v, want %s", err, px.deleted, tc.deleted)

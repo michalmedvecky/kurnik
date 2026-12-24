@@ -351,14 +351,16 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 	if !controllerutil.ContainsFinalizer(c, FinalizerVolumes) {
 		return ctrl.Result{}, nil
 	}
-	machines := &unstructured.UnstructuredList{}
-	machines.SetGroupVersionKind(gvkCluster.GroupVersion().WithKind("MachineList"))
-	if err := r.List(ctx, machines, client.InNamespace(c.GetNamespace()),
-		client.MatchingLabels{LabelClusterName: c.GetName()}); err != nil {
+	if machines, err := machinesOf(ctx, r.Client, c); err != nil {
 		return ctrl.Result{}, err
-	}
-	if len(machines.Items) > 0 {
+	} else if machines > 0 {
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+	}
+	// VolumePolicyReconciler asks the cluster, and gives up in the end.
+	if p, err := r.settledPolicies(ctx, c); err != nil {
+		return ctrl.Result{}, err
+	} else if p == nil {
+		return ctrl.Result{RequeueAfter: policiesRetry}, nil
 	}
 	// The CSI controller goes first, with its pods, so that it makes no
 	// volume after the placeholder's volumes are listed.
@@ -411,7 +413,13 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 		dropUndeclaredNodePrefixes(c)
 	}
 	controllerutil.RemoveFinalizer(c, FinalizerVolumes)
-	return ctrl.Result{}, r.Update(ctx, c)
+	if err := r.Update(ctx, c); err != nil {
+		return ctrl.Result{}, err
+	}
+	// One that stays after a failure here is replaced by the next cluster of
+	// this name.
+	policies := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: volumePoliciesName(c.GetName())}}
+	return ctrl.Result{}, client.IgnoreNotFound(r.Delete(ctx, policies))
 }
 
 // deleteVolumes deletes the volumes owned by the cluster's controller VMID.

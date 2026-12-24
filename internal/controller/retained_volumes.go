@@ -61,13 +61,14 @@ func NewRetainedVolumes(r client.Reader) *RetainedVolumes {
 		waiting: map[string]int{}}
 }
 
+var errBusy = errors.New("other clusters are being asked at the moment")
+
 // turn waits until the cluster may be asked.
 func (v *RetainedVolumes) turn(ctx context.Context, namespace string) (done func(), err error) {
-	busy := errors.New("other clusters are being asked at the moment")
 	v.mu.Lock()
 	if v.waiting[namespace] >= maxWaiting {
 		v.mu.Unlock()
-		return nil, busy
+		return nil, errBusy
 	}
 	v.waiting[namespace]++
 	v.mu.Unlock()
@@ -97,7 +98,7 @@ func (v *RetainedVolumes) turn(ctx context.Context, namespace string) (done func
 		v.mu.Unlock()
 		select {
 		case <-ctx.Done():
-			return nil, busy
+			return nil, errBusy
 		case <-time.After(50 * time.Millisecond):
 		}
 	}

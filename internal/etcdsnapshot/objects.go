@@ -179,13 +179,9 @@ const (
 
 // volumeList is what matters here of a PersistentVolumeList.
 type volumeList struct {
-	Metadata struct {
-		Continue string `json:"continue"`
-	} `json:"metadata"`
 	Items items[struct {
 		Spec struct {
-			ReclaimPolicy corev1.PersistentVolumeReclaimPolicy `json:"persistentVolumeReclaimPolicy"`
-			CSI           struct {
+			CSI struct {
 				Driver       string `json:"driver"`
 				VolumeHandle string `json:"volumeHandle"`
 			} `json:"csi"`
@@ -193,38 +189,84 @@ type volumeList struct {
 	}] `json:"items"`
 }
 
-// RetainedDisks returns the disks that PersistentVolumes with reclaim policy
-// Retain name for a CSI driver, if their name starts with prefix, and at most
-// most of them, each cut to maxDiskName. A tenant decides how often this is asked, so it reads page by
-// page and keeps little.
-func RetainedDisks(ctx context.Context, config *rest.Config, driver, prefix string, most int) ([]string, error) {
+// PersistentVolume is what matters here of a PersistentVolume. It leaves out
+// what is costly to parse: a quantity with a large exponent takes minutes, and
+// no context stops that.
+type PersistentVolume struct {
+	Metadata struct {
+		Name string `json:"name"`
+	} `json:"metadata"`
+	Spec struct {
+		ReclaimPolicy corev1.PersistentVolumeReclaimPolicy `json:"persistentVolumeReclaimPolicy"`
+		ClaimRef      struct {
+			Namespace string `json:"namespace"`
+			Name      string `json:"name"`
+		} `json:"claimRef"`
+		StorageClassName string                              `json:"storageClassName"`
+		AccessModes      []corev1.PersistentVolumeAccessMode `json:"accessModes"`
+		VolumeMode       *corev1.PersistentVolumeMode        `json:"volumeMode"`
+		MountOptions     []string                            `json:"mountOptions"`
+		CSI              struct {
+			Driver              string                  `json:"driver"`
+			VolumeHandle        string                  `json:"volumeHandle"`
+			FSType              string                  `json:"fsType"`
+			VolumeAttributes    map[string]string       `json:"volumeAttributes"`
+			NodeStageSecretRef  *corev1.SecretReference `json:"nodeStageSecretRef"`
+			NodeExpandSecretRef *corev1.SecretReference `json:"nodeExpandSecretRef"`
+		} `json:"csi"`
+	} `json:"spec"`
+}
+
+// EachVolume calls f with every PersistentVolume of a CSI driver until f
+// returns false. A tenant decides how often this is asked and what is in the
+// answer, so it reads page by page; f copies what it keeps.
+func EachVolume(ctx context.Context, config *rest.Config, driver string, f func(*PersistentVolume) bool) error {
 	a, err := newAPIServer(config)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var disks []string
 	query := url.Values{"limit": {strconv.Itoa(pageLength)}}
 	for range maxPages {
-		var list volumeList
-		if err := a.list(ctx, query, "application/json", maxVolumePage, &list, volumesPath); err != nil {
-			return nil, err
+		var list struct {
+			Metadata struct {
+				Continue string `json:"continue"`
+			} `json:"metadata"`
+			Items items[PersistentVolume] `json:"items"`
 		}
-		for _, i := range list.Items {
-			// The handle is region/zone/storage/disk.
-			disk := i.Spec.CSI.VolumeHandle[strings.LastIndex(i.Spec.CSI.VolumeHandle, "/")+1:]
-			if i.Spec.CSI.Driver != driver || i.Spec.ReclaimPolicy != corev1.PersistentVolumeReclaimRetain ||
-				!strings.HasPrefix(disk, prefix) {
-				continue
-			}
-			// A copy, or the whole handle stays in memory.
-			if disks = append(disks, strings.Clone(disk[:min(len(disk), maxDiskName)])); len(disks) == most {
-				return disks, nil
+		if err := a.list(ctx, query, "application/json", maxVolumePage, &list, volumesPath); err != nil {
+			return err
+		}
+		for i := range list.Items {
+			if v := &list.Items[i]; v.Spec.CSI.Driver == driver && !f(v) {
+				return nil
 			}
 		}
 		if list.Metadata.Continue == "" {
-			return disks, nil
+			return nil
 		}
 		query.Set("continue", list.Metadata.Continue)
 	}
-	return nil, errors.New("the cluster has too many PersistentVolumes")
+	return errors.New("the cluster has too many PersistentVolumes")
+}
+
+// RetainedDisks returns the disks that PersistentVolumes with reclaim policy
+// Retain name for a CSI driver, if their name starts with prefix, and at most
+// most of them, each cut to maxDiskName.
+func RetainedDisks(ctx context.Context, config *rest.Config, driver, prefix string, most int) ([]string, error) {
+	var disks []string
+	err := EachVolume(ctx, config, driver, func(v *PersistentVolume) bool {
+		// The handle is region/zone/storage/disk.
+		handle := v.Spec.CSI.VolumeHandle
+		disk := handle[strings.LastIndex(handle, "/")+1:]
+		if v.Spec.ReclaimPolicy != corev1.PersistentVolumeReclaimRetain || !strings.HasPrefix(disk, prefix) {
+			return true
+		}
+		// A copy, or the whole handle stays in memory.
+		disks = append(disks, strings.Clone(disk[:min(len(disk), maxDiskName)]))
+		return len(disks) < most
+	})
+	if err != nil {
+		return nil, err
+	}
+	return disks, nil
 }

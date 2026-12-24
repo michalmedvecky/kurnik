@@ -28,6 +28,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -87,6 +88,16 @@ func controllerSecrets(t *testing.T, cl client.Client, ns string) []string {
 	return out
 }
 
+// policiesOf is the stored answer of a cluster without volumes.
+func policiesOf(t *testing.T, c *unstructured.Unstructured) []byte {
+	t.Helper()
+	b, err := json.Marshal(VolumePolicies{Answered: true, ClusterUID: c.GetUID(), Asked: *c.GetDeletionTimestamp()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 func placeholderWorld(t *testing.T, deleting bool) (client.Client, *unstructured.Unstructured) {
 	t.Helper()
 	s := vmFirewallScheme(t)
@@ -103,7 +114,7 @@ func placeholderWorld(t *testing.T, deleting bool) (client.Client, *unstructured
 	c.SetAnnotations(map[string]string{AnnotationGranted: valueTrue, AnnotationControllerVMID: "7390"})
 	c.SetFinalizers([]string{FinalizerVolumes})
 	if deleting {
-		now := metav1.NewTime(time.Now())
+		now := metav1.NewTime(time.Now().Truncate(time.Second))
 		c.SetDeletionTimestamp(&now)
 	}
 	tenant := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}
@@ -122,6 +133,10 @@ func placeholderWorld(t *testing.T, deleting bool) (client.Client, *unstructured
 	for _, comp := range []string{"ccm", "csi"} {
 		objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: SecretName(comp)},
 			Data: map[string][]byte{"url": []byte("https://192.0.2.10:8006"), "token": []byte("t"), "secret": []byte("s")}})
+	}
+	if deleting {
+		objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: volumePoliciesName("web")},
+			Data: map[string][]byte{keyPolicies: policiesOf(t, c)}})
 	}
 	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
 	return cl, c
@@ -188,6 +203,66 @@ func TestClusterDeletionDeletesPlaceholder(t *testing.T) {
 	// The next cluster on this VMID wakes the tenant again.
 	if _, seen := r.woken.Load(7390); seen {
 		t.Error("the deleted placeholder's VMID is still marked as woken")
+	}
+}
+
+// Nothing is deleted before the cluster was asked for its volumes' policies,
+// but nothing waits forever either.
+func TestClusterDeletionWaitsForPolicies(t *testing.T) {
+	cl, c := placeholderWorld(t, true)
+
+	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: volumePoliciesName("web")}}
+	if err := cl.Get(t.Context(), client.ObjectKeyFromObject(s), s); err != nil {
+		t.Fatal(err)
+	}
+	// Another cluster's of the same name do not count.
+	before := c.DeepCopy()
+	before.SetUID("uid-before")
+	s.Data[keyPolicies] = policiesOf(t, before)
+	if err := cl.Update(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	ph := &fakePlaceholders{}
+	res, err := reconcileWith(t, cl, c, ph, record.NewFakeRecorder(10))
+	if err != nil || res.RequeueAfter == 0 || len(ph.deleted) != 0 {
+		t.Errorf("res %+v, err %v, deleted %v", res, err, ph.deleted)
+	}
+
+	// Nothing can be stored in a namespace that is being deleted.
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: c.GetNamespace()}}
+	if err := cl.Get(t.Context(), client.ObjectKeyFromObject(ns), ns); err != nil {
+		t.Fatal(err)
+	}
+	ns.Finalizers = []string{"kubernetes"}
+	if err := cl.Update(t.Context(), ns); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Delete(t.Context(), ns); err != nil {
+		t.Fatal(err)
+	}
+	rec := record.NewFakeRecorder(10)
+	if _, err := reconcileWith(t, cl, c, ph, rec); err != nil || len(ph.deleted) != 1 {
+		t.Errorf("err %v, deleted %v", err, ph.deleted)
+	}
+	if events := drain(rec); len(events) != 1 || !strings.HasPrefix(events[0], "Warning VolumePoliciesUnknown ") {
+		t.Errorf("events %q", events)
+	}
+	if err := cl.Get(t.Context(), client.ObjectKeyFromObject(s), s); !apierrors.IsNotFound(err) {
+		t.Errorf("the policies stay after the cluster: %v", err)
+	}
+
+	// Nor when it fails for long.
+	cl, c = placeholderWorld(t, true)
+	if err := cl.Delete(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	r := &ClusterControllersReconciler{Client: cl}
+	if p, err := r.settledPolicies(t.Context(), c); err != nil || p != nil {
+		t.Errorf("gave up at once: %+v, %v", p, err)
+	}
+	c.SetDeletionTimestamp(&metav1.Time{Time: time.Now().Add(-policiesGiveUp - time.Minute)})
+	if p, err := r.settledPolicies(t.Context(), c); err != nil || p == nil || p.Answered {
+		t.Errorf("held forever: %+v, %v", p, err)
 	}
 }
 

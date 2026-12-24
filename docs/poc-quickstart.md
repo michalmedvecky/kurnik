@@ -551,6 +551,11 @@ kurnik looks at the PersistentVolumes of the cluster. It does not warn of a
 disk whose PersistentVolume you deleted, nor of volumes that only a
 StatefulSet or a claim keeps: their policy is `Delete`.
 
+While the cluster goes away, kurnik asks it once more for the reclaim policies
+of its volumes. The event `VolumePoliciesRead` says that it answered, and
+`VolumePoliciesUnknown` that it did not. A cluster whose API is broken
+therefore takes longer to delete: usually up to five minutes, at most 15.
+
 Once the VMs are gone, the cluster stays until kurnik has deleted its
 volumes: the event `VolumesDeleted` lists them, and `VolumeCleanupFailed`
 says why it cannot yet

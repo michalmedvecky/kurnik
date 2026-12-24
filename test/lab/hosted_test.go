@@ -191,6 +191,7 @@ spec:
 
 	// Nothing stays: VMs, DataStore, etcd and its volume.
 	l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
+	l.policiesWereRead("app")
 	if left, err := poolMembers(ctx, px, pool); err != nil || len(left) > 0 {
 		t.Errorf("pool %s after the cluster is gone: %+v %v", pool, left, err)
 	}
@@ -286,6 +287,7 @@ spec:
 		l.t.Errorf("an owner drops the finalizers: %v %s", err, out)
 	}
 	l.must("", "-n", l.ns, "delete", "cluster", "other", "--cascade=foreground", "--wait=true", "--timeout=10m")
+	l.policiesWereRead("other")
 	left := l.jsonpath("-n", l.ns, "get", "statefulsets,persistentvolumeclaims,networkpolicies,tenantcontrolplanes,pods",
 		"-o", "name") + "\n" + l.jsonpath("get", "datastores.kamaji.clastix.io", "-o", "name")
 	for o := range strings.Lines(left) {
