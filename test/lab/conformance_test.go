@@ -113,8 +113,9 @@ spec:
 	}
 	measured(t, "conformance of %s %s: %d passed, %d failed, %d skipped, %s", l.jsonpath("-n", l.ns, "get", "cluster", cluster,
 		"-o", "jsonpath={.spec.topology.classRef.name}"), version, passed, len(failed), len(skipped), time.Since(start).Round(time.Minute))
-	for _, name := range failed {
-		t.Errorf("conformance test failed: %s", name)
+	for _, f := range failed {
+		t.Errorf("conformance test failed: %s", f.name)
+		note("conformance", f.name+"\n"+f.why)
 	}
 	// Nothing here asks to skip a conformance test: it skipped itself, or never ran.
 	for _, name := range skipped {
@@ -131,9 +132,19 @@ spec:
 
 func tail(s string, n int) string { return s[max(0, len(s)-n):] }
 
-// junitResults reads how many conformance tests passed and the names of those
-// that did not. The file lists every other test of Kubernetes as skipped.
-func junitResults(path string) (passed int, skipped, failed []string, err error) {
+func head(s string, n int) string { return s[:min(n, len(s))] }
+
+type failedTest struct{ name, why string }
+
+type junitFailure struct {
+	Message string `xml:"message,attr"`
+	Text    string `xml:",chardata"`
+}
+
+// junitResults reads how many conformance tests passed and which of
+// them did not, the failed ones with their message and the end of their log.
+// The file lists every other test of Kubernetes as skipped.
+func junitResults(path string) (passed int, skipped []string, failed []failedTest, err error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return 0, nil, nil, err
@@ -141,11 +152,12 @@ func junitResults(path string) (passed int, skipped, failed []string, err error)
 	var res struct {
 		Suites []struct {
 			Cases []struct {
-				Name    string    `xml:"name,attr"`
-				Status  string    `xml:"status,attr"`
-				Skipped *struct{} `xml:"skipped"`
-				Failure *struct{} `xml:"failure"`
-				Error   *struct{} `xml:"error"`
+				Name    string        `xml:"name,attr"`
+				Status  string        `xml:"status,attr"`
+				Skipped *struct{}     `xml:"skipped"`
+				Failure *junitFailure `xml:"failure"`
+				Error   *junitFailure `xml:"error"`
+				Log     string        `xml:"system-err"`
 			} `xml:"testcase"`
 		} `xml:"testsuite"`
 	}
@@ -156,7 +168,11 @@ func junitResults(path string) (passed int, skipped, failed []string, err error)
 		for _, c := range s.Cases {
 			switch {
 			case c.Failure != nil || c.Error != nil:
-				failed = append(failed, c.Name)
+				why := c.Failure
+				if why == nil {
+					why = c.Error
+				}
+				failed = append(failed, failedTest{c.Name, head(why.Message+"\n"+why.Text, 1300) + "\n...\n" + tail(c.Log, 2200)})
 			case !strings.Contains(c.Name, "[Conformance]"):
 			case c.Skipped != nil:
 				skipped = append(skipped, c.Name)

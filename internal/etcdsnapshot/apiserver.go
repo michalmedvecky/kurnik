@@ -72,6 +72,11 @@ func newAPIServer(config *rest.Config) (*apiServer, error) {
 	return &apiServer{url: u, transport: transport}, err
 }
 
+const (
+	headerAccept = "Accept"
+	typeJSON     = "application/json"
+)
+
 // ask sends a request and wants the given status. What the server says besides
 // is not repeated: it is shown to whoever may read the Cluster.
 func (a *apiServer) ask(ctx context.Context, method string, query url.Values, want int, header http.Header, path ...string) (*http.Response, error) {
@@ -112,7 +117,7 @@ func (e statusError) Error() string {
 func (a *apiServer) list(ctx context.Context, query url.Values, accept string, most int64, into any, path string) error {
 	ctx, cancel := context.WithTimeout(ctx, answerIn)
 	defer cancel()
-	resp, err := a.ask(ctx, http.MethodGet, query, http.StatusOK, http.Header{"Accept": {accept}}, path)
+	resp, err := a.ask(ctx, http.MethodGet, query, http.StatusOK, http.Header{headerAccept: {accept}}, path)
 	if err != nil {
 		return err
 	}
@@ -149,7 +154,7 @@ func (a *apiServer) etcdPods(ctx context.Context) ([]string, error) {
 	var list struct {
 		Items []pod `json:"items"`
 	}
-	if err := a.list(ctx, url.Values{"labelSelector": {"component=etcd,tier=control-plane"}}, "application/json", maxPodList, &list,
+	if err := a.list(ctx, url.Values{"labelSelector": {"component=etcd,tier=control-plane"}}, typeJSON, maxPodList, &list,
 		"api/v1/namespaces/kube-system/pods"); err != nil {
 		return nil, err
 	}

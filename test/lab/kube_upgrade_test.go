@@ -122,7 +122,12 @@ spec:
 				return "no address for " + name
 			}
 			if _, err := httpGet("http://" + *addr); err != nil {
-				return err.Error()
+				// A pod that waits for its volume and an address that no node
+				// announces look the same from here.
+				pods, _ := wl("", "get", "pods,pvc", "--no-headers")
+				announced, _ := wl("", "get", "servicel2statuses", "-A", "--no-headers") // classes with MetalLB only
+				events, _ := wl("", "get", "events", "--field-selector", "type=Warning", "--sort-by=.lastTimestamp", "--no-headers")
+				return fmt.Sprintf("%s: %v\n%s\n%s\n%s", name, err, pods, announced, events[max(0, len(events)-1000):])
 			}
 		}
 		out, err := wl("", "rollout", "status", "deploy/roll", "--timeout=5s")

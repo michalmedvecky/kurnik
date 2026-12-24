@@ -145,7 +145,6 @@ spec:
 			return errText(err)
 		})
 	}
-	marker := markVolume(t, wl)
 	l.eventually("add-ons and machines settled", 15*time.Minute, func() string {
 		if m, all, err := l.machines(moveName); err != nil || !all || len(m) != controlPlanes(t)+moveWorkers(t) {
 			return fmt.Sprintf("machines %v (%v)", m, err)
@@ -155,6 +154,9 @@ spec:
 		}
 		return l.notSettled()
 	})
+	// Not before: while control-plane nodes join, the API's address moves
+	// between them, which breaks a connection.
+	marker := markVolume(t, wl)
 	oldMachines, _, err := l.machines(moveName)
 	if err != nil {
 		t.Fatal(err)
@@ -169,6 +171,7 @@ spec:
 	go func() { app <- silencesOf(newConnections(), "http://"+address["roll"], stop) }()
 	announced := make(chan string)
 	go func() { announced <- announcements(wl, stop) }()
+	go explainSilences(address["roll"], wl, stop)
 	endpoint := l.jsonpath("-n", l.ns, "get", "cluster", moveName, "-o", "jsonpath={.spec.controlPlaneEndpoint.host}")
 	go func() { api <- longestAPISilence("https://"+endpoint+":6443/readyz", stop) }()
 

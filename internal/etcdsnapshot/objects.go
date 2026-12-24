@@ -135,7 +135,7 @@ func DeleteNode(ctx context.Context, config *rest.Config, n Node) error {
 	ctx, cancel := context.WithTimeout(ctx, answerIn)
 	defer cancel()
 	resp, err := a.send(ctx, http.MethodDelete, nil, bytes.NewReader(body), http.StatusOK,
-		http.Header{"Content-Type": {"application/json"}, "Accept": {"application/json"}}, "api/v1/nodes", n.Name)
+		http.Header{"Content-Type": {typeJSON}, headerAccept: {typeJSON}}, "api/v1/nodes", n.Name)
 	if err != nil {
 		if errors.Is(err, statusError(http.StatusNotFound)) || errors.Is(err, statusError(http.StatusConflict)) {
 			return nil
@@ -153,7 +153,7 @@ func Volumes(ctx context.Context, config *rest.Config, driver string) ([]string,
 		return nil, err
 	}
 	var list volumeList
-	if err := a.list(ctx, nil, "application/json", maxVolumeList, &list, volumesPath); err != nil {
+	if err := a.list(ctx, nil, typeJSON, maxVolumeList, &list, volumesPath); err != nil {
 		return nil, err
 	}
 	var out []string
@@ -194,7 +194,8 @@ type volumeList struct {
 // no context stops that.
 type PersistentVolume struct {
 	Metadata struct {
-		Name string `json:"name"`
+		Name              string  `json:"name"`
+		DeletionTimestamp *string `json:"deletionTimestamp"`
 	} `json:"metadata"`
 	Spec struct {
 		ReclaimPolicy corev1.PersistentVolumeReclaimPolicy `json:"persistentVolumeReclaimPolicy"`
@@ -233,7 +234,7 @@ func EachVolume(ctx context.Context, config *rest.Config, driver string, f func(
 			} `json:"metadata"`
 			Items items[PersistentVolume] `json:"items"`
 		}
-		if err := a.list(ctx, query, "application/json", maxVolumePage, &list, volumesPath); err != nil {
+		if err := a.list(ctx, query, typeJSON, maxVolumePage, &list, volumesPath); err != nil {
 			return err
 		}
 		for i := range list.Items {
@@ -249,16 +250,42 @@ func EachVolume(ctx context.Context, config *rest.Config, driver string, f func(
 	return errors.New("the cluster has too many PersistentVolumes")
 }
 
+// ErrNameTaken is returned when the cluster has another object of the name.
+var ErrNameTaken = errors.New("the cluster has another object of this name")
+
+// CreateVolume makes a PersistentVolume.
+func CreateVolume(ctx context.Context, config *rest.Config, v *corev1.PersistentVolume) error {
+	a, err := newAPIServer(config)
+	if err != nil {
+		return err
+	}
+	v.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "PersistentVolume"}
+	body, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, answerIn)
+	defer cancel()
+	resp, err := a.send(ctx, http.MethodPost, nil, bytes.NewReader(body), http.StatusCreated,
+		http.Header{"Content-Type": {typeJSON}, headerAccept: {typeJSON}}, volumesPath)
+	if errors.Is(err, statusError(http.StatusConflict)) {
+		return ErrNameTaken
+	} else if err != nil {
+		return fmt.Errorf("creating PersistentVolume %s: %w", v.Name, err)
+	}
+	return resp.Body.Close()
+}
+
 // RetainedDisks returns the disks that PersistentVolumes with reclaim policy
-// Retain name for a CSI driver, if their name starts with prefix, and at most
-// most of them, each cut to maxDiskName.
-func RetainedDisks(ctx context.Context, config *rest.Config, driver, prefix string, most int) ([]string, error) {
+// Retain name for a CSI driver, if wanted says so of the volume handle, and at
+// most most of them, each cut to maxDiskName.
+func RetainedDisks(ctx context.Context, config *rest.Config, driver string, wanted func(handle string) bool, most int) ([]string, error) {
 	var disks []string
 	err := EachVolume(ctx, config, driver, func(v *PersistentVolume) bool {
 		// The handle is region/zone/storage/disk.
 		handle := v.Spec.CSI.VolumeHandle
 		disk := handle[strings.LastIndex(handle, "/")+1:]
-		if v.Spec.ReclaimPolicy != corev1.PersistentVolumeReclaimRetain || !strings.HasPrefix(disk, prefix) {
+		if v.Spec.ReclaimPolicy != corev1.PersistentVolumeReclaimRetain || !wanted(handle) {
 			return true
 		}
 		// A copy, or the whole handle stays in memory.

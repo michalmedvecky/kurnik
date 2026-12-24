@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
@@ -58,6 +60,8 @@ type VolumeDeletionReconciler struct {
 	Recorder record.EventRecorder
 	// Proxmox returns the platform client; nil means platformClient.
 	Proxmox func(ctx context.Context, env *kurnikv1.ProxmoxEnvironment) (VolumeAPI, error)
+	// Volumes asks a cluster for its PersistentVolumes.
+	Volumes *RetainedVolumes
 }
 
 // recheckRefused is how often a refused request is checked again: what
@@ -77,8 +81,8 @@ type errVoid struct{ gone bool }
 func (e errVoid) Error() string { return "the cluster that asked is being deleted or gone" }
 
 // stands returns errVoid unless the cluster that asked may still have its
-// volumes deleted.
-func (r *VolumeDeletionReconciler) stands(ctx context.Context, ns, cluster string) error {
+// volumes deleted. uid is empty in a request from before guards gave it.
+func (r *VolumeDeletionReconciler) stands(ctx context.Context, ns, cluster, uid string) error {
 	c := &unstructured.Unstructured{}
 	c.SetGroupVersionKind(gvkCluster)
 	err := r.Live.Get(ctx, client.ObjectKey{Namespace: ns, Name: cluster}, c)
@@ -87,6 +91,8 @@ func (r *VolumeDeletionReconciler) stands(ctx context.Context, ns, cluster strin
 		return errVoid{gone: true}
 	case err != nil:
 		return err
+	case uid != "" && string(c.GetUID()) != uid:
+		return errVoid{gone: true}
 	case !c.GetDeletionTimestamp().IsZero():
 		return errVoid{}
 	}
@@ -105,7 +111,7 @@ func (r *VolumeDeletionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, nil
 	}
 	id, cluster := cm.Data[volumeguard.KeyVolumeID], cm.Labels[volumeguard.LabelVolumeDelete]
-	err := r.deleteVolume(ctx, cm.Namespace, cluster, id)
+	err := r.deleteVolume(ctx, cm.Namespace, cluster, cm.Data[volumeguard.KeyClusterUID], id)
 	if void, ok := errors.AsType[errVoid](err); ok {
 		// The cleanup removes the requests of a cluster that is being
 		// deleted. One without a cluster came too late for that.
@@ -116,6 +122,8 @@ func (r *VolumeDeletionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	var refused errRefused
 	switch {
+	case errors.Is(err, errBusy):
+		return ctrl.Result{RequeueAfter: policiesRetry}, nil
 	case errors.As(err, &refused):
 		why := refused.why + "; kurnik checks again every 10 minutes. An admin who removes the cause, " +
 			"or decides the volume stays, may delete this ConfigMap"
@@ -146,8 +154,8 @@ func (r *VolumeDeletionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 // deleteVolume deletes volume id, region/zone/storage/disk, of the tenant
 // whose namespace ns is, for a cluster of that namespace. A volume that is
 // gone already is no error.
-func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, cluster, id string) error {
-	if err := r.stands(ctx, ns, cluster); err != nil {
+func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, cluster, uid, id string) error {
+	if err := r.stands(ctx, ns, cluster, uid); err != nil {
 		return err
 	}
 	t, env, err := tenantOfNamespace(ctx, r.Client, ns)
@@ -179,9 +187,21 @@ func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, cluster
 		// still holds this one is a request to retry, not to refuse.
 		return fmt.Errorf("volume %s: %w", d.volid, errInUse{vm})
 	}
-	// Asked again, as late as possible: the checks above take a while.
-	if err := r.stands(ctx, ns, cluster); err != nil {
+	kept, err := r.taken(ctx, ns, cluster, uid, d)
+	if err != nil {
 		return err
+	}
+	// Asked again, as late as possible: the checks above take a while.
+	if err := r.stands(ctx, ns, cluster, uid); err != nil {
+		return err
+	}
+	if kept != nil {
+		// As it was read: the owner may have taken it away. From here on they
+		// cannot; what fails below, the object's own deletion does.
+		err := r.Delete(ctx, kept, client.Preconditions{UID: &kept.UID, ResourceVersion: &kept.ResourceVersion})
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
 	}
 	// Through the cluster's placeholder VM, the volume's owner: that needs
 	// no right on the whole storage (decision 0030, point 3).
@@ -189,6 +209,41 @@ func (r *VolumeDeletionReconciler) deleteVolume(ctx context.Context, ns, cluster
 		return fmt.Errorf("deleting volume %s: %w", d.volid, err)
 	}
 	return nil
+}
+
+// taken returns the RetainedVolume of a disk that outlived its cluster, nil if
+// there is none. A request for one counts only while the cluster that asked
+// has it, and if that cluster still says Delete now: the volume may have gone
+// to another cluster and back since.
+func (r *VolumeDeletionReconciler) taken(ctx context.Context, ns, cluster, uid string, d disk) (*kurnikv1.RetainedVolume, error) {
+	var l kurnikv1.RetainedVolumeList
+	if err := r.Live.List(ctx, &l, client.InNamespace(ns)); err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(l.Items, func(v kurnikv1.RetainedVolume) bool {
+		s := &v.Status
+		return s.VolumeID == d.volid && (s.ProxmoxNode == d.node || s.ProxmoxNode == "" || d.node == "")
+	})
+	if i < 0 {
+		return nil, nil
+	}
+	v := &l.Items[i]
+	if uid == "" || string(v.Status.ClusterUID) != uid || v.Status.ReleasingSince != nil || v.Spec.ClusterName != cluster {
+		return nil, errVoid{gone: true}
+	}
+	c := &unstructured.Unstructured{}
+	c.SetGroupVersionKind(gvkCluster)
+	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: ns, Name: cluster}, c); err != nil {
+		return nil, err
+	}
+	pvs, err := r.Volumes.naming(ctx, c, d.volid)
+	if err != nil {
+		return nil, fmt.Errorf("asking cluster %s for the reclaim policy of volume %s: %w", cluster, d.volid, err)
+	}
+	if len(pvs) == 0 || slices.ContainsFunc(pvs, func(p namingVolume) bool { return p.policy != corev1.PersistentVolumeReclaimDelete }) {
+		return nil, errVoid{gone: true}
+	}
+	return v, nil
 }
 
 func (r *VolumeDeletionReconciler) platformClient(ctx context.Context, env *kurnikv1.ProxmoxEnvironment) (VolumeAPI, error) {
@@ -268,6 +323,8 @@ func (r *VolumeDeletionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&corev1.ConfigMap{}, builder.WithPredicates(isRequest)).
+		// A cluster that answers slowly must not hold up all others.
+		WithOptions(controller.Options{MaxConcurrentReconciles: questions}).
 		Named("volume-deletion").
 		Complete(r)
 }

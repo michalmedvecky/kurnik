@@ -30,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -249,29 +250,18 @@ func (r *VolumePolicyReconciler) ask(ctx context.Context, c *unstructured.Unstru
 	if vmid == 0 || (!initialised(c) && !restoring) {
 		return &VolumePolicies{Why: "the cluster never had an API"}, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, policiesAnswer)
-	defer cancel()
-	// A short wait: the workers are for all tenants.
-	soon, stop := context.WithTimeout(ctx, time.Second)
-	defer stop()
-	done, err := r.Volumes.turn(soon, c.GetNamespace())
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	config, err := workloadConfig(ctx, r.Volumes.Reader, c)
-	if err != nil {
-		return nil, err
-	}
 	p := &VolumePolicies{Answered: true, Disks: map[string]DiskPolicy{}}
+	taken, err := volumesIn(ctx, r.Client, c)
+	if err != nil {
+		return nil, err
+	}
 	size := 0
-	err = etcdsnapshot.EachVolume(ctx, config, csiDriver, func(v *etcdsnapshot.PersistentVolume) bool {
+	each := func(v *etcdsnapshot.PersistentVolume) bool {
 		handle := v.Spec.CSI.VolumeHandle
-		if volumeguard.DiskOwner(handle) != vmid || len(handle) > maxPolicyDetails {
+		if len(handle) > maxPolicyDetails || (volumeguard.DiskOwner(handle) != vmid && !names(taken, handle)) {
 			return true // another cluster's, named by hand
 		}
-		parts := strings.SplitN(strings.Clone(handle), "/", 4)
-		id := parts[2] + ":" + parts[3]
+		id := volumeguard.VolumeID(strings.Clone(handle))
 		d, seen := p.Disks[id]
 		remove := v.Spec.ReclaimPolicy == corev1.PersistentVolumeReclaimDelete
 		if d.Delete = remove && (d.Delete || !seen); !remove && d.Volume == nil {
@@ -284,6 +274,9 @@ func (r *VolumePolicyReconciler) ask(ctx context.Context, c *unstructured.Unstru
 		}
 		p.Disks[id] = d
 		return size <= maxPolicies
+	}
+	err = r.Volumes.asked(ctx, c, func(ctx context.Context, config *rest.Config) error {
+		return etcdsnapshot.EachVolume(ctx, config, csiDriver, each)
 	})
 	if err != nil {
 		return nil, err

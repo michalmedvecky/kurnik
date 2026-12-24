@@ -615,9 +615,48 @@ kubectl -n tenant-<tenant> delete retainedvolume <name>
 ```
 
 `kubectl describe retainedvolume <name>` says why a deletion waits. A tenant is
-not deleted while it has retained volumes. Using a retained volume in another
-cluster is not possible yet; until then an administrator can copy its data on
-Proxmox.
+not deleted while it has retained volumes.
+
+The web console lists them on the tenant's page, where you can also give one to
+a cluster, take it back and delete it.
+
+**To use one in another cluster of the tenant,** write the cluster's name into
+the object:
+
+```shell
+kubectl -n tenant-<tenant> patch retainedvolume <name> --type merge \
+  -p '{"spec":{"clusterName":"<cluster>"}}'
+kubectl -n tenant-<tenant> wait retainedvolume <name> --timeout=5m \
+  --for=jsonpath='{.status.clusterName}'=<cluster>
+```
+
+kurnik makes a PersistentVolume in that cluster, reserved for a claim with the
+namespace and name of the old one. So the same `StatefulSet` or claim applied
+there finds its data. For another claim, edit the PersistentVolume's
+`claimRef`. When kurnik does not know the old claim, the PersistentVolume has no
+`claimRef` and no storage class: a claim gets it by its name (`volumeName`, and
+`storageClassName: ""`).
+
+- The condition `Ready` says what the volume waits for
+  (`kubectl describe retainedvolume <name>`).
+- To take the volume back, empty `clusterName`, or name another cluster. No node
+  gets it from then on. Delete the pods that still use it; the volume
+  leaves the cluster at the earliest after four minutes. The PersistentVolume
+  stays behind there; delete it when you do not need it.
+- The PersistentVolume has the reclaim policy `Retain`. With `Delete` instead,
+  deleting the claim or the cluster deletes the disk, and the `RetainedVolume`
+  with it. With `Retain`, the volume outlives this cluster too.
+- If the PersistentVolume is lost while the cluster has the volume, for example
+  after a restore of the cluster's etcd, empty `clusterName` and set it again.
+- A claim that names a `VolumeAttributesClass` does not bind to the
+  PersistentVolume; leave that out of the claim.
+- A new cluster with the name of a deleted one does not get the volume by
+  itself. Empty `clusterName` and set it again.
+- A volume on a storage of one Proxmox node works only on nodes of the cluster
+  that run there; pods wait otherwise.
+- Of an encrypted volume kurnik remembers the name of the Secret, not the
+  passphrase. Make the Secret in the new cluster yourself.
+- Snapshots and clones of such a volume are refused; copy it through a pod.
 
 **For the platform administrator.** On Proxmox, a stopped placeholder VM keeps
 owning the disks; its notes name the tenant and the cluster. Leave it there:

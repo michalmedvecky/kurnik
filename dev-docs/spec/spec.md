@@ -241,7 +241,7 @@ Tenant status shows used and reserved amounts; the same numbers are Prometheus m
 | Repair | automatic | `MachineHealthCheck` replaces a node that stays unhealthy; after 0.1, Proxmox HA restarts VMs of a failed host first |
 | Back up etcd | automatic for every cluster with control-plane machines, if the installation has a store; every 6 hours, kept for a week; the owner can change both | the operator takes the snapshot from the management cluster, encrypts it and writes it to the store the installation uses for metrics; it is listed as a read-only `EtcdSnapshot`; a tenant's snapshots are bounded by its quota (decided 2026-12-22, decision 0039) |
 | Restore etcd | `kurnik cluster restore`, by the cluster's owner or an administrator | the control plane is made again from a snapshot of the same cluster; address, certificates, workers and volumes stay, objects go back in time. kurnik first shows what will be lost and asks for a confirmation. Needs a class release with the restore hook (decision 0039) |
-| Delete | delete the `Cluster` | volumes are deleted or retained according to their reclaim policy; the webhook refuses while retained volumes exist unless an explicit annotation is set. Each volume that stays becomes a `RetainedVolume` in the tenant's namespace, which counts against the quota; deleting it deletes the disk (decision 0045) |
+| Delete | delete the `Cluster` | volumes are deleted or retained according to their reclaim policy; the webhook refuses while retained volumes exist unless an explicit annotation is set. Each volume that stays becomes a `RetainedVolume` in the tenant's namespace, which counts against the quota; its owner can give it to another cluster of the tenant, and deleting it deletes the disk (decision 0045) |
 
 Nodes are immutable: nothing is patched in place, nobody logs in. Cluster API's in-place update feature (added in 1.12) is
 watched but not used until it is stable.
@@ -348,7 +348,8 @@ anything, and for the management cluster itself. The quota charges a hosted clus
   storage ID the token's `Datastore.Allocate` is expected to allow that **(unverified, S3)**. So a small CSI proxy sits
   between the provisioner, attacher and resizer sidecars and the plugin. It refuses to create or expand a volume beyond
   the tenant's remaining `diskGiB`, and refuses to publish or delete a volume whose name does not carry the tenant's
-  `controllerVMID`. It is in the provisioning path only, never in the I/O path. The ownership check is offered to the
+  `controllerVMID`. A retained volume (section 4) keeps the VMID of its deleted cluster; for it, the `RetainedVolume`'s
+  status says which cluster of the tenant may use it (decision 0045). The guard is in the provisioning path only, never in the I/O path. The ownership check is offered to the
   plugin upstream first.
 - **A storage entry per tenant** (a Ceph RBD namespace, an NFS directory) is the stronger isolation the plugin's own
   multi-tenancy guide describes, and is documented for sites that can provide it. It is not required, because a

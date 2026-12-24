@@ -189,7 +189,8 @@ spec:
 
 	l.hostedUpgradeCheck(lb, wl)
 
-	// Nothing stays: VMs, DataStore, etcd and its volume.
+	disk := l.keepSmokeVolume("app", wl)
+	// Nothing else stays: VMs, DataStore, etcd and its volume.
 	l.must("", "-n", l.ns, "delete", "cluster", "app", "--wait=true", "--timeout=15m")
 	l.policiesWereRead("app")
 	if left, err := poolMembers(ctx, px, pool); err != nil || len(left) > 0 {
@@ -200,6 +201,7 @@ spec:
 			l.jsonpath("-n", l.ns, "get", "statefulsets,persistentvolumeclaims,tenantcontrolplanes", "-o", "name")
 		return strings.TrimSpace(out)
 	})
+	l.reuseCheck(disk)
 	l.must("", "delete", "tenant", l.tenant, "--wait=true", "--timeout=10m")
 	if _, err := poolMembers(ctx, px, pool); !proxmox.IsNotFound(err) {
 		t.Errorf("pool %s is still on Proxmox after the tenant was deleted (%v)", pool, err)

@@ -25,6 +25,7 @@ import {
   MachineDeploymentObject,
   MachineObject,
   ProxmoxEnvironmentObject,
+  RetainedVolumeObject,
   TenantObject,
 } from './types';
 
@@ -119,6 +120,20 @@ export class EtcdSnapshot extends KubeObject<Kube<EtcdSnapshotObject>> {
 
   get spec() {
     return this.jsonData.spec;
+  }
+}
+
+export class RetainedVolume extends KubeObject<Kube<RetainedVolumeObject>> {
+  static kind = 'RetainedVolume';
+  static apiName = 'retainedvolumes';
+  static apiVersion = 'kurnik.run/v1alpha1';
+  static isNamespaced = true;
+
+  get spec() {
+    return this.jsonData.spec;
+  }
+  get status() {
+    return this.jsonData.status;
   }
 }
 

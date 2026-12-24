@@ -300,19 +300,20 @@ kube-bench run -D /tmp/cfg --config /tmp/cfg/config.yaml --benchmark cis-2.0 ` +
 			l.t.Errorf("kube-bench beside %s: %v\n%s", c.container, err, out)
 			continue
 		}
+		var r []cisResult
 		l.eventually("kube-bench beside "+c.container, 5*time.Minute, func() string {
 			s := l.jsonpath("-n", l.ns, "get", "pod", c.pod, "-o",
 				`jsonpath={.status.ephemeralContainerStatuses[?(@.name=="`+name+`")].state}`)
 			if !strings.Contains(s, "terminated") {
 				return s
 			}
+			// Seen once: terminated here, and for the logs still to be created.
+			var err error
+			if r, err = parseCIS(l.jsonpath("-n", l.ns, "logs", c.pod, "-c", name)); err != nil {
+				return s + ": " + err.Error()
+			}
 			return ""
 		})
-		r, err := parseCIS(l.jsonpath("-n", l.ns, "logs", c.pod, "-c", name))
-		if err != nil {
-			l.t.Errorf("kube-bench beside %s: %v", c.container, err)
-			continue
-		}
 		all = append(all, r...)
 	}
 	return all

@@ -216,7 +216,7 @@ export function DeleteClusterDialog({
       <DialogContent>
         <Typography paragraph>
           {t(
-            'The cluster, its nodes and their disks are deleted, with every workload. Its volumes are deleted too, except those with reclaim policy Retain. This cannot be undone. What is deleted is freed from the quota once the deletion is finished.'
+            'The cluster, its nodes and their disks are deleted, with every workload. Its volumes are deleted too, except those with reclaim policy Retain: the page of the tenant lists them afterwards. This cannot be undone. What is deleted is freed from the quota once the deletion is finished.'
           )}
         </Typography>
         {!look && <LinearProgress sx={{ mb: 2 }} />}

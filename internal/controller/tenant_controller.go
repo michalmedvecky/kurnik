@@ -677,10 +677,11 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 			{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: read},
 			// The stored backups of their clusters (decision 0039).
 			{APIGroups: []string{kurnikv1.GroupVersion.Group}, Resources: []string{"etcdsnapshots"}, Verbs: read},
-			// Volumes that outlived their cluster (decision 0045). Deleting
-			// the object deletes the data; the status is the operator's.
-			{APIGroups: []string{kurnikv1.GroupVersion.Group}, Resources: []string{"retainedvolumes"},
-				Verbs: append(slices.Clone(read), "delete")},
+			// Volumes that outlived their cluster (decision 0045). The spec
+			// says which cluster uses one, deleting the object deletes the
+			// data; the status is the operator's.
+			{APIGroups: []string{kurnikv1.GroupVersion.Group}, Resources: []string{resourceRetainedVolumes},
+				Verbs: append(slices.Clone(read), verbUpdate, "patch", "delete")},
 		}
 		return nil
 	}); err != nil {
@@ -765,22 +766,13 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 	}); err != nil {
 		return err
 	}
-	// They ask the operator to delete a released volume with a ConfigMap
-	// (decision 0027): they may create and read ConfigMaps, not change or
-	// delete them.
-	gr := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: VolumeGuardServiceAccount}}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, gr, func() error {
-		gr.Labels = tenantLabels(t)
-		gr.Rules = []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"},
-			Verbs: []string{"get", "create"}}}
-		return nil
-	}); err != nil {
+	if err := ensureGuardRole(ctx, r.Client, t, ns); err != nil {
 		return err
 	}
 	grb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: VolumeGuardServiceAccount}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, grb, func() error {
 		grb.Labels = tenantLabels(t)
-		grb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindRole, Name: gr.Name}
+		grb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindRole, Name: VolumeGuardServiceAccount}
 		grb.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: ns, Name: sa.Name}}
 		return nil
 	}); err != nil {
@@ -792,6 +784,22 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 		classesRB.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindRole, Name: classReaderName}
 		classesRB.Subjects = subjects
 		return controllerutil.SetOwnerReference(t, classesRB, r.Scheme())
+	})
+	return err
+}
+
+// ensureGuardRole writes what the volume guards may do in the tenant namespace.
+// They ask the operator to delete a released volume with a ConfigMap (decision
+// 0027): they may create and read ConfigMaps, not change or delete them.
+func ensureGuardRole(ctx context.Context, c client.Client, t *kurnikv1.Tenant, ns string) error {
+	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: VolumeGuardServiceAccount}}
+	_, err := controllerutil.CreateOrUpdate(ctx, c, role, func() error {
+		role.Labels = tenantLabels(t)
+		role.Rules = []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"},
+			Verbs: []string{"get", "create"}},
+			// Which cluster has a retained volume (decision 0045).
+			{APIGroups: []string{kurnikv1.GroupVersion.Group}, Resources: []string{resourceRetainedVolumes}, Verbs: []string{"list"}}}
+		return nil
 	})
 	return err
 }
@@ -810,6 +818,8 @@ const (
 	verbGet          = "get"
 	verbUpdate       = "update"
 	resourceMachines = "machines"
+
+	resourceRetainedVolumes = "retainedvolumes"
 )
 
 func readVerbs() []string { return []string{verbGet, "list", "watch"} }
