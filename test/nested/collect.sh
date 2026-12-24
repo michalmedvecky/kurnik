@@ -105,6 +105,12 @@ for o in json.load(sys.stdin)["items"]:
     for id in $(qm list | awk "\$1 >= 7100 && \$3 == \"running\" {print \$1}"); do
       echo "VM $id: $(qm status $id --verbose | grep -E "^(cpu|uptime|qmpstatus|agent)" | tr "\n" " ")"
       echo "  $(qm config $id | grep -E "^(cpu|cores|agent|boot|ide[02]|scsi0|net0|args):" | tr "\n" " " | cut -c1-300)"
+      # A volume that a node does not see (#260): attached, still pending, or
+      # missed by the guest.
+      qm pending $id | grep -E "scsi[1-9]" | cut -c1-200
+      qm config $id --current | grep -q "^scsi[1-9]" || continue
+      timeout 20 qm guest exec $id --timeout 15 -- sh -c "lsblk -dno NAME,SIZE,WWN; dmesg | grep -iE \"scsi|pci.*hotplug|virtio\" | tail -4" |
+        perl -MJSON -0777 -ne "print decode_json(\$_)->{q(out-data)}" | cut -c1-150
     done' 2>&1
   sed -n 2,7p "$OUT/runner-load.txt" | cut -c1-120
   pve 'uptime; top -bn1 -o %CPU | sed -n 8,12p' 2>&1 | cut -c1-120
