@@ -133,8 +133,53 @@ func (l *lab) hostedLossChecks(wl func(string, ...string) (string, error)) {
 			l.hostedReady(uid)
 		})
 	}
+	l.hostedStopCheck(wl)
 	if out, err := wl("", "get", "configmap", "before-loss"); err != nil {
 		t.Errorf("written before the loss, gone after it: %v %s", err, out)
+	}
+}
+
+// hostedStopCheck stops a control plane pod in the ordinary way, as an upgrade
+// does. Pods reach the API through the Service kubernetes, whose endpoint must
+// stay: a server that is asked to stop, unlike one that is killed, takes its
+// address out of there, and both share one.
+func (l *lab) hostedStopCheck(wl func(string, ...string) (string, error)) {
+	t := l.t
+	t.Helper()
+	l.hostedReady("")
+	name, uid, _ := strings.Cut(l.jsonpath("-n", l.ns, "get", "pods", "-l", "kamaji.clastix.io/name", "-o",
+		"jsonpath={.items[0].metadata.name} {.items[0].metadata.uid}"), " ")
+	stop, result := make(chan struct{}), make(chan [2]int, 1)
+	end := sync.OnceFunc(func() { close(stop) })
+	defer end()
+	go func() {
+		asked, empty := 0, 0
+		for {
+			// Without an answer the API is away for this moment, which is not the question.
+			out, err := wl("", "-n", "default", "get", "endpointslice", "kubernetes", "--request-timeout=2s",
+				"-o", "jsonpath={.endpoints[*].addresses[*]}")
+			if err == nil {
+				asked++
+				if out == "" {
+					empty++
+				}
+			}
+			select {
+			case <-stop:
+				result <- [2]int{asked, empty}
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	}()
+	l.must("", "-n", l.ns, "delete", "pod", name)
+	l.hostedReady(uid)
+	time.Sleep(15 * time.Second)
+	end()
+	r := <-result
+	measured(t, "stop of a control plane pod: the endpoint of the Service kubernetes was missing in %d of %d reads", r[1], r[0])
+	if r[1] > 0 || r[0] < 20 {
+		t.Errorf("pods cannot reach the API while the Service kubernetes has no endpoint: missing in %d of %d reads", r[1], r[0])
 	}
 }
 

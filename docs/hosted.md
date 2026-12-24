@@ -20,7 +20,13 @@ Know this before you choose it:
 - Each cluster has its own etcd, with one member. `kurnik backup` saves it.
   When its pod is deleted, the API is silent until it is back: 20 seconds in
   our test. A deleted control plane pod is hardly noticed, because there are
-  two.
+  two. In a class older than `hosted-v0.5.0`, pods in the cluster lose the API
+  for up to 10 seconds each time one of the two stops, also in an upgrade
+  (`connect: no route to host`). Hosted clusters cannot change their class: make
+  a new one to get rid of that.
+  From `hosted-v0.5.0` on, do not delete the EndpointSlice and the Endpoints
+  `kubernetes` in the namespace `default` of the cluster: nothing puts them back,
+  and pods need them to reach the API.
 - A cluster cannot change between `standard-*` and `hosted-*`. Make a new one.
 
 ## Prepare the installation
@@ -42,7 +48,7 @@ kurnik init --environment environment.yaml --token-file token \
   `kurnik init` says so. Move it by
   [backup and restore](backup.md#adding-hosted-control-planes).
 
-**Check:** `kubectl -n kurnik-system get clusterclass` lists `hosted-v0.4.0`.
+**Check:** `kubectl -n kurnik-system get clusterclass` lists `hosted-v0.5.0`.
 
 ## Make a cluster
 
@@ -52,7 +58,7 @@ kind: Cluster
 metadata: { name: api, namespace: tenant-team-a }
 spec:
   topology:
-    classRef: { name: hosted-v0.4.0, namespace: kurnik-system }
+    classRef: { name: hosted-v0.5.0, namespace: kurnik-system }
     version: v1.36.7
     workers:
       machineDeployments:

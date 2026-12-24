@@ -32,7 +32,7 @@ Not tested:
 
 ## Clusters
 
-| | Newest classes `standard-v0.8.0`, `hosted-v0.4.0` |
+| | Newest classes `standard-v0.8.0`, `hosted-v0.5.0` |
 | --- | --- |
 | Kubernetes | v1.36.7 (recommended) and v1.37.4. v1.36.8 is offered too; it was last tested with `standard-v0.4.0`. |
 | Node OS | Ubuntu 24.04, Flatcar. Hosted clusters are tested with Ubuntu only. |

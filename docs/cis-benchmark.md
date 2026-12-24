@@ -6,7 +6,7 @@ Use it to answer an auditor, and to see what is left for you to decide.
 
 | | |
 | --- | --- |
-| Classes | `standard-v0.8.0` with Ubuntu and with Flatcar nodes, `hosted-v0.4.0` |
+| Classes | `standard-v0.8.0` with Ubuntu and with Flatcar nodes, `hosted-v0.5.0` |
 | Benchmark | `cis-2.0`, the newest that kube-bench has. It is written for Kubernetes 1.34 and 1.35; these clusters run 1.36 and 1.37 |
 | Tool | [kube-bench](https://github.com/aquasecurity/kube-bench) v0.17.0 |
 
