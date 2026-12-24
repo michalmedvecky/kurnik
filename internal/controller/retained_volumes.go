@@ -54,6 +54,23 @@ type RetainedVolumes struct {
 	// so that a tenant with slow clusters does not take every turn.
 	tenants map[string]bool
 	waiting map[string]int
+	// kubeconfigs has the last one of each cluster, by the Cluster's UID. With
+	// a foreground deletion the garbage collector takes the Secret at once,
+	// often before anybody could ask the cluster (#263).
+	kubeconfigs sync.Map
+}
+
+// keepKubeconfig remembers the kubeconfig of a cluster until forgetKubeconfig.
+func (v *RetainedVolumes) keepKubeconfig(c *unstructured.Unstructured, kubeconfig []byte) {
+	if v != nil && len(kubeconfig) > 0 {
+		v.kubeconfigs.Store(c.GetUID(), kubeconfig)
+	}
+}
+
+func (v *RetainedVolumes) forgetKubeconfig(c *unstructured.Unstructured) {
+	if v != nil {
+		v.kubeconfigs.Delete(c.GetUID())
+	}
 }
 
 // NewRetainedVolumes reads the clusters' kubeconfigs with r.

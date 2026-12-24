@@ -61,6 +61,7 @@ func TestVolumePolicies(t *testing.T) {
 		moved    bool
 		neverUp  bool
 		machines bool
+		secret   string // of the kubeconfig: "gone", or "never seen"
 		waited   time.Duration
 		want     *VolumePolicies // nil: asked again later
 	}{
@@ -103,6 +104,8 @@ func TestVolumePolicies(t *testing.T) {
 		"answered another deletion":    {moved: true, want: &VolumePolicies{Answered: true}},
 		"never its turn":               {busy: true, waited: 11 * time.Minute, want: &VolumePolicies{}},
 		"not its turn":                 {busy: true, waited: 6 * time.Minute},
+		"kubeconfig deleted first":     {secret: "gone", want: &VolumePolicies{Answered: true}},
+		"kubeconfig never seen":        {secret: "never seen", waited: 2 * time.Minute, want: &VolumePolicies{}},
 		"no answer yet":                {status: 503},
 		"no answer, machines are left": {status: 503, machines: true, waited: 4 * time.Minute},
 		"no answer, no machine":        {status: 503, waited: 2 * time.Minute, want: &VolumePolicies{}},
@@ -150,6 +153,14 @@ func TestVolumePolicies(t *testing.T) {
 			rec := record.NewFakeRecorder(10)
 			r := &VolumePolicyReconciler{Client: cl, Volumes: NewRetainedVolumes(cl), Recorder: rec,
 				Now: func() time.Time { return start.Add(tc.waited) }}
+			if tc.secret != "" {
+				if err := cl.Delete(t.Context(), kubeconfig); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.secret == "gone" {
+				r.Volumes.keepKubeconfig(c, kubeconfig.Data["value"])
+			}
 			if tc.busy {
 				r.Volumes.tenants["tenant-a"] = true
 			}

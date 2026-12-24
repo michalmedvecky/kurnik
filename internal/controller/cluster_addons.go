@@ -91,7 +91,10 @@ type ClusterControllersReconciler struct {
 	// tenant controller grants the CSI user that VMID, which it does only
 	// once the VMID holds a VM (decision 0030).
 	WakeTenant func(tenant string)
-	woken      sync.Map // controller VMID -> struct{}
+	// Volumes, when set, is told each cluster's kubeconfig, for the time when
+	// the cluster is deleted.
+	Volumes *RetainedVolumes
+	woken   sync.Map // controller VMID -> struct{}
 }
 
 // PlaceholderAPI is the part of the Proxmox client that keeps a cluster's
@@ -202,6 +205,7 @@ func (r *ClusterControllersReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 		return ctrl.Result{}, err
 	}
+	r.Volumes.keepKubeconfig(c, kc.Data["value"])
 	guard := guardSpec{Image: r.VolumeGuardImage, VMID: controllerVMID, Storages: tenantStorages(&t, &env),
 		Tenant: t.Name, Controllers: *t.Status.Proxmox.ControllerVMIDs, Nodes: nodes, Namespace: c.GetNamespace(), ClusterUID: c.GetUID()}
 
@@ -452,6 +456,7 @@ func (r *ClusterControllersReconciler) cleanup(ctx context.Context, c *unstructu
 	if err := r.Update(ctx, c); err != nil {
 		return ctrl.Result{}, err
 	}
+	r.Volumes.forgetKubeconfig(c)
 	// One that stays after a failure here is replaced by the next cluster of
 	// this name.
 	answer := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: volumePoliciesName(c.GetName())}}
