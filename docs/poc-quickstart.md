@@ -618,6 +618,28 @@ not deleted while it has retained volumes. Using a retained volume in another
 cluster is not possible yet; until then an administrator can copy its data on
 Proxmox.
 
+**For the platform administrator.** On Proxmox, a stopped placeholder VM keeps
+owning the disks; its notes name the tenant and the cluster. Leave it there:
+kurnik deletes it with the last disk. A disk without a `RetainedVolume`, for
+example after a restore of the management cluster from an older backup, gets one
+again within about 15 minutes if the notes name this very tenant. What kurnik
+cannot assign, it reports in the `Tenant`'s condition `VolumesAccounted`, and
+does not touch.
+
+When you remove a storage from a tenant or an environment, kurnik keeps looking
+for the tenant's volumes there and counts them against its quota, until the
+storage holds none. If a storage is lost for good, say so, or clusters and
+tenants with volumes there cannot be deleted:
+
+```shell
+kubectl annotate tenant <tenant> kurnik.run/lost-storages=<storage>,<storage>
+```
+
+kurnik then drops the `RetainedVolume`s on it. The VMIDs of clusters that may
+have had volumes there are not used again, should the storage come back: their
+placeholder VMs stay, with the tag `kurnik-lost-volumes`. Delete such a VM on
+Proxmox when you are sure that no volume of it is left.
+
 ### One client ID per tenant
 
 Without more, all clusters of the installation expect tokens for the client ID

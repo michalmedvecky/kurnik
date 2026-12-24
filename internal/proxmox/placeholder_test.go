@@ -47,6 +47,7 @@ type fakeVM struct {
 	name, node, pool, tags string
 	cfgName                string // the name in its configuration; listed as name unless lagging
 	cfg                    map[string]string
+	desc                   string
 }
 
 // vol is the key of volid as seen from node.
@@ -101,7 +102,7 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.vms[id] = &fakeVM{name: r.Form.Get("name"), cfgName: r.Form.Get("name"), node: parts[1], pool: r.Form.Get("pool"),
-			tags: r.Form.Get("tags"), cfg: map[string]string{}}
+			tags: r.Form.Get("tags"), cfg: map[string]string{}, desc: r.Form.Get("description")}
 		reply(nil)
 	case len(parts) >= 4 && parts[2] == "qemu":
 		f.qemu(r, parts, reply, fail)
@@ -188,7 +189,7 @@ func (f *fakePVE) qemu(r *http.Request, parts []string, reply func(any), fail fu
 		vm.node = r.Form.Get("target")
 		reply(nil)
 	case len(parts) == 5 && parts[4] == "config" && r.Method == http.MethodGet:
-		cfg := map[string]string{"name": vm.cfgName, "tags": vm.tags}
+		cfg := map[string]string{"name": vm.cfgName, "tags": vm.tags, "description": vm.desc + "\n"}
 		maps.Copy(cfg, vm.cfg)
 		reply(cfg)
 	case len(parts) == 5 && parts[4] == "config":
@@ -198,6 +199,9 @@ func (f *fakePVE) qemu(r *http.Request, parts []string, reply func(any), fail fu
 		}
 		if tags, ok := r.Form["tags"]; ok {
 			vm.tags = tags[0]
+		}
+		if desc, ok := r.Form["description"]; ok {
+			vm.desc = desc[0]
 		}
 		for k := range r.Form {
 			if strings.HasPrefix(k, "unused") {
@@ -236,7 +240,7 @@ func (f *fakePVE) content(r *http.Request, parts []string) []map[string]any {
 			continue
 		}
 		owner, _ := VolumeOwner(volid)
-		if owner == atoi(r.Form.Get("vmid")) {
+		if id := r.Form.Get("vmid"); id == "" || owner == atoi(id) {
 			out = append(out, map[string]any{"volid": volid, "vmid": owner, "size": 1 << 30})
 		}
 	}
@@ -523,6 +527,74 @@ func TestDeletePlaceholderKeepsAmbiguousVolumes(t *testing.T) {
 	deleted, stay, err := c.DeletePlaceholder(t.Context(), testPH, testNodes, []string{"local"}, removeAll)
 	if err != nil || len(deleted) != 0 || len(stay) != 2 || len(f.volumes) != 2 {
 		t.Errorf("deleted %v, stay %v, %v", deleted, stay, err)
+	}
+}
+
+// UIDs tell a cluster's placeholder from that of an earlier one of its name.
+func TestPlaceholderOwner(t *testing.T) {
+	f, c := newFakePVE(t)
+	p := testPH
+	p.Owner = PlaceholderOwner{Tenant: "team-a", TenantUID: "t-1", Cluster: "web", ClusterUID: "c-1"}
+	ensure := func(p Placeholder, adopt bool) error {
+		return c.EnsurePlaceholder(t.Context(), testNodes, []string{"san"}, p, adopt)
+	}
+	owner := func() PlaceholderOwner {
+		t.Helper()
+		res, err := c.Resources(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		o, err := c.OwnerOfPlaceholder(t.Context(), *vmOf(res, p.VMID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	if err := ensure(testPH, false); err != nil || owner() != (PlaceholderOwner{}) {
+		t.Fatalf("%v, owner %+v", err, owner())
+	}
+	// One from before kurnik wrote the owner down gets it.
+	if err := ensure(p, false); err != nil || owner() != p.Owner {
+		t.Fatalf("%v, owner %+v", err, owner())
+	}
+	later := p
+	later.Owner.ClusterUID = "c-2"
+	if err := ensure(later, false); !errors.Is(err, ErrForeignVM) || owner() != p.Owner {
+		t.Errorf("a new cluster took the placeholder of an earlier one: %v, %+v", err, owner())
+	}
+	// A cluster that moved to another management cluster keeps its volumes.
+	if err := ensure(later, true); err != nil || owner() != later.Owner {
+		t.Errorf("%v, owner %+v", err, owner())
+	}
+
+	// On a lost storage: the VM stays for good.
+	if err := c.MarkLostVolumes(t.Context(), testNodes, testPH); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.DeletePlaceholder(t.Context(), testPH, testNodes, []string{"san"}, removeAll); err != nil || f.vms[p.VMID] == nil {
+		t.Errorf("%v, VMs %v", err, f.vms)
+	}
+	if err := ensure(later, false); err != nil {
+		t.Errorf("a marked placeholder is not recognised: %v", err)
+	}
+}
+
+func TestVolumesIn(t *testing.T) {
+	f, c := newFakePVE(t)
+	for _, v := range []string{"san:vm-104899-pvc-a", "san:vm-104900-pvc-a", "pve2/local:vm-104901-pvc-a", "san:vm-104902-pvc-a"} {
+		f.volumes[v] = true
+	}
+	res, err := c.Resources(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.VolumesIn(t.Context(), res, testNodes, []string{"san", "local"}, 104900, 104901)
+	if err != nil || len(got) != 2 || got[0].VolID != "san:vm-104900-pvc-a" || got[1].Node != "pve2" {
+		t.Errorf("%+v, %v", got, err)
+	}
+	_, err = c.VolumesIn(t.Context(), res, testNodes, []string{"san", "gone"}, 104900, 104901)
+	if s, ok := errors.AsType[*StorageError](err); !ok || s.Storage != "gone" {
+		t.Errorf("a storage that Proxmox does not have: %v", err)
 	}
 }
 

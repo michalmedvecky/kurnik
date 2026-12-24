@@ -305,6 +305,24 @@ still on Proxmox and stay there, but no `RetainedVolume` can show them in that
 namespace. Copy what you need from there, then agree. To remove a
 tenant, delete its clusters and then the `Tenant`, never the namespace.
 
+### A `Tenant` has the condition `VolumesAccounted` False
+
+`kubectl describe tenant <tenant>` says which of these it is:
+
+- `CannotLook`: a storage or node with volumes of the tenant does not answer.
+  Deleting a cluster or the tenant waits for it. If the storage is gone for
+  good, see [Retained volumes](poc-quickstart.md#retained-volumes).
+- `UnknownOwner`: Proxmox has volumes or placeholder VMs on the tenant's
+  controller VMIDs, and nothing says that they are this tenant's. That happens
+  when a management cluster was restored without a tenant it once had. Find out
+  whose they are before you delete them on Proxmox.
+
+### A new tenant gets no VMIDs: `VMIDRangeExhausted`
+
+kurnik skips VMIDs on which this installation still has VMs or volumes on
+Proxmox, and does not guess while a storage of the environment cannot be read.
+The message names what is in the way.
+
 ### A volume claim stays Pending
 
 `kubectl describe pvc <claim>` in the workload cluster: `ResourceExhausted`

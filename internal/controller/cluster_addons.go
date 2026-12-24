@@ -99,6 +99,7 @@ type PlaceholderAPI interface {
 	EnsurePlaceholder(ctx context.Context, nodes, storages []string, p proxmox.Placeholder, adopt bool) error
 	DeletePlaceholder(ctx context.Context, p proxmox.Placeholder, nodes, storages []string,
 		remove func(volid string) bool) (deleted []string, stay []proxmox.OwnedVolume, err error)
+	MarkLostVolumes(ctx context.Context, nodes []string, p proxmox.Placeholder) error
 }
 
 // placeholderOf is the placeholder VM of a cluster: its name and pool come
@@ -282,7 +283,9 @@ func (r *ClusterControllersReconciler) placeholder(ctx context.Context, c *unstr
 	if err != nil {
 		return nil, nil, err
 	}
-	phErr := ph.EnsurePlaceholder(ctx, nodes, env.Spec.Storage, placeholderOf(inst, t.Name, c.GetName(), vmid), adopt)
+	p := placeholderOf(inst, t.Name, c.GetName(), vmid)
+	p.Owner = proxmox.PlaceholderOwner{Tenant: t.Name, TenantUID: string(t.UID), Cluster: c.GetName(), ClusterUID: string(c.GetUID())}
+	phErr := ph.EnsurePlaceholder(ctx, nodes, env.Spec.Storage, p, adopt)
 	csi := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: c.GetName() + "-proxmox-csi"}}
 	switch {
 	case phErr == nil:
@@ -445,9 +448,8 @@ func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *uns
 	if cr == nil || vmid < cr.Start || vmid > cr.End {
 		return nil, nil, fmt.Errorf("controller VMID %d is not one of tenant %s's; not deleting its volumes", vmid, t.Name)
 	}
-	storages := tenantStorages(t, env)
-	nodes := env.Status.Nodes
-	if len(nodes) == 0 {
+	storages, nodes := searchedStorages(t, env), searchedNodes(t, env)
+	if len(env.Status.Nodes) == 0 {
 		return nil, nil, fmt.Errorf("environment %s lists no Proxmox node", env.Name)
 	}
 	inst, err := readInstallation(ctx, r.Client)
@@ -461,7 +463,13 @@ func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *uns
 	// The volumes on the tenant's storages go one by one through the
 	// placeholder's configuration, then the placeholder if none stays. What
 	// was deleted before a failure is reported too.
-	deleted, stay, err := px.DeletePlaceholder(ctx, placeholderOf(inst, t.Name, c.GetName(), vmid), nodes, storages, policies.removable)
+	ph := placeholderOf(inst, t.Name, c.GetName(), vmid)
+	if policies.maybeOn(lostStorages(t)) {
+		if err := giveUpLost(ctx, r.Client, px, t, env, ph); err != nil {
+			return nil, nil, err
+		}
+	}
+	deleted, stay, err := px.DeletePlaceholder(ctx, ph, nodes, storages, policies.removable)
 	if err == nil {
 		// The next cluster on this VMID gets a new placeholder, whose
 		// grant the tenant must make again: wake it then too.
@@ -471,7 +479,7 @@ func (r *ClusterControllersReconciler) deleteVolumes(ctx context.Context, c *uns
 		logf.FromContext(ctx).Info("deleted the cluster's volumes", "cluster", c.GetName(), "volumes", deleted)
 	}
 	for _, v := range stay {
-		name, rerr := r.retain(ctx, c, v, policies.Disks[v.VolID].Volume)
+		name, rerr := retainVolume(ctx, r.Client, c.GetNamespace(), t.Name, c.GetName(), v, policies.Disks[v.VolID].Volume)
 		if terminating(rerr) {
 			// Nothing can be made in a namespace that is being deleted. The
 			// volume stays on Proxmox all the same, with its placeholder.

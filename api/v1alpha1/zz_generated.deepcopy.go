@@ -702,6 +702,21 @@ func (in *TenantProxmoxStatus) DeepCopyInto(out *TenantProxmoxStatus) {
 		*out = new(Range)
 		**out = **in
 	}
+	if in.VolumeStorages != nil {
+		in, out := &in.VolumeStorages, &out.VolumeStorages
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.VolumeNodes != nil {
+		in, out := &in.VolumeNodes, &out.VolumeNodes
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.HeldControllerVMIDs != nil {
+		in, out := &in.HeldControllerVMIDs, &out.HeldControllerVMIDs
+		*out = make([]int, len(*in))
+		copy(*out, *in)
+	}
 	if in.Tokens != nil {
 		in, out := &in.Tokens, &out.Tokens
 		*out = make([]TenantToken, len(*in))

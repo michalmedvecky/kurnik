@@ -48,6 +48,7 @@ type fakePlaceholders struct {
 	deleted []string
 	vols    []string // volumes of the VMID
 	stay    []string // those that DeletePlaceholder was told to leave
+	lost    []int    // VMIDs marked by MarkLostVolumes
 	err     error
 }
 
@@ -73,6 +74,11 @@ func (f *fakePlaceholders) DeletePlaceholder(_ context.Context, p proxmox.Placeh
 		stay = append(stay, proxmox.OwnedVolume{Node: "pve1", VolID: v, Size: 3<<30 + 1})
 	}
 	return deleted, stay, f.err
+}
+
+func (f *fakePlaceholders) MarkLostVolumes(_ context.Context, _ []string, p proxmox.Placeholder) error {
+	f.lost = append(f.lost, p.VMID)
+	return f.err
 }
 
 func reconcileWith(t *testing.T, cl client.Client, c *unstructured.Unstructured, ph *fakePlaceholders,
@@ -150,7 +156,7 @@ func placeholderWorld(t *testing.T, deleting bool) (client.Client, *unstructured
 		objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: volumePoliciesName("web")},
 			Data: map[string][]byte{keyPolicies: policiesOf(t, c)}})
 	}
-	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(&kurnikv1.RetainedVolume{}).Build()
+	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(&kurnikv1.RetainedVolume{}, &kurnikv1.Tenant{}).Build()
 	return cl, c
 }
 

@@ -74,7 +74,8 @@ func TestMeasureTenant(t *testing.T) {
 	}))
 	defer srv.Close()
 	px := &proxmox.Client{BaseURL: srv.URL, HTTP: srv.Client()}
-	env := &kurnikv1.ProxmoxEnvironment{Spec: kurnikv1.ProxmoxEnvironmentSpec{Nodes: []string{"pve1"}}}
+	env := &kurnikv1.ProxmoxEnvironment{Spec: kurnikv1.ProxmoxEnvironmentSpec{Nodes: []string{"pve1"},
+		Storage: []string{"san"}}}
 	tn := &kurnikv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: kurnikv1.TenantSpec{Storage: []string{"san"}}}
 	tn.Status.Proxmox.VMIDRange = &kurnikv1.Range{Start: 7300, End: 7399}
 	t0 := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)

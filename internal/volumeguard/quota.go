@@ -100,6 +100,8 @@ func (q *Quota) Check(ctx context.Context, a Ask) (release func(), err error) {
 			source = n
 		}
 	}
+	// This guard's token sees only the storages that the tenant has now.
+	used += int64(t.Status.Usage.FormerStoragesGiB) * gib
 	for target, n := range q.inflight {
 		if target != a.Target {
 			used += n
