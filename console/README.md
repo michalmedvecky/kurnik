@@ -35,7 +35,7 @@ console never shows what the user could not read with `kubectl`.
 | --- | --- | --- |
 | `/` (cluster overview) | everyone | tenant owners are sent to `/kurnik`, so the management cluster opens on their tenant (Headlamp's overview lists nodes and events they cannot read); everyone else, and any view of several clusters, gets Headlamp's own overview. Headlamp's **Cluster** sidebar item therefore also leads owners to the console. |
 | `/kurnik` | everyone | owners: their tenant's quota and clusters; administrators: tenants, Proxmox environments, all clusters |
-| `/kurnik/tenants/:tenant` | owners of it, administrators | one tenant's quota, clusters and what their backups take |
+| `/kurnik/tenants/:tenant` | owners of it, administrators | one tenant's quota, clusters, what their backups take, and the volumes that outlived their cluster: **Give to a cluster** and **Take back** (dry run first), **Delete** (confirmed by typing the name) |
 | `/kurnik/tenants/:tenant/new-cluster` | owners, administrators | the create-cluster form with the platform's dry-run answer |
 | `/kurnik/clusters/:namespace/:name` | owners, administrators | one cluster: state, node pools, nodes, backups of its etcd, access and kubeconfig, conditions, events; **Upgrade Kubernetes** (dry run first) with how many nodes are done; **Change the schedule** of the backups; **Move to a newer class** (dry run first, can be cancelled while it is prepared) with the move's progress; **Restore** from a backup (the platform says what would be lost, confirmed by typing the name) with its progress; **Delete cluster** (dry run first, confirmed by typing the name; when volumes marked to be kept would go too, the owner has to agree to that) and, while Cluster API removes it, the deletion's progress (nodes left, the `Deleting` condition). The page watches the cluster, so it says when the deletion has finished. |
 
@@ -86,6 +86,7 @@ applied. The fixtures hold:
 | `Cluster` `web` | granted and available, with backups |
 | `Cluster` `shop` | granted, autoscaled pool growing, one worker still provisioning; its last backup did not fit in the quota |
 | `Cluster` `batch` | waiting for quota, with the refusal and its event |
+| `RetainedVolume`s of `team-a` | one free, one waiting for a cluster, one in `web` |
 | `Tenant` `team-b` | empty |
 | `Tenant` `team-c`, `Cluster` `api` | the newest classes: hosted control plane, Flatcar nodes, a pool that scales from 0 |
 | `Cluster` `moving` in `team-c` | on its way to a newer class release, can still be cancelled |

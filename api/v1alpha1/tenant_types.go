@@ -236,6 +236,11 @@ type TenantUsage struct {
 	// and has no longer. It counts against the quota.
 	// +optional
 	FormerStoragesGiB int `json:"formerStoragesGiB,omitempty"`
+	// RetainedVolumesGiB is the share of the tenant's RetainedVolumes, those
+	// that another cluster has now included. Measured counts them too, as long
+	// as their disks are there.
+	// +optional
+	RetainedVolumesGiB int `json:"retainedVolumesGiB,omitempty"`
 	// MeasuredTime is when Measured was read.
 	// +optional
 	MeasuredTime *metav1.Time `json:"measuredTime,omitempty"`

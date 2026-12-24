@@ -80,6 +80,7 @@ status:
   usage:
     reserved: { vcpus: 40, memoryGiB: 80, diskGiB: 760, clusters: 2 }
     measured: { vcpus: 30, memoryGiB: 60, diskGiB: 640 }
+    retainedVolumesGiB: 120
     measuredTime: "2026-12-17T09:55:00Z"
   clusters:
   - name: web
@@ -521,6 +522,47 @@ status:
   - { type: ControlPlaneInitialized, status: "False", reason: NotInitialized, message: "The control plane starts anew from a snapshot of etcd", lastTransitionTime: "2026-12-22T09:55:00Z" }
   - { type: EtcdBackup, status: "True", reason: Stored, message: "The last snapshot is of 2026-12-22 09:50 UTC. One is taken every 6 h and 28 are kept.", lastTransitionTime: "2026-12-22T09:00:00Z" }
   - { type: EtcdRestore, status: Unknown, reason: StartingControlPlane, message: "Restoring etcd from the snapshot restoring-20261222-000009: the new control plane's first node is being made", lastTransitionTime: "2026-12-22T09:55:00Z" }
+---
+# Volumes that outlived their cluster (decision 0045): free, waiting, in use.
+apiVersion: kurnik.run/v1alpha1
+kind: RetainedVolume
+metadata: { name: vm-100091-pvc-0a1b, namespace: tenant-team-a }
+status:
+  fromClusterName: old
+  fromClusterUID: 00000000-0000-4000-8000-000000000001
+  volumeID: shared:vm-100091-pvc-0a1b
+  sizeGiB: 40
+  claimNamespace: shop
+  claimName: data-postgres-0
+  conditions:
+  - { type: Ready, status: "True", reason: Retained, message: "", lastTransitionTime: "2026-12-20T10:00:00Z" }
+---
+apiVersion: kurnik.run/v1alpha1
+kind: RetainedVolume
+metadata: { name: vm-100091-pvc-2c3d, namespace: tenant-team-a }
+spec: { clusterName: batch }
+status:
+  fromClusterName: old
+  fromClusterUID: 00000000-0000-4000-8000-000000000001
+  volumeID: shared:vm-100091-pvc-2c3d
+  sizeGiB: 20
+  conditions:
+  - { type: Ready, status: "False", reason: ClusterNotGranted, message: "Cluster batch does not have its share of the quota yet.", lastTransitionTime: "2026-12-20T10:00:00Z" }
+---
+apiVersion: kurnik.run/v1alpha1
+kind: RetainedVolume
+metadata: { name: vm-100091-pvc-4e5f, namespace: tenant-team-a }
+spec: { clusterName: web }
+status:
+  fromClusterName: old
+  fromClusterUID: 00000000-0000-4000-8000-000000000001
+  volumeID: shared:vm-100091-pvc-4e5f
+  sizeGiB: 60
+  claimNamespace: shop
+  claimName: uploads
+  clusterName: web
+  conditions:
+  - { type: Ready, status: "True", reason: InCluster, message: "Cluster web has the volume.", lastTransitionTime: "2026-12-20T10:00:00Z" }
 ---
 # Backups (decision 0039). fixtures/load.mjs puts in the clusters' UIDs. The
 # last one is of a deleted cluster; it nearly fills team-a's quota.
