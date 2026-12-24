@@ -182,7 +182,7 @@ Rules that keep the data safe:
   If the disk goes, its object goes too.
 - The object remembers the cluster's UID. A new cluster with the same name does not get the disk by
   itself: a condition asks the owner to empty the field and set it again.
-- The guard refuses `replicate` among the attributes when it attaches a volume: with it the CSI
+- The guard refuses to attach a volume whose attribute `replicate` is on: with it the CSI
   plugin would try to move the placeholder.
 
 Limits: a volume on node-local storage works only on its Proxmox node, and pods wait if the cluster

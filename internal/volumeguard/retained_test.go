@@ -125,16 +125,19 @@ func TestRetained(t *testing.T) {
 		passed     []string // what reaches the plugin
 		answered   []string // what the guard answers itself
 	}{
-		"no object, own volume":             {id: own, passed: all},
-		"no object, another cluster's":      {id: kept, answered: []string{detach}},
-		"mine":                              {object: object("me", false), id: kept, passed: []string{attach, detach, expand, remove}},
-		"mine, on this node already":        {object: object("me", false), id: kept, holder: 7101, passed: []string{attach, detach, expand, remove}},
-		"mine, but another VM has it":       {object: object("me", false), id: kept, holder: 7102, passed: []string{detach, expand, remove}},
-		"mine, Proxmox does not say":        {object: object("me", false), id: kept, proxmox: errors.New("no"), passed: []string{detach, expand, remove}},
-		"mine, replicated":                  {object: object("me", false), id: kept, attributes: map[string]string{"replicate": "true"}, passed: []string{detach, expand, remove}},
-		"mine, on a storage no longer ours": {object: object("me", false), id: kept, storages: []string{"nfs"}, passed: []string{detach}},
-		"leaving me":                        {object: object("me", true), id: kept, holder: 7101, passed: []string{detach}},
-		"leaving me, deleted since":         {object: object("me", true), id: kept, gone: true, passed: []string{detach}, answered: []string{remove}},
+		"no object, own volume":        {id: own, passed: all},
+		"no object, another cluster's": {id: kept, answered: []string{detach}},
+		"mine":                         {object: object("me", false), id: kept, passed: []string{attach, detach, expand, remove}},
+		"mine, on this node already":   {object: object("me", false), id: kept, holder: 7101, passed: []string{attach, detach, expand, remove}},
+		"mine, but another VM has it":  {object: object("me", false), id: kept, holder: 7102, passed: []string{detach, expand, remove}},
+		"mine, Proxmox does not say":   {object: object("me", false), id: kept, proxmox: errors.New("no"), passed: []string{detach, expand, remove}},
+		// What plugin v0.23.0 writes on a volume of a class without options.
+		"own volume, the plugin's attributes": {id: own, attributes: map[string]string{"storage": "san", "backup": "0", "iothread": "1", "replicate": "0"}, passed: all},
+		"own volume, replicated":              {id: own, attributes: map[string]string{"replicate": "1"}, passed: []string{detach, expand, snapshot, clone, remove}},
+		"mine, replicated":                    {object: object("me", false), id: kept, attributes: map[string]string{"replicate": "true"}, passed: []string{detach, expand, remove}},
+		"mine, on a storage no longer ours":   {object: object("me", false), id: kept, storages: []string{"nfs"}, passed: []string{detach}},
+		"leaving me":                          {object: object("me", true), id: kept, holder: 7101, passed: []string{detach}},
+		"leaving me, deleted since":           {object: object("me", true), id: kept, gone: true, passed: []string{detach}, answered: []string{remove}},
 		// The guard sees nothing on such a storage, which does not mean gone.
 		"on a storage no longer ours": {object: object("me", true), id: kept, storages: []string{"nfs"}, gone: true, passed: []string{detach}},
 		"no VMID of the tenant":       {id: "lab//san/vm-8190-pvc-1", gone: true, answered: []string{detach}},
