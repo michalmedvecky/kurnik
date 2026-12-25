@@ -1,0 +1,71 @@
+name: Spike hotplug
+on:
+  push:
+    branches: [claude/spike-volume-hotplug]
+permissions: {}
+defaults:
+  run:
+    shell: bash
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  node-image:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/node-image.yml
+  hotplug:
+    name: Hotplug (${{ matrix.mode }}, iothread ${{ matrix.iothread }}, load ${{ matrix.load }}, ${{ matrix.n }})
+    needs: node-image
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mode: same, iothread: 1, load: 0, n: 1 }
+          - { mode: same, iothread: 1, load: 6, n: 1 }
+          - { mode: same, iothread: 0, load: 6, n: 1 }
+          - { mode: fresh, iothread: 1, load: 4, n: 1 }
+          - { mode: fresh, iothread: 1, load: 4, n: 2 }
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    env:
+      WORK: /mnt/kurnik-ci
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          sudo mkdir -p "$WORK/logs" && sudo chown -R "$USER" "$WORK" /mnt
+          test/nested/enable-kvm.sh
+          sudo apt-get install -yq qemu-utils lvm2 thin-provisioning-tools stress-ng >/dev/null
+      - run: test/nested/pve-up.sh
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/node-image.qcow2
+          key: ${{ needs.node-image.outputs.key }}
+          fail-on-cache-miss: true
+      - name: VMs
+        run: |
+          pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=30 -i "$WORK/id_ed25519" root@192.0.2.10 "$@"; }
+          mv /mnt/node-image.qcow2 "$WORK/vz/node.qcow2"
+          pve 'cat > /root/hotplug.sh' < test/spike/hotplug.sh
+          pve 'set -e
+            qm create 7001 --name node --memory 2048 --cores 2 --cpu host --ostype l26 --agent enabled=1 --serial0 socket \
+              --scsihw virtio-scsi-single --boot order=scsi0 --scsi0 ci-thin:0,import-from=/var/lib/vz/node.qcow2
+            qm template 7001; rm /var/lib/vz/node.qcow2
+            for id in 7201 7202 7203; do
+              qm clone 7001 $id --name n$id; qm set $id --ide0 ci-thin:cloudinit --ciuser root --cipassword x --ipconfig0 ip=198.51.100.$((id-7200))/24
+              qm start $id
+            done; pveversion -v | grep -E "qemu|manager"' 2>&1 | grep -v transferred | tail -20
+      - name: Hotplug
+        run: |
+          pve() { ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=30 -i "$WORK/id_ed25519" root@192.0.2.10 "$@"; }
+          uname -r
+          [ ${{ matrix.load }} = 0 ] || (stress-ng --cpu ${{ matrix.load }} --timeout 3500s >/dev/null 2>&1 &)
+          end=$(( $(date +%s) + 3000 ))
+          for id in 7201 7202 7203; do pve "bash /root/hotplug.sh $id ${{ matrix.mode }} $end ${{ matrix.iothread }}" & done
+          wait
