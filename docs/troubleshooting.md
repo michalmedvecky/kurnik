@@ -353,6 +353,14 @@ The message names what is in the way.
 means the tenant's `diskGiB` is used up (volumes and node disks together).
 `Unavailable` means a node of the environment cannot be read.
 
+### A pod stays in `ContainerCreating`: "device /dev/disk/by-id/wwn-… is not found"
+
+Proxmox attached the disk, but the node missed it. In builds before 0.1 this happened
+on busy Proxmox nodes; since then kurnik attaches volumes in a way that avoids
+it. Upgrade kurnik, then attach the volume anew: `kubectl cordon <node>` in the
+workload cluster, delete the pod, and `kubectl uncordon <node>` once it runs on
+another node. If the cluster has no other node for it, restart the node.
+
 ### A volume does not attach: "holds a separator"
 
 kurnik refuses `,`, `=`, `;` and line breaks in the attributes of a
