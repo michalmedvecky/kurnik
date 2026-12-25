@@ -283,6 +283,10 @@ spec:
 	l.eventually("the workload with a volume is back", 10*time.Minute, func() string {
 		return volumeKept(address["smoke"], marker)
 	})
+	// With an I/O thread a node may never see the disk (decision 0046).
+	if disks := l.volumesOnVMs(); !strings.Contains(disks, "-pvc-") || strings.Contains(disks, "iothread=1") {
+		t.Errorf("volumes on the tenant's VMs: %q, want some, none with an I/O thread", disks)
+	}
 	close(stop)
 	appSilent, apiSilent, history := <-app, <-api, <-announced
 	measured(t, "during the move the application was silent: %s; the API for at most %s", silences(appSilent), apiSilent.Round(100*time.Millisecond))

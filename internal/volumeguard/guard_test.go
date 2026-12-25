@@ -60,7 +60,8 @@ func TestOwns(t *testing.T) {
 // next records what reached the CSI controller.
 type next struct {
 	csi.ControllerClient
-	calls []string
+	calls    []string
+	attached map[string]string // the attributes of the last volume attached
 }
 
 func (n *next) CreateVolume(context.Context, *csi.CreateVolumeRequest, ...grpc.CallOption) (*csi.CreateVolumeResponse, error) {
@@ -73,8 +74,9 @@ func (n *next) DeleteVolume(context.Context, *csi.DeleteVolumeRequest, ...grpc.C
 	return &csi.DeleteVolumeResponse{}, nil
 }
 
-func (n *next) ControllerPublishVolume(context.Context, *csi.ControllerPublishVolumeRequest, ...grpc.CallOption) (*csi.ControllerPublishVolumeResponse, error) {
+func (n *next) ControllerPublishVolume(_ context.Context, r *csi.ControllerPublishVolumeRequest, _ ...grpc.CallOption) (*csi.ControllerPublishVolumeResponse, error) {
 	n.calls = append(n.calls, "ControllerPublishVolume")
+	n.attached = r.GetVolumeContext()
 	return &csi.ControllerPublishVolumeResponse{}, nil
 }
 
@@ -328,5 +330,23 @@ func TestController(t *testing.T) {
 func TestValidate(t *testing.T) {
 	if (Policy{Storages: []string{"san"}}).Validate() == nil || (Policy{VMID: 1}).Validate() == nil || policy.Validate() != nil {
 		t.Fatal("Validate accepts a policy without a VMID or storage, or refuses a full one")
+	}
+}
+
+// With an I/O thread a node may never see the disk (decision 0046).
+func TestAttachWithoutIOThread(t *testing.T) {
+	for name, attributes := range map[string]map[string]string{
+		"none":                {},
+		"no attributes":       nil,
+		"the plugin's own":    {"iothread": "1", "backup": "0", "ssd": "1"},
+		"as a StorageClass's": {"iothread": "true"},
+	} {
+		n := &next{}
+		c := &Controller{Policy: policy, Next: n}
+		_, err := c.ControllerPublishVolume(t.Context(), &csi.ControllerPublishVolumeRequest{
+			VolumeId: "lab/pve1/san/vm-7150-pvc-0b6c", NodeId: "n", VolumeContext: attributes})
+		if err != nil || n.attached["iothread"] != "0" || n.attached["ssd"] != attributes["ssd"] {
+			t.Errorf("%s: attached with %v (%v), want iothread 0 and the rest as it was", name, n.attached, err)
+		}
 	}
 }

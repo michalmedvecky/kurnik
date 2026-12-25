@@ -222,6 +222,9 @@ func (c *Controller) created(ctx context.Context, id string) error {
 // to when it attaches it (after a restore from a smaller snapshot).
 const ParamResizeSizeBytes = "resizeSizeBytes"
 
+// paramIOThread is the volume context key for an I/O thread of the disk's own.
+const paramIOThread = "iothread"
+
 // checkQuota holds the ask until release, which the caller defers.
 func (c *Controller) checkQuota(ctx context.Context, a Ask) (release func(), err error) {
 	if c.Quota == nil {
@@ -322,7 +325,8 @@ func (c *Controller) DeleteVolume(ctx context.Context, r *csi.DeleteVolumeReques
 }
 
 // ControllerPublishVolume checks the volume. Which VM it is attached to is
-// left to the CSI token, which reaches only the tenant's VMs.
+// left to the CSI token, which reaches only the tenant's VMs. It attaches every
+// volume without an I/O thread.
 func (c *Controller) ControllerPublishVolume(ctx context.Context, r *csi.ControllerPublishVolumeRequest) (*csi.ControllerPublishVolumeResponse, error) {
 	id := r.GetVolumeId()
 	kept, err := c.Retained.of(ctx, id)
@@ -361,6 +365,13 @@ func (c *Controller) ControllerPublishVolume(ctx context.Context, r *csi.Control
 		}
 		defer release()
 	}
+	// QEMU tells the guest of a new disk before it answers for it. With an I/O
+	// thread the guest may ask in between, is told that there is no such disk,
+	// and does not ask again (decision 0046). The plugin's default is on.
+	if r.VolumeContext == nil {
+		r.VolumeContext = map[string]string{}
+	}
+	r.VolumeContext[paramIOThread] = "0"
 	return c.Next.ControllerPublishVolume(ctx, r)
 }
 
