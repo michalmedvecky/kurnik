@@ -41,6 +41,11 @@ Follow [AGENTS.md, Pull requests](AGENTS.md#pull-requests). In addition:
 
 Contributions are licensed under the [Apache License 2.0](LICENSE).
 
+## Code of conduct
+
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). Report a
+problem to <conduct@kurnik.run>.
+
 ## Security issues
 
 Do not open a public issue. See [SECURITY.md](SECURITY.md).
