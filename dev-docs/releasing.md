@@ -9,7 +9,11 @@ and the signatures are in Sigstore's public log.
 | --- | --- | --- |
 | `kurnik` for Linux and macOS, amd64 and arm64; SBOMs; `SHA256SUMS`; `images.txt` with every image's digest | `scripts/release.sh`, `.github/workflows/release.yml` | `SHA256SUMS`, with cosign |
 | Images `kurnik-operator`, `kurnik-console` and `kurnik-capmox` (the Proxmox provider with [the patches kurnik carries](../PATCHES.md)) in `ghcr.io/michalmedvecky`, for amd64 | the same | each image, with cosign |
-| The appliance, `kurnik-appliance-<version>.qcow2` and `.ova` | `appliance/build.sh`, `appliance/make-ova.sh`, `.github/workflows/appliance.yml` | each file, with cosign |
+| The appliance, `kurnik-appliance-<version>.qcow2` and `.ova`, only when the repository variable `PUBLISH_APPLIANCE` is `true` | `appliance/build.sh`, `appliance/make-ova.sh`, `.github/workflows/appliance.yml` | each file, with cosign |
+
+The appliance contains a modified Ubuntu, and the product owner has not decided
+yet whether kurnik may publish it ([decision 0041](decisions/0041-scope-of-0.1.md)).
+Until then a tag builds and tests it without attaching it.
 
 A released `kurnik` installs its own release's images without options. The images
 are for amd64, so the management host is too; the other builds of the CLI are
@@ -40,7 +44,9 @@ result, without the steps that publish.
    workflows add their files to one draft release, marked as a pre-release.
    Write its notes, publish it, and make the packages public: the docs download
    from the published release, and a draft's files need a login.
-4. Install the candidate on a real Proxmox, with nothing but `docs/`.
+4. Run *Full install* on the tag, with the input `release` set to it: it
+   downloads the published candidate instead of building. Then install it on a
+   real Proxmox, with nothing but `docs/`.
    Check a signature as below.
 5. Tag the release, write its notes in the draft, publish it.
 

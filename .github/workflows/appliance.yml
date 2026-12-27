@@ -262,7 +262,9 @@ jobs:
 
   release:
     name: Sign and attach to the release
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Not before the product owner decides that kurnik may publish the image,
+    # which contains Ubuntu (dev-docs/releasing.md).
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_APPLIANCE == 'true'
     needs: [appliance, ova]
     # release.yml writes to the same draft.
     concurrency:
