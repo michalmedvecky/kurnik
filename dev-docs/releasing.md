@@ -39,6 +39,8 @@ result, without the steps that publish.
 3. Tag a candidate first and install from it: `git tag -s v0.1.0-rc.1`, push the
    tag. Both workflows add their files to one draft release.
 4. Install from the draft's files on a real Proxmox, with nothing but `docs/`.
+   Run *Full install* on the tag too, with the input `release` set to it: it
+   downloads the published release instead of building.
    Check a signature as below.
 5. Tag the release, write its notes in the draft, publish it.
 
