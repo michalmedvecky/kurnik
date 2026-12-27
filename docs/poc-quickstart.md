@@ -42,13 +42,16 @@ On Proxmox VE 9.2 or later:
   template.
 
 On the workstation: Docker, `kind`, `kubectl`, `clusterctl` v1.15, Go 1.26.12
-or later, and a route to the tenant networks (the SDN zone's subnets) through a
+or later (to build from source), and a route to the tenant networks (the SDN zone's subnets) through a
 Proxmox node.
 
-## Build kurnik
+## Get kurnik
 
-Nothing is published yet, so build the CLI, the operator image, the web
-console image and the patched Proxmox provider image from source:
+Download the CLI of a release as
+[the install page, step 4](install.md#4-get-kurnik) shows; it brings its own
+images. To run a version that is not released, build the CLI, the operator
+image, the web console image and the patched Proxmox provider image from
+source:
 
 ```shell
 git clone https://github.com/michalmedvecky/kurnik ~/src/kurnik && cd ~/src/kurnik
@@ -156,13 +159,13 @@ Keep the VMIDs of templates outside `vmidRange`. Put the token in a file
 readable only by you, one line `user@realm!name=secret`, and run:
 
 ```shell
-kurnik init --environment environment.yaml --token-file token \
-  --operator-image kurnik-operator:dev \
-  --capmox-image capmox:v0.9.2-kurnik.4 --load-images
+kurnik init --environment environment.yaml --token-file token
 ```
 
-`--load-images` copies the two images you built from Docker into the
-management cluster; with published images, the three image flags will go.
+A released `kurnik` installs its own release's images. If you built from
+source, add `--operator-image kurnik-operator:dev --capmox-image
+capmox:v0.9.2-kurnik.4 --load-images`; the last one copies the two images
+from Docker into the management cluster.
 When `kurnik init` ends, check:
 
 ```shell
@@ -906,10 +909,10 @@ acts with the rights of the kubeconfig you give it: the console never shows or
 does more than `kubectl` with the same context. Start it on this machine:
 
 ```shell
-kurnik console --image kurnik-console:dev
+kurnik console
 ```
 
-It runs the image in a Docker container named `kurnik-console`, signed in
+(If you built from source, add `--image kurnik-console:dev`.) It runs the image in a Docker container named `kurnik-console`, signed in
 with the current context of your kubeconfig (after `kurnik init`, the
 management cluster's `kind-kurnik`), and prints the console's address,
 `http://127.0.0.1:4466/<random path>/`. Open it, the slash at the end
@@ -917,8 +920,7 @@ included, then open the cluster and choose **kurnik** in the sidebar.
 
 - **Several identities.** Repeat `--context` to show several contexts as
   separate clusters, for example the administrator's and a tenant owner's:
-  `kurnik console --image kurnik-console:dev --context kind-kurnik
-  --context team-a-owner`. `--kubeconfig` names another kubeconfig file.
+  `kurnik console --context kind-kurnik --context team-a-owner`. `--kubeconfig` names another kubeconfig file.
   A context must sign in with a token or a client certificate: contexts
   that run a credential plugin (`exec`, such as `kubelogin`) are refused,
   because the container cannot run it.

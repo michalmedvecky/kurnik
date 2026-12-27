@@ -9,8 +9,9 @@ The appliance runs kurnik's management cluster. That cluster holds every
 tenant's Proxmox tokens, so treat the appliance VM like a Proxmox
 administrator account (see [Security](#security)).
 
-Nothing is released yet. Until it is, build the image as
-[`appliance/README.md`](../appliance/README.md) describes.
+The image comes with each [release](https://github.com/michalmedvecky/kurnik/releases);
+the newest is `v0.1.0-rc.1`, a release candidate to try. To build the image
+yourself, see [`appliance/README.md`](../appliance/README.md).
 
 ## What you need
 
@@ -100,7 +101,7 @@ examples, use yours:
 ```shell
 qm create 7050 --name kurnik-appliance --pool kurnik-admin --ostype l26 \
   --cores 4 --memory 6144 --scsihw virtio-scsi-single \
-  --scsi0 shared:0,import-from=local:import/kurnik-appliance-v0.2.0.qcow2 \
+  --scsi0 shared:0,import-from=local:import/kurnik-appliance-v0.1.0-rc.1.qcow2 \
   --scsi1 shared:40 --boot order=scsi0 --net0 virtio,bridge=vmbr0,firewall=1 \
   --agent 1 --ide2 shared:cloudinit --ipconfig0 ip=192.0.2.10/24,gw=192.0.2.1 \
   --nameserver 192.0.2.53 --sshkeys ~/.ssh/id_ed25519.pub
@@ -269,7 +270,7 @@ in upgrade mode.
    qm set 7050 --delete scsi0                    # the old OS disk becomes unusedN
    qm config 7050 | grep ^unused                 # check which N it got, here 0
    qm disk unlink 7050 --idlist unused0 --force  # and delete it
-   qm set 7050 --scsi0 shared:0,import-from=local:import/kurnik-appliance-v0.3.0.qcow2 --boot order=scsi0
+   qm set 7050 --scsi0 shared:0,import-from=local:import/kurnik-appliance-<version>.qcow2 --boot order=scsi0
    qm start 7050
    ```
 

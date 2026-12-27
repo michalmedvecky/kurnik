@@ -9,8 +9,8 @@ installer and, from 0.3, an offline bundle.
 
 "Kurník" is Czech for henhouse: the place where clusters hatch.
 
-Status: it works and is tested on every change, but nothing is released yet:
-you build it from source, and everything may still change.
+Status: it works and is tested on every change. `v0.1.0-rc.1` is the first
+release candidate: a version to try, and everything may still change.
 Today kurnik creates clusters from one file, on Ubuntu or Flatcar nodes, with
 control planes in VMs or hosted in the management cluster; upgrades, scales,
 backs up and restores them; keeps tenants apart, each with a quota, a network

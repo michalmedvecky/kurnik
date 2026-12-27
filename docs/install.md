@@ -13,9 +13,9 @@ quota rules, token rotation). This page links to it instead of repeating
 it. [Troubleshooting](troubleshooting.md) lists known failures and their
 fixes.
 
-kurnik is a proof of concept: its management cluster runs in kind on one
-Linux machine, the **management host**, and nothing is published, so you
-build it from source. Everything here may still change.
+This page installs `v0.1.0-rc.1`, the first release candidate: a version to try,
+not one to rely on, and everything may still change. Its management cluster
+runs in kind on one Linux machine, the **management host**.
 
 ## How to read this page
 
@@ -167,9 +167,10 @@ Install:
   in the group `docker`;
 - [kind](https://kind.sigs.k8s.io) v0.33 or later,
   [clusterctl](https://cluster-api.sigs.k8s.io) v1.15 (any v1.15.x),
-  [Go](https://go.dev/doc/install) 1.26.12 or later, and `kubectl` 1.36 or
-  1.37;
-- `git`, `make`, `curl`, `jq`, and `qemu-img`.
+  and `kubectl` 1.36 or 1.37;
+- `git`, `make`, `curl`, `jq`, and `qemu-img`;
+- [Go](https://go.dev/doc/install) 1.26.12 or later, only if you
+  [build kurnik from source](#build-from-source) in step 4.
 
 On Ubuntu 24.04, what is not Docker or Go comes from:
 
@@ -181,7 +182,7 @@ curl -fsSLo /tmp/kubectl https://dl.k8s.io/release/v1.36.7/bin/linux/amd64/kubec
 sudo install /tmp/kind /tmp/clusterctl /tmp/kubectl /usr/local/bin/
 ```
 
-`go build` below puts the CLI in `~/.local/bin`. Put that directory on the
+Step 4 puts the CLI in `~/.local/bin`. Put that directory on the
 `PATH` of every shell you use (a script does not read `~/.bashrc`: set it
 there too, and Go's `/usr/local/go/bin` if you installed Go that way):
 
@@ -212,12 +213,12 @@ done | sudo tee /etc/sysctl.d/90-kurnik.conf && sudo sysctl --system
 
 ```shell
 docker info --format '{{.ServerVersion}}'        # answers without sudo
-kind version; clusterctl version; kubectl version --client; go version; jq --version
+kind version; clusterctl version; kubectl version --client; jq --version
 sysctl fs.inotify.max_user_instances             # 512 or more
 kind get clusters                                 # no "kurnik"
 ss -ltn 'sport = :30443' | tail -n +2             # empty: the monitoring port is free
 docker ps -q --filter publish=30443               # empty too
-docker buildx version                             # a version
+docker buildx version; go version                 # versions; only to build from source
 ```
 
 If `kind get clusters` lists `kurnik`, or something holds port 30443, an
@@ -268,9 +269,46 @@ bypass ufw's rules).
 **Check:** `ip route get 198.51.100.20` names `via 192.0.2.11`. The
 gateway answers only once the tenant exists (step 8).
 
-## 4. Build kurnik
+## 4. Get kurnik
 
-Nothing is published yet: build the CLI and three images from source.
+Download the CLI of the [release](https://github.com/michalmedvecky/kurnik/releases),
+check it, and get the repository at the same version; step 6 uses a script
+of it, step 11 an example:
+
+```shell
+V=v0.1.0-rc.1
+url=https://github.com/michalmedvecky/kurnik/releases/download/$V
+mkdir -p ~/kurnik-install/$V && cd ~/kurnik-install/$V
+curl -fsSL -O $url/kurnik-linux-amd64 -O $url/SHA256SUMS -O $url/SHA256SUMS.sigstore.json
+sha256sum --check --ignore-missing SHA256SUMS
+install -D -m 0755 kurnik-linux-amd64 ~/.local/bin/kurnik
+git clone --branch $V https://github.com/michalmedvecky/kurnik ~/src/kurnik
+```
+
+The checksum finds a damaged download. To check also that the files come
+from kurnik's release workflow, use [cosign](https://github.com/sigstore/cosign/releases) 3:
+
+```shell
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity https://github.com/michalmedvecky/kurnik/.github/workflows/release.yml@refs/tags/$V \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+```
+
+This CLI installs the images of its own release from `ghcr.io`; there is
+nothing to build.
+
+**Check:**
+
+```shell
+command -v kurnik      # ~/.local/bin/kurnik, and that directory is on PATH
+kurnik version         # kurnik v0.1.0-rc.1
+docker pull -q ghcr.io/michalmedvecky/kurnik-operator:v0.1.0-rc.1      # the name of the image, no "denied"
+```
+
+### Build from source
+
+Instead of the download, to run a version that is not released. Build the
+CLI and three images:
 
 ```shell
 git clone https://github.com/michalmedvecky/kurnik ~/src/kurnik && cd ~/src/kurnik
@@ -407,6 +445,13 @@ If it stopped after creating the VM, it says so: delete that VM in Proxmox
 ```shell
 cd ~/kurnik-install
 kurnik init --environment environment.yaml --token-file token \
+  --monitoring-address 192.0.2.10
+```
+
+If you built kurnik from source, name your images too:
+
+```shell
+kurnik init --environment environment.yaml --token-file token \
   --operator-image kurnik-operator:dev \
   --capmox-image capmox:v0.9.2-kurnik.4 --load-images \
   --monitoring-address 192.0.2.10
@@ -424,7 +469,7 @@ keeps the installation ID and what exists.
 | Option | Use |
 | --- | --- |
 | `--environment`, `--token-file` | Required: the files from steps 5 and 1. |
-| `--operator-image`, `--capmox-image`, `--load-images` | The images from step 4, copied from Docker into kind. |
+| `--operator-image`, `--capmox-image`, `--load-images` | Images you built from source, copied from Docker into kind. Without them, the images of the CLI's own release. |
 | `--monitoring-address host[:port]` | Where tenant networks reach the monitoring gateway: this host's address from step 0 (port 30443, which kind publishes). Without it, clusters get no managed monitoring until you run `kurnik init` (or `kurnik monitoring`) again with it. |
 | `--monitoring=false` | No managed monitoring at all. |
 | `--monitoring-series N` | Size Mimir for N active series of all tenants (default 200000). See [sizing](monitoring-sizing.md). |
@@ -667,7 +712,7 @@ run locally with your own kubeconfig; it acts with exactly the rights of
 that kubeconfig.
 
 ```shell
-kurnik console --image kurnik-console:dev
+kurnik console      # built from source: kurnik console --image kurnik-console:dev
 ```
 
 It prints the console's address, `http://127.0.0.1:4466/<random path>/`.

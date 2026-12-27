@@ -54,7 +54,7 @@ versions; [move a cluster](class-moves.md) to get newer ones.
 | | Version |
 | --- | --- |
 | Cluster API and its kubeadm providers | v1.15.0 |
-| Proxmox provider (CAPMOX) | v0.9.2 with [kurnik's patches](../PATCHES.md): you build this image and give it to `kurnik init` with `--capmox-image`, see [Install](install.md) |
+| Proxmox provider (CAPMOX) | v0.9.2 with [kurnik's patches](../PATCHES.md): a released `kurnik` brings this image; if you build from source, see [Install](install.md#build-from-source) |
 | IPAM provider | v1.1.1 |
 | Helm add-on provider | v0.6.6 |
 | Kamaji, for hosted control planes | 26.12.4-edge, provider v0.22.0 |

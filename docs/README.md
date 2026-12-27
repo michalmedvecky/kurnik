@@ -1,7 +1,7 @@
 # User documentation
 
-How to install, configure and operate kurnik. Nothing is released yet; pages
-appear here with the features they describe. Team 5 installs kurnik using only
+How to install, configure and operate kurnik. `v0.1.0-rc.1`, the first release
+candidate, is the version these pages install. Team 5 installs kurnik using only
 this folder: if they have to read code, the page is wrong.
 
 - [Install kurnik, step by step](install.md): from an empty Proxmox VE to

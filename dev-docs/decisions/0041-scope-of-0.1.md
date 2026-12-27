@@ -23,6 +23,7 @@ useful without them.
 - **The upgrade test from release N-1 to N and Flatcar as the default node OS move to 0.4.** There is no
   earlier release to upgrade from before 0.1 is out. In 0.1 Ubuntu LTS is the default and Flatcar a choice.
 - **No release for now,** not a release candidate either.
+  Replaced on 2026-12-27: the product owner asked for `v0.1.0-rc.1`. The release `v0.1.0` stays a later decision.
 - **No code of conduct for now.** It comes back before the first public release, because it needs a contact.
   Replaced on 2026-12-26: the product owner gave the contact, and `CODE_OF_CONDUCT.md` is the Contributor Covenant 2.1.
 - **kurnik does not hand out node images for now,** because they contain a modified Ubuntu. Everyone builds
