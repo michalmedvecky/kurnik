@@ -55,7 +55,8 @@ every node:
    *local (node1)*), select *Import*, then *Download from URL*. Paste the URL
    of `kurnik-appliance-<version>.qcow2`. Under *Advanced*, set *Hash
    algorithm* to SHA-256 and paste the checksum from the release page into
-   *Checksum*.
+   *Checksum*. If you built the image yourself, use *Upload* instead of
+   *Download from URL*, with the checksum in the `.sha256` file beside it.
 2. *Create VM*, with these settings:
    - **General:** a VMID outside the range kurnik will use, and as
      *Resource Pool* the administrators-only pool. Put it in that pool **before the first
@@ -101,7 +102,7 @@ examples, use yours:
 ```shell
 qm create 7050 --name kurnik-appliance --pool kurnik-admin --ostype l26 \
   --cores 4 --memory 6144 --scsihw virtio-scsi-single \
-  --scsi0 shared:0,import-from=local:import/kurnik-appliance-v0.1.0-rc.1.qcow2 \
+  --scsi0 shared:0,import-from=local:import/kurnik-appliance-<version>.qcow2 \
   --scsi1 shared:40 --boot order=scsi0 --net0 virtio,bridge=vmbr0,firewall=1 \
   --agent 1 --ide2 shared:cloudinit --ipconfig0 ip=192.0.2.10/24,gw=192.0.2.1 \
   --nameserver 192.0.2.53 --sshkeys ~/.ssh/id_ed25519.pub

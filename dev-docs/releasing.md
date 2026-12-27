@@ -40,8 +40,9 @@ result, without the steps that publish.
 2. Merge what the release changes in the docs: `docs/install.md` step 4 (download
    instead of build), `docs/appliance.md`, `README.md`, the supported versions in
    `SECURITY.md`.
-3. Tag a candidate first: `git tag -s v0.1.0-rc.1`, push the tag. Both
-   workflows add their files to one draft release, marked as a pre-release.
+3. Tag a candidate first: `git tag -s v0.1.0-rc.1`, push the tag. *Release*
+   makes a draft, marked as a pre-release, and adds its files; *Appliance* adds
+   its own to it only with `PUBLISH_APPLIANCE`, and then has to end before you publish.
    Write its notes, publish it, and make the packages public: the docs download
    from the published release, and a draft's files need a login.
 4. Run *Full install* on the tag, with the input `release` set to it: it

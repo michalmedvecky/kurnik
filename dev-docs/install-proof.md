@@ -23,8 +23,8 @@ The same run now repeats every Saturday, by hand, and for pull requests that cha
 
 ## Not proven by this run
 
-- The download of a release in step 4: the run builds the CLI and the images from source, as the page's section
-  *Build from source* says.
+- The download of a release in step 4: the weekly run builds from source, as the page's section *Build from source*
+  says. A run with the input `release` covers the download.
 
 Most of this needs real hardware:
 
