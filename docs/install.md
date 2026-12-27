@@ -280,8 +280,8 @@ V=v0.1.0-rc.1
 url=https://github.com/michalmedvecky/kurnik/releases/download/$V
 mkdir -p ~/kurnik-install/$V && cd ~/kurnik-install/$V
 curl -fsSL -O $url/kurnik-linux-amd64 -O $url/SHA256SUMS -O $url/SHA256SUMS.sigstore.json
-sha256sum --check --ignore-missing SHA256SUMS
-install -D -m 0755 kurnik-linux-amd64 ~/.local/bin/kurnik
+sha256sum --check --ignore-missing SHA256SUMS &&
+  install -D -m 0755 kurnik-linux-amd64 ~/.local/bin/kurnik
 git clone --branch $V https://github.com/michalmedvecky/kurnik ~/src/kurnik
 ```
 
@@ -302,7 +302,7 @@ nothing to build.
 ```shell
 command -v kurnik      # ~/.local/bin/kurnik, and that directory is on PATH
 kurnik version         # kurnik v0.1.0-rc.1
-docker pull -q ghcr.io/michalmedvecky/kurnik-operator:v0.1.0-rc.1      # the name of the image, no "denied"
+for i in operator capmox console; do docker pull -q ghcr.io/michalmedvecky/kurnik-$i:v0.1.0-rc.1; done      # three names, no "denied"
 ```
 
 ### Build from source
