@@ -3,11 +3,12 @@
 set -u
 . ~/kurnik-install/lib.sh
 cd ~/kurnik-install || exit 1
+# A released CLI brings its own images.
+images=(--operator-image kurnik-operator:dev --capmox-image "$CAPMOX_IMAGE" --load-images)
+[ -z "${RELEASE:-}" ] || images=()
 init() {
   timeout 45m kurnik init --environment environment.yaml --token-file token \
-    --operator-image kurnik-operator:dev \
-    --capmox-image "$CAPMOX_IMAGE" --load-images \
-    --monitoring-address 192.0.2.1
+    "${images[@]}" --monitoring-address 192.0.2.1
 }
 if ! logged init init; then
   bad "kurnik init, expected 'kurnik is installed', got a failure (above)"

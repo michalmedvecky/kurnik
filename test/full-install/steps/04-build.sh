@@ -1,7 +1,23 @@
 #!/usr/bin/env bash
-# Step 4: the CLI and three images. Any failure here ends the installation.
+# Step 4: the CLI and three images, from source or, with RELEASE, from that
+# release. Any failure here ends the installation.
 set -u
 . ~/kurnik-install/lib.sh
+if [ -n "${RELEASE:-}" ]; then
+  url=https://github.com/michalmedvecky/kurnik/releases/download/$RELEASE
+  mkdir -p ~/kurnik-install/"$RELEASE" && cd ~/kurnik-install/"$RELEASE" || exit 1
+  logged download curl -fsSL -O "$url/kurnik-linux-amd64" -O "$url/SHA256SUMS" -O "$url/SHA256SUMS.sigstore.json" || die "download of $RELEASE"
+  logged checksum sha256sum --check --ignore-missing SHA256SUMS || die "checksum of the CLI"
+  install -D -m 0755 kurnik-linux-amd64 ~/.local/bin/kurnik || die "install of the CLI"
+  logged clone-kurnik git clone --branch "$RELEASE" https://github.com/michalmedvecky/kurnik ~/src/kurnik || die "git clone of $RELEASE"
+  expect "command -v kurnik" "$HOME/.local/bin/kurnik" "$(command -v kurnik)"
+  expect "kurnik version" "kurnik $RELEASE" "$(kurnik version)"
+  for i in operator capmox console; do
+    logged "pull-$i" docker pull -q "ghcr.io/michalmedvecky/kurnik-$i:$RELEASE" || die "image kurnik-$i, expected that anyone can pull it"
+  done
+  ok "the CLI and three images of $RELEASE"
+  exit 0
+fi
 # DEVIATION: the commit under test, not the newest one.
 logged clone-kurnik git clone "https://github.com/${GITHUB_REPOSITORY:-michalmedvecky/kurnik}" ~/src/kurnik || die "git clone of kurnik"
 if [ -n "${GITHUB_SHA:-}" ]; then
