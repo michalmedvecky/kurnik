@@ -32,7 +32,6 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -252,7 +251,7 @@ func (r *AlertReceiverReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 				return ctrl.Result{}, err
 			}
 		}
-		return ctrl.Result{}, r.refuseAll(ctx, receivers, ReasonMonitoringOff, "Managed monitoring is off, so there are no "+
+		return ctrl.Result{}, r.refuseAll(ctx, receivers, false, ReasonMonitoringOff, "Managed monitoring is off, so there are no "+
 			"alerts to send. Ask the platform's administrator to install it, or to give the tenant a quota of metrics.")
 	}
 	settings, err := AlertingSettings(ctx, r.Client)
@@ -261,7 +260,8 @@ func (r *AlertReceiverReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		// What Mimir has stays: sending to an old address beats silence. What is
 		// wrong with the settings is not for tenants.
 		ctrl.LoggerFrom(ctx).Error(err, "the settings for alerts")
-		return ctrl.Result{RequeueAfter: 10 * time.Minute}, r.refuseAll(ctx, receivers, ReasonSettingsInvalid, SettingsInvalid)
+		return ctrl.Result{RequeueAfter: 10 * time.Minute}, r.refuseAll(ctx, receivers, true, ReasonSettingsInvalid,
+			SettingsInvalid)
 	case err != nil:
 		return ctrl.Result{}, err
 	}
@@ -305,16 +305,20 @@ func (r *AlertReceiverReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 	for i := range receivers {
 		a := &receivers[i]
-		ok, reason, message := true, reasonReady, ""
+		ok, reason, message, used := true, reasonReady, "", a.Generation
 		if why, no := refused[a.Name]; no {
 			ok, reason, message = false, why[0], why[1]
+			used = 0
 		} else if err != nil {
 			// The error is Mimir's, for the administrator: it can name parts of
 			// the configuration.
 			ok, reason, message = false, ReasonNotWritten, "Managed monitoring did not take the receiver. kurnik tries again "+
 				"every minute; if this stays, tell the platform's administrator."
 		}
-		if err := r.setReady(ctx, a, ok, reason, message); err != nil {
+		if err != nil {
+			used = a.Status.UsedGeneration // Mimir has what it had
+		}
+		if err := r.setReady(ctx, a, used, ok, reason, message); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -350,8 +354,7 @@ func (r *AlertReceiverReconciler) networksBlocked(ctx context.Context, t *kurnik
 
 // inUse says whether the receiver, as it is now, gets alerts already.
 func inUse(a *kurnikv1.AlertReceiver) bool {
-	c := meta.FindStatusCondition(a.Status.Conditions, conditionReady)
-	return c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration == a.Generation
+	return a.Status.UsedGeneration > 0 && a.Status.UsedGeneration == a.Generation
 }
 
 // SettingsInvalid tells a tenant about settings that do not parse, without
@@ -363,17 +366,24 @@ const SettingsInvalid = "The installation's settings for alerts have a mistake, 
 var TooManyAlertReceivers = fmt.Sprintf("The tenant has %d alert receivers already, which is the most it can have. Delete one, "+
 	"or add the address to an e-mail receiver there is.", MaxAlertReceivers)
 
-func (r *AlertReceiverReconciler) refuseAll(ctx context.Context, receivers []kurnikv1.AlertReceiver, reason, message string) error {
+// refuseAll says the same on every receiver. keep is for when Mimir still sends
+// to those in use.
+func (r *AlertReceiverReconciler) refuseAll(ctx context.Context, receivers []kurnikv1.AlertReceiver, keep bool, reason, message string) error {
 	for i := range receivers {
-		if err := r.setReady(ctx, &receivers[i], false, reason, message); err != nil {
+		used := receivers[i].Status.UsedGeneration
+		if !keep {
+			used = 0
+		}
+		if err := r.setReady(ctx, &receivers[i], used, false, reason, message); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (r *AlertReceiverReconciler) setReady(ctx context.Context, a *kurnikv1.AlertReceiver, ok bool, reason, message string) error {
+func (r *AlertReceiverReconciler) setReady(ctx context.Context, a *kurnikv1.AlertReceiver, used int64, ok bool, reason, message string) error {
 	was := a.DeepCopy()
+	a.Status.UsedGeneration = used
 	setCond(&a.Status.Conditions, a.Generation, conditionReady, ok, reason, message)
 	if reflect.DeepEqual(was.Status, a.Status) {
 		return nil

@@ -63,7 +63,9 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	env.Status.ProxmoxVersion = version
 	env.Status.ProxmoxCluster = cluster
 	env.Status.Nodes = nodes
+	offline := true // until Proxmox says otherwise
 	if res, err := px.Resources(ctx); err == nil {
+		offline = slices.ContainsFunc(res.Nodes, func(n proxmox.NodeResource) bool { return !n.Online })
 		env.Status.NodeResources = nodeResources(res.Nodes, res.VMs, installationTag(inst.ID), env.Spec.Nodes)
 		setCond(&env.Status.Conditions, env.Generation, "NodeResourcesRead", true, "Read", "")
 	} else {
@@ -74,7 +76,7 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 	if addrs, err := proxmoxAddresses(ctx, px, &env); err == nil {
 		// Proxmox does not say the other addresses of a node that is offline.
-		if slices.ContainsFunc(env.Status.NodeResources, func(n kurnikv1.NodeResources) bool { return !n.Online }) {
+		if offline {
 			addrs = append(addrs, env.Status.HostAddresses...)
 			slices.Sort(addrs)
 			addrs = slices.Compact(addrs)
