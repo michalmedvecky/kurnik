@@ -152,6 +152,8 @@ export interface AlertReceiverObject {
   spec: AlertReceiverSpec;
   status?: {
     conditions?: Condition[];
+    /** The generation with which alerts are sent now; 0 for none. */
+    usedGeneration?: number;
     /** The request of the last test alert that ended. */
     lastTest?: string;
   };

@@ -110,7 +110,7 @@ const actions = {
   receiver: {
     tenant: true,
     args: 2,
-    open: 'Send alerts somewhere',
+    open: 'Add a destination',
     fill: async () => {
       await type('#kurnik-receiver-name', args[0]);
       await type('#kurnik-receiver-to', args[1]);
@@ -155,7 +155,7 @@ async function until(what, fn, params = [], seconds = 60) {
   }
 }
 
-/** Presses an enabled button; within a table's row when one is given. */
+/** Presses an enabled button; in the table's row with a cell that is `row`, when given. */
 const press = (label, scope = 'body', row = '') =>
   until(
     `the button "${label}"`,
@@ -165,7 +165,7 @@ const press = (label, scope = 'body', row = '') =>
         b =>
           b.textContent.trim() === label &&
           !b.disabled &&
-          (!row || b.closest('tr')?.textContent.includes(row))
+          (!row || [...(b.closest('tr')?.cells ?? [])].some(c => c.textContent.trim() === row))
       );
       button?.click();
       return !!button;
@@ -200,14 +200,14 @@ async function choose(selector, value) {
   await until('the list to close', () => !document.querySelector('[role=option]'));
 }
 
-/** Waits until the row of the table that has this name says one of these. */
+/** Waits until the row of the table that has this name says one of these, and returns it. */
 async function rowSays(name, ...wanted) {
-  await until(
+  return until(
     `${name} to say "${wanted.join('" or "')}"`,
     (name, wanted) =>
-      [...document.querySelectorAll('tr')].some(
+      [...document.querySelectorAll('tr')].find(
         r => r.cells[0]?.textContent.trim() === name && wanted.some(w => r.textContent.includes(w))
-      ),
+      )?.innerText,
     [name, wanted],
     240
   );
@@ -313,11 +313,14 @@ try {
     if (act.press) {
       await press(act.press, 'body', args[0]);
       // The result of an earlier test is not the one of this.
-      await rowSays(args[0], 'Being sent', 'Waiting for its turn');
+      await rowSays(args[0], 'Being sent', 'Waiting');
     } else {
       await change();
     }
-    await rowSays(args[0], act.says);
+    const said = await rowSays(args[0], act.says, 'Not delivered', 'Not sent');
+    if (!said.includes(act.says)) {
+      throw new Error(`${args[0]} says: ${said}`);
+    }
   } else {
     await change();
   }

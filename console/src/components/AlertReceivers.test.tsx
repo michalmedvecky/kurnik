@@ -67,7 +67,11 @@ const receiver = (
 ): AlertReceiverObject => ({
   metadata: { name: 'chat', namespace: 'tenant-a', uid: 'u', generation: 1, annotations },
   spec: { webhook: { url: 'https://hooks.example.com/services/secret', format: 'slack' } },
-  status: { conditions, lastTest },
+  status: {
+    conditions,
+    lastTest,
+    usedGeneration: conditions[0].status === 'True' ? conditions[0].observedGeneration : 0,
+  },
 });
 const show = (r: AlertReceiverObject | null) =>
   render(<AlertReceiversSection receivers={r ? [r] : []} namespace="tenant-a" />);
@@ -110,6 +114,27 @@ describe('the list', () => {
   });
 });
 
+describe('what else the list says', () => {
+  it('says that alerts are sent while only a repeated write failed', () => {
+    const r = receiver([{ ...ready, status: 'False', reason: 'NotWritten', message: 'Later.' }]);
+    r.status!.usedGeneration = 1;
+    show(r);
+    screen.getByText('Alerts are sent here');
+    screen.getByText('Later.');
+    expect(button('Send a test: chat').disabled).toBe(false);
+  });
+
+  it('is not there while monitoring is off, unless something is left', () => {
+    const { container, rerender } = render(
+      <AlertReceiversSection receivers={[]} namespace="tenant-a" off />
+    );
+    expect(container.textContent).toBe('');
+    rerender(<AlertReceiversSection receivers={[receiver([ready])]} namespace="tenant-a" off />);
+    screen.getByText('chat');
+    expect(screen.queryByRole('button', { name: 'Add a destination' })).toBeNull();
+  });
+});
+
 describe('a test alert', () => {
   const asked = { 'kurnik.run/test-alert': '2' };
   const tested = (status: Condition['status'], reason: string, message = ''): Condition => ({
@@ -117,6 +142,7 @@ describe('a test alert', () => {
     status,
     reason,
     message,
+    observedGeneration: 1,
   });
 
   it('is asked for, and a refusal is shown', async () => {
@@ -127,6 +153,11 @@ describe('a test alert', () => {
     await screen.findByText('The platform refused or did not answer: not you');
   });
 
+  it('of an earlier address does not count', () => {
+    show(receiver([ready, { ...tested('True', 'Delivered'), observedGeneration: 0 }], asked, '2'));
+    expect(screen.queryByText(/^Handed over/)).toBeNull();
+  });
+
   it('runs until the platform has answered this request', () => {
     // The result is still the one of the request before.
     const { rerender } = show(receiver([ready, tested('True', 'Delivered')], asked, '1'));
@@ -134,10 +165,13 @@ describe('a test alert', () => {
     expect(button('Send a test: chat').disabled).toBe(true);
     const next = (c: Condition, last: string) =>
       rerender(
-        <AlertReceiversSection receivers={[receiver([ready, c], asked, last)]} namespace="tenant-a" />
+        <AlertReceiversSection
+          receivers={[receiver([ready, c], asked, last)]}
+          namespace="tenant-a"
+        />
       );
     next(tested('Unknown', 'Waiting'), '1');
-    screen.getByText('Waiting for its turn');
+    screen.getByText('Waiting');
     next(tested('False', 'NotDelivered', 'Its server refused it.'), '2');
     screen.getByText(/^Not delivered/);
     screen.getByText('Its server refused it.');
@@ -151,7 +185,7 @@ describe('adding and deleting', () => {
   it('asks the platform first, and sends what it accepted', async () => {
     vi.mocked(createAlertReceiver).mockResolvedValue(ok);
     show(null);
-    fireEvent.click(button('Send alerts somewhere'));
+    fireEvent.click(button('Add a destination'));
     fill('Name', 'on-call');
     expect(createAlertReceiver).not.toHaveBeenCalled();
     fill('Addresses', 'a@example.com, b@example.com');
@@ -168,13 +202,35 @@ describe('adding and deleting', () => {
     expect(vi.mocked(createAlertReceiver).mock.calls[1]).toEqual([object, false]);
   });
 
+  it('makes a webhook for critical alerts, and says when a name does not fit', async () => {
+    vi.mocked(createAlertReceiver).mockResolvedValue(ok);
+    show(null);
+    fireEvent.click(button('Add a destination'));
+    const choose = async (label: string, choice: string) => {
+      fireEvent.mouseDown(screen.getByLabelText(label));
+      fireEvent.click(await screen.findByRole('option', { name: choice }));
+    };
+    await choose('Send by', 'Slack or Mattermost');
+    await choose('Which alerts', 'Only critical alerts');
+    fill('Address of the webhook', ' https://hooks.example.com/x ');
+    fill('Name', 'On call');
+    expect(screen.getByLabelText('Name').getAttribute('aria-invalid')).toBe('true');
+    expect(createAlertReceiver).not.toHaveBeenCalled();
+    fill('Name', 'on-call');
+    await waitFor(() => expect(createAlertReceiver).toHaveBeenCalled());
+    expect(vi.mocked(createAlertReceiver).mock.calls[0][0].spec).toEqual({
+      minSeverity: 'critical',
+      webhook: { url: 'https://hooks.example.com/x', format: 'slack' },
+    });
+  });
+
   it('shows a refusal and does not send', async () => {
     vi.mocked(createAlertReceiver).mockResolvedValue({
       warnings: [],
       error: 'denied the request: [MailServerMissing] Use a webhook.',
     });
     show(null);
-    fireEvent.click(button('Send alerts somewhere'));
+    fireEvent.click(button('Add a destination'));
     fill('Name', 'on-call');
     fill('Addresses', 'a@example.com');
     await screen.findByText('Use a webhook.');

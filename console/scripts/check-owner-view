@@ -46,6 +46,10 @@ fi
 kubectl patch "${as[@]}" --dry-run=server retainedvolumes.kurnik.run vm-100091-pvc-0a1b -n tenant-team-a \
   --type merge -p '{"spec":{"clusterName":"web"}}' >/dev/null
 kubectl delete "${as[@]}" --dry-run=server retainedvolumes.kurnik.run vm-100091-pvc-0a1b -n tenant-team-a >/dev/null
+kubectl create "${as[@]}" --dry-run=server -f - >/dev/null <<'EOT'
+{apiVersion: kurnik.run/v1alpha1, kind: AlertReceiver, metadata: {name: new, namespace: tenant-team-a}, spec: {email: {to: [ops@example.com]}}}
+EOT
+kubectl delete "${as[@]}" --dry-run=server alertreceivers.kurnik.run on-call -n tenant-team-a >/dev/null
 kubectl annotate "${as[@]}" --dry-run=server --overwrite alertreceivers.kurnik.run on-call -n tenant-team-a \
   kurnik.run/test-alert=now >/dev/null
 for verb in list create patch delete; do

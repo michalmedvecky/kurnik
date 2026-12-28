@@ -28,6 +28,7 @@ import {
 import { Alert, Box, Grid, Typography } from '@mui/material';
 import { ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
+import { useAlerts } from '../api';
 import {
   clusterState,
   controlPlaneNodes,
@@ -44,7 +45,7 @@ import {
 } from '../resources/kubeObjects';
 import { ClusterObject, TenantObject } from '../resources/types';
 import { AlertReceiversSection } from './AlertReceivers';
-import { TenantAlertsSection } from './Alerts';
+import { AlertsView } from './Alerts';
 import { TenantBackupsSection } from './Backups';
 import { ConditionAlert, PhaseLabel, ReasonAlert, UsageBar } from './common';
 import { RetainedVolumesSection } from './RetainedVolumes';
@@ -240,6 +241,7 @@ export function TenantOverview({ name }: { name: string }) {
 function TenantClusters({ tenant, namespace }: { tenant: TenantObject; namespace: string }) {
   const { t } = useTranslation();
   const [clusters, error] = CapiCluster.useList({ namespace });
+  const alerts = useAlerts(tenant.metadata.name);
   const [receivers, receiversError] = AlertReceiver.useList({ namespace });
   const [volumes, volumesError] = RetainedVolume.useList({ namespace });
   const [snapshots, snapshotsError] = EtcdSnapshot.useList({ namespace });
@@ -250,9 +252,10 @@ function TenantClusters({ tenant, namespace }: { tenant: TenantObject; namespace
       clustersError={error ? t('Could not read the clusters.') : null}
       alerts={
         <>
-          <TenantAlertsSection tenant={tenant.metadata.name} namespace={namespace} />
+          <AlertsView state={alerts} namespace={namespace} />
           <AlertReceiversSection
             namespace={namespace}
+            off={alerts.off}
             receivers={receivers?.map(r => r.jsonData) ?? null}
             error={receiversError ? t('Could not read where alerts are sent.') : null}
           />

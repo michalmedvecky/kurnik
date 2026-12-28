@@ -33,7 +33,9 @@ import { useState } from 'react';
 import { askTestAlert, createAlertReceiver, deleteAlertReceiver } from '../api';
 import {
   emptyForm,
+  inUse,
   kindOf,
+  nameFits,
   ReceiverForm,
   ReceiverKind,
   receiverOf,
@@ -83,8 +85,12 @@ function StateCell({ receiver }: { receiver: AlertReceiverObject }) {
   if (!ready) {
     return <Told text={t('Being set up')} />;
   }
-  return ready.status === 'True' ? (
-    <Told text={t('Alerts are sent here')} />
+  // Something can be wrong that does not stop the alerts.
+  return ready.status === 'True' || inUse(receiver) ? (
+    <Told
+      text={t('Alerts are sent here')}
+      more={ready.status === 'True' ? undefined : ready.message}
+    />
   ) : (
     <Told
       text={reasonTitle(t, ready.reason ?? '') ?? t('No alerts are sent here')}
@@ -93,7 +99,7 @@ function StateCell({ receiver }: { receiver: AlertReceiverObject }) {
   );
 }
 
-function TestCell({ receiver }: { receiver: AlertReceiverObject }) {
+function TestResult({ receiver }: { receiver: AlertReceiverObject }) {
   const { t } = useTranslation();
   const c = findCondition(receiver.status?.conditions, 'TestDelivered');
   const time = c?.lastTransitionTime ? new Date(c.lastTransitionTime).toLocaleString() : '';
@@ -101,20 +107,28 @@ function TestCell({ receiver }: { receiver: AlertReceiverObject }) {
     case 'running':
       return (
         <Told
-          text={
-            c?.reason === 'Waiting' && c.status === 'Unknown'
-              ? t('Waiting for its turn')
-              : t('Being sent')
-          }
+          text={c?.reason === 'Waiting' && c.status === 'Unknown' ? t('Waiting') : t('Being sent')}
+          more={c?.status === 'Unknown' && c.reason === 'Waiting' ? c.message : undefined}
         />
       );
     case 'delivered':
       return <Told text={t('Handed over {{time}}', { time })} />;
     case 'failed':
       return <Told text={t('Not delivered {{time}}', { time })} more={c?.message} />;
+    case 'notSent':
+      return <Told text={t('Not sent {{time}}', { time })} more={c?.message} />;
     default:
       return <Told text="—" />;
   }
+}
+
+/** The result comes while the user waits, so a screen reader says it. */
+function TestCell({ receiver }: { receiver: AlertReceiverObject }) {
+  return (
+    <div aria-live="polite">
+      <TestResult receiver={receiver} />
+    </div>
+  );
 }
 
 /** Adds a destination, once the platform has accepted it as a dry run. */
@@ -144,11 +158,12 @@ export function AddReceiverDialog({
   });
   return (
     <Dialog open onClose={change.busy ? undefined : onClose} maxWidth="sm" fullWidth>
-      <DialogTitle>{t('Send alerts somewhere')}</DialogTitle>
+      <DialogTitle>{t('Add a destination')}</DialogTitle>
       <DialogContent>
         <TextField
           {...field('name')}
           label={t('Name')}
+          error={!!form.name.trim() && !nameFits(form.name.trim())}
           helperText={t('For you, such as on-call: small letters, digits and dashes.')}
         />
         <TextField
@@ -250,7 +265,7 @@ export function DeleteReceiverDialog({
       <DialogTitle>{t('Delete {{name}}', { name })}</DialogTitle>
       <DialogContent>
         <Typography paragraph>
-          {t('Alerts are no longer sent to {{to}}. The console still shows them.', {
+          {t('This destination ({{to}}) will get no more alerts. The console still shows them.', {
             to: sentTo(receiver),
           })}
         </Typography>
@@ -277,11 +292,14 @@ export function AlertReceiversSection({
   receivers,
   namespace,
   error,
+  off,
 }: {
   /** null while they are read. */
   receivers: AlertReceiverObject[] | null;
   namespace: string;
   error?: string | null;
+  /** Managed monitoring is off, so there are no alerts to send. */
+  off?: boolean;
 }) {
   const { t } = useTranslation();
   const [adding, setAdding] = useState(false);
@@ -297,6 +315,9 @@ export function AlertReceiversSection({
     setRefused(answer.error);
   }
 
+  if (off && !error && !receivers?.length) {
+    return null; // the section above says why there are no alerts
+  }
   const button = (
     r: AlertReceiverObject,
     label: string,
@@ -319,9 +340,9 @@ export function AlertReceiversSection({
     <SectionBox
       title={t('Where alerts are sent')}
       headerProps={{
-        actions: [
+        actions: !off && [
           <Button key="add" variant="outlined" onClick={() => setAdding(true)}>
-            {t('Send alerts somewhere')}
+            {t('Add a destination')}
           </Button>,
         ],
       }}
@@ -366,9 +387,7 @@ export function AlertReceiversSection({
                       r,
                       t('Send a test'),
                       () => test(r),
-                      asking !== null ||
-                        testState(r) === 'running' ||
-                        receiverReady(r)?.status !== 'True'
+                      asking !== null || testState(r) === 'running' || !inUse(r)
                     )}
                     {button(
                       r,

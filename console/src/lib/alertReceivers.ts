@@ -50,22 +50,27 @@ export function receiverReady(r: AlertReceiverObject): Condition | undefined {
   return c?.observedGeneration === r.metadata.generation ? c : undefined;
 }
 
-export type TestState = 'none' | 'running' | 'delivered' | 'failed';
+/** Whether alerts are sent to it as it is now, also when something else is wrong. */
+export function inUse(r: AlertReceiverObject): boolean {
+  return !!r.status?.usedGeneration && r.status.usedGeneration === r.metadata.generation;
+}
 
-/** What became of the last test alert that was asked for. */
+export type TestState = 'none' | 'running' | 'delivered' | 'failed' | 'notSent';
+
+/** What became of the last test alert; one of an earlier address does not count. */
 export function testState(r: AlertReceiverObject): TestState {
   const asked = r.metadata.annotations?.[annotationTestAlert];
   if (asked && asked !== r.status?.lastTest) {
     return 'running';
   }
-  switch (findCondition(r.status?.conditions, 'TestDelivered')?.status) {
-    case 'True':
-      return 'delivered';
-    case 'False':
-      return 'failed';
-    default:
-      return 'none';
+  const c = findCondition(r.status?.conditions, 'TestDelivered');
+  if (!c || c.status === 'Unknown' || c.observedGeneration !== r.metadata.generation) {
+    return 'none';
   }
+  if (c.status === 'True') {
+    return 'delivered';
+  }
+  return c.reason === 'NotReady' ? 'notSent' : 'failed';
 }
 
 export interface ReceiverForm {
@@ -85,16 +90,21 @@ export const emptyForm: ReceiverForm = {
   criticalOnly: false,
 };
 
+/** Whether Kubernetes takes this as a name; it says so itself, but not plainly. */
+export function nameFits(name: string): boolean {
+  return /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name);
+}
+
 export function addressesOf(text: string): string[] {
   return text.split(/[\s,;]+/).filter(Boolean);
 }
 
-/** The object the form describes; null while something is missing in it. */
+/** The object the form describes; null while something is missing in it or wrong with its name. */
 export function receiverOf(namespace: string, form: ReceiverForm): AlertReceiverObject | null {
   const name = form.name.trim();
   const to = addressesOf(form.to);
   const url = form.url.trim();
-  if (!name || !(form.kind === 'email' ? to.length : url)) {
+  if (!nameFits(name) || !(form.kind === 'email' ? to.length : url)) {
     return null;
   }
   const spec: AlertReceiverSpec = {

@@ -171,11 +171,6 @@ export function AlertsView({
   );
 }
 
-/** The alerts of a tenant, on its page. */
-export function TenantAlertsSection({ tenant, namespace }: { tenant: string; namespace: string }) {
-  return <AlertsView state={useAlerts(tenant)} namespace={namespace} />;
-}
-
 /** The alerts of one cluster, on its page. */
 export function ClusterAlertsSection({
   tenant,
