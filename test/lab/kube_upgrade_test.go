@@ -166,6 +166,7 @@ spec:
 	upgradeShown := func() {}
 	if console() != "" {
 		l.scheduleCheck("app")
+		l.alertCheck("app")
 	}
 	watched := watch("control-plane node")
 	start := time.Now()

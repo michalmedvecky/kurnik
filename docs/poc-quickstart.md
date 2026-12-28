@@ -405,7 +405,10 @@ for every cluster of the tenant (a node not Ready, a disk or volume nearly
 full, a container restarting, a target down, a cluster refused, a node
 pool at its maximum, machines that do not come up, a Proxmox controller
 down) and for the tenant's quota (90% reserved) in the tenant's rule
-namespace `kurnik-platform`, which the tenant can read but not change. A withdrawn token's Secret stays
+namespace `kurnik-platform`, which the tenant can read but not change. The
+[web console](#web-console) shows the alerts that fire, on the pages of the
+tenant and of the cluster, and the cluster's processors, memory and fullest
+volumes over the last day; kurnik does not send alerts anywhere yet. A withdrawn token's Secret stays
 in the cluster but no longer works.
 
 The tenant's owners read its metrics with their own Kubernetes credentials,
@@ -903,7 +906,8 @@ Each version needs its node image on Proxmox: this guide builds v1.36.7.
 
 ## Web console
 
-The web console shows tenants, their quota and clusters. It creates, upgrades
+The web console shows tenants, their quota and clusters, the alerts that fire
+and the load of each cluster over the last day. It creates, upgrades
 and deletes clusters, moves them to a newer class, changes their backup
 schedule and restores them from their backups, and lets administrators change
 quotas. It is [Headlamp](https://headlamp.dev) with the kurnik plugin, and it
