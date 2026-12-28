@@ -348,6 +348,9 @@ spec:
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
+	endpoint := l.jsonpath("-n", l.ns, "get", "cluster", "app", "-o", "jsonpath={.spec.controlPlaneEndpoint.host}")
+	stop, api := make(chan struct{}), make(chan []silence, 1)
+	go func() { api <- silencesOf(apiConnections(), "https://"+endpoint+":6443/readyz", stop) }()
 	l.eventually("two nodes Ready", 25*time.Minute, func() string {
 		out, _ := wl("", "get", "nodes", "--no-headers")
 		if n := strings.Count(out, " Ready "); n < 2 {
@@ -355,6 +358,17 @@ spec:
 		}
 		return ""
 	})
+	close(stop)
+	// The first silence lasts until the API answers at all. After that a small
+	// node may be too busy to answer for some seconds, but the address stays:
+	// it was away for over a minute while kube-vip was replaced (issue #274).
+	young := (<-api)[1:]
+	measured(t, "silent between the first answer and two Ready nodes: API %s", silences(young))
+	for _, s := range young {
+		if s.lasted() > 30*time.Second {
+			t.Errorf("the API of the new cluster did not answer for %s", s.lasted().Round(time.Second))
+		}
+	}
 
 	l.gitOpsCheck(tenantFile, "tenant/"+l.tenant)
 	l.gitOpsCheck(l.clusterFile("app", 1), "-n", l.ns, "cluster/app")
@@ -902,7 +916,7 @@ kind: Cluster
 metadata: {name: %s, namespace: %s}
 spec:
   topology:
-    classRef: {name: standard-v0.8.0, namespace: kurnik-system}
+    classRef: {name: standard-v0.9.0, namespace: kurnik-system}
     version: v1.36.7
     controlPlane: {replicas: %d}
     workers:
