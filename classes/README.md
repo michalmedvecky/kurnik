@@ -111,6 +111,14 @@ stopped took it out of the Service, so pods lost the API for up to 10 seconds. T
 chart `kurnik-api-endpoint` of its add-on set writes the endpoint instead. Nothing puts it back when a
 cluster's administrator deletes it.
 
+`standard/standard-v0.9.0.yaml` is v0.8.0 whose kube-vip keeps running when
+`kubeadm init` ends. kube-vip needs another kubeconfig during `init` than after it,
+and earlier releases changed the path in its manifest for that. The kubelet then
+replaced the pod, and the API's address was gone until the new one ran: for over a
+minute in 5 of 18 new clusters, for about 13 seconds in others (issue 274). Now the
+manifest names the link `/etc/kubernetes/kube-vip.conf`, and only the link changes.
+Every later release must keep that; `TestStaticPodsStayAfterInit` checks it.
+
 ## Releases never change
 
 A class release and its add-on set never change once they are on `main`

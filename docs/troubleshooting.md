@@ -188,7 +188,7 @@ see [above](#a-tenant-stays-not-ready).
   version. `kubectl get clusterclass -n kurnik-system <class> -o
   jsonpath='{.metadata.annotations.kurnik\.run/kubernetes-versions}'`.
 - `[ClassNotFound]`: an old example names a class release that is not
-  installed, or a wrong namespace; use `standard-v0.8.0` in
+  installed, or a wrong namespace; use `standard-v0.9.0` in
   `kurnik-system`.
 - `[NameTooLong]`: cluster names are at most 32 characters.
 - `[PlatformField]`: the file sets a field, label or annotation that only the

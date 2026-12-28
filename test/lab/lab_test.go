@@ -348,6 +348,9 @@ spec:
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
+	endpoint := l.jsonpath("-n", l.ns, "get", "cluster", "app", "-o", "jsonpath={.spec.controlPlaneEndpoint.host}")
+	stop, api := make(chan struct{}), make(chan []silence, 1)
+	go func() { api <- silencesOf(apiConnections(), "https://"+endpoint+":6443/readyz", stop) }()
 	l.eventually("two nodes Ready", 25*time.Minute, func() string {
 		out, _ := wl("", "get", "nodes", "--no-headers")
 		if n := strings.Count(out, " Ready "); n < 2 {
@@ -355,6 +358,35 @@ spec:
 		}
 		return ""
 	})
+	close(stop)
+	// The first silence lasts until the API answers at all. After that a small
+	// node may be too busy to answer for some seconds, but the address stays:
+	// it was away for over a minute while kube-vip was replaced (issue #274).
+	young := (<-api)[1:]
+	measured(t, "silent between the first answer and two Ready nodes: API %s", silences(young))
+	for _, s := range young {
+		if s.lasted() > 30*time.Second {
+			t.Errorf("the API of the new cluster did not answer for %s", s.lasted().Round(time.Second))
+		}
+	}
+	// Most replacements are too short for that limit, so look at the pod too:
+	// kubeadm init makes cluster-info through kube-vip's address, so a kube-vip
+	// that started later is not the one that served init, unless its container
+	// was restarted in place.
+	info, _ := wl("", "-n", "kube-public", "get", "configmap", "cluster-info", "-o", "jsonpath={.metadata.creationTimestamp}")
+	vips, _ := wl("", "-n", "kube-system", "get", "pods", "-o",
+		`jsonpath={range .items[*].status.containerStatuses[?(@.name=="kube-vip")]}{.restartCount} {.state.running.startedAt}{"\n"}{end}`)
+	initAt, infoErr := time.Parse(time.RFC3339, info)
+	restarts, startedAt, _ := strings.Cut(strings.TrimSpace(vips), " ")
+	if controlPlanes(t) == 1 {
+		vipAt, err := time.Parse(time.RFC3339, startedAt)
+		switch {
+		case infoErr != nil || err != nil:
+			t.Errorf("cannot tell when kube-vip started: cluster-info %q, kube-vip %q", info, vips)
+		case restarts == "0" && vipAt.After(initAt):
+			t.Errorf("kube-vip was replaced after kubeadm init: it started at %s, init made cluster-info at %s", startedAt, info)
+		}
+	}
 
 	l.gitOpsCheck(tenantFile, "tenant/"+l.tenant)
 	l.gitOpsCheck(l.clusterFile("app", 1), "-n", l.ns, "cluster/app")
@@ -902,7 +934,7 @@ kind: Cluster
 metadata: {name: %s, namespace: %s}
 spec:
   topology:
-    classRef: {name: standard-v0.8.0, namespace: kurnik-system}
+    classRef: {name: standard-v0.9.0, namespace: kurnik-system}
     version: v1.36.7
     controlPlane: {replicas: %d}
     workers:
