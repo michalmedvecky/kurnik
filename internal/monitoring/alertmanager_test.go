@@ -18,6 +18,7 @@ package monitoring
 
 import (
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -66,6 +67,42 @@ func TestWebhookBlocks(t *testing.T) {
 	}
 }
 
+// Mimir adds the tenant's list to its global one, so a network there could not
+// be allowed.
+func TestMimirDefaultBlocks(t *testing.T) {
+	b, err := os.ReadFile("../../config/monitoring/mimir.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct {
+		Limits struct {
+			Networks string `json:"alertmanager_receivers_firewall_block_cidr_networks"`
+			Private  bool   `json:"alertmanager_receivers_firewall_block_private_addresses"`
+		} `json:"limits"`
+	}
+	if err := yaml.Unmarshal(b, &c); err != nil {
+		t.Fatal(err)
+	}
+	nets, err := ParseNetworks(c.Limits.Networks)
+	if err != nil || len(nets) == 0 || !c.Limits.Private {
+		t.Fatalf("defaults %+v: %v", c.Limits, err)
+	}
+	for _, n := range nets {
+		if !slices.Contains(neverReached, n) {
+			t.Errorf("%s can be allowed, but Mimir blocks it for every tenant", n)
+		}
+	}
+}
+
+// Networks inside another blocked one do not make the list longer.
+func TestWebhookBlocksShort(t *testing.T) {
+	want := WebhookBlocks(nil, nil)
+	got := WebhookBlocks(nil, prefixes("10.1.0.0/24", "10.1.1.0/24", "192.168.0.0/16", "172.16.0.1/32", "fd00::/64"))
+	if !slices.Equal(got, want) {
+		t.Errorf("%v, want %v", got, want)
+	}
+}
+
 func TestCheckWebhookURL(t *testing.T) {
 	for _, u := range []string{"https://hooks.example.com/services/T0/B0/x", "https://198.51.100.7:8443/x", "https://10.1.2.3/x",
 		"https://[2001:db8::1]/"} {
@@ -99,13 +136,18 @@ func TestParseAlertSettings(t *testing.T) {
 	}
 	for name, m := range map[string]MailServer{
 		"no port":           {Host: "mail.example.com", From: "k@example.com"},
-		"a scheme":          {Host: "smtp://mail.example.com:25", From: "k@example.com"},
+		"a scheme":          {Host: "smtp://k:hunter2@mail.example.com:25", From: "k@example.com"},
+		"a user":            {Host: "k:hunter2@mail.example.com", From: "k@example.com"},
+		"a secret sender":   {Host: "mail.example.com:25", From: "hunter2"},
+		"password, no TLS":  {Host: "mail.example.com:25", From: "k@example.com", Username: "k", Password: "hunter2", Insecure: true},
 		"a name in from":    {Host: "mail.example.com:25", From: "Kurnik <k@example.com>"},
 		"no from":           {Host: "mail.example.com:25"},
 		"user, no password": {Host: "mail.example.com:25", From: "k@example.com", Username: "k"},
 	} {
-		if m.Validate() == nil {
+		if err := m.Validate(); err == nil {
 			t.Errorf("%s passes", name)
+		} else if strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "mail.example.com") {
+			t.Errorf("%s: the error repeats a value: %v", name, err)
 		}
 	}
 	if err := (MailServer{Host: "[2001:db8::1]:25", From: "k@example.com"}).Validate(); err != nil {

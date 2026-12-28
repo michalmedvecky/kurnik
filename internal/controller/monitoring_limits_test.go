@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -63,12 +64,15 @@ func TestRuntimeConfig(t *testing.T) {
 		"team-b_u2": {MaxGlobalSeriesPerUser: 500, IngestionRate: 100, IngestionBurstSize: 10000,
 			CompactorBlocksRetentionPeriod: "168h"},
 	}
-	if len(rt.Overrides) != len(want) {
-		t.Fatalf("overrides %v, want only %v: a tenant with no series quota, or being deleted, gets none", rt.Overrides, want)
+	// A tenant with no series quota, or being deleted, has no quota here, but
+	// its webhooks stay within the same networks: Mimir may still have some.
+	want["off_u4"], want["unset_u5"], want["gone_u3"] = mimirLimits{}, mimirLimits{}, mimirLimits{}
+	if len(rt.Overrides) != len(want) || strings.Contains(string(b), ": 0\n") {
+		t.Fatalf("overrides\n%s\nwant %v", b, want)
 	}
 	for id, l := range want {
 		l.ReceiversBlockPrivateAddresses = true
-		l.ReceiversBlockCIDRNetworks = rt.Overrides[id].ReceiversBlockCIDRNetworks // TestWebhookBlocks
+		l.ReceiversBlockCIDRNetworks = webhookNetworks(nil, nil)
 		if rt.Overrides[id] != l {
 			t.Errorf("%s: %+v, want %+v", id, rt.Overrides[id], l)
 		}

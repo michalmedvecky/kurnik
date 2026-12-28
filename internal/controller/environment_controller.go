@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -72,6 +73,12 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 				"Check that the platform token may read /cluster/resources.", env.Spec.Endpoint.URLs[0], err))
 	}
 	if addrs, err := proxmoxAddresses(ctx, px, &env); err == nil {
+		// Proxmox does not say the other addresses of a node that is offline.
+		if slices.ContainsFunc(env.Status.NodeResources, func(n kurnikv1.NodeResources) bool { return !n.Online }) {
+			addrs = append(addrs, env.Status.HostAddresses...)
+			slices.Sort(addrs)
+			addrs = slices.Compact(addrs)
+		}
 		env.Status.HostAddresses = addrs
 		setCond(&env.Status.Conditions, env.Generation, ConditionHostAddressesRead, true, "Read", "")
 	} else {

@@ -42,7 +42,7 @@ const (
 
 // EmailAddress is one plain address, without a name.
 // +kubebuilder:validation:MaxLength=254
-// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_][A-Za-z0-9._%+-]*@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$`
+// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_][A-Za-z0-9_%+-]*(\.[A-Za-z0-9_%+-]+)*@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$`
 type EmailAddress string
 
 // EmailReceiver gets alerts by e-mail, through the installation's mail server.

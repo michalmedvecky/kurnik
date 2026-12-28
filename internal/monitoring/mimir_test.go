@@ -136,3 +136,34 @@ func TestMimirDeletePlatformRules(t *testing.T) {
 		t.Errorf("calls %v, want %v", calls, want)
 	}
 }
+
+func TestMimirAlertmanagerConfig(t *testing.T) {
+	const tenant = "team-a_u1"
+	status := http.StatusCreated
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		calls = append(calls, r.Method+" "+r.URL.Path+" "+r.Header.Get(HeaderTenant)+" "+string(b))
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+	ctx, m := context.Background(), &Mimir{URL: srv.URL}
+	if err := m.SetAlertmanagerConfig(ctx, tenant, []byte("route:\n  receiver: x\n")); err != nil {
+		t.Fatal(err)
+	}
+	status = http.StatusNotFound // nothing to delete is done
+	if err := m.DeleteAlertmanagerConfig(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"POST /api/v1/alerts team-a_u1 alertmanager_config: |\n  route:\n    receiver: x\n", "DELETE /api/v1/alerts team-a_u1 "}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls %q, want %q", calls, want)
+	}
+	status = http.StatusBadRequest
+	if m.SetAlertmanagerConfig(ctx, tenant, nil) == nil || m.DeleteAlertmanagerConfig(ctx, tenant) == nil {
+		t.Error("a refusal is no error")
+	}
+	if m.SetAlertmanagerConfig(ctx, "", nil) == nil || m.DeleteAlertmanagerConfig(ctx, "") == nil {
+		t.Error("no error without a tenant")
+	}
+}

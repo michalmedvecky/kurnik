@@ -66,8 +66,8 @@ func mailTo(name string, age time.Duration) *kurnikv1.AlertReceiver {
 		Spec: kurnikv1.AlertReceiverSpec{Email: &kurnikv1.EmailReceiver{To: []kurnikv1.EmailAddress{"ops@example.com"}}}}
 }
 
-func hookTo(name, url string) *kurnikv1.AlertReceiver {
-	r := mailTo(name, 0)
+func hookTo(url string) *kurnikv1.AlertReceiver {
+	r := mailTo("hook", 0)
 	r.Spec = kurnikv1.AlertReceiverSpec{Webhook: &kurnikv1.WebhookReceiver{URL: url, Format: kurnikv1.WebhookSlack}}
 	return r
 }
@@ -102,32 +102,42 @@ func TestAlertReceivers(t *testing.T) {
 		mimirErr error
 		// want is the reason of each receiver's Ready.
 		want map[string]string
+		// inUse says that the receivers get alerts already; noLimits that the
+		// limits were not written yet; deleting that the Tenant is.
+		inUse, noLimits, deleting bool
 		// sent are the receivers in the configuration; kept says that Mimir was
 		// not asked at all.
 		sent []string
 		kept bool
 	}{
-		{name: "both kinds", objs: []client.Object{mailTo("mail", 0), hookTo("hook", good), alertingSecret(withMail), environment("192.0.2.1/32")},
+		{name: "both kinds", objs: []client.Object{mailTo("mail", 0), hookTo(good), alertingSecret(withMail), environment("192.0.2.1/32")},
 			want: map[string]string{"mail": reasonReady, "hook": reasonReady}, sent: []string{"hook", "mail"}},
-		{name: "no mail server", objs: []client.Object{mailTo("mail", 0), hookTo("hook", good), environment("192.0.2.1/32")},
+		{name: "no mail server", objs: []client.Object{mailTo("mail", 0), hookTo(good), environment("192.0.2.1/32")},
 			want: map[string]string{"mail": ReasonMailServerMissing, "hook": reasonReady}, sent: []string{"hook"}},
-		{name: "private address", objs: []client.Object{hookTo("hook", "https://10.0.0.1/"), environment("192.0.2.1/32")},
+		{name: "private address", objs: []client.Object{hookTo("https://10.0.0.1/"), environment("192.0.2.1/32")},
 			want: map[string]string{"hook": ReasonWebhookAddressNotAllowed}},
-		{name: "allowed private address", objs: []client.Object{hookTo("hook", "https://10.0.0.1/"), environment("192.0.2.1/32"),
+		{name: "allowed private address", objs: []client.Object{hookTo("https://10.0.0.1/"), environment("192.0.2.1/32"),
 			alertingSecret(map[string]string{monitoring.KeyWebhookAllow: "10.0.0.0/24"})},
 			want: map[string]string{"hook": reasonReady}, sent: []string{"hook"}},
-		{name: "Proxmox addresses never read", objs: []client.Object{mailTo("mail", 0), hookTo("hook", good), alertingSecret(withMail), environment()},
-			want: map[string]string{"mail": reasonReady, "hook": ReasonHostAddressesUnknown}, sent: []string{"mail"}},
+		{name: "Proxmox addresses never read", objs: []client.Object{mailTo("mail", 0), hookTo(good), alertingSecret(withMail), environment()},
+			want: map[string]string{"mail": reasonReady, "hook": ReasonAddressCheckNotReady}, sent: []string{"mail"}},
 		{name: "too many: the oldest stay", objs: append(many, alertingSecret(withMail)),
 			want: map[string]string{"r00": ReasonTooManyAlertReceivers, "r01": reasonReady, "r10": reasonReady},
 			sent: []string{"r01", "r10"}},
 		{name: "monitoring off", off: true, objs: []client.Object{mailTo("mail", 0), alertingSecret(withMail)},
 			want: map[string]string{"mail": ReasonMonitoringOff}},
-		{name: "settings that do not parse", objs: []client.Object{mailTo("mail", 0), alertingSecret(map[string]string{monitoring.KeySMTPHost: "x"})},
+		{name: "settings that do not parse", objs: []client.Object{mailTo("mail", 0),
+			alertingSecret(map[string]string{monitoring.KeySMTPHost: "smtp://k:hunter2@mail.example.com:25"})},
 			want: map[string]string{"mail": ReasonSettingsInvalid}, kept: true},
 		{name: "Mimir down", objs: []client.Object{mailTo("mail", 0), alertingSecret(withMail)}, mimirErr: errors.New("password hunter2"),
 			want: map[string]string{"mail": ReasonNotWritten}, kept: true},
 		{name: "none"},
+		{name: "a new environment does not silence a webhook in use", inUse: true, objs: []client.Object{hookTo(good), environment()},
+			want: map[string]string{"hook": reasonReady}, sent: []string{"hook"}},
+		{name: "limits not written yet", noLimits: true, objs: []client.Object{hookTo(good), environment("192.0.2.1/32")},
+			want: map[string]string{"hook": ReasonAddressCheckNotReady}},
+		{name: "Tenant being deleted", deleting: true, objs: []client.Object{mailTo("mail", 0), alertingSecret(withMail)},
+			want: map[string]string{"mail": ReasonMonitoringOff}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -135,10 +145,34 @@ func TestAlertReceivers(t *testing.T) {
 			if tc.off {
 				series = 0
 			}
-			objs := append([]client.Object{metricsTenant("team-a", "u1", &series, nil, nil),
+			tn := metricsTenant("team-a", "u1", &series, nil, nil)
+			tn.Finalizers = []string{FinalizerProxmox}
+			objs := append([]client.Object{tn,
 				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: MonitoringNamespace}}}, tc.objs...)
 			cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(objs...).
 				WithStatusSubresource(&kurnikv1.AlertReceiver{}).Build()
+			if !tc.noLimits {
+				if _, err := (&MonitoringLimitsReconciler{Client: cl}).Reconcile(ctx, monitoringKey); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.deleting {
+				if err := cl.Delete(ctx, tn); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.inUse {
+				for name := range tc.want {
+					var a kurnikv1.AlertReceiver
+					if err := cl.Get(ctx, client.ObjectKey{Namespace: "tenant-team-a", Name: name}, &a); err != nil {
+						t.Fatal(err)
+					}
+					setCond(&a.Status.Conditions, a.Generation, conditionReady, true, reasonReady, "")
+					if err := cl.Status().Update(ctx, &a); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			m := &fakeAlertmanager{err: tc.mimirErr}
 			r := &AlertReceiverReconciler{Client: cl, Mimir: m}
 			if _, err := r.Reconcile(ctx, teamA); err != nil {
@@ -189,10 +223,12 @@ func TestLimitsBlockPlatformNetworks(t *testing.T) {
 	gw := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: MonitoringNamespace, Name: GatewayEndpointConfigMap},
 		Data: map[string]string{"url": "https://203.0.113.9:30443"}}
 	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(a, b, node, svc, gw, environment("192.0.2.1/32", "2001:db8::1/128"),
-		alertingSecret(map[string]string{monitoring.KeyWebhookAllow: "10.0.0.0/8"}),
+		// The mistake in the mail server does not touch the allowed network.
+		alertingSecret(map[string]string{monitoring.KeyWebhookAllow: "10.0.0.0/8", monitoring.KeySMTPHost: "x"}),
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: MonitoringNamespace}}).Build()
-	if _, err := (&MonitoringLimitsReconciler{Client: cl}).Reconcile(ctx, monitoringKey); err != nil {
-		t.Fatal(err)
+	res, err := (&MonitoringLimitsReconciler{Client: cl}).Reconcile(ctx, monitoringKey)
+	if err != nil || res.RequeueAfter != limitsResync {
+		t.Fatal(res, err)
 	}
 	var cm corev1.ConfigMap
 	if err := cl.Get(ctx, monitoringKey.NamespacedName, &cm); err != nil {

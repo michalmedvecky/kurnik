@@ -50,7 +50,9 @@ func TestAlertReceiver(t *testing.T) {
 	}
 	settings := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: controller.SystemNamespace, Name: controller.AlertingSecret},
 		Data: map[string][]byte{monitoring.KeySMTPHost: []byte("mail.example.com:25"), monitoring.KeySMTPFrom: []byte("k@example.com")}}
-	var full []client.Object
+	badSettings := settings.DeepCopy()
+	badSettings.Data[monitoring.KeySMTPHost] = []byte("smtp://k:secret@mail.example.com:25")
+	full := make([]client.Object, 0, controller.MaxAlertReceivers)
 	for i := range controller.MaxAlertReceivers {
 		full = append(full, receiver(fmt.Sprintf("r%d", i), mail))
 	}
@@ -64,6 +66,7 @@ func TestAlertReceiver(t *testing.T) {
 	}{
 		{"mail", []client.Object{settings}, mail, nil, ""},
 		{"mail without a server", nil, mail, nil, "[MailServerMissing]"},
+		{"settings with a mistake", []client.Object{badSettings}, hook(public), nil, "[AlertingSettingsInvalid]"},
 		{"webhook", nil, hook(public), nil, ""},
 		{"private webhook", nil, hook("https://192.168.1.1/secret"), nil, "[WebhookAddressNotAllowed]"},
 		{"changed to a private webhook", nil, hook("https://[::1]/secret"), new(hook(public)), "[WebhookAddressNotAllowed]"},

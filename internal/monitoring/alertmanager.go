@@ -63,7 +63,9 @@ type AlertSettings struct {
 }
 
 // ParseAlertSettings reads the settings from the Secret's data. No data is no
-// mail server and no allowed network.
+// mail server and no allowed network. With an error it returns what could be
+// read, so a mistake in the mail server leaves the allowed networks. No error
+// repeats a value: any of them may have a password in the wrong place.
 func ParseAlertSettings(data map[string][]byte) (AlertSettings, error) {
 	var s AlertSettings
 	get := func(k string) string { return strings.TrimSpace(string(data[k])) }
@@ -90,15 +92,18 @@ func (m MailServer) Validate() error {
 	if i := strings.LastIndex(m.Host, "]:"); i > 0 { // [IPv6]:port
 		host, port, ok = m.Host[:i+1], m.Host[i+2:], true
 	}
-	if !ok || host == "" || port == "" || strings.ContainsAny(m.Host, "/ {}") || strings.Trim(port, "0123456789") != "" {
-		return fmt.Errorf("the mail server %q is not host:port", m.Host)
+	if !ok || host == "" || port == "" || strings.ContainsAny(m.Host, "/@ {}") || strings.Trim(port, "0123456789") != "" {
+		return errors.New("the mail server is not host:port, without a scheme, a user or a path")
 	}
 	a, err := mail.ParseAddress(m.From)
 	if err != nil || a.Address != m.From || strings.ContainsAny(m.From, "{}") {
-		return fmt.Errorf("the sender %q is not a plain e-mail address", m.From)
+		return errors.New("the sender is not a plain e-mail address")
 	}
 	if (m.Username == "") != (m.Password == "") {
 		return errors.New("the mail server's user and password go together")
+	}
+	if m.Insecure && m.Username != "" {
+		return errors.New("the mail server's password is not sent without TLS: leave out the user, or use TLS")
 	}
 	return nil
 }
@@ -112,7 +117,7 @@ func ParseNetworks(s string) ([]netip.Prefix, error) {
 		}
 		p, err := netip.ParsePrefix(f)
 		if err != nil {
-			return nil, fmt.Errorf("%q is not a network such as 192.0.2.0/24", f)
+			return nil, errors.New("not a list of networks such as 192.0.2.0/24")
 		}
 		out = append(out, p.Masked())
 	}
@@ -138,11 +143,12 @@ var (
 
 // WebhookBlocks are the networks that no webhook reaches: the private ones but
 // for what is allowed, and own, the platform's and the tenants', always.
-// Sorted, so the same networks give the same answer.
+// Sorted and without those inside another, so the same networks give the same
+// answer, and a short one: every tenant's limits have the list.
 func WebhookBlocks(allow, own []netip.Prefix) []netip.Prefix {
 	blocks := slices.Clone(privateNetworks)
 	for _, a := range allow {
-		var rest []netip.Prefix
+		rest := make([]netip.Prefix, 0, len(blocks))
 		for _, b := range blocks {
 			rest = append(rest, subtract(b, a)...)
 		}
@@ -158,7 +164,13 @@ func WebhookBlocks(allow, own []netip.Prefix) []netip.Prefix {
 		}
 		return a.Bits() - b.Bits()
 	})
-	return slices.Compact(blocks)
+	out := blocks[:0]
+	for _, b := range blocks {
+		if len(out) == 0 || !out[len(out)-1].Contains(b.Addr()) {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // subtract is what is left of p without a.

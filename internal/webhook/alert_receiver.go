@@ -19,12 +19,14 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
@@ -60,8 +62,12 @@ func (h AlertReceiver) Handle(ctx context.Context, req admission.Request) admiss
 		}
 	}
 	settings, err := controller.AlertingSettings(ctx, h.Reader)
-	if err != nil {
+	if err != nil && !errors.Is(err, controller.ErrAlertingSettings) {
 		return admission.Errored(http.StatusInternalServerError, err)
+	}
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "the settings for alerts")
+		return refuseReceiver(controller.ReasonSettingsInvalid, controller.SettingsInvalid)
 	}
 	if reason, message := controller.AlertReceiverRefusal(&a.Spec, settings); reason != "" {
 		return refuseReceiver(reason, message)

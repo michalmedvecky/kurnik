@@ -224,7 +224,9 @@ tenant comes from the token, never from the cluster.
 
 While managed monitoring is installed (namespace `kurnik-monitoring`), every
 Tenant carries the finalizer `kurnik.run/monitoring-data`. When a Tenant is
-deleted, its limits leave the runtime configuration (section 2). Once its
+deleted, its limits leave the runtime configuration (section 2), except the
+networks its webhooks may not reach, and the operator deletes its Alertmanager
+configuration (section 7b), so no alert is sent any more. Once its
 clusters are gone (the finalizer `kurnik.run/proxmox-cleanup` is removed),
 the operator deletes every gateway credential of the tenant, of any role,
 and waits 30 seconds for the gateways to drop them, so nothing writes any
@@ -358,8 +360,8 @@ later.
 | `MailServerMissing` | e-mail, and the installation has no mail server |
 | `WebhookAddressNotAllowed` | not https, or an IP address that webhooks may not reach |
 | `MonitoringOff` | monitoring is not installed, or the tenant has no quota of metrics |
-| `HostAddressesUnknown` | a webhook, before the addresses of the Proxmox hosts were read |
-| `AlertingSettingsInvalid` | the Secret below does not parse; what Mimir has stays |
+| `AddressCheckNotReady` | a new or changed webhook, before the tenant's limits have every blocked network (the Proxmox hosts' addresses may not be read yet) |
+| `AlertingSettingsInvalid` | the Secret below has a mistake, which only the operator's log names; what Mimir has stays, and no receiver is made or changed. Networks of a `webhookAllow` that parses stay allowed |
 | `NotWritten` | Mimir did not take the configuration; again every minute |
 
 `Ready` says that the receiver is in Mimir's configuration, not that a message
@@ -373,12 +375,12 @@ arrived.
 | `smtpHost` | `host:port` of the mail server; without it there is none. Port 465 is TLS from the start, any other is STARTTLS |
 | `smtpFrom` | the sender, a plain address; needed with `smtpHost` |
 | `smtpUsername`, `smtpPassword` | both or neither |
-| `smtpInsecure` | `true` sends without TLS |
+| `smtpInsecure` | `true` sends without TLS; not together with a user |
 | `webhookAllow` | networks, separated by commas, that webhooks may reach although they are private |
 
 **Configuration.** The operator writes the tenant's Alertmanager configuration
 at Mimir (`POST /api/v1/alerts`), again every hour, and deletes it when the
-tenant has no usable receiver. It holds the mail server's password, so no
+tenant has no usable receiver, no quota of metrics, or is being deleted. It holds the mail server's password, so no
 credential of the gateway has that path. Every receiver gets all firing alerts
 of the tenant in one message: 30 seconds after the first one fires, then at
 most every 5 minutes when something changed, and again after 12 hours. Alerts
@@ -392,8 +394,13 @@ without what `webhookAllow` has, and always loopback, link-local, multicast
 and translated addresses, the Proxmox hosts
 (`ProxmoxEnvironment.status.hostAddresses`), the management cluster's nodes,
 pods and Services, the gateway's address and every tenant's subnets. A change
-reaches Mimir in about a minute. A site's own S3 store is not in the list: do
-not allow a network that has it unless its access control suffices. Mimir does
+reaches Mimir in about a minute, one of the Services' networks in about ten.
+Every tenant has these in its limits, also without a quota or while it is being
+deleted. Before the operator wrote them, Mimir's own defaults block the private
+networks. Not in the list are the site's own S3 store, a virtual address of the
+management cluster's API, pod networks that the nodes do not report (some
+settings of Cilium), and Services before Kubernetes 1.33: do not allow a
+network that has one of them unless its access control suffices. Mimir does
 not check mail; the mail server comes only from the Secret.
 
 ## 8. Read API

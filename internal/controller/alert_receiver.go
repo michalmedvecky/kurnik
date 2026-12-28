@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/netip"
@@ -31,12 +32,14 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/yaml"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 	"github.com/michalmedvecky/kurnik/internal/monitoring"
@@ -58,7 +61,7 @@ const (
 	ReasonMailServerMissing        = "MailServerMissing"
 	ReasonWebhookAddressNotAllowed = "WebhookAddressNotAllowed"
 	ReasonMonitoringOff            = "MonitoringOff"
-	ReasonHostAddressesUnknown     = "HostAddressesUnknown"
+	ReasonAddressCheckNotReady     = "AddressCheckNotReady"
 	ReasonSettingsInvalid          = "AlertingSettingsInvalid"
 	ReasonNotWritten               = "NotWritten"
 
@@ -66,7 +69,11 @@ const (
 	reasonReady    = "Ready"
 )
 
-// AlertingSettings reads the installation's settings for alerts.
+// ErrAlertingSettings is a Secret with settings for alerts that do not parse.
+var ErrAlertingSettings = errors.New("the settings for alerts have a mistake")
+
+// AlertingSettings reads the installation's settings for alerts. With
+// ErrAlertingSettings it returns what could be read.
 func AlertingSettings(ctx context.Context, c client.Reader) (monitoring.AlertSettings, error) {
 	var s corev1.Secret
 	err := c.Get(ctx, client.ObjectKey{Namespace: SystemNamespace, Name: AlertingSecret}, &s)
@@ -75,7 +82,7 @@ func AlertingSettings(ctx context.Context, c client.Reader) (monitoring.AlertSet
 	}
 	out, err := monitoring.ParseAlertSettings(s.Data)
 	if err != nil {
-		return out, fmt.Errorf("the Secret %s/%s: %w", SystemNamespace, AlertingSecret, err)
+		return out, fmt.Errorf("%w: Secret %s/%s: %w", ErrAlertingSettings, SystemNamespace, AlertingSecret, err)
 	}
 	return out, nil
 }
@@ -218,8 +225,7 @@ func (r *AlertReceiverReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if err := r.Get(ctx, req.NamespacedName, &t); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !t.DeletionTimestamp.IsZero() || t.UID == "" {
-		// MonitoringDataReconciler deletes the configuration.
+	if t.UID == "" {
 		return ctrl.Result{}, nil
 	}
 	var list kurnikv1.AlertReceiverList
@@ -238,6 +244,8 @@ func (r *AlertReceiverReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// Also when the Tenant is being deleted: at once, as its clusters may take
+	// long to go.
 	if !installed || !MonitoringEnabled(&t) {
 		if installed {
 			if err := r.Mimir.DeleteAlertmanagerConfig(ctx, MonitoringTenantID(&t)); err != nil {
@@ -248,17 +256,21 @@ func (r *AlertReceiverReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			"alerts to send. Ask the platform's administrator to install it, or to give the tenant a quota of metrics.")
 	}
 	settings, err := AlertingSettings(ctx, r.Client)
-	if err != nil {
-		// What Mimir has stays: sending to an old address beats silence.
-		return ctrl.Result{RequeueAfter: 10 * time.Minute}, r.refuseAll(ctx, receivers, ReasonSettingsInvalid,
-			fmt.Sprintf("The installation's settings for alerts cannot be used, so changes to receivers do not take effect: "+
-				"%v. The platform's administrator can set them again with kurnik init.", err))
+	switch {
+	case errors.Is(err, ErrAlertingSettings):
+		// What Mimir has stays: sending to an old address beats silence. What is
+		// wrong with the settings is not for tenants.
+		ctrl.LoggerFrom(ctx).Error(err, "the settings for alerts")
+		return ctrl.Result{RequeueAfter: 10 * time.Minute}, r.refuseAll(ctx, receivers, ReasonSettingsInvalid, SettingsInvalid)
+	case err != nil:
+		return ctrl.Result{}, err
 	}
-	_, hostsKnown, err := platformNetworks(ctx, r.Client)
+	blocked, err := r.networksBlocked(ctx, &t, settings)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
+	held := false
 	refused := map[string][2]string{}
 	var use []kurnikv1.AlertReceiver
 	for i := range receivers {
@@ -266,10 +278,13 @@ func (r *AlertReceiverReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		reason, message := AlertReceiverRefusal(&a.Spec, settings)
 		switch {
 		case reason != "":
-		case a.Spec.Webhook != nil && !hostsKnown:
-			reason, message = ReasonHostAddressesUnknown, "kurnik has not read the addresses of the Proxmox hosts yet, which no "+
-				"webhook may reach. It tries again by itself; if this stays, the platform's administrator finds the cause in "+
-				"the conditions of the ProxmoxEnvironment."
+		case a.Spec.Webhook != nil && !blocked && !inUse(a):
+			// One in use stays: a new environment that does not answer must not
+			// silence every tenant.
+			held = true
+			reason, message = ReasonAddressCheckNotReady, "kurnik has not finished blocking the addresses that no webhook may "+
+				"reach, such as those of the Proxmox hosts. It tries again by itself; if this stays, the platform's "+
+				"administrator finds the cause in the conditions of the ProxmoxEnvironment."
 		case len(use) == MaxAlertReceivers:
 			reason, message = ReasonTooManyAlertReceivers, TooManyAlertReceivers
 		}
@@ -307,9 +322,42 @@ func (r *AlertReceiverReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		ctrl.LoggerFrom(ctx).Error(err, "writing the Alertmanager configuration", "tenant", t.Name)
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
+	if held {
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	}
 	// Again every hour, for a Mimir whose store was replaced.
 	return ctrl.Result{RequeueAfter: platformRulesResync + time.Duration(rand.Int64N(int64(10*time.Minute)))}, nil
 }
+
+// networksBlocked says whether the tenant's limits have every network that no
+// webhook may reach, so that none is used before.
+func (r *AlertReceiverReconciler) networksBlocked(ctx context.Context, t *kurnikv1.Tenant, s monitoring.AlertSettings) (bool, error) {
+	own, known, err := platformNetworks(ctx, r.Client)
+	if err != nil || !known {
+		return false, err
+	}
+	var cm corev1.ConfigMap
+	if err := r.Get(ctx, monitoringKey.NamespacedName, &cm); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	var rt mimirRuntime
+	if err := yaml.Unmarshal([]byte(cm.Data[KeyMimirRuntime]), &rt); err != nil {
+		return false, nil //nolint:nilerr // MonitoringLimitsReconciler writes it again
+	}
+	l, ok := rt.Overrides[MonitoringTenantID(t)]
+	return ok && l.ReceiversBlockCIDRNetworks == webhookNetworks(s.WebhookAllow, own), nil
+}
+
+// inUse says whether the receiver, as it is now, gets alerts already.
+func inUse(a *kurnikv1.AlertReceiver) bool {
+	c := meta.FindStatusCondition(a.Status.Conditions, conditionReady)
+	return c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration == a.Generation
+}
+
+// SettingsInvalid tells a tenant about settings that do not parse, without
+// their values.
+const SettingsInvalid = "The installation's settings for alerts have a mistake, so changes to receivers do not take effect. " +
+	"Ask the platform's administrator to set them again with kurnik init; the operator's log says what is wrong."
 
 // TooManyAlertReceivers says what to do about too many receivers.
 var TooManyAlertReceivers = fmt.Sprintf("The tenant has %d alert receivers already, which is the most it can have. Delete one, "+
@@ -357,7 +405,8 @@ func (r *AlertReceiverReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	isMonitoringNS := predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetName() == MonitoringNamespace })
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("alert-receiver").
-		For(&kurnikv1.Tenant{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(&kurnikv1.Tenant{}, builder.WithPredicates(predicate.Or[client.Object](
+			predicate.GenerationChangedPredicate{}, deletionChanged))).
 		Watches(&kurnikv1.AlertReceiver{}, tenantOf, builder.WithPredicates(predicate.Or[client.Object](
 			predicate.GenerationChangedPredicate{}, deletionChanged))).
 		Watches(&corev1.Secret{}, all, builder.WithPredicates(isAlertingSecret)).
