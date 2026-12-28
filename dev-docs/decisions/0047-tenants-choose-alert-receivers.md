@@ -28,7 +28,9 @@ tenants must not, so an address chosen by a tenant is a risk (proposal, section 
 ## Consequences
 
 - A tenant makes the management host connect to public addresses it names, and send mail to addresses it
-  names. Mail to strangers is bounded by the limits above and is sent in the name of the installation.
+  names, in the name of the installation. The limits above are per receiver: an owner who keeps replacing
+  receivers while an alert fires can send more. kurnik does not stop that; the mail server's own limits, and
+  the administrator who knows the tenant, do.
 - The address of a webhook is often its password. It stands in the object, readable by the tenant's owners
   and the platform's administrators, and in the backup of the management cluster.
 - Whether tenants write alert rules of their own after 0.2 is not decided.
