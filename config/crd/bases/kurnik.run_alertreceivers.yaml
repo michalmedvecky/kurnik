@@ -27,6 +27,9 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
+    - jsonPath: .status.conditions[?(@.type=="TestDelivered")].status
+      name: Tested
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -68,8 +71,10 @@ spec:
                     items:
                       description: EmailAddress is one plain address, without a name.
                       maxLength: 254
-                      pattern: ^[A-Za-z0-9_][A-Za-z0-9_%+-]*(\.[A-Za-z0-9_%+-]+)*@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$
                       type: string
+                      x-kubernetes-validations:
+                      - message: give plain e-mail addresses, such as ops@example.com
+                        rule: self.matches(r'^[A-Za-z0-9_][A-Za-z0-9_%+-]*(\.[A-Za-z0-9_%+-]+)*@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$')
                     maxItems: 10
                     minItems: 1
                     type: array
@@ -101,8 +106,11 @@ spec:
                       may read this object can use it. It must be on the internet, or in a
                       network that the platform's administrator allows.
                     maxLength: 2048
-                    pattern: ^https://[^\s{}\\]+$
                     type: string
+                    x-kubernetes-validations:
+                    - message: give the whole address of the webhook, starting with
+                        https://
+                      rule: self.matches(r'^https://[^\s{}\\]+$')
                 required:
                 - format
                 - url
@@ -115,8 +123,9 @@ spec:
             description: AlertReceiverStatus is what the operator made of it.
             properties:
               conditions:
-                description: 'conditions: Ready says that alerts are sent to the receiver,
-                  or why not.'
+                description: |-
+                  conditions: Ready says that alerts are sent to the receiver, or why not.
+                  TestDelivered says what became of the last test alert.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -175,6 +184,11 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              lastTest:
+                description: |-
+                  lastTest is the value of the annotation kurnik.run/test-alert with which
+                  the last test alert was asked for; TestDelivered is about that one.
+                type: string
               usedGeneration:
                 description: |-
                   usedGeneration is the generation of the object with which alerts are sent

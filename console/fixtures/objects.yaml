@@ -564,6 +564,43 @@ status:
   conditions:
   - { type: Ready, status: "True", reason: InCluster, message: "Cluster web has the volume.", lastTransitionTime: "2026-12-20T10:00:00Z" }
 ---
+# Where alerts are sent (decision 0047): in use and tested, refused by now, and a
+# test that waits.
+apiVersion: kurnik.run/v1alpha1
+kind: AlertReceiver
+metadata:
+  name: on-call
+  namespace: tenant-team-a
+  annotations: { kurnik.run/test-alert: "2026-12-28T12:00:00Z" }
+spec: { email: { to: [ops@example.com, night@example.com] } }
+status:
+  usedGeneration: 1
+  lastTest: "2026-12-28T12:00:00Z"
+  conditions:
+  - { type: Ready, status: "True", reason: Ready, message: "", observedGeneration: 1, lastTransitionTime: "2026-12-28T11:59:00Z" }
+  - { type: TestDelivered, status: "True", reason: Delivered, message: "The other side took the test alert.", observedGeneration: 1, lastTransitionTime: "2026-12-28T12:00:20Z" }
+---
+apiVersion: kurnik.run/v1alpha1
+kind: AlertReceiver
+metadata: { name: intranet, namespace: tenant-team-a }
+spec: { minSeverity: critical, webhook: { url: "https://192.0.2.10/hooks/abc", format: json } }
+status:
+  conditions:
+  - { type: Ready, status: "False", reason: WebhookAddressNotAllowed, message: "Webhooks may not reach 192.0.2.10. Use an address on the internet, or ask the platform's administrator to allow its network.", observedGeneration: 1, lastTransitionTime: "2026-12-28T11:59:00Z" }
+---
+apiVersion: kurnik.run/v1alpha1
+kind: AlertReceiver
+metadata:
+  name: chat
+  namespace: tenant-team-a
+  annotations: { kurnik.run/test-alert: "2026-12-28T12:00:10Z" }
+spec: { webhook: { url: "https://hooks.example.com/services/abc", format: slack } }
+status:
+  usedGeneration: 1
+  conditions:
+  - { type: Ready, status: "True", reason: Ready, message: "", observedGeneration: 1, lastTransitionTime: "2026-12-28T11:59:00Z" }
+  - { type: TestDelivered, status: Unknown, reason: Waiting, message: "The test waits for its turn: a tenant has one at a time, and at most one a minute.", observedGeneration: 1, lastTransitionTime: "2026-12-28T12:00:10Z" }
+---
 # Backups (decision 0039). fixtures/load.mjs puts in the clusters' UIDs. The
 # last one is of a deleted cluster; it nearly fills team-a's quota.
 apiVersion: kurnik.run/v1alpha1

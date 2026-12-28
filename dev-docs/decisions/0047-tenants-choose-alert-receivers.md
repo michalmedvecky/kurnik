@@ -31,6 +31,9 @@ tenants must not, so an address chosen by a tenant is a risk (proposal, section 
   names, in the name of the installation. The limits above are per receiver: an owner who keeps replacing
   receivers while an alert fires can send more. kurnik does not stop that; the mail server's own limits, and
   the administrator who knows the tenant, do.
+- A tenant can also ask for a test alert, at most once a minute for all its receivers together: to at most 10
+  addresses. If tenants ever write rules of their own, these must not make the alert `KurnikTestAlert`, which
+  is sent without the usual wait.
 - The address of a webhook is often its password. It stands in the object, readable by the tenant's owners
   and the platform's administrators, and in the backup of the management cluster.
 - Whether tenants write alert rules of their own after 0.2 is not decided.

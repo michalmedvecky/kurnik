@@ -32,6 +32,11 @@
 //   alert NAME            changes nothing: waits until the page lists the alert
 //   load                  the same for the load of the nodes, processors and memory
 //
+//   receiver NAME ADDRESSES
+//                         on the tenant's page: sends alerts by e-mail there, and
+//                         waits until the page says so. CLUSTER does not matter
+//   test-receiver NAME    sends a test alert there and waits until it is handed over
+//
 // It prints "started" once the platform has taken the change (alert, load:
 // once the page shows it), then each new text of the progress. Exit status 1: something
 // was not as it should be; what the page showed is printed. CHROME names the
@@ -102,11 +107,23 @@ const actions = {
     minutes: 15,
     args: 0,
   },
+  receiver: {
+    tenant: true,
+    args: 2,
+    open: 'Add a destination',
+    fill: async () => {
+      await type('#kurnik-receiver-name', args[0]);
+      await type('#kurnik-receiver-to', args[1]);
+    },
+    submit: 'Send alerts there',
+    says: 'Alerts are sent here',
+  },
+  'test-receiver': { tenant: true, press: 'Send a test', says: 'Handed over' },
 };
 const act = actions[action];
 if (!url || !act || args.length < (act.args ?? 1) || (action === 'schedule' && !args[1])) {
   console.error(
-    'usage: CONSOLE_URL=... drive.mjs CONTEXT NAMESPACE CLUSTER schedule|upgrade|move|restore|delete|alert|load ...'
+    'usage: CONSOLE_URL=... drive.mjs CONTEXT NAMESPACE CLUSTER schedule|upgrade|move|restore|delete|alert|load|receiver|test-receiver ...'
   );
   process.exit(2);
 }
@@ -138,7 +155,7 @@ async function until(what, fn, params = [], seconds = 60) {
   }
 }
 
-/** Presses an enabled button; within a table's row when one is given. */
+/** Presses an enabled button; in the table's row with a cell that is `row`, when given. */
 const press = (label, scope = 'body', row = '') =>
   until(
     `the button "${label}"`,
@@ -148,7 +165,7 @@ const press = (label, scope = 'body', row = '') =>
         b =>
           b.textContent.trim() === label &&
           !b.disabled &&
-          (!row || b.closest('tr')?.textContent.includes(row))
+          (!row || [...(b.closest('tr')?.cells ?? [])].some(c => c.textContent.trim() === row))
       );
       button?.click();
       return !!button;
@@ -181,6 +198,19 @@ async function choose(selector, value) {
     [value]
   );
   await until('the list to close', () => !document.querySelector('[role=option]'));
+}
+
+/** Waits until the row of the table that has this name says one of these, and returns it. */
+async function rowSays(name, ...wanted) {
+  return until(
+    `${name} to say "${wanted.join('" or "')}"`,
+    (name, wanted) =>
+      [...document.querySelectorAll('tr')].find(
+        r => r.cells[0]?.textContent.trim() === name && wanted.some(w => r.textContent.includes(w))
+      )?.innerText,
+    [name, wanted],
+    240
+  );
 }
 
 /** The text of the section with this title; '' when the page has none. */
@@ -275,11 +305,22 @@ async function showsUp(title, shown, minutes) {
 
 let failed = false;
 try {
-  await page.goto(`${url}/c/${context}/kurnik/clusters/${namespace}/${cluster}`, {
-    waitUntil: 'domcontentloaded',
-  });
+  const path = act.tenant ? `tenants/${namespace.replace(/^tenant-/, '')}` : `clusters/${namespace}/${cluster}`;
+  await page.goto(`${url}/c/${context}/kurnik/${path}`, { waitUntil: 'domcontentloaded' });
   if (act.shows) {
     await showsUp(...act.shows, act.minutes);
+  } else if (act.tenant) {
+    if (act.press) {
+      await press(act.press, 'body', args[0]);
+      // The result of an earlier test is not the one of this.
+      await rowSays(args[0], 'Being sent', 'Waiting');
+    } else {
+      await change();
+    }
+    const said = await rowSays(args[0], act.says, 'Not delivered', 'Not sent');
+    if (!said.includes(act.says)) {
+      throw new Error(`${args[0]} says: ${said}`);
+    }
   } else {
     await change();
   }

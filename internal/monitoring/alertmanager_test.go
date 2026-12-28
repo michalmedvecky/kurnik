@@ -172,26 +172,44 @@ func TestAlertmanagerConfig(t *testing.T) {
 	if err := yaml.UnmarshalStrict(b, &c); err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Receivers) != 4 || len(c.Route.Routes) != 3 || c.Route.Receiver != noReceiver || !c.Global.SMTPRequireTLS {
+	if len(c.Receivers) != 7 || len(c.Route.Routes) != 4 || c.Route.Receiver != noReceiver || !c.Global.SMTPRequireTLS {
 		t.Fatalf("configuration\n%s", b)
 	}
 	names := map[string]bool{}
 	for _, r := range c.Receivers {
 		names[r.Name] = true
 	}
+	test := c.Route.Routes[0]
+	c.Route.Routes = c.Route.Routes[1:]
+	checkTestRoute(t, test, c.Receivers)
 	for i, r := range c.Route.Routes {
 		if !r.Continue || !names[r.Receiver] || r.Receiver == noReceiver {
 			t.Errorf("route %d: %+v", i, r)
 		}
 	}
-	if len(names) != 4 || len(c.Route.Routes[0].Matchers) != 0 || !slices.Equal(c.Route.Routes[1].Matchers, []string{`severity="critical"`}) {
+	if len(names) != 7 || len(c.Route.Routes[0].Matchers) != 0 || !slices.Equal(c.Route.Routes[1].Matchers, []string{`severity="critical"`}) {
 		t.Errorf("routes %+v", c.Route.Routes)
 	}
-	if c.Receivers[1].Email[0].To != "a@example.com, b@example.com" || c.Receivers[2].Slack[0].APIURL != "https://hooks.example.com/a" ||
-		c.Receivers[3].Webhooks[0].URL != "https://hooks.example.com/b" {
+	if c.Receivers[1].Email[0].To != "a@example.com, b@example.com" || c.Receivers[3].Slack[0].APIURL != "https://hooks.example.com/a" ||
+		c.Receivers[5].Webhooks[0].URL != "https://hooks.example.com/b" {
 		t.Errorf("receivers\n%s", b)
 	}
 	if _, err := AlertmanagerConfig("team-a", rs, nil); err == nil {
 		t.Error("an e-mail receiver without a mail server passes")
+	}
+}
+
+// checkTestRoute checks that a test goes at once, once, and to its receiver only.
+func checkTestRoute(t *testing.T, test amRoute, receivers []amReceiver) {
+	t.Helper()
+	if test.Continue || test.Receiver != noReceiver || len(test.Routes) != 3 ||
+		!slices.Equal(test.Matchers, []string{`alertname="KurnikTestAlert"`}) ||
+		test.Routes[0].GroupWait != "0s" || test.Routes[0].GroupInterval != "30s" ||
+		!slices.Equal(test.Routes[0].GroupBy, []string{"kurnik_test"}) ||
+		test.Routes[0].Receiver != "test/ops" || !slices.Equal(test.Routes[0].Matchers, []string{`kurnik_receiver="ops"`}) {
+		t.Errorf("route of tests: %+v", test)
+	}
+	if receivers[2].Name != "test/ops" || receivers[2].Email[0].SendResolved || !receivers[1].Email[0].SendResolved {
+		t.Errorf("the test's receiver %+v", receivers[2])
 	}
 }

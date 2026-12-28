@@ -72,10 +72,19 @@ func TestAlertReceiver(t *testing.T) {
 		{"changed to a private webhook", nil, hook("https://[::1]/secret"), new(hook(public)), "[WebhookAddressNotAllowed]"},
 		{"one more than allowed", full, hook(public), nil, "[TooManyAlertReceivers]"},
 		{"change of one of the most allowed", full, hook(public), new(mail), ""},
+		{"test asked for", nil, mail, new(mail), ""},
+		{"test asked for with a long value", nil, mail, new(mail), "[TestAlertInvalid]"},
 		{"labels, after the mail server went", nil, mail, new(mail), ""},
 	} {
 		req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Create, Namespace: "tenant-team-a"}}
-		req.Object.Raw, _ = json.Marshal(receiver("new", tc.spec))
+		object := receiver("new", tc.spec)
+		switch tc.name {
+		case "test asked for":
+			object.Annotations = map[string]string{controller.AnnotationTestAlert: "2026-12-28T12:00:00Z"}
+		case "test asked for with a long value":
+			object.Annotations = map[string]string{controller.AnnotationTestAlert: strings.Repeat("1", 65)}
+		}
+		req.Object.Raw, _ = json.Marshal(object)
 		if tc.old != nil {
 			req.Operation = admissionv1.Update
 			req.OldObject.Raw, _ = json.Marshal(receiver("new", *tc.old))

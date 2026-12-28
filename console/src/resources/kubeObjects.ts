@@ -19,6 +19,7 @@
 
 import { KubeObject, KubeObjectInterface } from '@kinvolk/headlamp-plugin/lib/k8s/cluster';
 import {
+  AlertReceiverObject,
   ClusterClassObject,
   ClusterObject,
   EtcdSnapshotObject,
@@ -109,6 +110,20 @@ export class ClusterClass extends KubeObject<Kube<ClusterClassObject>> {
 
   get spec() {
     return this.jsonData.spec;
+  }
+}
+
+export class AlertReceiver extends KubeObject<Kube<AlertReceiverObject>> {
+  static kind = 'AlertReceiver';
+  static apiName = 'alertreceivers';
+  static apiVersion = 'kurnik.run/v1alpha1';
+  static isNamespaced = true;
+
+  get spec() {
+    return this.jsonData.spec;
+  }
+  get status() {
+    return this.jsonData.status;
   }
 }
 

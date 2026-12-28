@@ -46,6 +46,18 @@ fi
 kubectl patch "${as[@]}" --dry-run=server retainedvolumes.kurnik.run vm-100091-pvc-0a1b -n tenant-team-a \
   --type merge -p '{"spec":{"clusterName":"web"}}' >/dev/null
 kubectl delete "${as[@]}" --dry-run=server retainedvolumes.kurnik.run vm-100091-pvc-0a1b -n tenant-team-a >/dev/null
+kubectl create "${as[@]}" --dry-run=server -f - >/dev/null <<'EOT'
+{apiVersion: kurnik.run/v1alpha1, kind: AlertReceiver, metadata: {name: new, namespace: tenant-team-a}, spec: {email: {to: [ops@example.com]}}}
+EOT
+kubectl delete "${as[@]}" --dry-run=server alertreceivers.kurnik.run on-call -n tenant-team-a >/dev/null
+kubectl annotate "${as[@]}" --dry-run=server --overwrite alertreceivers.kurnik.run on-call -n tenant-team-a \
+  kurnik.run/test-alert=now >/dev/null
+for verb in list create patch delete; do
+  if kubectl auth can-i "${as[@]}" "$verb" alertreceivers.kurnik.run -n tenant-team-c >/dev/null 2>&1; then
+    echo "an owner can $verb where another tenant's alerts are sent" >&2
+    exit 1
+  fi
+done
 for verb in list patch delete; do
   if kubectl auth can-i "${as[@]}" "$verb" retainedvolumes.kurnik.run -n tenant-team-c >/dev/null 2>&1; then
     echo "an owner can $verb another tenant's retained volumes" >&2
