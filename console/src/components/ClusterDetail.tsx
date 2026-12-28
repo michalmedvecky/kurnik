@@ -31,6 +31,7 @@ import {
 import { Alert, Box, Button, Typography } from '@mui/material';
 import { ReactNode, useState } from 'react';
 import { useParams } from 'react-router-dom';
+import { tenantOfNamespace } from '../lib/alerts';
 import { snapshotsOf } from '../lib/backups';
 import { classesTaking, OfferedClass, offeredClass, systemNamespace } from '../lib/classes';
 import { classMove } from '../lib/classMove';
@@ -68,6 +69,7 @@ import {
   MachineDeploymentObject,
   MachineObject,
 } from '../resources/types';
+import { AlertsSection } from './Alerts';
 import { BackupsSection } from './Backups';
 import { BackupScheduleDialog } from './BackupSchedule';
 import { nodeOSText, PhaseLabel, ReasonAlert } from './common';
@@ -217,6 +219,7 @@ export function ClusterDetailView({
   machines,
   access,
   accessError,
+  alerts,
   backups,
   newerClasses = [],
   onMove,
@@ -229,6 +232,8 @@ export function ClusterDetailView({
   machines: MachineObject[] | null;
   access: AccessData | null;
   accessError?: boolean;
+  /** The section with the cluster's alerts. */
+  alerts?: ReactNode;
   /** The section with the cluster's backups. */
   backups?: ReactNode;
   /** Classes that take this cluster, newest first. */
@@ -347,6 +352,7 @@ export function ClusterDetailView({
       {restore && !deletion && <RestoreSection cluster={cluster} restore={restore} />}
       {move && !deletion && <MoveSection cluster={cluster} move={move} />}
       {upgrade && !deletion && <UpgradeSection upgrade={upgrade} />}
+      {alerts}
       <SectionBox title={t('Node pools')}>
         <SimpleTable
           columns={[
@@ -488,6 +494,13 @@ export function ClusterDetail() {
         machines={machines?.map(m => m.jsonData) ?? null}
         access={accessOf(cluster.jsonData, access?.jsonData)}
         accessError={!!accessErr && accessErr.status !== 404}
+        alerts={
+          <AlertsSection
+            tenant={tenantOfNamespace(namespace)}
+            namespace={namespace}
+            cluster={cluster.jsonData}
+          />
+        }
         backups={
           <BackupsSection
             cluster={cluster.jsonData}

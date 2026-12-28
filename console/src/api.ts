@@ -19,6 +19,7 @@
 
 import { ApiProxy, Utils } from '@kinvolk/headlamp-plugin/lib';
 import { useEffect, useState } from 'react';
+import { FiringAlert, firingAlerts, metricsPath } from './lib/alerts';
 import { annotationDeleteRetained } from './lib/deleteCluster';
 import { annotationRestoreConfirm, annotationRestoreSnapshot } from './lib/etcdRestore';
 import { apiErrorMessage, parseWarningHeader } from './lib/reasons';
@@ -87,6 +88,55 @@ export function useViewer(): ViewerState {
       live = false;
     };
   }, []);
+  return state;
+}
+
+export interface AlertsState {
+  /** The alerts that fire; null until they are read. */
+  alerts: FiringAlert[] | null;
+  /** Why the last read failed; the alerts are then those of an earlier one. */
+  error: string | null;
+  /** Managed monitoring is not installed, or off for the tenant. */
+  off: boolean;
+}
+
+const alertsEveryMs = 30_000;
+
+/** A tenant's alerts, read again every half a minute while the page is open. */
+export function useAlerts(tenant: string): AlertsState {
+  const [state, setState] = useState<AlertsState>({ alerts: null, error: null, off: false });
+  useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    setState({ alerts: null, error: null, off: false });
+    const read = async () => {
+      let next: (was: AlertsState) => AlertsState;
+      try {
+        const alerts = firingAlerts(await ApiProxy.request(metricsPath(tenant, 'alerts')));
+        next = was =>
+          alerts
+            ? { alerts, error: null, off: false }
+            : { ...was, error: 'the answer has no alerts', off: false };
+      } catch (err) {
+        // Without managed monitoring the API server does not know the path;
+        // for a tenant that has it off, the gateway answers the same.
+        const off = (err as { status?: number })?.status === 404;
+        next = was =>
+          off
+            ? { alerts: null, error: null, off }
+            : { ...was, error: apiErrorMessage(err), off: false };
+      }
+      if (live) {
+        setState(next);
+        timer = setTimeout(read, alertsEveryMs);
+      }
+    };
+    read();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [tenant]);
   return state;
 }
 

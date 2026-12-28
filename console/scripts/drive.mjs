@@ -29,8 +29,10 @@
 //   restore SNAPSHOT      restores from the backup and follows until it is over
 //   delete DISK           deletes the cluster, agreeing to lose the volume to be kept
 //                         that the dialog has to name
+//   alert NAME            changes nothing: waits until the page lists the alert
 //
-// It prints "started" once the platform has taken the change, then each new
+// It prints "started" once the platform has taken the change, or the page shows
+// what it waits for, then each new
 // text of the progress. Exit status 1: something was not as it should be; what
 // the page showed is printed. CHROME names the browser, SHOTS a directory for
 // screenshots, FOLLOW_MINUTES how long to follow (60).
@@ -88,11 +90,13 @@ const actions = {
     },
     submit: 'Delete cluster',
   },
+  // An alert's rule runs once a minute, on metrics that come as often.
+  alert: { shows: ['Alerts', args[0]], minutes: 10 },
 };
 const act = actions[action];
 if (!url || !act || !args[0] || (action === 'schedule' && !args[1])) {
   console.error(
-    'usage: CONSOLE_URL=... drive.mjs CONTEXT NAMESPACE CLUSTER schedule|upgrade|move|restore|delete ...'
+    'usage: CONSOLE_URL=... drive.mjs CONTEXT NAMESPACE CLUSTER schedule|upgrade|move|restore|delete|alert ...'
   );
   process.exit(2);
 }
@@ -223,11 +227,8 @@ async function follow(title) {
   }
 }
 
-let failed = false;
-try {
-  await page.goto(`${url}/c/${context}/kurnik/clusters/${namespace}/${cluster}`, {
-    waitUntil: 'domcontentloaded',
-  });
+/** Makes the change in its dialog. */
+async function change() {
   await press(act.open, 'body', act.row);
   await page.waitForSelector('[role=dialog]', { timeout: 60_000 });
   await act.fill();
@@ -243,6 +244,32 @@ try {
   await shot('dialog');
   await press(act.submit, '[role=dialog]');
   await until('the dialog to close', () => !document.querySelector('[role=dialog]'));
+}
+
+/** Waits until the section with this title holds the text. */
+async function showsUp(title, text, minutes) {
+  const end = Date.now() + minutes * 60_000;
+  for (let last = ''; ; await new Promise(r => setTimeout(r, 2000))) {
+    last = await section(title);
+    if (last.includes(text)) {
+      return;
+    }
+    if (Date.now() > end) {
+      throw new Error(`waited ${minutes} minutes for "${text}" in "${title}", which says: ${last}`);
+    }
+  }
+}
+
+let failed = false;
+try {
+  await page.goto(`${url}/c/${context}/kurnik/clusters/${namespace}/${cluster}`, {
+    waitUntil: 'domcontentloaded',
+  });
+  if (act.shows) {
+    await showsUp(...act.shows, act.minutes);
+  } else {
+    await change();
+  }
   console.log('started');
   if (act.progress) {
     await follow(act.progress);
