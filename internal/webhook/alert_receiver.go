@@ -50,6 +50,11 @@ func (h AlertReceiver) Handle(ctx context.Context, req admission.Request) admiss
 	if err := json.Unmarshal(req.Object.Raw, &a); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
+	if len(a.Annotations[controller.AnnotationTestAlert]) > controller.MaxTestAlertValue {
+		return refuseReceiver(controller.ReasonTestAlertInvalid, fmt.Sprintf(
+			"The annotation %s has more than %d characters. Set it to the time now.",
+			controller.AnnotationTestAlert, controller.MaxTestAlertValue))
+	}
 	if req.Operation == admissionv1.Update {
 		var old kurnikv1.AlertReceiver
 		if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil {
