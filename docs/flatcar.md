@@ -11,8 +11,7 @@ the Ubuntu one (or instead of it, when no cluster uses Ubuntu).
 ## 1. Prepare an older installation
 
 Skip this if you installed with the kurnik that brought this page. Otherwise
-update the source and build the CLI and the images again
-([install page](install.md), step 4), then run `kurnik init` with the same
+get the newer kurnik ([install page](install.md), step 4), then run `kurnik init` with the same
 options as before. It adds the newest class and turns on what Flatcar
 needs in Cluster API (the feature gate `KubeadmBootstrapFormatIgnition`,
 alpha upstream), and says so: `turning on KubeadmBootstrapFormatIgnition`.

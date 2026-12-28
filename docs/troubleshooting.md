@@ -25,8 +25,9 @@ as `[OverQuota]` or `[UnsupportedVersion]`, followed by what to do.
 ### `kurnik` lacks an option this page uses
 
 `kurnik uninstall` has no `--all`, or `kurnik console` is an unknown
-command: the `kurnik` on your `PATH` is older than the repository. Rebuild
-it after every `git pull`: `go build -o ~/.local/bin/kurnik ./cmd/kurnik`
+command: the `kurnik` on your `PATH` is older than this page. Compare
+`kurnik version` with the release the page installs. If you built it from
+source, rebuild it after every `git pull`: `go build -o ~/.local/bin/kurnik ./cmd/kurnik`
 in the repository, then check with `command -v kurnik` that this is the
 one the shell runs.
 

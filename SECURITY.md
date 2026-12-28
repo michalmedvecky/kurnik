@@ -9,7 +9,8 @@ no response time; reports are read before anything else.
 
 ## Supported versions
 
-kurnik is pre-release. Fixes land on `main`; no release is supported until
+kurnik is pre-release. `v0.1.0-rc.1` is a candidate to try: fixes land on
+`main` and in the next candidate or release. No release is supported until
 `v0.1.0`.
 
 ## What counts
