@@ -138,11 +138,13 @@ func (r *AlertTestReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	tenant := MonitoringTenantID(&t)
-	test := r.claim(tenant, &a)
+	test, err := r.claim(ctx, tenant, &a)
 	switch {
+	case err != nil:
+		return ctrl.Result{}, err
 	case test == nil:
 		return r.wait(ctx, &a, "The test waits for its turn: a tenant has one at a time, and at most one a minute.")
-	case test.done: // an old copy of the receiver
+	case test.done: // an old copy of the receiver, or a value used again
 		return ctrl.Result{RequeueAfter: testPoll}, nil
 	}
 	return r.look(ctx, &a, tenant, test)
@@ -171,9 +173,6 @@ func (r *AlertTestReconciler) look(ctx context.Context, a *kurnikv1.AlertReceive
 	}
 	switch {
 	case tried > failed:
-		r.mu.Lock()
-		test.next = test.started.Add(testPause)
-		r.mu.Unlock()
 		return ctrl.Result{}, r.end(ctx, a, test, metav1.ConditionTrue, reasonTestDelivered, "The other side took the test alert.")
 	case !test.failing.IsZero() && now.Sub(test.failing) >= testRetries:
 		return ctrl.Result{}, r.end(ctx, a, test, metav1.ConditionFalse, reasonTestNotDelivered, notDelivered(a))
@@ -213,16 +212,23 @@ func notDelivered(a *kurnikv1.AlertReceiver) string {
 
 // claim gives the tenant's test when it is the one the receiver asks for, or
 // starts that one when it may; nil while another holds it up.
-func (r *AlertTestReconciler) claim(tenant string, a *kurnikv1.AlertReceiver) *alertTest {
+func (r *AlertTestReconciler) claim(ctx context.Context, tenant string, a *kurnikv1.AlertReceiver) (*alertTest, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	request, now := a.Annotations[AnnotationTestAlert], r.Now()
 	last := r.tests[tenant]
-	if last != nil && last.uid == a.UID && last.request == request && last.generation == a.Generation {
-		return last
+	if last != nil && last.uid == a.UID && last.request == request && last.generation == a.Generation &&
+		(!last.done || now.Before(last.next)) {
+		return last, nil
 	}
 	if last != nil && now.Before(last.next) {
-		return nil
+		return nil, nil
+	}
+	if last == nil {
+		busy, err := r.busyBefore(ctx, a, now)
+		if busy || err != nil {
+			return nil, err
+		}
 	}
 	if r.tests == nil {
 		r.tests = map[string]*alertTest{}
@@ -238,7 +244,26 @@ func (r *AlertTestReconciler) claim(tenant string, a *kurnikv1.AlertReceiver) *a
 	test := &alertTest{uid: a.UID, generation: a.Generation, request: request,
 		id: hex.EncodeToString(sum[:8]), started: now, next: now.Add(testQuiet)}
 	r.tests[tenant] = test
-	return test
+	return test, nil
+}
+
+// busyBefore says whether another receiver of the tenant had its test only just
+// now, from the status, as after a restart of the operator nothing else tells.
+func (r *AlertTestReconciler) busyBefore(ctx context.Context, a *kurnikv1.AlertReceiver, now time.Time) (bool, error) {
+	var list kurnikv1.AlertReceiverList
+	if err := r.List(ctx, &list, client.InNamespace(a.Namespace)); err != nil {
+		return false, err
+	}
+	for i := range list.Items {
+		c := meta.FindStatusCondition(list.Items[i].Status.Conditions, ConditionTestDelivered)
+		if c == nil || list.Items[i].UID == a.UID {
+			continue
+		}
+		if c.Reason != reasonTestWaiting && c.Reason != reasonTestNotReady && now.Before(c.LastTransitionTime.Add(testQuiet)) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // wait says why the test does not start yet.
@@ -260,12 +285,19 @@ func (r *AlertTestReconciler) end(ctx context.Context, a *kurnikv1.AlertReceiver
 	status metav1.ConditionStatus, reason, message string) error {
 	was := a.DeepCopy()
 	a.Status.LastTest = a.Annotations[AnnotationTestAlert]
+	// Its time is that of this test, also when the last one ended the same way.
+	meta.RemoveStatusCondition(&a.Status.Conditions, ConditionTestDelivered)
 	r.setTest(a, status, reason, message)
 	if err := r.patch(ctx, was, a); err != nil {
 		return err
 	}
 	if test != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
 		test.done = true
+		if status == metav1.ConditionTrue {
+			test.next = test.started.Add(testPause)
+		}
 	}
 	return nil
 }

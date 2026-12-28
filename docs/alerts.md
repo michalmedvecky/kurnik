@@ -64,7 +64,7 @@ kubectl -n tenant-team-a annotate alertreceiver on-call --overwrite \
 kubectl -n tenant-team-a get alertreceiver on-call --watch
 ```
 
-**Check:** `TESTED` goes to `Unknown` and, within two minutes, to `True` once the
+**Check:** `TESTED` goes to `Unknown` and, within four minutes, to `True` once the
 mail server or the webhook has taken the message. See that it is there: a mail
 can still end in spam or come back. If it is `False`,
 `kubectl -n tenant-team-a describe alertreceiver on-call` says why under
