@@ -2,7 +2,8 @@
 # Step 12: the web console.
 set -u
 . ~/kurnik-install/lib.sh
-logged console kurnik console --image kurnik-console:dev || skip "kurnik console, expected it to start"
+image=(--image kurnik-console:dev); [ -z "${RELEASE:-}" ] || image=()
+logged console kurnik console "${image[@]}" || skip "kurnik console, expected it to start"
 url=$(console_url console)
 [ -n "$url" ] || skip "kurnik console, expected its address, got none"
 # The address is a secret: on standard input, not on the command line or in the log.

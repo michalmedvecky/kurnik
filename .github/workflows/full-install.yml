@@ -9,6 +9,10 @@ on:
   schedule:
     - cron: '17 2 * * 6'
   workflow_dispatch:
+    inputs:
+      release:
+        description: Install this published release, such as v0.1.0-rc.1, instead of building from source
+        type: string
   pull_request:
     paths: ['.github/workflows/full-install.yml', 'test/full-install/**', '!**.md']
 
@@ -58,6 +62,7 @@ jobs:
     env:
       WORK: /mnt/kurnik-ci
       WEB_WORKERS: 2
+      RELEASE: ${{ inputs.release }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:

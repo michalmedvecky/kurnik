@@ -359,11 +359,15 @@ spec:
 	l.gitOpsCheck(tenantFile, "tenant/"+l.tenant)
 	l.gitOpsCheck(l.clusterFile("app", 1), "-n", l.ns, "cluster/app")
 
-	images, _ := wl("", "get", "nodes", "-o", "jsonpath={range .items[*]}{.status.nodeInfo.osImage}{\"\\n\"}{end}")
 	want := map[string]string{"ubuntu": "Ubuntu ", "flatcar": "Flatcar "}[nodeOS()]
-	if n := strings.Count(images, want); want == "" || n < 2 || n != len(strings.Split(strings.TrimSpace(images), "\n")) {
-		t.Errorf("nodes run %q, want every one on %s", images, nodeOS())
-	}
+	// The API of a cluster this young can be away for a moment (issue #274).
+	l.eventually("every node runs on "+nodeOS(), 2*time.Minute, func() string {
+		images, err := wl("", "get", "nodes", "-o", "jsonpath={range .items[*]}{.status.nodeInfo.osImage}{\"\\n\"}{end}")
+		if n := strings.Count(images, want); err != nil || want == "" || n < 2 || n != len(strings.Split(strings.TrimSpace(images), "\n")) {
+			return fmt.Sprintf("nodes run %q, %v", images, err)
+		}
+		return ""
+	})
 
 	// 3a. What the tenant's owners see and may do, and quota at admission.
 	l.ownerAndQuotaChecks("app")

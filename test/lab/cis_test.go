@@ -305,7 +305,8 @@ kube-bench run -D /tmp/cfg --config /tmp/cfg/config.yaml --benchmark cis-2.0 ` +
 			s := l.jsonpath("-n", l.ns, "get", "pod", c.pod, "-o",
 				`jsonpath={.status.ephemeralContainerStatuses[?(@.name=="`+name+`")].state}`)
 			if !strings.Contains(s, "terminated") {
-				return s
+				// Right after kubectl debug there is no state at all yet.
+				return "not finished: " + s
 			}
 			// Seen once: terminated here, and for the logs still to be created.
 			var err error

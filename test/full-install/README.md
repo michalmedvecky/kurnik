@@ -6,6 +6,10 @@ restore, the uninstall. Workflow: `.github/workflows/full-install.yml`, every Sa
 **Full install**, **Run workflow**) and for pull requests that change it. Owned by team 5. What a run proves,
 and what it cannot, is in [install-proof.md](../../dev-docs/install-proof.md).
 
+By default it builds kurnik from the commit that started it. To install a published release as the page's step 4
+does, start it on the release's tag with the input `release` set to that tag; that is part of
+[making a release](../../dev-docs/releasing.md).
+
 Two jobs run side by side, on the Proxmox of [`test/nested`](../nested/README.md) and without one:
 
 | Path | Does |

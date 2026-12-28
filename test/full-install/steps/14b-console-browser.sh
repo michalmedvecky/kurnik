@@ -20,7 +20,8 @@ signed() { kubectl get csr owner-a -o jsonpath='{.status.certificate}' | base64 
 until_ok 60 signed || bad "the owner's certificate was not signed"
 kubectl config set-credentials owner-a --client-certificate="$PWD/owner.crt" --client-key="$PWD/owner.key" >/dev/null
 kubectl config set-context team-a-owner --cluster=kind-kurnik --user=owner-a >/dev/null
-logged console2 kurnik console --image kurnik-console:dev --context kind-kurnik --context team-a-owner || skip "kurnik console with two contexts"
+image=(--image kurnik-console:dev); [ -z "${RELEASE:-}" ] || image=()
+logged console2 kurnik console "${image[@]}" --context kind-kurnik --context team-a-owner || skip "kurnik console with two contexts"
 URL=$(console_url console2)
 [ -n "$URL" ] || skip "kurnik console, expected its address, got none"
 logged npm npm --prefix "$here" ci --no-audit --no-fund || skip "puppeteer"
