@@ -12,7 +12,9 @@
 #      user allowed `get tenants/prometheus` on one Tenant reads its metrics
 #      and no other tenant's, and the gateway authorizes the caller itself;
 #   5. a batch of samples that an agent sends again is taken;
-#   6. network policies: from another namespace, Mimir and the object store
+#   6. alerts: a webhook, Slack and e-mail get a test alert; a blocked address
+#      gets nothing, not even through a redirect;
+#   7. network policies: from another namespace, Mimir and the object store
 #      are unreachable and the gateway answers.
 #
 # Usage: KIND_CLUSTER=monitoring IMAGE=kurnik-operator:e2e test/monitoring/kind.sh
@@ -52,6 +54,22 @@ alerting() { k -n kurnik-system get secret kurnik-alerting -o "jsonpath={.data.$
 [[ $(k -n $ns get certificate kurnik-monitoring-gateway -o jsonpath='{.spec.ipAddresses[0]}') == 127.0.0.1 ]] ||
   { echo "FAIL  a second run took the address out of the certificate" >&2; exit 1; }
 
+echo "== somewhere to send alerts, which Mimir trusts"
+sink=$(mktemp -d)
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=alert-sink -keyout "$sink/key" -out "$sink/crt" \
+  -addext 'subjectAltName=DNS:alert-sink.default.svc,DNS:alert-sink-blocked.default.svc' 2>/dev/null
+k -n default create secret tls alert-sink --cert="$sink/crt" --key="$sink/key"
+k -n default create configmap alert-sink-mail --from-file="$here/smtp-sink.sh"
+k apply -f "$here/alert-sink.yaml"
+k -n $ns create configmap alert-sink-ca --from-file=ca.crt="$sink/crt"
+k -n $ns patch deployment mimir --type=strategic -p '{"spec":{"template":{"spec":{
+  "containers":[{"name":"mimir","env":[{"name":"SSL_CERT_FILE","value":"/etc/alert-sink/ca.crt"}],
+    "volumeMounts":[{"name":"alert-sink-ca","mountPath":"/etc/alert-sink"}]}],
+  "volumes":[{"name":"alert-sink-ca","configMap":{"name":"alert-sink-ca"}}]}}}}'
+k -n $ns rollout status deployment/mimir --timeout=300s
+k -n default wait pod/alert-sink --for=condition=Ready --timeout=180s
+blocked=$(k -n default get service alert-sink-blocked -o jsonpath='{.spec.clusterIP}')
+
 echo "== two Tenants (the read API finds a tenant id by the Tenant's name and UID)"
 k apply -f "$root/config/crd/bases/kurnik.run_tenants.yaml"
 k wait crd/tenants.kurnik.run --for=condition=Established --timeout=60s
@@ -87,6 +105,8 @@ cred cred-writer-a "$wa" "$ta" write
 k -n $ns create configmap kurnik-mimir-limits --dry-run=client -o yaml --from-literal=runtime.yaml="overrides:
   $ta:
     max_global_series_per_user: 100000
+    alertmanager_receivers_firewall_block_private_addresses: false
+    alertmanager_receivers_firewall_block_cidr_networks: $blocked/32
   $tb:
     max_global_series_per_user: 20
 " | k apply -f -
@@ -214,6 +234,24 @@ for try in first second; do
     echo "FAIL  the $try time: $out" >&2; exit 1
   fi
 done
+
+echo
+echo "== alerts are sent, and not to a blocked address"
+(cd "$root" && KURNIK_E2E_MIMIR=http://127.0.0.1:19009 KURNIK_E2E_TENANT=$ta \
+  go test -count=1 -v -run TestAlertsAreSent ./test/monitoring)
+web=$(k -n default logs alert-sink -c web | grep ^POST)
+mail=$(k -n default exec alert-sink -c mail -- cat /tmp/mail)
+for path in json slack; do
+  grep "^POST alert-sink.default.svc /$path " <<<"$web" | grep -q 'This is a test from kurnik' ||
+    { echo "FAIL  no test alert at /$path: $web" >&2; exit 1; }
+done
+grep -q 'This is a test from kurnik' <<<"$mail" || { echo "FAIL  no test alert by mail: $mail" >&2; exit 1; }
+echo "PASS  a webhook, Slack and e-mail got their test alert"
+grep -q ' /redirect ' <<<"$web" || { echo "FAIL  nothing came to be redirected: $web" >&2; exit 1; }
+if grep -E '^POST alert-sink-blocked| /(other|redirected) ' <<<"$web"; then
+  echo "FAIL  an alert came to a blocked address, or to another receiver" >&2; exit 1
+fi
+echo "PASS  nothing came to a blocked address, redirected or not, nor to another receiver"
 
 echo
 echo "== a revoked credential is refused at once"

@@ -28,6 +28,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/michalmedvecky/kurnik/internal/controller"
+	"github.com/michalmedvecky/kurnik/internal/monitoring"
 )
 
 // console says where the web console is served, KURNIK_LAB_CONSOLE, or "": then
@@ -128,10 +131,120 @@ rules:
 	if code, out := l.mimirCall("POST", path, tenant, rule); code != 202 {
 		l.t.Fatalf("the alert's rule: %d %s", code, out)
 	}
+	arrived := l.alertReceivers(cluster)
 	l.inConsole(cluster, "alert", alert)()
 	// The queries of the load are the console's own.
 	l.inConsole(cluster, "load")()
+	arrived("nodes are Ready")
 	if code, out := l.mimirCall("DELETE", path, tenant, ""); code != 202 {
 		l.t.Errorf("deleting the alert's rule: %d %s", code, out)
+	}
+}
+
+// alertReceivers sends the tenant's alerts by e-mail, as an owner sets it up in
+// the web console, to a mail server in the management cluster. The function it
+// returns waits until a real alert has come there. A webhook may not reach the
+// management cluster at all, so of that it checks the refusal; test/monitoring
+// has one that arrives.
+func (l *lab) alertReceivers(cluster string) (arrived func(text string)) {
+	l.t.Helper()
+	if l.jsonpath("-n", controller.SystemNamespace, "get", "secret", controller.AlertingSecret, "--ignore-not-found", "-o", "name") != "" {
+		l.t.Log("the installation has settings for alerts, which this test does not touch; receivers not checked")
+		return func(string) {}
+	}
+	sink := l.tenant + "-sink"
+	host := "alerts." + sink + ".svc"
+	script, err := os.ReadFile("../monitoring/smtp-sink.sh")
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	l.t.Cleanup(func() {
+		_, _ = l.kubectl("", "delete", "namespace", sink, "--wait=false", "--ignore-not-found")
+		_, _ = l.kubectl("", "-n", controller.SystemNamespace, "delete", "secret", controller.AlertingSecret, "--ignore-not-found")
+	})
+	l.must("", "create", "namespace", sink)
+	l.must(string(script), "-n", sink, "create", "configmap", "mail", "--from-file=smtp-sink.sh=/dev/stdin")
+	l.must(fmt.Sprintf(`
+apiVersion: v1
+kind: Pod
+metadata: { name: alerts, namespace: %[1]s, labels: { app: alerts } }
+spec:
+  containers:
+  - name: mail
+    image: busybox:1.37
+    command: [tcpsvd, -E, "0", "25", sh, /mail/smtp-sink.sh]
+    volumeMounts: [{ name: mail, mountPath: /mail }]
+  - name: web # notes who connects
+    image: busybox:1.37
+    command: [tcpsvd, -E, "0", "443", sh, -c, "echo connected >> /tmp/web"]
+  volumes: [{ name: mail, configMap: { name: mail } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: alerts, namespace: %[1]s }
+spec:
+  selector: { app: alerts }
+  ports: [{ name: mail, port: 25 }, { name: web, port: 443 }]
+`, sink), "apply", "-f", "-")
+	l.must("", "-n", sink, "wait", "pod/alerts", "--for=condition=Ready", "--timeout=5m")
+	// As kurnik init writes it; test/monitoring/kind.sh checks that it does.
+	l.must("", "-n", controller.SystemNamespace, "create", "secret", "generic", controller.AlertingSecret,
+		"--from-literal="+monitoring.KeySMTPHost+"="+host+":25", "--from-literal="+monitoring.KeySMTPFrom+"=kurnik@example.com",
+		"--from-literal="+monitoring.KeySMTPInsecure+"=true")
+
+	l.inConsole(cluster, "receiver", "on-call", "ops@example.com")()
+	l.inConsole(cluster, "test-receiver", "on-call")()
+	mail := func(text string) string {
+		if out, err := l.kubectl("", "-n", sink, "exec", "alerts", "-c", "mail", "--", "cat", "/tmp/mail"); err != nil ||
+			!strings.Contains(out, text) {
+			return fmt.Sprintf("no mail with %q: %s", text, out)
+		}
+		return ""
+	}
+	if missing := mail("This is a test from kurnik"); missing != "" {
+		l.t.Errorf("the console says that the test alert was handed over, but there is %s", missing)
+	}
+
+	webhook := func(host string) string {
+		return fmt.Sprintf(`
+apiVersion: kurnik.run/v1alpha1
+kind: AlertReceiver
+metadata: { name: inside, namespace: %s, annotations: { %s: "1" } }
+spec: { webhook: { url: "https://%s/", format: json } }
+`, l.ns, controller.AnnotationTestAlert, host)
+	}
+	ip := l.jsonpath("-n", sink, "get", "service", "alerts", "-o", "jsonpath={.spec.clusterIP}")
+	if out, err := l.kubectl(webhook(ip), "apply", "-f", "-"); err == nil || !strings.Contains(out, "[WebhookAddressNotAllowed]") {
+		l.t.Errorf("a webhook to the management cluster's address %s: %v %s", ip, err, out)
+	}
+	// By name it shows only when Mimir connects.
+	l.must(webhook(host), "apply", "-f", "-")
+	l.eventually("the test alert to a name inside the management cluster ends", 8*time.Minute, func() string {
+		out := l.jsonpath("-n", l.ns, "get", "alertreceiver", "inside", "-o",
+			`jsonpath={.status.conditions[?(@.type=="TestDelivered")].reason}`)
+		if out != "NotDelivered" {
+			return "TestDelivered is " + l.jsonpath("-n", l.ns, "get", "alertreceiver", "inside", "-o", "jsonpath={.status}")
+		}
+		return ""
+	})
+	connections := func() string {
+		return l.jsonpath("-n", sink, "exec", "alerts", "-c", "web", "--", "sh", "-c", "cat /tmp/web 2>/dev/null; true")
+	}
+	if out := connections(); out != "" {
+		l.t.Errorf("a tenant's webhook reached the management cluster: %s", out)
+	}
+	// The other side does note a connection.
+	_, _ = l.kubectl("", "-n", sink, "exec", "alerts", "-c", "mail", "--", "sh", "-c", "nc -w 3 "+host+" 443 </dev/null")
+	if out := connections(); out == "" {
+		l.t.Error("the check that no webhook connects does not see connections")
+	}
+	l.must("", "-n", l.ns, "delete", "alertreceiver", "inside")
+
+	return func(text string) {
+		l.t.Helper()
+		// The first mail may already have gone out with another alert; the next
+		// one goes five minutes later.
+		l.eventually("the mail with the alert", 10*time.Minute, func() string { return mail(text) })
+		l.must("", "-n", l.ns, "delete", "alertreceiver", "on-call")
 	}
 }
