@@ -37,7 +37,7 @@ import {
 import { clusterReserved, usageRows } from '../lib/quota';
 import { CapiCluster, EtcdSnapshot, RetainedVolume, Tenant } from '../resources/kubeObjects';
 import { ClusterObject, TenantObject } from '../resources/types';
-import { AlertsSection } from './Alerts';
+import { TenantAlertsSection } from './Alerts';
 import { TenantBackupsSection } from './Backups';
 import { ConditionAlert, PhaseLabel, ReasonAlert, UsageBar } from './common';
 import { RetainedVolumesSection } from './RetainedVolumes';
@@ -240,7 +240,7 @@ function TenantClusters({ tenant, namespace }: { tenant: TenantObject; namespace
       tenant={tenant}
       clusters={clusters?.map(c => c.jsonData) ?? null}
       clustersError={error ? t('Could not read the clusters.') : null}
-      alerts={<AlertsSection tenant={tenant.metadata.name} namespace={namespace} />}
+      alerts={<TenantAlertsSection tenant={tenant.metadata.name} namespace={namespace} />}
       volumes={
         <RetainedVolumesSection
           volumes={volumes?.map(v => v.jsonData) ?? null}

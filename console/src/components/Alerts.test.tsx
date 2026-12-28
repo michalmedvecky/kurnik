@@ -17,7 +17,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { firingAlerts, metricsPath, tenantOfNamespace } from '../lib/alerts';
+import { firingAlerts, hasSeries, metricsPath, tenantOfNamespace } from '../lib/alerts';
 import { ClusterObject } from '../resources/types';
 import { AlertsView,alertTitle } from './Alerts';
 
@@ -54,7 +54,7 @@ vi.mock('@kinvolk/headlamp-plugin/lib/CommonComponents', () => ({
       </table>
     ),
 }));
-vi.mock('../api', () => ({ useAlerts: vi.fn() }));
+vi.mock('../api', () => ({ useAlerts: vi.fn(), useReporting: vi.fn() }));
 afterEach(cleanup);
 
 const alert = (alertname: string, cluster: string, more: object = {}) => ({
@@ -70,7 +70,7 @@ const cluster = (name: string, variables: object[] = []) =>
 const view = (alerts: object[], of?: ClusterObject) =>
   render(
     <AlertsView
-      state={{ alerts: firingAlerts(answer(...alerts)), error: null, off: false }}
+      state={{ value: firingAlerts(answer(...alerts)), error: null, off: false }}
       cluster={of}
       namespace="tenant-a"
     />
@@ -97,6 +97,7 @@ describe('firingAlerts', () => {
   });
   it('knows the tenant of a namespace and its path', () => {
     expect(tenantOfNamespace('tenant-tenant-a')).toBe('tenant-a');
+    expect(tenantOfNamespace('default')).toBeNull();
     expect(metricsPath('a', 'alerts')).toBe(
       '/apis/monitoring.kurnik.run/v1alpha1/tenants/a/prometheus/api/v1/alerts'
     );
@@ -126,23 +127,45 @@ describe('AlertsView', () => {
   });
   it('says that there are none only when it knows', () => {
     view([]);
-    screen.getByText('No active alerts.');
+    screen.getByText('No alerts are firing.');
     cleanup();
     render(
-      <AlertsView state={{ alerts: null, error: 'timeout', off: false }} namespace="tenant-a" />
+      <AlertsView state={{ value: null, error: 'timeout', off: false }} namespace="tenant-a" />
     );
     screen.getByText('Could not read the alerts: timeout');
-    expect(screen.queryByText('No active alerts.')).toBeNull();
+    expect(screen.queryByText('No alerts are firing.')).toBeNull();
     cleanup();
-    render(<AlertsView state={{ alerts: null, error: null, off: true }} namespace="tenant-a" />);
-    screen.getByText(/monitoring is off/);
-    expect(screen.queryByText('No active alerts.')).toBeNull();
+    render(<AlertsView state={{ value: null, error: null, off: true }} namespace="tenant-a" />);
+    screen.getByText(/is off for this tenant/);
+    expect(screen.queryByText('No alerts are firing.')).toBeNull();
   });
   it('keeps the alerts it had when a later read fails', () => {
     const alerts = firingAlerts(answer(alert('Mine', 'web')));
-    render(<AlertsView state={{ alerts, error: 'timeout', off: false }} namespace="tenant-a" />);
+    render(<AlertsView state={{ value: alerts, error: 'timeout', off: false }} namespace="tenant-a" />);
     screen.getByText(/may be old: timeout/);
     expect(rows()).toHaveLength(1);
+  });
+  it('says on a page of a cluster when the platform does not report', () => {
+    view([alert('KurnikPlatformMetricsMissing', '')], cluster('web'));
+    expect(rows()[0]).toContain('The platform does not report');
+  });
+  it('says when metrics of a cluster do not arrive', () => {
+    const page = (reporting: boolean | null) =>
+      render(
+        <AlertsView
+          state={{ value: [], error: null, off: false }}
+          cluster={cluster('web')}
+          reporting={reporting}
+          namespace="tenant-a"
+        />
+      );
+    page(hasSeries({ status: 'success', data: { result: [] } }));
+    screen.getByText(/No metrics of this cluster arrive/);
+    for (const known of [hasSeries({ status: 'success', data: { result: [{}] } }), null]) {
+      cleanup();
+      page(known);
+      expect(screen.queryByText(/No metrics of this cluster arrive/)).toBeNull();
+    }
   });
   it('says when a cluster sends no metrics', () => {
     view([], cluster('web', [{ name: 'managedMonitoring', value: false }]));

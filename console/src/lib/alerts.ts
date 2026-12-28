@@ -49,9 +49,25 @@ export function metricsPath(tenant: string, read: string): string {
   );
 }
 
-/** The tenant whose clusters are in this namespace, `tenant-<tenant>`. */
-export function tenantOfNamespace(namespace: string): string {
-  return namespace.replace(/^tenant-/, '');
+/**
+ * The path that asks whether metrics of the cluster's own collector arrive.
+ * Alerts on them cannot fire when they do not, and nothing else says so. The
+ * name of a cluster is a DNS label, so it needs no quoting in the query.
+ */
+export function reportingPath(tenant: string, cluster: string): string {
+  const query = `count(up{cluster="${cluster}"})`;
+  return metricsPath(tenant, `query?query=${encodeURIComponent(query)}`);
+}
+
+/** Whether a query found anything; null when the answer is not one of Prometheus. */
+export function hasSeries(answer: unknown): boolean | null {
+  const a = answer as { status?: string; data?: { result?: unknown[] } } | null;
+  return a?.status === 'success' && Array.isArray(a.data?.result) ? a.data!.result.length > 0 : null;
+}
+
+/** The tenant whose clusters are in this namespace, `tenant-<tenant>`; null for another. */
+export function tenantOfNamespace(namespace: string): string | null {
+  return /^tenant-(.+)$/.exec(namespace)?.[1] ?? null;
 }
 
 const rank = { critical: 0, warning: 1, info: 2 };
@@ -86,6 +102,16 @@ export function firingAlerts(answer: unknown): FiringAlert[] | null {
         (Date.parse(y.since) || 0) - (Date.parse(x.since) || 0) ||
         x.key.localeCompare(y.key)
     );
+}
+
+/**
+ * The alerts for the page of a cluster: its own, and the one that says that
+ * the platform's alerts about clusters cannot fire.
+ */
+export function alertsOfCluster(alerts: FiringAlert[], cluster: string): FiringAlert[] {
+  return alerts.filter(
+    a => a.cluster === cluster || (!a.cluster && a.name === 'KurnikPlatformMetricsMissing')
+  );
 }
 
 /** Whether the cluster sends its metrics to managed monitoring (its default). */

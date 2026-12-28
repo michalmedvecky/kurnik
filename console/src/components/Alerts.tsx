@@ -24,8 +24,8 @@ import {
   StatusLabel,
 } from '@kinvolk/headlamp-plugin/lib/CommonComponents';
 import { Alert } from '@mui/material';
-import { AlertsState, useAlerts } from '../api';
-import { FiringAlert, sendsMetrics } from '../lib/alerts';
+import { Monitored, useAlerts, useReporting } from '../api';
+import { alertsOfCluster, FiringAlert, sendsMetrics } from '../lib/alerts';
 import { ClusterObject } from '../resources/types';
 
 type T = (key: string, opts?: Record<string, unknown>) => string;
@@ -48,7 +48,7 @@ export function alertTitle(t: T, name: string): string {
     case 'KurnikQuotaNearlyUsed':
       return t('The quota is nearly used up');
     case 'KurnikClusterRefused':
-      return t('A cluster waits, because it was refused');
+      return t('A cluster or a change to it was refused');
     case 'KurnikNodePoolAtMaximum':
       return t('A node pool cannot grow any more');
     case 'KurnikClusterControllerDown':
@@ -82,33 +82,40 @@ function SeverityLabel({ severity }: { severity: FiringAlert['severity'] }) {
 
 /**
  * The alerts that fire: of one cluster when it is given, else of the whole
- * tenant. Says so when there are none, and when nobody can know.
+ * tenant. On a cluster's page it also says when the cluster's metrics do not
+ * arrive: then alerts about its nodes and applications cannot fire.
  */
 export function AlertsView({
   state,
   cluster,
+  reporting,
   namespace,
 }: {
-  state: AlertsState;
+  state: Monitored<FiringAlert[]>;
   cluster?: ClusterObject;
+  /** Whether metrics of the cluster arrive; null while not known. */
+  reporting?: boolean | null;
   /** Where the tenant's clusters are, for links to them. */
   namespace: string;
 }) {
   const { t } = useTranslation();
-  const { alerts, error, off } = state;
+  const { value: alerts, error, off } = state;
   if (off) {
     return (
       <SectionBox title={t('Alerts')}>
         <Alert severity="info">
-          {t('Managed monitoring is off for this tenant, so there are no alerts.')}
+          {t(
+            'Managed monitoring is not installed or is off for this tenant, so there are no alerts.'
+          )}
         </Alert>
       </SectionBox>
     );
   }
-  const shown = cluster ? alerts?.filter(a => a.cluster === cluster.metadata.name) : alerts;
+  const shown = cluster ? alerts && alertsOfCluster(alerts, cluster.metadata.name) : alerts;
   const columns = [
     {
       label: t('Severity'),
+      gridTemplate: 'min-content',
       getter: (a: FiringAlert) => <SeverityLabel severity={a.severity} />,
     },
     { label: t('Alert'), getter: (a: FiringAlert) => alertTitle(t, a.name) },
@@ -127,9 +134,10 @@ export function AlertsView({
               ),
           },
         ]),
-    { label: t('Details'), getter: (a: FiringAlert) => a.summary },
+    { label: t('Details'), gridTemplate: '2fr', getter: (a: FiringAlert) => a.summary },
     {
       label: t('Since'),
+      gridTemplate: 'min-content',
       getter: (a: FiringAlert) => (a.since ? new Date(a.since).toLocaleString() : ''),
     },
   ];
@@ -149,21 +157,40 @@ export function AlertsView({
           )}
         </Alert>
       )}
+      {cluster && sendsMetrics(cluster) && reporting === false && (
+        <Alert severity="warning" sx={{ my: 1 }}>
+          {t(
+            'No metrics of this cluster arrive, so alerts about its nodes and applications cannot fire. A new cluster needs a few minutes after its nodes are ready.'
+          )}
+        </Alert>
+      )}
       {(alerts || !error) && (
-        <SimpleTable columns={columns} data={shown ?? null} emptyMessage={t('No active alerts.')} />
+        <SimpleTable columns={columns} data={shown} emptyMessage={t('No alerts are firing.')} />
       )}
     </SectionBox>
   );
 }
 
-export function AlertsSection({
+/** The alerts of a tenant, on its page. */
+export function TenantAlertsSection({ tenant, namespace }: { tenant: string; namespace: string }) {
+  return <AlertsView state={useAlerts(tenant)} namespace={namespace} />;
+}
+
+/** The alerts of one cluster, on its page. */
+export function ClusterAlertsSection({
   tenant,
   cluster,
-  namespace,
 }: {
   tenant: string;
-  cluster?: ClusterObject;
-  namespace: string;
+  cluster: ClusterObject;
 }) {
-  return <AlertsView state={useAlerts(tenant)} cluster={cluster} namespace={namespace} />;
+  const { name, namespace = '' } = cluster.metadata;
+  return (
+    <AlertsView
+      state={useAlerts(tenant)}
+      reporting={useReporting(tenant, name).value}
+      cluster={cluster}
+      namespace={namespace}
+    />
+  );
 }

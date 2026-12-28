@@ -31,11 +31,11 @@
 //                         that the dialog has to name
 //   alert NAME            changes nothing: waits until the page lists the alert
 //
-// It prints "started" once the platform has taken the change, or the page shows
-// what it waits for, then each new
-// text of the progress. Exit status 1: something was not as it should be; what
-// the page showed is printed. CHROME names the browser, SHOTS a directory for
-// screenshots, FOLLOW_MINUTES how long to follow (60).
+// It prints "started" once the platform has taken the change (alert: once the
+// page lists it), then each new text of the progress. Exit status 1: something
+// was not as it should be; what the page showed is printed. CHROME names the
+// browser, SHOTS a directory for screenshots, FOLLOW_MINUTES how long to follow
+// (60).
 import puppeteer from 'puppeteer-core';
 
 const url = process.env.CONSOLE_URL;
@@ -246,11 +246,14 @@ async function change() {
   await until('the dialog to close', () => !document.querySelector('[role=dialog]'));
 }
 
-/** Waits until the section with this title holds the text. */
+/**
+ * Waits until the section with this title holds the text. Headlamp may load the
+ * page again, which ends what runs in it: then the next look counts.
+ */
 async function showsUp(title, text, minutes) {
   const end = Date.now() + minutes * 60_000;
   for (let last = ''; ; await new Promise(r => setTimeout(r, 2000))) {
-    last = await section(title);
+    last = await section(title).catch(err => `(${err.message})`);
     if (last.includes(text)) {
       return;
     }

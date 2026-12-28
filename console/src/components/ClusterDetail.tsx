@@ -69,7 +69,7 @@ import {
   MachineDeploymentObject,
   MachineObject,
 } from '../resources/types';
-import { AlertsSection } from './Alerts';
+import { ClusterAlertsSection } from './Alerts';
 import { BackupsSection } from './Backups';
 import { BackupScheduleDialog } from './BackupSchedule';
 import { nodeOSText, PhaseLabel, ReasonAlert } from './common';
@@ -473,6 +473,7 @@ export function ClusterDetail() {
   const canRestore =
     !cluster.metadata.deletionTimestamp && !etcdRestore(cluster.jsonData)?.cancellable;
   const topo = cluster.jsonData.spec.topology;
+  const tenant = tenantOfNamespace(namespace);
   const newerClasses = classesTaking(
     topo?.classRef.name ?? '',
     classes?.map(c => c.jsonData) ?? []
@@ -495,11 +496,7 @@ export function ClusterDetail() {
         access={accessOf(cluster.jsonData, access?.jsonData)}
         accessError={!!accessErr && accessErr.status !== 404}
         alerts={
-          <AlertsSection
-            tenant={tenantOfNamespace(namespace)}
-            namespace={namespace}
-            cluster={cluster.jsonData}
-          />
+          tenant && <ClusterAlertsSection tenant={tenant} cluster={cluster.jsonData} />
         }
         backups={
           <BackupsSection

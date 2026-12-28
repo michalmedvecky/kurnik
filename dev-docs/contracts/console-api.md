@@ -59,7 +59,7 @@ this from a tenant owner; the console does not offer it.
 | Problems, history | `Event`s on the `Cluster` and its machines, with the operator's reasons | owners, administrators |
 | Backups | `EtcdSnapshot` spec; the `Cluster`'s condition `EtcdBackup` ([decision 0039](../decisions/0039-workload-etcd-backup.md)) | owners, administrators |
 | Retained volumes | `RetainedVolume` spec; `status.fromClusterName`, `claimNamespace`, `claimName`, `sizeGiB`, `clusterName`, `releasingSince`, whether `proxmoxNode` is set, `persistentVolume.name` and `.nodeStageSecret`, condition `Ready` | owners, administrators |
-| Alerts | `GET` on `tenants/<tenant>/prometheus/api/v1/alerts` of `monitoring.kurnik.run` ([monitoring contract](monitoring.md), section 8): those that fire, with the labels `alertname`, `severity` and `cluster` and the annotation `summary`; 404 means that managed monitoring is off | owners, administrators |
+| Alerts | `GET` on `tenants/<tenant>/prometheus/api/v1/alerts` of `monitoring.kurnik.run` ([monitoring contract](monitoring.md), section 8): those whose `state` is `firing`, with `activeAt`, the labels `alertname`, `severity` and `cluster` and the annotation `summary` (or `description`); and on a cluster's page `query`, to see whether the cluster's series `up` arrive; 404 means that managed monitoring is not installed or off | owners, administrators |
 | Tenant | `Tenant` spec, `status.conditions`, `status.namespace`, `status.proxmox` | administrators (owners with C4) |
 | Environment | `ProxmoxEnvironment` spec, `status.proxmoxVersion`, `status.nodes`, conditions | administrators |
 

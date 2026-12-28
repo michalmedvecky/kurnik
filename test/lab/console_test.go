@@ -109,6 +109,11 @@ func (l *lab) inConsole(cluster, action string, args ...string) (finished func()
 // tenant that fires at once stands in for them.
 func (l *lab) alertCheck(cluster string) {
 	l.t.Helper()
+	if l.jsonpath("-n", "kurnik-monitoring", "get", "configmap", "kurnik-monitoring-gateway",
+		"--ignore-not-found", "-o", "jsonpath={.data.url}") == "" {
+		l.t.Log("managed monitoring is not installed; alerts in the console not checked")
+		return
+	}
 	const alert = "E2EClusterReports"
 	tenant := l.tenant + "_" + l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.metadata.uid}")
 	rule := fmt.Sprintf(`name: e2e-alert
