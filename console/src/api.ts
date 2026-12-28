@@ -22,6 +22,7 @@ import { useEffect, useState } from 'react';
 import { FiringAlert, firingAlerts, hasSeries, metricsPath, reportingPath } from './lib/alerts';
 import { annotationDeleteRetained } from './lib/deleteCluster';
 import { annotationRestoreConfirm, annotationRestoreSnapshot } from './lib/etcdRestore';
+import { LoadKind, loadPath, LoadPoint, loadPoints, volumesPath, VolumeUse, volumeUses } from './lib/load';
 import { apiErrorMessage, parseWarningHeader } from './lib/reasons';
 import {
   adminReviewRequest,
@@ -104,10 +105,16 @@ export interface Monitored<V> {
 const monitoringEveryMs = 30_000;
 
 /**
- * Reads a path of the read API every half a minute while the page is open.
+ * Reads a path of the read API again and again while the page is open. key
+ * says what is read; path is asked before every read, as one may hold the time.
  * parse returns null for what is not an answer.
  */
-function useMonitoring<V>(path: string, parse: (answer: unknown) => V | null): Monitored<V> {
+function useMonitoring<V>(
+  key: string,
+  path: () => string,
+  parse: (answer: unknown) => V | null,
+  everyMs = monitoringEveryMs
+): Monitored<V> {
   const nothing: Monitored<V> = { value: null, error: null, off: false };
   const [state, setState] = useState(nothing);
   useEffect(() => {
@@ -117,7 +124,7 @@ function useMonitoring<V>(path: string, parse: (answer: unknown) => V | null): M
     const read = async () => {
       let next: (was: Monitored<V>) => Monitored<V>;
       try {
-        const value = parse(await ApiProxy.request(path));
+        const value = parse(await ApiProxy.request(path()));
         next = was =>
           value !== null
             ? { value, error: null, off: false }
@@ -131,7 +138,7 @@ function useMonitoring<V>(path: string, parse: (answer: unknown) => V | null): M
       }
       if (live) {
         setState(next);
-        timer = setTimeout(read, monitoringEveryMs);
+        timer = setTimeout(read, everyMs);
       }
     };
     read();
@@ -139,18 +146,39 @@ function useMonitoring<V>(path: string, parse: (answer: unknown) => V | null): M
       live = false;
       clearTimeout(timer);
     };
-  }, [path]);
+  }, [key]);
   return state;
 }
 
 /** The alerts of a tenant that fire. */
 export function useAlerts(tenant: string): Monitored<FiringAlert[]> {
-  return useMonitoring(metricsPath(tenant, 'alerts'), firingAlerts);
+  const path = metricsPath(tenant, 'alerts');
+  return useMonitoring(path, () => path, firingAlerts);
 }
 
 /** Whether metrics that a cluster's own collector sends arrive now. */
 export function useReporting(tenant: string, cluster: string): Monitored<boolean> {
-  return useMonitoring(reportingPath(tenant, cluster), hasSeries);
+  const path = reportingPath(tenant, cluster);
+  return useMonitoring(path, () => path, hasSeries);
+}
+
+// A day in steps of five minutes: there is a new point no sooner.
+const loadEveryMs = 300_000;
+
+/** The load of a cluster's nodes over the last day. */
+export function useLoad(tenant: string, cluster: string, kind: LoadKind): Monitored<LoadPoint[]> {
+  return useMonitoring(
+    `${tenant}/${cluster}/${kind}`,
+    () => loadPath(tenant, cluster, kind, Date.now()),
+    loadPoints,
+    loadEveryMs
+  );
+}
+
+/** How full the volumes of a cluster are. */
+export function useVolumes(tenant: string, cluster: string): Monitored<VolumeUse[]> {
+  const path = volumesPath(tenant, cluster);
+  return useMonitoring(path, () => path, volumeUses);
 }
 
 /** The API server could not be asked: no answer, a timeout or a gateway error. */

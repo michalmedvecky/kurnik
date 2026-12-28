@@ -30,9 +30,10 @@
 //   delete DISK           deletes the cluster, agreeing to lose the volume to be kept
 //                         that the dialog has to name
 //   alert NAME            changes nothing: waits until the page lists the alert
+//   load TEXT             the same for the section with the load of the nodes
 //
-// It prints "started" once the platform has taken the change (alert: once the
-// page lists it), then each new text of the progress. Exit status 1: something
+// It prints "started" once the platform has taken the change (alert, load:
+// once the page shows it), then each new text of the progress. Exit status 1: something
 // was not as it should be; what the page showed is printed. CHROME names the
 // browser, SHOTS a directory for screenshots, FOLLOW_MINUTES how long to follow
 // (60).
@@ -92,11 +93,13 @@ const actions = {
   },
   // An alert's rule runs once a minute, on metrics that come as often.
   alert: { shows: ['Alerts', args[0]], minutes: 10 },
+  // Read every five minutes, in steps of five minutes.
+  load: { shows: ['Load', args[0]], minutes: 15 },
 };
 const act = actions[action];
 if (!url || !act || !args[0] || (action === 'schedule' && !args[1])) {
   console.error(
-    'usage: CONSOLE_URL=... drive.mjs CONTEXT NAMESPACE CLUSTER schedule|upgrade|move|restore|delete|alert ...'
+    'usage: CONSOLE_URL=... drive.mjs CONTEXT NAMESPACE CLUSTER schedule|upgrade|move|restore|delete|alert|load ...'
   );
   process.exit(2);
 }

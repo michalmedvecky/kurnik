@@ -31,7 +31,7 @@ import {
 import { Alert, Box, Button, Typography } from '@mui/material';
 import { ReactNode, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { tenantOfNamespace } from '../lib/alerts';
+import { sendsMetrics, tenantOfNamespace } from '../lib/alerts';
 import { snapshotsOf } from '../lib/backups';
 import { classesTaking, OfferedClass, offeredClass, systemNamespace } from '../lib/classes';
 import { classMove } from '../lib/classMove';
@@ -75,6 +75,7 @@ import { BackupScheduleDialog } from './BackupSchedule';
 import { nodeOSText, PhaseLabel, ReasonAlert } from './common';
 import { DeleteClusterDialog, DeletionSection } from './DeleteCluster';
 import { routeHome } from './Landing';
+import { LoadSection } from './Load';
 import { MoveClusterDialog, MoveSection } from './MoveCluster';
 import { RestoreClusterDialog, RestoreSection } from './RestoreCluster';
 import { UpgradeClusterDialog, UpgradeSection } from './UpgradeCluster';
@@ -220,6 +221,7 @@ export function ClusterDetailView({
   access,
   accessError,
   alerts,
+  load,
   backups,
   newerClasses = [],
   onMove,
@@ -234,6 +236,8 @@ export function ClusterDetailView({
   accessError?: boolean;
   /** The section with the cluster's alerts. */
   alerts?: ReactNode;
+  /** The section with the load of its nodes and volumes. */
+  load?: ReactNode;
   /** The section with the cluster's backups. */
   backups?: ReactNode;
   /** Classes that take this cluster, newest first. */
@@ -353,6 +357,7 @@ export function ClusterDetailView({
       {move && !deletion && <MoveSection cluster={cluster} move={move} />}
       {upgrade && !deletion && <UpgradeSection upgrade={upgrade} />}
       {alerts}
+      {load}
       <SectionBox title={t('Node pools')}>
         <SimpleTable
           columns={[
@@ -497,6 +502,11 @@ export function ClusterDetail() {
         accessError={!!accessErr && accessErr.status !== 404}
         alerts={
           tenant && <ClusterAlertsSection tenant={tenant} cluster={cluster.jsonData} />
+        }
+        load={
+          tenant &&
+          clusterState(cluster.jsonData).granted &&
+          sendsMetrics(cluster.jsonData) && <LoadSection tenant={tenant} cluster={name} />
         }
         backups={
           <BackupsSection
