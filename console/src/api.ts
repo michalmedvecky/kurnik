@@ -19,6 +19,7 @@
 
 import { ApiProxy, Utils } from '@kinvolk/headlamp-plugin/lib';
 import { useEffect, useState } from 'react';
+import { FiringAlert, firingAlerts, hasSeries, metricsPath, reportingPath } from './lib/alerts';
 import { annotationDeleteRetained } from './lib/deleteCluster';
 import { annotationRestoreConfirm, annotationRestoreSnapshot } from './lib/etcdRestore';
 import { apiErrorMessage, parseWarningHeader } from './lib/reasons';
@@ -88,6 +89,68 @@ export function useViewer(): ViewerState {
     };
   }, []);
   return state;
+}
+
+/** An answer of managed monitoring, read again and again. */
+export interface Monitored<V> {
+  /** The last answer; null until there is one. */
+  value: V | null;
+  /** Why the last read failed; the value is then that of an earlier one. */
+  error: string | null;
+  /** Managed monitoring is not installed, or off for the tenant. */
+  off: boolean;
+}
+
+const monitoringEveryMs = 30_000;
+
+/**
+ * Reads a path of the read API every half a minute while the page is open.
+ * parse returns null for what is not an answer.
+ */
+function useMonitoring<V>(path: string, parse: (answer: unknown) => V | null): Monitored<V> {
+  const nothing: Monitored<V> = { value: null, error: null, off: false };
+  const [state, setState] = useState(nothing);
+  useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    setState(nothing);
+    const read = async () => {
+      let next: (was: Monitored<V>) => Monitored<V>;
+      try {
+        const value = parse(await ApiProxy.request(path));
+        next = was =>
+          value !== null
+            ? { value, error: null, off: false }
+            : { ...was, error: 'unexpected answer', off: false };
+      } catch (err) {
+        // Without managed monitoring the API server does not know the path;
+        // for a tenant that has it off, the gateway answers the same.
+        const off = (err as { status?: number })?.status === 404;
+        next = was =>
+          off ? { ...nothing, off } : { ...was, error: apiErrorMessage(err), off: false };
+      }
+      if (live) {
+        setState(next);
+        timer = setTimeout(read, monitoringEveryMs);
+      }
+    };
+    read();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [path]);
+  return state;
+}
+
+/** The alerts of a tenant that fire. */
+export function useAlerts(tenant: string): Monitored<FiringAlert[]> {
+  return useMonitoring(metricsPath(tenant, 'alerts'), firingAlerts);
+}
+
+/** Whether metrics that a cluster's own collector sends arrive now. */
+export function useReporting(tenant: string, cluster: string): Monitored<boolean> {
+  return useMonitoring(reportingPath(tenant, cluster), hasSeries);
 }
 
 /** The API server could not be asked: no answer, a timeout or a gateway error. */

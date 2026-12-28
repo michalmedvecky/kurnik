@@ -37,6 +37,7 @@ import {
 import { clusterReserved, usageRows } from '../lib/quota';
 import { CapiCluster, EtcdSnapshot, RetainedVolume, Tenant } from '../resources/kubeObjects';
 import { ClusterObject, TenantObject } from '../resources/types';
+import { TenantAlertsSection } from './Alerts';
 import { TenantBackupsSection } from './Backups';
 import { ConditionAlert, PhaseLabel, ReasonAlert, UsageBar } from './common';
 import { RetainedVolumesSection } from './RetainedVolumes';
@@ -159,12 +160,15 @@ export function TenantOverviewView({
   tenant,
   clusters,
   clustersError,
+  alerts,
   volumes,
   backups,
 }: {
   tenant: TenantObject;
   clusters: ClusterObject[] | null;
   clustersError?: string | null;
+  /** The section with the tenant's alerts. */
+  alerts?: ReactNode;
   /** The section with the volumes that outlived their cluster. */
   volumes?: ReactNode;
   /** The section with what the tenant's backups take. */
@@ -174,6 +178,7 @@ export function TenantOverviewView({
   return (
     <>
       <QuotaSection tenant={tenant} />
+      {alerts}
       <SectionBox
         title={t('Clusters')}
         headerProps={{
@@ -235,6 +240,7 @@ function TenantClusters({ tenant, namespace }: { tenant: TenantObject; namespace
       tenant={tenant}
       clusters={clusters?.map(c => c.jsonData) ?? null}
       clustersError={error ? t('Could not read the clusters.') : null}
+      alerts={<TenantAlertsSection tenant={tenant.metadata.name} namespace={namespace} />}
       volumes={
         <RetainedVolumesSection
           volumes={volumes?.map(v => v.jsonData) ?? null}

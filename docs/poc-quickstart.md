@@ -403,7 +403,9 @@ for every cluster of the tenant (a node not Ready, a disk or volume nearly
 full, a container restarting, a target down, a cluster refused, a node
 pool at its maximum, machines that do not come up, a Proxmox controller
 down) and for the tenant's quota (90% reserved) in the tenant's rule
-namespace `kurnik-platform`, which the tenant can read but not change. A withdrawn token's Secret stays
+namespace `kurnik-platform`, which the tenant can read but not change. The
+[web console](#web-console) shows the alerts that fire, on the pages of the
+tenant and of the cluster; kurnik does not send them anywhere yet. A withdrawn token's Secret stays
 in the cluster but no longer works.
 
 The tenant's owners read its metrics with their own Kubernetes credentials,

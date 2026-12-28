@@ -21,6 +21,7 @@ package lab
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -98,5 +99,37 @@ func (l *lab) inConsole(cluster, action string, args ...string) (finished func()
 			return
 		}
 		measured(t, "in the console, %s %s took %s", action, strings.Join(args, " "), took)
+	}
+}
+
+// alertCheck checks that an owner sees in the web console what is wrong with a
+// cluster: an alert on the metrics its own collector sends, which passes
+// through managed monitoring's rules and read API. The platform's alerts have
+// tests of their own; the soonest fires after 10 minutes, so a rule of the
+// tenant that fires at once stands in for them.
+func (l *lab) alertCheck(cluster string) {
+	l.t.Helper()
+	if l.jsonpath("-n", "kurnik-monitoring", "get", "configmap", "kurnik-monitoring-gateway",
+		"--ignore-not-found", "-o", "jsonpath={.data.url}") == "" {
+		l.t.Log("managed monitoring is not installed; alerts in the console not checked")
+		return
+	}
+	const alert = "E2EClusterReports"
+	tenant := l.tenant + "_" + l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.metadata.uid}")
+	rule := fmt.Sprintf(`name: e2e-alert
+interval: 15s
+rules:
+- alert: %s
+  expr: count by (cluster) (kube_node_status_condition{cluster="%s", condition="Ready", status="true"} == 1) > 0
+  labels: {severity: info}
+  annotations: {summary: "{{ $value }} nodes are Ready"}
+`, alert, cluster)
+	const path = "/prometheus/config/v1/rules/e2e-alert"
+	if code, out := l.mimirCall("POST", path, tenant, rule); code != 202 {
+		l.t.Fatalf("the alert's rule: %d %s", code, out)
+	}
+	l.inConsole(cluster, "alert", alert)()
+	if code, out := l.mimirCall("DELETE", path, tenant, ""); code != 202 {
+		l.t.Errorf("deleting the alert's rule: %d %s", code, out)
 	}
 }
