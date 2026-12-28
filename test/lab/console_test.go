@@ -129,6 +129,8 @@ rules:
 		l.t.Fatalf("the alert's rule: %d %s", code, out)
 	}
 	l.inConsole(cluster, "alert", alert)()
+	// The queries of the load are the console's own.
+	l.inConsole(cluster, "load")()
 	if code, out := l.mimirCall("DELETE", path, tenant, ""); code != 202 {
 		l.t.Errorf("deleting the alert's rule: %d %s", code, out)
 	}

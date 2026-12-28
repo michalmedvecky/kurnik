@@ -30,9 +30,10 @@
 //   delete DISK           deletes the cluster, agreeing to lose the volume to be kept
 //                         that the dialog has to name
 //   alert NAME            changes nothing: waits until the page lists the alert
+//   load                  the same for the load of the nodes, processors and memory
 //
-// It prints "started" once the platform has taken the change (alert: once the
-// page lists it), then each new text of the progress. Exit status 1: something
+// It prints "started" once the platform has taken the change (alert, load:
+// once the page shows it), then each new text of the progress. Exit status 1: something
 // was not as it should be; what the page showed is printed. CHROME names the
 // browser, SHOTS a directory for screenshots, FOLLOW_MINUTES how long to follow
 // (60).
@@ -91,12 +92,21 @@ const actions = {
     submit: 'Delete cluster',
   },
   // An alert's rule runs once a minute, on metrics that come as often.
-  alert: { shows: ['Alerts', args[0]], minutes: 10 },
+  alert: { shows: ['Alerts', text => text.includes(args[0])], minutes: 10 },
+  // In steps of five minutes.
+  load: {
+    shows: [
+      'Load',
+      text => ['Processors', 'Memory'].every(of => text.includes(`${of} of all nodes Latest `)),
+    ],
+    minutes: 15,
+    args: 0,
+  },
 };
 const act = actions[action];
-if (!url || !act || !args[0] || (action === 'schedule' && !args[1])) {
+if (!url || !act || args.length < (act.args ?? 1) || (action === 'schedule' && !args[1])) {
   console.error(
-    'usage: CONSOLE_URL=... drive.mjs CONTEXT NAMESPACE CLUSTER schedule|upgrade|move|restore|delete|alert ...'
+    'usage: CONSOLE_URL=... drive.mjs CONTEXT NAMESPACE CLUSTER schedule|upgrade|move|restore|delete|alert|load ...'
   );
   process.exit(2);
 }
@@ -247,18 +257,18 @@ async function change() {
 }
 
 /**
- * Waits until the section with this title holds the text. Headlamp may load the
+ * Waits until the section with this title shows it. Headlamp may load the
  * page again, which ends what runs in it: then the next look counts.
  */
-async function showsUp(title, text, minutes) {
+async function showsUp(title, shown, minutes) {
   const end = Date.now() + minutes * 60_000;
   for (let last = ''; ; await new Promise(r => setTimeout(r, 2000))) {
     last = await section(title).catch(err => `(${err.message})`);
-    if (last.includes(text)) {
+    if (shown(last)) {
       return;
     }
     if (Date.now() > end) {
-      throw new Error(`waited ${minutes} minutes for "${text}" in "${title}", which says: ${last}`);
+      throw new Error(`waited ${minutes} minutes for ${[action, ...args].join(' ')}; "${title}" says: ${last}`);
     }
   }
 }
