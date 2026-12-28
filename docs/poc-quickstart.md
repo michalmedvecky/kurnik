@@ -268,6 +268,8 @@ with it.
   store. What a tenant may keep is its metrics quota (see the tenant
   below). [Sizing managed monitoring](monitoring-sizing.md) says how to
   choose both.
+- **Alerts.** Tenants send theirs to webhooks on the internet, and by e-mail
+  once you name a mail server: [Alerts](alerts.md#for-the-administrator).
 - **Without it.** `--monitoring=false` installs no monitoring;
   `kurnik monitoring` installs it later, with the same `--monitoring-*`
   options.

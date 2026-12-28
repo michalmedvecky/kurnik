@@ -31,14 +31,19 @@ k() { kubectl --context "$ctx" "$@"; }
 k create namespace kurnik-system
 echo "== install with kurnik monitoring"
 (cd "$root" && go run ./cmd/kurnik monitoring --kind-cluster "$kind_cluster" --operator-image "$image" \
-  --load-images --monitoring-address 127.0.0.1)
+  --load-images --monitoring-address 127.0.0.1 \
+  --alert-smtp-host 192.0.2.1:25 --alert-smtp-from kurnik@example.com --alert-smtp-insecure)
 [[ $(k -n $ns get configmap kurnik-monitoring-gateway -o jsonpath='{.data.url}') == https://127.0.0.1:30443 ]]
 echo "== a second run without the options keeps what the first set"
 etcd_key() { k -n kurnik-system get secret kurnik-etcd-store -o jsonpath='{.data.secretAccessKey}'; }
 backup_key=$(etcd_key)
 [[ -n $backup_key ]] || { echo "FAIL  no store for the backups of clusters' etcd" >&2; exit 1; }
 key=$(k -n $ns get secret mimir-s3 -o jsonpath='{.data.MIMIR_S3_SECRET_ACCESS_KEY}')
-(cd "$root" && go run ./cmd/kurnik monitoring --kind-cluster "$kind_cluster" --operator-image "$image")
+(cd "$root" && go run ./cmd/kurnik monitoring --kind-cluster "$kind_cluster" --operator-image "$image" \
+  --alert-webhook-allow 203.0.113.0/24)
+alerting() { k -n kurnik-system get secret kurnik-alerting -o "jsonpath={.data.$1}" | base64 -d; }
+[[ $(alerting smtpHost) == 192.0.2.1:25 && $(alerting webhookAllow) == 203.0.113.0/24 ]] ||
+  { echo "FAIL  a second run lost the mail server, or did not set the allowed network" >&2; exit 1; }
 [[ $(k -n $ns get secret mimir-s3 -o jsonpath='{.data.MIMIR_S3_SECRET_ACCESS_KEY}') == "$key" ]] ||
   { echo "FAIL  a second run replaced the object store key" >&2; exit 1; }
 [[ $(etcd_key) == "$backup_key" ]] || { echo "FAIL  a second run replaced the backups' key" >&2; exit 1; }

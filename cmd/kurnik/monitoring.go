@@ -57,6 +57,7 @@ const (
 	keyTarget       = "target"
 	keyPatch        = "patch"
 	keyNamespace    = "namespace"
+	keyStringData   = "stringData"
 )
 
 // Mimir's settings for its object store, in the Secret mimir-s3.
@@ -98,6 +99,7 @@ type monitoringOptions struct {
 	// backupRecipients is a file of age public keys that can open the backups
 	// of clusters' etcd besides the operator.
 	backupRecipients string
+	alerts           alertOptions
 }
 
 // siteS3 is the installation's own object store; empty endpoint means the
@@ -130,6 +132,7 @@ func (o *monitoringOptions) flags(f *flag.FlagSet) {
 	f.BoolVar(&o.s3.insecure, "monitoring-s3-insecure", false, "talk to that store over plain HTTP")
 	f.StringVar(&o.backupRecipients, "backup-recipients-file", "", "file with age public keys, one per line, whose "+
 		"owners can open the backups of clusters' etcd besides this installation")
+	o.alerts.flags(f)
 }
 
 // validate checks the options before anything is installed.
@@ -139,7 +142,13 @@ func (o monitoringOptions) validate() error {
 			return fmt.Errorf("--backup-recipients-file: %w", err)
 		}
 	}
+	if err := o.alerts.validate(); err != nil {
+		return err
+	}
 	if !o.enabled {
+		if o.alerts.given() {
+			return errors.New("the --alert-* options need managed monitoring, without --monitoring=false")
+		}
 		return o.s3.validate() // still the store of the backups
 	}
 	if o.series != 0 && (o.series < minSeries || o.series > maxSeries) {
@@ -470,6 +479,9 @@ func (o monitoringOptions) install(ctx, dir, image string) error {
 	if err := o.applyEtcdStore(ctx, etcd, prevEtcd); err != nil {
 		return err
 	}
+	if err := o.alerts.apply(ctx); err != nil {
+		return err
+	}
 	// Mimir reads the limits file at start; the operator fills it.
 	limits := "--from-literal=runtime.yaml=overrides: {}\n"
 	if err := createIfMissing(ctx, "configmap", "kurnik-mimir-limits", limits); err != nil {
@@ -618,7 +630,7 @@ func seaweedS3Config(access, secret, etcdSecret string) ([]byte, error) {
 }
 
 func secretManifest(name string, data map[string]string) []byte {
-	return object("Secret", name, map[string]any{"stringData": data})
+	return object("Secret", name, map[string]any{keyStringData: data})
 }
 
 // createIfMissing creates a ConfigMap or Secret in the monitoring
