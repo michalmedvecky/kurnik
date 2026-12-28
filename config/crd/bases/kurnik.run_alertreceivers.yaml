@@ -175,6 +175,12 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              usedGeneration:
+                description: |-
+                  usedGeneration is the generation of the object with which alerts are sent
+                  now, also while Ready says why a change cannot take effect. 0 is none.
+                format: int64
+                type: integer
             type: object
         required:
         - spec

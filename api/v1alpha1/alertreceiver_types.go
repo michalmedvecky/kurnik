@@ -87,6 +87,10 @@ type AlertReceiverStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// usedGeneration is the generation of the object with which alerts are sent
+	// now, also while Ready says why a change cannot take effect. 0 is none.
+	// +optional
+	UsedGeneration int64 `json:"usedGeneration,omitempty"`
 }
 
 // +kubebuilder:object:root=true

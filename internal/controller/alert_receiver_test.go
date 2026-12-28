@@ -62,6 +62,7 @@ func (m *fakeAlertmanager) DeleteAlertmanagerConfig(context.Context, string) err
 
 func mailTo(name string, age time.Duration) *kurnikv1.AlertReceiver {
 	return &kurnikv1.AlertReceiver{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-team-a", Name: name,
+		Generation:        3,
 		CreationTimestamp: metav1.NewTime(time.Unix(1_800_000_000, 0).Add(-age))},
 		Spec: kurnikv1.AlertReceiverSpec{Email: &kurnikv1.EmailReceiver{To: []kurnikv1.EmailAddress{"ops@example.com"}}}}
 }
@@ -87,6 +88,22 @@ func environment(hosts ...string) *kurnikv1.ProxmoxEnvironment {
 }
 
 var withMail = map[string]string{monitoring.KeySMTPHost: "mail.example.com:587", monitoring.KeySMTPFrom: "kurnik@example.com"}
+
+// setInUse makes a receiver look as after a mistake in the settings: not Ready,
+// but Mimir sends to it.
+func setInUse(t *testing.T, cl client.Client, name string) {
+	t.Helper()
+	ctx := context.Background()
+	var a kurnikv1.AlertReceiver
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: "tenant-team-a", Name: name}, &a); err != nil {
+		t.Fatal(err)
+	}
+	setCond(&a.Status.Conditions, a.Generation, conditionReady, false, ReasonSettingsInvalid, "")
+	a.Status.UsedGeneration = a.Generation
+	if err := cl.Status().Update(ctx, &a); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestAlertReceivers(t *testing.T) {
 	const good = "https://hooks.example.com/secret"
@@ -134,6 +151,9 @@ func TestAlertReceivers(t *testing.T) {
 		{name: "none"},
 		{name: "a new environment does not silence a webhook in use", inUse: true, objs: []client.Object{hookTo(good), environment()},
 			want: map[string]string{"hook": reasonReady}, sent: []string{"hook"}},
+		{name: "a mistake in the settings leaves what is in use", inUse: true, kept: true,
+			objs: []client.Object{hookTo(good), alertingSecret(map[string]string{monitoring.KeySMTPHost: "x"})},
+			want: map[string]string{"hook": ReasonSettingsInvalid}},
 		{name: "limits not written yet", noLimits: true, objs: []client.Object{hookTo(good), environment("192.0.2.1/32")},
 			want: map[string]string{"hook": ReasonAddressCheckNotReady}},
 		{name: "Tenant being deleted", deleting: true, objs: []client.Object{mailTo("mail", 0), alertingSecret(withMail)},
@@ -163,14 +183,7 @@ func TestAlertReceivers(t *testing.T) {
 			}
 			if tc.inUse {
 				for name := range tc.want {
-					var a kurnikv1.AlertReceiver
-					if err := cl.Get(ctx, client.ObjectKey{Namespace: "tenant-team-a", Name: name}, &a); err != nil {
-						t.Fatal(err)
-					}
-					setCond(&a.Status.Conditions, a.Generation, conditionReady, true, reasonReady, "")
-					if err := cl.Status().Update(ctx, &a); err != nil {
-						t.Fatal(err)
-					}
+					setInUse(t, cl, name)
 				}
 			}
 			m := &fakeAlertmanager{err: tc.mimirErr}
@@ -188,6 +201,10 @@ func TestAlertReceivers(t *testing.T) {
 					t.Errorf("%s: condition %+v, want reason %s", name, c, reason)
 				} else if strings.Contains(c.Message, "hunter2") || strings.Contains(c.Message, "secret") {
 					t.Errorf("%s: the message has a secret: %s", name, c.Message)
+				}
+				used := tc.inUse && tc.kept || reason == reasonReady
+				if (a.Status.UsedGeneration == 3) != used {
+					t.Errorf("%s: usedGeneration %d", name, a.Status.UsedGeneration)
 				}
 			}
 			if len(tc.sent) == 0 && (m.conf != "" || (m.deleted == 0) != tc.kept) {

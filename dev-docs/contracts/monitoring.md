@@ -348,6 +348,7 @@ destination. The tenant's owners make, change and delete it.
 | `spec.webhook.url` | an https address; often a password |
 | `spec.webhook.format` | `slack`, or `json` for Alertmanager's webhook format, at most 100 alerts in one message |
 | `status.conditions` | `Ready` |
+| `status.usedGeneration` | the `metadata.generation` with which alerts are sent now; 0 for none |
 
 Exactly one of `email` and `webhook` is set. The webhook
 `alert-receiver.kurnik.run` refuses the first three reasons below, with the
