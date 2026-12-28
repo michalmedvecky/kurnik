@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +63,9 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	env.Status.ProxmoxVersion = version
 	env.Status.ProxmoxCluster = cluster
 	env.Status.Nodes = nodes
+	offline := true // until Proxmox says otherwise
 	if res, err := px.Resources(ctx); err == nil {
+		offline = slices.ContainsFunc(res.Nodes, func(n proxmox.NodeResource) bool { return !n.Online })
 		env.Status.NodeResources = nodeResources(res.Nodes, res.VMs, installationTag(inst.ID), env.Spec.Nodes)
 		setCond(&env.Status.Conditions, env.Generation, "NodeResourcesRead", true, "Read", "")
 	} else {
@@ -71,12 +74,30 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			fmt.Sprintf("Node capacity could not be read from %s, so status.nodeResources is from an earlier read: %v. "+
 				"Check that the platform token may read /cluster/resources.", env.Spec.Endpoint.URLs[0], err))
 	}
+	if addrs, err := proxmoxAddresses(ctx, px, &env); err == nil {
+		// Proxmox does not say the other addresses of a node that is offline.
+		if offline {
+			addrs = append(addrs, env.Status.HostAddresses...)
+			slices.Sort(addrs)
+			addrs = slices.Compact(addrs)
+		}
+		env.Status.HostAddresses = addrs
+		setCond(&env.Status.Conditions, env.Generation, ConditionHostAddressesRead, true, "Read", "")
+	} else {
+		setCond(&env.Status.Conditions, env.Generation, ConditionHostAddressesRead, false, "ReadFailed",
+			fmt.Sprintf("The addresses of the Proxmox hosts could not be read, so status.hostAddresses is from an earlier "+
+				"read: %v. Webhooks for alerts may not reach these addresses, so without any the operator sends no alerts "+
+				"to webhooks. Check that the platform token may read /cluster/status and the nodes' network.", err))
+	}
 	checkFirewall(ctx, px, &env)
 	checkPackages(ctx, px, &env, nodes)
 	setCond(&env.Status.Conditions, env.Generation, "CredentialsValid", true, "Valid", "")
 	setCond(&env.Status.Conditions, env.Generation, "Ready", true, "Ready", "")
 	return ctrl.Result{RequeueAfter: 5 * time.Minute}, r.Status().Update(ctx, &env)
 }
+
+// ConditionHostAddressesRead says whether status.hostAddresses is current.
+const ConditionHostAddressesRead = "HostAddressesRead"
 
 // ConditionFirewallOn says whether Proxmox enforces the VM firewall rules
 // that keep tenants apart (decision 0023).

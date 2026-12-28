@@ -95,6 +95,12 @@ limits:
   ruler_max_rules_per_rule_group: 50
   alertmanager_max_config_size_bytes: 1048576
   alertmanager_max_alerts_count: 1000
+  # The operator sets these for each tenant, with more networks (decision
+  # 0047); this is for the moments before it did. Mimir adds a tenant's list to
+  # this one, so here is only what no administrator can allow.
+  alertmanager_receivers_firewall_block_private_addresses: true
+  alertmanager_receivers_firewall_block_cidr_networks: "0.0.0.0/8,192.0.0.0/24,\
+    224.0.0.0/4,240.0.0.0/4,::/96,64:ff9b::/96,64:ff9b:1::/48,2001::/32,2002::/16,fec0::/10,ff00::/8"
   # The platform's default alerts live in this rule namespace of every
   # tenant; tenants can read but not change it. The gateway drops the
   # header that would override this.

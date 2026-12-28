@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -49,7 +50,7 @@ func TestRuntimeConfig(t *testing.T) {
 		*metricsTenant("unset", "u5", nil, nil, nil),
 		*gone,
 	}
-	b, err := RuntimeConfig(tenants)
+	b, err := RuntimeConfig(tenants, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,16 +64,21 @@ func TestRuntimeConfig(t *testing.T) {
 		"team-b_u2": {MaxGlobalSeriesPerUser: 500, IngestionRate: 100, IngestionBurstSize: 10000,
 			CompactorBlocksRetentionPeriod: "168h"},
 	}
-	if len(rt.Overrides) != len(want) {
-		t.Fatalf("overrides %v, want only %v: a tenant with no series quota, or being deleted, gets none", rt.Overrides, want)
+	// A tenant with no series quota, or being deleted, has no quota here, but
+	// its webhooks stay within the same networks: Mimir may still have some.
+	want["off_u4"], want["unset_u5"], want["gone_u3"] = mimirLimits{}, mimirLimits{}, mimirLimits{}
+	if len(rt.Overrides) != len(want) || strings.Contains(string(b), ": 0\n") {
+		t.Fatalf("overrides\n%s\nwant %v", b, want)
 	}
 	for id, l := range want {
+		l.ReceiversBlockPrivateAddresses = true
+		l.ReceiversBlockCIDRNetworks = webhookNetworks(nil, nil)
 		if rt.Overrides[id] != l {
 			t.Errorf("%s: %+v, want %+v", id, rt.Overrides[id], l)
 		}
 	}
 	// Stable: the same tenants in another order give the same bytes.
-	again, _ := RuntimeConfig([]kurnikv1.Tenant{tenants[1], tenants[0], tenants[2], tenants[3], tenants[4]})
+	again, _ := RuntimeConfig([]kurnikv1.Tenant{tenants[1], tenants[0], tenants[2], tenants[3], tenants[4]}, nil, nil)
 	if string(again) != string(b) {
 		t.Errorf("not stable:\n%s\n%s", b, again)
 	}
@@ -105,7 +111,7 @@ func TestMonitoringLimitsReconcile(t *testing.T) {
 	if err := cl.Get(ctx, client.ObjectKeyFromObject(hand), &cm); err != nil {
 		t.Fatal(err)
 	}
-	want, _ := RuntimeConfig([]kurnikv1.Tenant{*a})
+	want, _ := RuntimeConfig([]kurnikv1.Tenant{*a}, nil, nil)
 	if cm.Data[KeyMimirRuntime] != string(want) {
 		t.Errorf("runtime configuration:\n%s\nwant:\n%s", cm.Data[KeyMimirRuntime], want)
 	}

@@ -29,6 +29,14 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - nodes
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - persistentvolumeclaims
   verbs:
   - delete
@@ -204,6 +212,7 @@ rules:
 - apiGroups:
   - kurnik.run
   resources:
+  - alertreceivers
   - etcdsnapshots
   - retainedvolumes
   verbs:
@@ -217,6 +226,17 @@ rules:
 - apiGroups:
   - kurnik.run
   resources:
+  - alertreceivers/status
+  - proxmoxenvironments/status
+  - retainedvolumes/status
+  - tenants/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - kurnik.run
+  resources:
   - proxmoxenvironments
   - tenants
   verbs:
@@ -225,16 +245,6 @@ rules:
   - patch
   - update
   - watch
-- apiGroups:
-  - kurnik.run
-  resources:
-  - proxmoxenvironments/status
-  - retainedvolumes/status
-  - tenants/status
-  verbs:
-  - get
-  - patch
-  - update
 - apiGroups:
   - kurnik.run
   resources:
@@ -258,6 +268,14 @@ rules:
   - list
   - patch
   - update
+  - watch
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - servicecidrs
+  verbs:
+  - get
+  - list
   - watch
 - apiGroups:
   - rbac.authorization.k8s.io

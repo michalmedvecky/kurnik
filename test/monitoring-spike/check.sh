@@ -155,13 +155,21 @@ am='alertmanager_config: |
     receiver: team-a
   receivers:
     - name: team-a'
-code=$(status tenant-a "$pa" POST /api/v1/alerts -H 'Content-Type: application/yaml' --data-binary "$am")
-[[ $code == 201 ]] && pass "tenant-a stores its Alertmanager configuration" || fail "tenant-a alertmanager config: $code"
-code=$(status tenant-a "$pa" GET /api/v1/alerts)
-[[ $code == 200 ]] && grep -q team-a "$out" && pass "tenant-a reads its Alertmanager configuration" || fail "tenant-a reads its alertmanager config: $code"
-code=$(status tenant-b "$pb" GET /api/v1/alerts)
-[[ $code =~ ^(200|404)$ ]] && ! grep -q team-a "$out" &&
-  pass "tenant-b does not see tenant-a's Alertmanager configuration ($code)" || fail "tenant-b reads alertmanager config: $code $(head -c 200 "$out")"
+if [[ ${AUTH:-} == bearer ]]; then
+  # kurnik's gateway: only the operator writes it (decision 0047).
+  for m in GET POST DELETE; do
+    code=$(status tenant-a "$pa" $m /api/v1/alerts -H 'Content-Type: application/yaml' --data-binary "$am")
+    [[ $code == 403 ]] && pass "tenant-a's Alertmanager configuration, $m: 403" || fail "$m of the Alertmanager configuration: $code"
+  done
+else
+  code=$(status tenant-a "$pa" POST /api/v1/alerts -H 'Content-Type: application/yaml' --data-binary "$am")
+  [[ $code == 201 ]] && pass "tenant-a stores its Alertmanager configuration" || fail "tenant-a alertmanager config: $code"
+  code=$(status tenant-a "$pa" GET /api/v1/alerts)
+  [[ $code == 200 ]] && grep -q team-a "$out" && pass "tenant-a reads its Alertmanager configuration" || fail "tenant-a reads its alertmanager config: $code"
+  code=$(status tenant-b "$pb" GET /api/v1/alerts)
+  [[ $code =~ ^(200|404)$ ]] && ! grep -q team-a "$out" &&
+    pass "tenant-b does not see tenant-a's Alertmanager configuration ($code)" || fail "tenant-b reads alertmanager config: $code $(head -c 200 "$out")"
+fi
 
 echo "== Mimir endpoints that are not per tenant"
 # These ignore the tenant header: admin actions, status, configuration and

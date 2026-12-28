@@ -107,7 +107,7 @@ tenant's metrics, which their cluster does anyway.
   without a tenant would be refused.
 - A `write` credential may only `POST /api/v1/push` and
   `POST /otlp/v1/metrics`. A `read` credential (the console's read proxy,
-  later) may use the per-tenant query, rules and Alertmanager paths of the
+  later) may use the per-tenant query and rules paths of the
   spike's allow-list. Every other path is refused with 403; paths with
   encoded slashes, dots or backslashes, dot segments or empty segments with
   400; a missing or unknown token with 401, and any with 503 until the
@@ -224,7 +224,9 @@ tenant comes from the token, never from the cluster.
 
 While managed monitoring is installed (namespace `kurnik-monitoring`), every
 Tenant carries the finalizer `kurnik.run/monitoring-data`. When a Tenant is
-deleted, its limits leave the runtime configuration (section 2). Once its
+deleted, its limits leave the runtime configuration (section 2), except the
+networks its webhooks may not reach, and the operator deletes its Alertmanager
+configuration (section 7b), so no alert is sent any more. Once its
 clusters are gone (the finalizer `kurnik.run/proxmox-cleanup` is removed),
 the operator deletes every gateway credential of the tenant, of any role,
 and waits 30 seconds for the gateways to drop them, so nothing writes any
@@ -285,11 +287,11 @@ older than twice its interval (`KurnikEtcdBackupOverdue`), backups at 90% of
 their quota (`KurnikEtcdBackupQuotaNearlyUsed`), and those series
 missing for 15 minutes (`KurnikPlatformMetricsMissing`). promtool unit tests in
 `internal/monitoring/platform-rules-test.yaml` run in CI.
-They reach a receiver only once the tenant configures its Alertmanager
-(`/api/v1/alerts`); until then they show where alerts are read: in the web
-console, on the pages of the tenant and of the cluster, and in the read API
-(section 8). The console has a title of its own for each default alert
-(`console/src/components/Alerts.tsx`), so a new one gets a title there too. A tenant
+They are sent to the tenant's `AlertReceiver`s (section 7b), and shown where
+alerts are read: in the web console, on the pages of the tenant and of the
+cluster, and in the read API (section 8). The console has a title of its own for
+each default alert (`console/src/components/Alerts.tsx`), so a new one gets a
+title there too. A tenant
 whose monitoring is turned off (`activeSeries: 0`) has the namespace
 deleted. The group counts against the tenant's rule group limit
 (`ruler_max_rule_groups_per_tenant`, 100): a tenant at its limit keeps the
@@ -336,6 +338,75 @@ readiness check). A cluster whose CSI controller the operator holds back
 Metrics the hosted control planes and the cluster autoscaler expose come
 here too once they run in the management cluster (decision 0031); neither
 does yet.
+
+## 7b. Where alerts are sent
+
+[Decision 0047](../decisions/0047-tenants-choose-alert-receivers.md). An
+`AlertReceiver` (`kurnik.run/v1alpha1`) in the tenant's namespace is one
+destination. The tenant's owners make, change and delete it.
+
+| Field | Meaning |
+| --- | --- |
+| `spec.minSeverity` | `warning` (default) for every alert, `critical` for critical ones only |
+| `spec.email.to` | 1 to 10 plain addresses |
+| `spec.webhook.url` | an https address; often a password |
+| `spec.webhook.format` | `slack`, or `json` for Alertmanager's webhook format, at most 100 alerts in one message |
+| `status.conditions` | `Ready` |
+| `status.usedGeneration` | the `metadata.generation` with which alerts are sent now; 0 for none |
+
+Exactly one of `email` and `webhook` is set. The webhook
+`alert-receiver.kurnik.run` refuses the first three reasons below, with the
+reason in brackets; the condition `Ready` has them when the settings change
+later.
+
+| Reason | Meaning |
+| --- | --- |
+| `TooManyAlertReceivers` | a tenant has at most 10; the oldest are used |
+| `MailServerMissing` | e-mail, and the installation has no mail server |
+| `WebhookAddressNotAllowed` | not https, or an IP address that webhooks may not reach |
+| `MonitoringOff` | monitoring is not installed, or the tenant has no quota of metrics |
+| `AddressCheckNotReady` | a new or changed webhook, before the tenant's limits have every blocked network (the Proxmox hosts' addresses may not be read yet) |
+| `AlertingSettingsInvalid` | the Secret below has a mistake, which only the operator's log names; what Mimir has stays, and no receiver is made or changed. Networks of a `webhookAllow` that parses stay allowed |
+| `NotWritten` | Mimir did not take the configuration; again every minute |
+
+`Ready` says that the receiver is in Mimir's configuration, not that a message
+arrived.
+
+**Settings.** Secret `kurnik-alerting` in `kurnik-system`, written by
+`kurnik init`; every key is optional.
+
+| Key | Meaning |
+| --- | --- |
+| `smtpHost` | `host:port` of the mail server; without it there is none. Port 465 is TLS from the start, any other is STARTTLS |
+| `smtpFrom` | the sender, a plain address; needed with `smtpHost` |
+| `smtpUsername`, `smtpPassword` | both or neither |
+| `smtpInsecure` | `true` sends without TLS; not together with a user |
+| `webhookAllow` | networks, separated by commas, that webhooks may reach although they are private |
+
+**Configuration.** The operator writes the tenant's Alertmanager configuration
+at Mimir (`POST /api/v1/alerts`), again every hour, and deletes it when the
+tenant has no usable receiver, no quota of metrics, or is being deleted. It holds the mail server's password, so no
+credential of the gateway has that path. Every receiver gets all firing alerts
+of the tenant in one message: 30 seconds after the first one fires, then at
+most every 5 minutes when something changed, and again after 12 hours. Alerts
+that ended are in the message too.
+
+**Addresses.** Mimir checks each address that a webhook connects to, after
+resolving its name and also after a redirect. The operator writes the blocked
+networks into each tenant's limits (section 2,
+`alertmanager_receivers_firewall_block_cidr_networks`): the private networks
+without what `webhookAllow` has, and always loopback, link-local, multicast
+and translated addresses, the Proxmox hosts
+(`ProxmoxEnvironment.status.hostAddresses`), the management cluster's nodes,
+pods and Services, the gateway's address and every tenant's subnets. A change
+reaches Mimir in about a minute, one of the Services' networks in about ten.
+Every tenant has these in its limits, also without a quota or while it is being
+deleted. Before the operator wrote them, Mimir's own defaults block the private
+networks. Not in the list are the site's own S3 store, a virtual address of the
+management cluster's API, pod networks that the nodes do not report (some
+settings of Cilium), and Services before Kubernetes 1.33: do not allow a
+network that has one of them unless its access control suffices. Mimir does
+not check mail; the mail server comes only from the Secret.
 
 ## 8. Read API
 

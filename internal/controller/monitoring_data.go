@@ -79,7 +79,7 @@ func (r *MonitoringDataReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err := r.Get(ctx, req.NamespacedName, &t); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	installed, err := r.monitoringInstalled(ctx)
+	installed, err := monitoringInstalled(ctx, r.Client)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -172,9 +172,9 @@ func (r *MonitoringDataReconciler) revokeAll(ctx context.Context, tenantID strin
 
 // monitoringInstalled says whether managed monitoring is installed and
 // not being removed.
-func (r *MonitoringDataReconciler) monitoringInstalled(ctx context.Context) (bool, error) {
+func monitoringInstalled(ctx context.Context, c client.Reader) (bool, error) {
 	var ns corev1.Namespace
-	err := r.Get(ctx, client.ObjectKey{Name: MonitoringNamespace}, &ns)
+	err := c.Get(ctx, client.ObjectKey{Name: MonitoringNamespace}, &ns)
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}

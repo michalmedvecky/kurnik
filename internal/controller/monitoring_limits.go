@@ -18,7 +18,11 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/netip"
+	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -72,12 +76,18 @@ func MonitoringEnabled(t *kurnikv1.Tenant) bool {
 	return monitoring.Enabled(t)
 }
 
-// mimirLimits are the per-tenant limits kurnik sets, in Mimir's names.
+// mimirLimits are the per-tenant limits kurnik sets, in Mimir's names. One that
+// is left out has Mimir's global value.
 type mimirLimits struct {
-	MaxGlobalSeriesPerUser         int64   `json:"max_global_series_per_user"`
-	IngestionRate                  float64 `json:"ingestion_rate"`
-	IngestionBurstSize             int64   `json:"ingestion_burst_size"`
-	CompactorBlocksRetentionPeriod string  `json:"compactor_blocks_retention_period"`
+	MaxGlobalSeriesPerUser         int64   `json:"max_global_series_per_user,omitempty"`
+	IngestionRate                  float64 `json:"ingestion_rate,omitempty"`
+	IngestionBurstSize             int64   `json:"ingestion_burst_size,omitempty"`
+	CompactorBlocksRetentionPeriod string  `json:"compactor_blocks_retention_period,omitempty"`
+	// The networks that no webhook of an AlertReceiver reaches. Mimir's own list
+	// of private networks takes no exceptions, so it is off where the
+	// administrator allows one; the networks then have all the others.
+	ReceiversBlockPrivateAddresses bool   `json:"alertmanager_receivers_firewall_block_private_addresses"`
+	ReceiversBlockCIDRNetworks     string `json:"alertmanager_receivers_firewall_block_cidr_networks"`
 }
 
 // mimirRuntime is the runtime configuration file.
@@ -115,18 +125,42 @@ func derefInt64(p *int64) int64 {
 }
 
 // RuntimeConfig renders Mimir's runtime configuration for these tenants:
-// one entry per tenant with managed monitoring; keys are sorted, so the
-// same tenants give the same bytes.
-func RuntimeConfig(tenants []kurnikv1.Tenant) ([]byte, error) {
+// one entry per tenant; keys are sorted, so the
+// same tenants give the same bytes. Webhooks for alerts reach allow, and never
+// own. A tenant without managed monitoring, such as one being deleted, gets
+// only these networks: Mimir may still have its Alertmanager configuration.
+func RuntimeConfig(tenants []kurnikv1.Tenant, allow, own []netip.Prefix) ([]byte, error) {
+	nets := webhookNetworks(allow, own)
 	rt := mimirRuntime{Overrides: map[string]mimirLimits{}}
 	for i := range tenants {
 		t := &tenants[i]
-		if MonitoringEnabled(t) {
-			rt.Overrides[MonitoringTenantID(t)] = limitsOf(t.Spec.Quota.Metrics)
+		if t.UID == "" {
+			continue
 		}
+		var l mimirLimits
+		if MonitoringEnabled(t) {
+			l = limitsOf(t.Spec.Quota.Metrics)
+		}
+		l.ReceiversBlockPrivateAddresses = len(allow) == 0
+		l.ReceiversBlockCIDRNetworks = nets
+		rt.Overrides[MonitoringTenantID(t)] = l
 	}
 	return yaml.Marshal(rt)
 }
+
+// webhookNetworks are the networks webhooks may not reach, as Mimir takes them.
+func webhookNetworks(allow, own []netip.Prefix) string {
+	blocks := monitoring.WebhookBlocks(allow, own)
+	nets := make([]string, len(blocks))
+	for i := range blocks {
+		nets[i] = blocks[i].String()
+	}
+	return strings.Join(nets, ",")
+}
+
+// limitsResync picks up a new network of Services, which are not watched:
+// Kubernetes before 1.33 does not have them as objects.
+const limitsResync = 10 * time.Minute
 
 // MonitoringLimitsReconciler writes every tenant's metrics quota into
 // Mimir's runtime configuration.
@@ -153,7 +187,19 @@ func (r *MonitoringLimitsReconciler) Reconcile(ctx context.Context, _ ctrl.Reque
 	if err := r.List(ctx, &tenants); err != nil {
 		return ctrl.Result{}, err
 	}
-	conf, err := RuntimeConfig(tenants.Items)
+	settings, err := AlertingSettings(ctx, r.Client)
+	if errors.Is(err, ErrAlertingSettings) {
+		// What could be read is used; networks that do not parse are not
+		// allowed. AlertReceiverReconciler tells the tenants.
+		ctrl.LoggerFrom(ctx).Error(err, "the settings for alerts")
+	} else if err != nil {
+		return ctrl.Result{}, err
+	}
+	own, _, err := platformNetworks(ctx, r.Client)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	conf, err := RuntimeConfig(tenants.Items, settings.WebhookAllow, own)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -169,7 +215,7 @@ func (r *MonitoringLimitsReconciler) Reconcile(ctx context.Context, _ ctrl.Reque
 	if apierrors.IsNotFound(err) {
 		return ctrl.Result{}, nil // the namespace went away meanwhile
 	}
-	return ctrl.Result{}, err
+	return ctrl.Result{RequeueAfter: limitsResync}, err
 }
 
 // monitoringKey is the one request this reconciler works on.
@@ -181,7 +227,8 @@ func (r *MonitoringLimitsReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return []ctrl.Request{monitoringKey}
 	})
 	isRuntime := predicate.NewPredicateFuncs(func(o client.Object) bool {
-		return o.GetNamespace() == MonitoringNamespace && o.GetName() == MimirRuntimeConfigMap
+		return o.GetNamespace() == MonitoringNamespace &&
+			(o.GetName() == MimirRuntimeConfigMap || o.GetName() == GatewayEndpointConfigMap)
 	})
 	isMonitoringNS := predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetName() == MonitoringNamespace })
 	return ctrl.NewControllerManagedBy(mgr).
@@ -191,7 +238,12 @@ func (r *MonitoringLimitsReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&kurnikv1.Tenant{}, all, builder.WithPredicates(predicate.Or[client.Object](
 			predicate.GenerationChangedPredicate{}, deletionChanged))).
 		Watches(&corev1.Namespace{}, all, builder.WithPredicates(isMonitoringNS)).
-		// Someone else's edit of the file is written over at once.
+		// What webhooks for alerts may not reach.
+		Watches(&corev1.Secret{}, all, builder.WithPredicates(isAlertingSecret)).
+		Watches(&kurnikv1.ProxmoxEnvironment{}, all, builder.WithPredicates(hostAddressesChanged)).
+		Watches(&corev1.Node{}, all, builder.WithPredicates(nodeNetworksChanged)).
+		// Someone else's edit of the file is written over at once; the gateway's
+		// address is one that webhooks may not reach.
 		Watches(&corev1.ConfigMap{}, all, builder.WithPredicates(isRuntime)).
 		Complete(r)
 }

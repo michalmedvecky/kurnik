@@ -58,7 +58,7 @@ with it. Code font only when it means the command.
 ## 2. The API
 
 - Group `kurnik.run`. Kinds are singular nouns in PascalCase
-  (`ProxmoxEnvironment`, `Tenant`, `RetainedVolume`). kurnik adds no kind for
+  (`ProxmoxEnvironment`, `Tenant`, `RetainedVolume`, `AlertReceiver`). kurnik adds no kind for
   something Cluster API already has.
 - Fields are camelCase. An acronym keeps one case, as in Kubernetes: lower
   at the start of a name, upper inside it (`vmidRange`, `dnsServers`,

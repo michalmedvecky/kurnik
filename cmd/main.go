@@ -262,6 +262,12 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "monitoring-data")
 		os.Exit(1)
 	}
+	if err := (&controller.AlertReceiverReconciler{
+		Client: mgr.GetClient(), Mimir: &monitoring.Mimir{URL: mimirURL, HTTP: &http.Client{Timeout: 30 * time.Second}},
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "alert-receiver")
+		os.Exit(1)
+	}
 	if err := mgr.Add(&controller.MonitoringExporter{
 		Client: mgr.GetClient(), Mimir: &monitoring.Mimir{URL: mimirURL, HTTP: &http.Client{Timeout: 30 * time.Second}},
 	}); err != nil {
@@ -335,6 +341,8 @@ func main() {
 			&webhook.Admission{Handler: kwebhook.ClusterParts{Reader: mgr.GetAPIReader()}})
 		mgr.GetWebhookServer().Register("/validate-cluster-delete",
 			&webhook.Admission{Handler: kwebhook.ClusterDelete{Retained: controller.NewRetainedVolumes(mgr.GetAPIReader()).Of}})
+		mgr.GetWebhookServer().Register("/validate-alert-receiver",
+			&webhook.Admission{Handler: kwebhook.AlertReceiver{Reader: mgr.GetAPIReader()}})
 	}
 	_ = admission.Allowed
 	// +kubebuilder:scaffold:builder

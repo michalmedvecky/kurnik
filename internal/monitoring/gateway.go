@@ -37,8 +37,8 @@ import (
 const (
 	// RoleWrite may only send metrics: a workload cluster's collector.
 	RoleWrite = "write"
-	// RoleRead may query and manage its tenant's rules and Alertmanager
-	// configuration: the console's read proxy.
+	// RoleRead may query and manage its tenant's rules: the console's read
+	// proxy.
 	RoleRead = "read"
 )
 
@@ -109,8 +109,9 @@ var routes = []route{
 	// The tenant's own rule groups.
 	{regexp.MustCompile(`^/prometheus/config/v1/rules(/[^/]+(/[^/]+)?)?$`),
 		[]string{http.MethodGet, http.MethodPost, http.MethodDelete}, []string{RoleRead}},
-	// The tenant's Alertmanager configuration.
-	{regexp.MustCompile(`^/api/v1/alerts$`), []string{http.MethodGet, http.MethodPost, http.MethodDelete}, []string{RoleRead}},
+	// Not the tenant's Alertmanager configuration (/api/v1/alerts): it holds the
+	// installation's mail password, and whoever writes it can name a mail server
+	// at any address (decision 0047).
 }
 
 // badPath matches what the gateway refuses before routing: encoded

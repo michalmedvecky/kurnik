@@ -14,6 +14,7 @@ that read the API (version, routing, quota) follow once those pass.
 | `credentials-namespace` | `ProxmoxCluster`, `ProxmoxClusterTemplate`, `ProxmoxMachine`, `ProxmoxMachineTemplate` | every namespace; platform controllers exempt | Refuses a `credentialsRef` that names another namespace, and on a template any namespace: Cluster API copies a template into each cluster's namespace. CAPMOX follows such a reference (spike S3a, learned 3), so it would let one tenant provision with another's token. Every namespace is checked, so a class template in `kurnik-system` is too. |
 | `cluster-parts` | deletion of anything in the Cluster API groups (`cluster`, `infrastructure`, `controlplane`, `bootstrap`, `ipam`) | every namespace; platform and Kubernetes controllers exempt | Refuses deleting a part of a Cluster (by label `cluster.x-k8s.io/cluster-name` or owner reference) while the Cluster is not being deleted: a ProxmoxCluster deleted by hand stays Terminating under a running cluster. Allowed: the Cluster itself, parts of a Cluster that is gone or being deleted, objects marked by `clusterctl move`, and objects an administrator annotated `kurnik.run/allow-part-delete: "true"` (for example a Machine to replace a node). |
 | `cluster-delete` | deletion of a `Cluster` | tenant namespaces; platform controllers exempt, namespace deletion is not | Refuses deleting a cluster that has volumes with reclaim policy `Retain`: they stay, take quota and keep a controller VMID, so the owner agrees first. It asks the cluster's API server at that moment, for at most 8 seconds; without an answer it refuses too. Allowed: clusters never granted, or whose API never came up; clusters whose owner set `kurnik.run/allow-delete-with-retained-volumes: "true"`; objects marked by `clusterctl move`. |
+| `alert-receiver` | `AlertReceiver` | tenant namespaces | Refuses a receiver to which no alert would be sent: e-mail without the installation's mail server, a webhook that is not https or names a private IP address, and more than 10 per tenant (decision 0047). A change that leaves `spec` alone always passes. |
 
 For `cluster-parts`, matchConditions also send only parts of a Cluster, so
 deleting anything else never waits on the operator, and Kubernetes' own
@@ -49,6 +50,7 @@ A cluster autoscaler must not run as an exempt account: the check on
 | `[PartOfCluster]` | Deleting a part of a running Cluster; delete the Cluster instead. |
 | `[RetainedVolumes]` | Deleting a cluster that has volumes with reclaim policy `Retain`, without the owner's annotation. |
 | `[VolumesUnknown]` | The same when the cluster's API does not say which volumes it has. |
+| `[TooManyAlertReceivers]`, `[MailServerMissing]`, `[WebhookAddressNotAllowed]` | See `alert-receiver` above. |
 | `[ForeignCredentials]` | A `credentialsRef.namespace` other than the object's own. |
 
 ## Fuzz tests
