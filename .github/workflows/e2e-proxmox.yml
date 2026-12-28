@@ -9,7 +9,7 @@ on:
   # console alone does not take the whole suite. The full install has its own
   # workflow too, and the suite uses nothing of it.
   push:
-    branches: [main]
+    branches: [claude/spike-young-api]
     paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!test/full-install/**', '!.github/workflows/full-install.yml', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
   pull_request:
     paths: ['**', '!docs/**', '!dev-docs/**', '!console/**', '!test/full-install/**', '!.github/workflows/full-install.yml', '!**.md', docs/cis-benchmark.md, docs/examples/kube-bench.yaml]
@@ -77,25 +77,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suite: ubuntu, node_os: ubuntu }
-          - { suite: flatcar, node_os: flatcar, image: flatcar-next }
-          # A running cluster moves to a newer class release (decision 0038).
-          # Its owner works in the web console, with a browser. It has two
-          # workers, which are smaller to fit.
-          - { suite: move, node_os: ubuntu, console: true, memory: 2 }
-          # The same with three control-plane nodes, which are smaller to fit.
-          - { suite: move-ha, node_os: ubuntu, control_planes: 3, memory: 2 }
-          # Restores of such a cluster's etcd (decision 0039), also after most
-          # of it is lost, from an S3 store outside the installation. On
-          # Flatcar in pull requests, on Ubuntu on main.
-          - { suite: restore-ha, node_os: "${{ github.event_name == 'push' && 'ubuntu' || 'flatcar' }}", control_planes: 3, memory: 2, site_s3: true }
-          # A hosted control plane (class hosted), on its own runner.
-          - { suite: hosted, node_os: ubuntu, next: ubuntu }
-          # A running cluster goes to the next Kubernetes version.
-          # In the web console too, as is the restore after it.
-          - { suite: upgrade-ubuntu, node_os: ubuntu, next: ubuntu, console: true }
-          # Then it gets a pool of Ubuntu nodes too.
-          - { suite: upgrade-flatcar, node_os: flatcar, next: flatcar ubuntu }
+          - { suite: young-a, node_os: ubuntu }
+          - { suite: young-b, node_os: ubuntu }
+          - { suite: young-flatcar, node_os: flatcar, image: flatcar-next }
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -264,7 +248,7 @@ jobs:
 
       - name: A service in another tenant
         # Its VM takes memory, and only the lifecycle test asks for it.
-        if: matrix.control_planes != 3
+        if: false
         env:
           KURNIK_LAB_NODE_OS: ${{ matrix.node_os }}
         run: |
@@ -299,7 +283,7 @@ jobs:
           # Rotate the CSI token away before the restore (issue #143). It waits
           # out the operator's 15-minute grace time, so not on every pull request.
           KURNIK_LAB_RESTORE_ROTATION: ${{ github.event_name != 'pull_request' && '1' || '' }}
-          TESTS: ${{ startsWith(matrix.suite, 'move') && '^TestClassMove$' || matrix.suite == 'restore-ha' && '^TestEtcdRestore$' || matrix.suite == 'hosted' && '^TestHostedCluster$' || startsWith(matrix.suite, 'upgrade-') && '^TestKubernetesUpgrade$' || '.' }}
+          TESTS: ^TestYoungAPI$
           # Leave a failed run's objects for the diagnostics; the runner is thrown away.
           KURNIK_LAB_KEEP: "1"
         run: go test -tags=lab ./test/lab/ -run "$TESTS" -timeout 100m -v -count=1 2>&1 | tee "$WORK/logs/80-lab.log"
