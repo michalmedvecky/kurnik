@@ -22,6 +22,8 @@ this folder: if they have to read code, the page is wrong.
   of the version replaces the nodes, for every kind of cluster.
 - [Sizing managed monitoring](monitoring-sizing.md): series, memory, disk and
   object store for managed monitoring.
+- [Alerts by e-mail, Slack or webhook](alerts.md): send a tenant's alerts
+  somewhere, and what the administrator sets for it.
 - [Flatcar nodes](flatcar.md): nodes on an operating system that is replaced,
   never patched, instead of Ubuntu.
 - [Backing up and restoring the management cluster](backup.md): encrypted
