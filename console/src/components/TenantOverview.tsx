@@ -35,8 +35,15 @@ import {
   workerCountLabel,
 } from '../lib/clusterState';
 import { clusterReserved, usageRows } from '../lib/quota';
-import { CapiCluster, EtcdSnapshot, RetainedVolume, Tenant } from '../resources/kubeObjects';
+import {
+  AlertReceiver,
+  CapiCluster,
+  EtcdSnapshot,
+  RetainedVolume,
+  Tenant,
+} from '../resources/kubeObjects';
 import { ClusterObject, TenantObject } from '../resources/types';
+import { AlertReceiversSection } from './AlertReceivers';
 import { TenantAlertsSection } from './Alerts';
 import { TenantBackupsSection } from './Backups';
 import { ConditionAlert, PhaseLabel, ReasonAlert, UsageBar } from './common';
@@ -167,7 +174,7 @@ export function TenantOverviewView({
   tenant: TenantObject;
   clusters: ClusterObject[] | null;
   clustersError?: string | null;
-  /** The section with the tenant's alerts. */
+  /** The sections with the tenant's alerts and where they are sent. */
   alerts?: ReactNode;
   /** The section with the volumes that outlived their cluster. */
   volumes?: ReactNode;
@@ -233,6 +240,7 @@ export function TenantOverview({ name }: { name: string }) {
 function TenantClusters({ tenant, namespace }: { tenant: TenantObject; namespace: string }) {
   const { t } = useTranslation();
   const [clusters, error] = CapiCluster.useList({ namespace });
+  const [receivers, receiversError] = AlertReceiver.useList({ namespace });
   const [volumes, volumesError] = RetainedVolume.useList({ namespace });
   const [snapshots, snapshotsError] = EtcdSnapshot.useList({ namespace });
   return (
@@ -240,7 +248,16 @@ function TenantClusters({ tenant, namespace }: { tenant: TenantObject; namespace
       tenant={tenant}
       clusters={clusters?.map(c => c.jsonData) ?? null}
       clustersError={error ? t('Could not read the clusters.') : null}
-      alerts={<TenantAlertsSection tenant={tenant.metadata.name} namespace={namespace} />}
+      alerts={
+        <>
+          <TenantAlertsSection tenant={tenant.metadata.name} namespace={namespace} />
+          <AlertReceiversSection
+            namespace={namespace}
+            receivers={receivers?.map(r => r.jsonData) ?? null}
+            error={receiversError ? t('Could not read where alerts are sent.') : null}
+          />
+        </>
+      }
       volumes={
         <RetainedVolumesSection
           volumes={volumes?.map(v => v.jsonData) ?? null}

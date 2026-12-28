@@ -8,6 +8,11 @@ are sent, with an `AlertReceiver`.
 
 ## Send your alerts somewhere
 
+In the console, open your tenant and press **Send alerts somewhere** under
+**Where alerts are sent**. Fill in who or what is to get them; the console says
+whether the platform accepts it. Then press **Send a test** and see that it
+arrives. The rest of this section does the same with files.
+
 By e-mail, for the tenant `team-a`:
 
 ```yaml

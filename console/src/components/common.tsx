@@ -76,6 +76,16 @@ export function reasonTitle(t: T, reason: string): string | null {
       return t('This cluster has volumes marked to be kept');
     case 'VolumesUnknown':
       return t('Nobody knows whether this cluster has volumes to keep');
+    case 'MailServerMissing':
+      return t('This installation sends no e-mail');
+    case 'WebhookAddressNotAllowed':
+      return t('Webhooks must not go to this address');
+    case 'TooManyAlertReceivers':
+      return t('Too many places to send alerts to');
+    case 'MonitoringOff':
+      return t('Managed monitoring is off for this tenant');
+    case 'AlertingSettingsInvalid':
+      return t('The settings of the installation have a mistake');
     default:
       return null;
   }

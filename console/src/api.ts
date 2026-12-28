@@ -19,10 +19,19 @@
 
 import { ApiProxy, Utils } from '@kinvolk/headlamp-plugin/lib';
 import { useEffect, useState } from 'react';
+import { annotationTestAlert } from './lib/alertReceivers';
 import { FiringAlert, firingAlerts, hasSeries, metricsPath, reportingPath } from './lib/alerts';
 import { annotationDeleteRetained } from './lib/deleteCluster';
 import { annotationRestoreConfirm, annotationRestoreSnapshot } from './lib/etcdRestore';
-import { LoadKind, loadPath, LoadPoint, loadPoints, volumesPath, VolumeUse, volumeUses } from './lib/load';
+import {
+  LoadKind,
+  loadPath,
+  LoadPoint,
+  loadPoints,
+  volumesPath,
+  VolumeUse,
+  volumeUses,
+} from './lib/load';
 import { apiErrorMessage, parseWarningHeader } from './lib/reasons';
 import {
   adminReviewRequest,
@@ -31,7 +40,7 @@ import {
   rulesReviewRequest,
   Viewer,
 } from './lib/whoami';
-import { Quota } from './resources/types';
+import { AlertReceiverObject, Quota } from './resources/types';
 
 function post(path: string, body: object) {
   return ApiProxy.request(path, {
@@ -427,6 +436,47 @@ export function deleteRetainedVolume(
       kind: 'DeleteOptions',
       preconditions: { uid: seen.uid, resourceVersion: seen.resourceVersion },
     }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function alertReceiverPath(namespace: string, name: string): string {
+  return (
+    `/apis/kurnik.run/v1alpha1/namespaces/${encodeURIComponent(namespace)}/alertreceivers` +
+    (name && `/${encodeURIComponent(name)}`)
+  );
+}
+
+/** Adds a place that the tenant's alerts are sent to. */
+export function createAlertReceiver(
+  receiver: AlertReceiverObject,
+  dryRun: boolean
+): Promise<AdmissionAnswer> {
+  const path = alertReceiverPath(receiver.metadata.namespace ?? '', '');
+  return admission(path + (dryRun ? '?dryRun=All' : ''), {
+    method: 'POST',
+    body: JSON.stringify(receiver),
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+/** Asks the platform to send a test alert there; the status then says what became of it. */
+export function askTestAlert(namespace: string, name: string): Promise<AdmissionAnswer> {
+  return admission(alertReceiverPath(namespace, name), {
+    method: 'PATCH',
+    body: JSON.stringify({
+      metadata: { annotations: { [annotationTestAlert]: new Date().toISOString() } },
+    }),
+    headers: { 'Content-Type': 'application/merge-patch+json' },
+  });
+}
+
+/** Deletes the receiver the user saw, not a later one of its name. */
+export function deleteAlertReceiver(receiver: AlertReceiverObject): Promise<AdmissionAnswer> {
+  const { name, namespace = '', uid } = receiver.metadata;
+  return admission(alertReceiverPath(namespace, name), {
+    method: 'DELETE',
+    body: JSON.stringify({ apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid } }),
     headers: { 'Content-Type': 'application/json' },
   });
 }

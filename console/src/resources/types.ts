@@ -137,6 +137,26 @@ export interface RetainedVolumeObject {
   };
 }
 
+export interface AlertReceiverSpec {
+  minSeverity?: 'warning' | 'critical';
+  /** One of email and webhook is set. */
+  email?: { to: string[] };
+  webhook?: { url: string; format: 'slack' | 'json' };
+}
+
+/** One place that a tenant's alerts are sent to (decision 0047). */
+export interface AlertReceiverObject {
+  apiVersion?: string;
+  kind?: string;
+  metadata: ObjectMeta;
+  spec: AlertReceiverSpec;
+  status?: {
+    conditions?: Condition[];
+    /** The request of the last test alert that ended. */
+    lastTest?: string;
+  };
+}
+
 /** A stored snapshot of a cluster's etcd (decision 0039); read only. */
 export interface EtcdSnapshotObject {
   apiVersion?: string;
