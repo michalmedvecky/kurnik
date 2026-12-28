@@ -369,6 +369,24 @@ spec:
 			t.Errorf("the API of the new cluster did not answer for %s", s.lasted().Round(time.Second))
 		}
 	}
+	// Most replacements are too short for that limit, so look at the pod too:
+	// kubeadm init makes cluster-info through kube-vip's address, so a kube-vip
+	// that started later is not the one that served init, unless its container
+	// was restarted in place.
+	info, _ := wl("", "-n", "kube-public", "get", "configmap", "cluster-info", "-o", "jsonpath={.metadata.creationTimestamp}")
+	vips, _ := wl("", "-n", "kube-system", "get", "pods", "-o",
+		`jsonpath={range .items[*].status.containerStatuses[?(@.name=="kube-vip")]}{.restartCount} {.state.running.startedAt}{"\n"}{end}`)
+	initAt, infoErr := time.Parse(time.RFC3339, info)
+	restarts, startedAt, _ := strings.Cut(strings.TrimSpace(vips), " ")
+	if controlPlanes(t) == 1 {
+		vipAt, err := time.Parse(time.RFC3339, startedAt)
+		switch {
+		case infoErr != nil || err != nil:
+			t.Errorf("cannot tell when kube-vip started: cluster-info %q, kube-vip %q", info, vips)
+		case restarts == "0" && vipAt.After(initAt):
+			t.Errorf("kube-vip was replaced after kubeadm init: it started at %s, init made cluster-info at %s", startedAt, info)
+		}
+	}
 
 	l.gitOpsCheck(tenantFile, "tenant/"+l.tenant)
 	l.gitOpsCheck(l.clusterFile("app", 1), "-n", l.ns, "cluster/app")
