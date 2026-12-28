@@ -64,7 +64,7 @@ const (
 	oldestClass = "standard-v0.1.0"
 	// The newest release that takes clusters of the oldest one.
 	oldestMovesTo = "standard-v0.6.0"
-	newestClass   = "standard-v0.8.0"
+	newestClass   = "standard-v0.9.0"
 	upgradeRecord = "kurnik-lab-upgrade"
 	upgradeName   = "old"
 )
