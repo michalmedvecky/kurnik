@@ -91,8 +91,9 @@ status:
 - **Flood.** Per tenant at most one notification in 10 seconds on average
   (`alertmanager_notification_rate_limit`), and alerts are grouped by cluster
   and rule. Resolved alerts are sent too.
-- **Is it working?** The console has a button that sends a test alert. Failures
-  of Mimir to deliver appear in the condition `Delivered`.
+- **Is it working?** The console has a button that sends a test alert. How a
+  failed delivery gets into the object's conditions is to be worked out: Mimir
+  counts failures per tenant and kind of receiver, not per receiver.
 - **Console.** A section on the tenant's page: list, add, test, delete, with a
   dry run first, as everywhere.
 
