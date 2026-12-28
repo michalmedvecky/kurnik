@@ -95,6 +95,9 @@ limits:
   ruler_max_rules_per_rule_group: 50
   alertmanager_max_config_size_bytes: 1048576
   alertmanager_max_alerts_count: 1000
+  # The operator sets these for each tenant, with more networks (decision
+  # 0047); this is for the moments before it did.
+  alertmanager_receivers_firewall_block_private_addresses: true
   # The platform's default alerts live in this rule namespace of every
   # tenant; tenants can read but not change it. The gateway drops the
   # header that would override this.

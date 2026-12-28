@@ -33,6 +33,10 @@ webhooks:
       request.userInfo.username.startsWith('system:serviceaccount:caaph-') ||
       request.userInfo.username.startsWith('system:serviceaccount:kamaji-system:') ||
       request.userInfo.username.startsWith('system:serviceaccount:kurnik-system:'))
+- name: alert-receiver.kurnik.run
+  namespaceSelector:
+    matchExpressions:
+    - { key: kurnik.run/tenant, operator: Exists }
 # Deleting a whole Cluster. Kubernetes' own namespace deletion is not exempt:
 # it would take the volumes as well.
 - name: cluster-delete.kurnik.run

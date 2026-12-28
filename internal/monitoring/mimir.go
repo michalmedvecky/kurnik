@@ -34,6 +34,9 @@ import (
 // the platform's rules; Mimir protects it (ruler_protected_namespaces).
 const PlatformRuleNamespace = "kurnik-platform"
 
+// pathAlertmanagerConfig is a tenant's Alertmanager configuration.
+const pathAlertmanagerConfig = "/api/v1/alerts"
+
 // platformRules is the rule group the platform keeps in every tenant's
 // PlatformRuleNamespace.
 //
@@ -89,7 +92,7 @@ func (m *Mimir) DeleteTenant(ctx context.Context, tenant string) error {
 		}
 	}
 	steps := []struct{ method, path, what string }{
-		{http.MethodDelete, "/api/v1/alerts", "the Alertmanager configuration"},
+		{http.MethodDelete, pathAlertmanagerConfig, "the Alertmanager configuration"},
 		{http.MethodPost, "/compactor/delete_tenant", "the blocks"},
 	}
 	for _, s := range steps {
@@ -161,6 +164,42 @@ func (m *Mimir) DeletePlatformRules(ctx context.Context, tenant string) error {
 	}
 	if code != http.StatusAccepted && code != http.StatusOK && code != http.StatusNotFound {
 		return fmt.Errorf("deleting the platform rules of %s: %d %s", tenant, code, short(body))
+	}
+	return nil
+}
+
+// SetAlertmanagerConfig writes the tenant's Alertmanager configuration. It can
+// be repeated.
+func (m *Mimir) SetAlertmanagerConfig(ctx context.Context, tenant string, config []byte) error {
+	if tenant == "" {
+		return errors.New("no tenant")
+	}
+	body, err := yaml.Marshal(map[string]string{"alertmanager_config": string(config)})
+	if err != nil {
+		return err
+	}
+	code, out, err := m.send(ctx, http.MethodPost, pathAlertmanagerConfig, tenant, body, "application/yaml")
+	if err != nil {
+		return err
+	}
+	if code != http.StatusCreated && code != http.StatusOK {
+		return fmt.Errorf("writing the Alertmanager configuration of %s: %d %s", tenant, code, short(out))
+	}
+	return nil
+}
+
+// DeleteAlertmanagerConfig takes the tenant back to the configuration that
+// sends alerts nowhere. It can be repeated.
+func (m *Mimir) DeleteAlertmanagerConfig(ctx context.Context, tenant string) error {
+	if tenant == "" {
+		return errors.New("no tenant")
+	}
+	code, out, err := m.do(ctx, http.MethodDelete, pathAlertmanagerConfig, tenant)
+	if err != nil {
+		return err
+	}
+	if code != http.StatusOK && code != http.StatusAccepted && code != http.StatusNotFound {
+		return fmt.Errorf("deleting the Alertmanager configuration of %s: %d %s", tenant, code, short(out))
 	}
 	return nil
 }

@@ -49,7 +49,7 @@ func TestRuntimeConfig(t *testing.T) {
 		*metricsTenant("unset", "u5", nil, nil, nil),
 		*gone,
 	}
-	b, err := RuntimeConfig(tenants)
+	b, err := RuntimeConfig(tenants, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,12 +67,14 @@ func TestRuntimeConfig(t *testing.T) {
 		t.Fatalf("overrides %v, want only %v: a tenant with no series quota, or being deleted, gets none", rt.Overrides, want)
 	}
 	for id, l := range want {
+		l.ReceiversBlockPrivateAddresses = true
+		l.ReceiversBlockCIDRNetworks = rt.Overrides[id].ReceiversBlockCIDRNetworks // TestWebhookBlocks
 		if rt.Overrides[id] != l {
 			t.Errorf("%s: %+v, want %+v", id, rt.Overrides[id], l)
 		}
 	}
 	// Stable: the same tenants in another order give the same bytes.
-	again, _ := RuntimeConfig([]kurnikv1.Tenant{tenants[1], tenants[0], tenants[2], tenants[3], tenants[4]})
+	again, _ := RuntimeConfig([]kurnikv1.Tenant{tenants[1], tenants[0], tenants[2], tenants[3], tenants[4]}, nil, nil)
 	if string(again) != string(b) {
 		t.Errorf("not stable:\n%s\n%s", b, again)
 	}
@@ -105,7 +107,7 @@ func TestMonitoringLimitsReconcile(t *testing.T) {
 	if err := cl.Get(ctx, client.ObjectKeyFromObject(hand), &cm); err != nil {
 		t.Fatal(err)
 	}
-	want, _ := RuntimeConfig([]kurnikv1.Tenant{*a})
+	want, _ := RuntimeConfig([]kurnikv1.Tenant{*a}, nil, nil)
 	if cm.Data[KeyMimirRuntime] != string(want) {
 		t.Errorf("runtime configuration:\n%s\nwant:\n%s", cm.Data[KeyMimirRuntime], want)
 	}

@@ -125,6 +125,11 @@ type ProxmoxEnvironmentStatus struct {
 	// administrators; it names no tenant.
 	// +optional
 	NodeResources []NodeResources `json:"nodeResources,omitempty"`
+	// hostAddresses are the addresses of the Proxmox hosts and of the API
+	// endpoints, as networks of one address. Nothing that a tenant names may
+	// reach them.
+	// +optional
+	HostAddresses []string `json:"hostAddresses,omitempty"`
 }
 
 // NodeResources is one Proxmox node's capacity and allocation.

@@ -249,6 +249,14 @@ spec:
                   - type
                   type: object
                 type: array
+              hostAddresses:
+                description: |-
+                  hostAddresses are the addresses of the Proxmox hosts and of the API
+                  endpoints, as networks of one address. Nothing that a tenant names may
+                  reach them.
+                items:
+                  type: string
+                type: array
               nodeResources:
                 description: |-
                   NodeResources is the capacity of each node and what this

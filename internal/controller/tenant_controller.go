@@ -682,6 +682,9 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 			// data; the status is the operator's.
 			{APIGroups: []string{kurnikv1.GroupVersion.Group}, Resources: []string{resourceRetainedVolumes},
 				Verbs: append(slices.Clone(read), verbUpdate, "patch", "delete")},
+			// Where the tenant's alerts are sent (decision 0047).
+			{APIGroups: []string{kurnikv1.GroupVersion.Group}, Resources: []string{"alertreceivers"},
+				Verbs: append(slices.Clone(read), "create", verbUpdate, "patch", "delete")},
 		}
 		return nil
 	}); err != nil {

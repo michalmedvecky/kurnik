@@ -71,12 +71,24 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			fmt.Sprintf("Node capacity could not be read from %s, so status.nodeResources is from an earlier read: %v. "+
 				"Check that the platform token may read /cluster/resources.", env.Spec.Endpoint.URLs[0], err))
 	}
+	if addrs, err := proxmoxAddresses(ctx, px, &env); err == nil {
+		env.Status.HostAddresses = addrs
+		setCond(&env.Status.Conditions, env.Generation, ConditionHostAddressesRead, true, "Read", "")
+	} else {
+		setCond(&env.Status.Conditions, env.Generation, ConditionHostAddressesRead, false, "ReadFailed",
+			fmt.Sprintf("The addresses of the Proxmox hosts could not be read, so status.hostAddresses is from an earlier "+
+				"read: %v. Webhooks for alerts may not reach these addresses, so without any the operator sends no alerts "+
+				"to webhooks. Check that the platform token may read /cluster/status and the nodes' network.", err))
+	}
 	checkFirewall(ctx, px, &env)
 	checkPackages(ctx, px, &env, nodes)
 	setCond(&env.Status.Conditions, env.Generation, "CredentialsValid", true, "Valid", "")
 	setCond(&env.Status.Conditions, env.Generation, "Ready", true, "Ready", "")
 	return ctrl.Result{RequeueAfter: 5 * time.Minute}, r.Status().Update(ctx, &env)
 }
+
+// ConditionHostAddressesRead says whether status.hostAddresses is current.
+const ConditionHostAddressesRead = "HostAddressesRead"
 
 // ConditionFirewallOn says whether Proxmox enforces the VM firewall rules
 // that keep tenants apart (decision 0023).
