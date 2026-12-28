@@ -42,7 +42,7 @@ const (
 
 // EmailAddress is one plain address, without a name.
 // +kubebuilder:validation:MaxLength=254
-// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_][A-Za-z0-9_%+-]*(\.[A-Za-z0-9_%+-]+)*@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$`
+// +kubebuilder:validation:XValidation:rule=`self.matches(r'^[A-Za-z0-9_][A-Za-z0-9_%+-]*(\.[A-Za-z0-9_%+-]+)*@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$')`,message="give plain e-mail addresses, such as ops@example.com"
 type EmailAddress string
 
 // EmailReceiver gets alerts by e-mail, through the installation's mail server.
@@ -60,7 +60,7 @@ type WebhookReceiver struct {
 	// may read this object can use it. It must be on the internet, or in a
 	// network that the platform's administrator allows.
 	// +kubebuilder:validation:MaxLength=2048
-	// +kubebuilder:validation:Pattern=`^https://[^\s{}\\]+$`
+	// +kubebuilder:validation:XValidation:rule=`self.matches(r'^https://[^\s{}\\]+$')`,message="give the whole address of the webhook, starting with https://"
 	URL string `json:"url"`
 	// format is slack for Slack and what takes its messages, such as Mattermost
 	// and Rocket.Chat, and json for Alertmanager's own webhook format.

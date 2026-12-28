@@ -217,6 +217,32 @@ func TestAlertTestNotReady(t *testing.T) {
 	f.want("mail", 0, reasonTestWaiting, 0)
 }
 
+// After a restart another receiver does not take the tries of the one before for
+// its own.
+func TestAlertTestRestartOther(t *testing.T) {
+	f := newTestFixture(t, mailTo("bad", 0), mailTo("good", 0))
+	f.want("bad", 0, reasonTestSending, 1)
+	f.want("good", 0, reasonTestWaiting, 1)
+	f.r = &AlertTestReconciler{Client: f.cl, Mimir: f.m, Now: f.r.Now}
+	f.want("good", testPoll, reasonTestWaiting, 1)
+	f.want("bad", 0, reasonTestSending, 2) // goes on at once
+	f.want("good", testQuiet, reasonTestSending, 3)
+}
+
+// A value used before asks again.
+func TestAlertTestValueAgain(t *testing.T) {
+	f := newTestFixture(t, mailTo("mail", 0))
+	f.want("mail", 0, reasonTestSending, 1)
+	f.m.count["team-a_u1/email"] = monitoring.Deliveries{Total: 1}
+	f.want("mail", testPoll, reasonTestDelivered, 1)
+	a := f.get("mail")
+	a.Status.LastTest = "other"
+	if err := f.cl.Status().Update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	f.want("mail", testPause, reasonTestSending, 2)
+}
+
 func TestAlertTestChanged(t *testing.T) {
 	// After a restart it is another alert: Alertmanager does not send the
 	// same one twice.
