@@ -20,7 +20,7 @@ its images by digest. Set `standard-v0.8.0` adds MetalLB, whose speakers announc
 the addresses in place of Cilium. Two charts belong together: `kurnik-metallb`
 with the speakers, from our own manifest because MetalLB's chart cannot leave out
 its webhook (decision 0043), and `kurnik-loadbalancer` with the pool, which in a cluster that comes from an older set waits until the speakers run
-before it takes Cilium's announcement policy away.
+before it takes Cilium's announcement policy away. Set `standard-v0.9.0` is the same as `standard-v0.8.0`.
 Set `hosted-v0.5.0` adds the chart `kurnik-api-endpoint`, the endpoint of the Service
 `default/kubernetes`.
 A released set never changes

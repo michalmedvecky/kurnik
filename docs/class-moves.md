@@ -68,7 +68,7 @@ because the move makes every pod again:
   identity provider also gets its present settings; if the tenant has a client ID
   of its own by now, owners need a [new kubeconfig](poc-quickstart.md#one-client-id-per-tenant).
 
-### Moving to `standard-v0.8.0`
+### Moving to `standard-v0.8.0` or newer
 
 What the section above says holds here too. `LoadBalancer` addresses stay the
 same; MetalLB announces them from then on, instead of Cilium. Look at
@@ -84,6 +84,10 @@ this before you move:
 From then on an address can also change its node when a worker is added, also by
 the autoscaler, not only when one goes. Open connections through that address
 break then and new ones work at once.
+
+A cluster that runs `standard-v0.8.0` gains nothing from `standard-v0.9.0`: that
+release only changes how the first control-plane node of a new or restored
+cluster starts.
 
 ## Start it
 
@@ -101,7 +105,7 @@ apply it, or:
 
 ```shell
 kubectl patch cluster web -n tenant-team-a --type=merge \
-  -p '{"spec":{"topology":{"classRef":{"name":"standard-v0.8.0"}}}}'
+  -p '{"spec":{"topology":{"classRef":{"name":"standard-v0.9.0"}}}}'
 ```
 
 Change nothing else in the same edit. If the cluster cannot move, the answer

@@ -123,6 +123,57 @@ func TestReleasedClassesUnchanged(t *testing.T) {
 	}
 }
 
+// TestStaticPodsStayAfterInit checks that no command after kubeadm changes a
+// static pod's manifest: the kubelet would replace the pod, and with kube-vip
+// the API's address goes away meanwhile (issue 274). The releases before
+// standard-v0.9.0 did so, and never change.
+func TestStaticPodsStayAfterInit(t *testing.T) {
+	old := []string{"v0.1.0", "v0.2.0", "v0.3.0", "v0.3.1", "v0.4.0", "v0.5.0", "v0.6.0", "v0.7.0", "v0.8.0"}
+	files, err := fs.Glob(Manifests, "classes/*/*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, p := range files {
+		name := strings.TrimSuffix(path.Base(p), ".yaml")
+		if release, ok := strings.CutPrefix(name, "standard-"); ok && slices.Contains(old, release) {
+			continue
+		}
+		f, err := Manifests.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dec := utilyaml.NewYAMLOrJSONDecoder(f, 4096)
+		for {
+			u := &unstructured.Unstructured{}
+			if err := dec.Decode(&u.Object); err != nil {
+				if !errors.Is(err, io.EOF) {
+					t.Errorf("%s: %v", p, err)
+				}
+				break
+			}
+			if u.GetKind() != "KubeadmControlPlaneTemplate" {
+				continue
+			}
+			commands, found, err := unstructured.NestedStringSlice(u.Object,
+				"spec", "template", "spec", "kubeadmConfigSpec", "postKubeadmCommands")
+			if err != nil || !found {
+				t.Errorf("%s: no postKubeadmCommands: %v", name, err)
+			}
+			checked++
+			for _, c := range commands {
+				if strings.Contains(c, "/etc/kubernetes/manifests") {
+					t.Errorf("%s changes a static pod after kubeadm: %s", name, c)
+				}
+			}
+		}
+		_ = f.Close()
+	}
+	if checked == 0 {
+		t.Error("no control plane was checked")
+	}
+}
+
 // TestAddressHandoverMatchesTheOperator checks that a class whose workers
 // wait for the operator before their drain comes with an add-on set that
 // keeps leaving nodes from announcing addresses, and that both use the names
