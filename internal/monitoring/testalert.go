@@ -29,11 +29,15 @@ import (
 	"time"
 )
 
+// TestAlertFor is how long a test alert fires. Until its end Alertmanager tries
+// again when it is not delivered.
+const TestAlertFor = 90 * time.Second
+
 // SendTestAlert gives the tenant's Alertmanager a test alert for one receiver.
 // Mimir reads a new configuration only after some seconds; until it has the
 // receiver, the alert goes nowhere, so it is sent again with the same id. Once
-// it went out, that changes nothing.
-func (m *Mimir) SendTestAlert(ctx context.Context, tenant, receiver, id string, now time.Time) error {
+// it went out, that changes nothing. started is when it was sent first.
+func (m *Mimir) SendTestAlert(ctx context.Context, tenant, receiver, id string, started time.Time) error {
 	if tenant == "" {
 		return errors.New("no tenant")
 	}
@@ -41,8 +45,8 @@ func (m *Mimir) SendTestAlert(ctx context.Context, tenant, receiver, id string, 
 		"labels": map[string]string{"alertname": TestAlertName, "severity": "test", labelTestReceiver: receiver, labelTest: id},
 		"annotations": map[string]string{"summary": "This is a test from kurnik: alerts are sent here by the receiver " +
 			receiver},
-		"startsAt": now.UTC().Format(time.RFC3339),
-		"endsAt":   now.Add(90 * time.Second).UTC().Format(time.RFC3339),
+		"startsAt": started.UTC().Format(time.RFC3339),
+		"endsAt":   started.Add(TestAlertFor).UTC().Format(time.RFC3339),
 	}})
 	if err != nil {
 		return err
@@ -117,9 +121,9 @@ func parseDeliveries(r io.Reader, tenant, integration string) (Deliveries, error
 		}
 		switch name {
 		case "total":
-			d.Total = int64(n)
+			d.Total += int64(n)
 		case "failed_total":
-			d.Failed = int64(n)
+			d.Failed += int64(n)
 		}
 	}
 	return d, s.Err()

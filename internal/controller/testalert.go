@@ -30,6 +30,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
@@ -40,9 +41,12 @@ const (
 	// AnnotationTestAlert on an AlertReceiver asks for a test alert. Every new
 	// value asks once; the time is a good one.
 	AnnotationTestAlert = "kurnik.run/test-alert"
+	// MaxTestAlertValue is how long its value may be.
+	MaxTestAlertValue = 64
 	// ConditionTestDelivered says what became of it.
 	ConditionTestDelivered = "TestDelivered"
 
+	reasonTestWaiting      = "Waiting"
 	reasonTestSending      = "Sending"
 	reasonTestDelivered    = "Delivered"
 	reasonTestNotDelivered = "NotDelivered"
@@ -56,40 +60,50 @@ const (
 	// testLimit ends a test of which nothing was heard. Mimir reads a new
 	// receiver within about 15 seconds.
 	testLimit = 90 * time.Second
-	// testPause is the least time from the end of a test to the next one of the
-	// receiver, so that nobody is flooded.
+	// testPause is the least time between the starts of two tests of a tenant,
+	// so that nobody is flooded.
 	testPause = time.Minute
+	// testQuiet is that time after a test that was not delivered: until then
+	// Alertmanager can still try, which would count for the next one.
+	testQuiet = monitoring.TestAlertFor + 30*time.Second
 )
 
 // MimirTests sends test alerts and counts what is delivered.
 type MimirTests interface {
-	SendTestAlert(ctx context.Context, tenant, receiver, id string, now time.Time) error
+	SendTestAlert(ctx context.Context, tenant, receiver, id string, started time.Time) error
 	Deliveries(ctx context.Context, tenant, integration string) (monitoring.Deliveries, error)
 }
 
 // AlertTestReconciler sends an AlertReceiver the test alert its owner asks for
 // with AnnotationTestAlert, and says whether it arrived. Mimir counts what it
-// delivers by tenant and kind of receiver only, so a tenant has one test of a
-// kind at a time; an alert that fires just then can still be taken for the
-// test.
+// delivers by tenant and kind of receiver only, so a tenant has one test at a
+// time; a real alert that goes out just then can still be taken for the test.
 type AlertTestReconciler struct {
 	client.Client
 	Mimir MimirTests
 	Now   func() time.Time
 
 	mu sync.Mutex
-	// running are the tests under way, by tenant and kind. After a restart of
-	// the operator a test starts again.
-	running map[string]*alertTest
+	// tests has the last test of each tenant, under way or done. It outlives
+	// the receiver, so making it again does not make the next test sooner.
+	// After a restart of the operator a test starts again, as a new alert.
+	tests map[string]*alertTest
 }
 
+// alertTest is one test. Another request, or another address, is another test.
 type alertTest struct {
-	uid     types.UID
-	request string
+	uid        types.UID
+	generation int64
+	request    string
+
+	id      string
 	started time.Time
-	before  monitoring.Deliveries
+	before  *monitoring.Deliveries
 	// failing is when the first failed delivery was seen.
 	failing time.Time
+	// next is when another test may start.
+	next time.Time
+	done bool
 }
 
 // Reconcile starts a test or looks at the one under way.
@@ -98,78 +112,94 @@ func (r *AlertTestReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err := r.Get(ctx, req.NamespacedName, &a); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	request := a.Annotations[AnnotationTestAlert]
-	if request == "" || request == a.Status.LastTest || !a.DeletionTimestamp.IsZero() {
+	if !a.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
-	now := r.Now()
-	last := meta.FindStatusCondition(a.Status.Conditions, ConditionTestDelivered)
-	if last != nil && last.Status != metav1.ConditionUnknown {
-		if wait := last.LastTransitionTime.Add(testPause).Sub(now); wait > 0 && wait <= testPause {
-			return ctrl.Result{RequeueAfter: wait}, nil
+	if !testAsked(&a) {
+		if testPending(&a) { // the request was taken back
+			was := a.DeepCopy()
+			meta.RemoveStatusCondition(&a.Status.Conditions, ConditionTestDelivered)
+			return ctrl.Result{}, r.patch(ctx, was, &a)
 		}
+		return ctrl.Result{}, nil
 	}
 	ready := meta.FindStatusCondition(a.Status.Conditions, conditionReady)
-	if ready == nil || ready.ObservedGeneration != a.Generation {
-		return ctrl.Result{RequeueAfter: testPoll}, nil // AlertReceiverReconciler is not there yet
+	if ready == nil || ready.ObservedGeneration != a.Generation ||
+		(!inUse(&a) && (ready.Reason == ReasonAddressCheckNotReady || ready.Reason == ReasonNotWritten)) {
+		return r.wait(ctx, &a, "The test waits until the receiver is Ready.")
 	}
 	if !inUse(&a) {
-		return ctrl.Result{}, r.finish(ctx, &a, "", request, metav1.ConditionFalse, reasonTestNotReady,
-			"No test was sent, because the receiver is not Ready. Its condition Ready says why.")
+		return ctrl.Result{}, r.end(ctx, &a, nil, metav1.ConditionFalse, reasonTestNotReady,
+			"There is no test, because the receiver is not Ready. Its condition Ready says why.")
 	}
 	tenantName, _ := tenantNameOf(a.Namespace)
 	var t kurnikv1.Tenant
 	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	id := MonitoringTenantID(&t)
+	tenant := MonitoringTenantID(&t)
+	test := r.claim(tenant, &a)
+	switch {
+	case test == nil:
+		return r.wait(ctx, &a, "The test waits for its turn: a tenant has one at a time, and at most one a minute.")
+	case test.done: // an old copy of the receiver
+		return ctrl.Result{RequeueAfter: testPoll}, nil
+	}
+	return r.look(ctx, &a, tenant, test)
+}
+
+// look sends the test, or sees what became of it.
+func (r *AlertTestReconciler) look(ctx context.Context, a *kurnikv1.AlertReceiver, tenant string, test *alertTest) (ctrl.Result, error) {
+	now := r.Now()
 	kind := monitoring.Integration(a.Spec.Email != nil, a.Spec.Webhook != nil && a.Spec.Webhook.Format == kurnikv1.WebhookSlack)
-	count, err := r.Mimir.Deliveries(ctx, id, kind)
+	count, err := r.Mimir.Deliveries(ctx, tenant, kind)
 	if err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "a test alert waits for Mimir")
-		return ctrl.Result{RequeueAfter: testPoll}, nil
 	}
-
-	key := id + "/" + kind
-	test, mine := r.claim(key, &alertTest{uid: a.UID, request: request, started: now, before: count})
-	if !mine {
-		return ctrl.Result{RequeueAfter: testPoll}, nil
-	}
-	if last == nil || last.Status != metav1.ConditionUnknown {
-		if err := r.set(ctx, &a, metav1.ConditionUnknown, reasonTestSending, "The test alert is being sent."); err != nil {
-			return ctrl.Result{}, err
+	var tried, failed int64
+	if err == nil {
+		if test.before == nil {
+			test.before = &count
 		}
+		if count.Total < test.before.Total { // Mimir restarted
+			test.before = &monitoring.Deliveries{}
+		}
+		tried, failed = count.Total-test.before.Total, count.Failed-test.before.Failed
 	}
-	if count.Total < test.before.Total { // Mimir restarted
-		test.before = monitoring.Deliveries{}
-	}
-	tried, failed := count.Total-test.before.Total, count.Failed-test.before.Failed
 	if tried > 0 && tried == failed && test.failing.IsZero() {
 		test.failing = now
 	}
 	switch {
 	case tried > failed:
-		return ctrl.Result{}, r.finish(ctx, &a, key, request, metav1.ConditionTrue, reasonTestDelivered, "The other side took the test alert.")
+		r.mu.Lock()
+		test.next = test.started.Add(testPause)
+		r.mu.Unlock()
+		return ctrl.Result{}, r.end(ctx, a, test, metav1.ConditionTrue, reasonTestDelivered, "The other side took the test alert.")
 	case !test.failing.IsZero() && now.Sub(test.failing) >= testRetries:
-		return ctrl.Result{}, r.finish(ctx, &a, key, request, metav1.ConditionFalse, reasonTestNotDelivered, notDelivered(&a))
+		return ctrl.Result{}, r.end(ctx, a, test, metav1.ConditionFalse, reasonTestNotDelivered, notDelivered(a))
 	case now.Sub(test.started) >= testLimit:
-		return ctrl.Result{}, r.finish(ctx, &a, key, request, metav1.ConditionFalse, reasonTestNotDelivered,
+		return ctrl.Result{}, r.end(ctx, a, test, metav1.ConditionFalse, reasonTestNotDelivered,
 			"The test alert was not sent in time. Try again; if this stays, tell the platform's administrator.")
 	}
-	if tried == 0 {
-		if err := r.Mimir.SendTestAlert(ctx, id, a.Name, testID(&a, request), test.started); err != nil {
+	if tried == 0 && test.before != nil {
+		if err := r.Mimir.SendTestAlert(ctx, tenant, a.Name, test.id, test.started); err != nil {
 			// Until Mimir answers; testLimit ends it.
 			ctrl.LoggerFrom(ctx).Error(err, "sending a test alert")
 		}
 	}
-	return ctrl.Result{RequeueAfter: testPoll}, nil
+	return ctrl.Result{RequeueAfter: testPoll}, r.pending(ctx, a, reasonTestSending, "The test alert is being sent.")
 }
 
-// testID tells one test from another in Alertmanager. The request is the
-// tenant's own text.
-func testID(a *kurnikv1.AlertReceiver, request string) string {
-	sum := sha256.Sum256([]byte(string(a.UID) + "/" + request))
-	return hex.EncodeToString(sum[:8])
+// testAsked says whether the receiver's owner asks for a test that did not end.
+func testAsked(a *kurnikv1.AlertReceiver) bool {
+	request := a.Annotations[AnnotationTestAlert]
+	return request != "" && request != a.Status.LastTest
+}
+
+// testPending says whether the status tells of a test that did not end.
+func testPending(a *kurnikv1.AlertReceiver) bool {
+	c := meta.FindStatusCondition(a.Status.Conditions, ConditionTestDelivered)
+	return c != nil && c.Status == metav1.ConditionUnknown
 }
 
 func notDelivered(a *kurnikv1.AlertReceiver) string {
@@ -181,53 +211,71 @@ func notDelivered(a *kurnikv1.AlertReceiver) string {
 		"signed, or is at an address that kurnik does not connect to, such as one in a private network. Check the address."
 }
 
-// claim gives the running test of a kind when it is this one, starts this one
-// when none runs, and says no to any other.
-func (r *AlertTestReconciler) claim(key string, want *alertTest) (*alertTest, bool) {
+// claim gives the tenant's test when it is the one the receiver asks for, or
+// starts that one when it may; nil while another holds it up.
+func (r *AlertTestReconciler) claim(tenant string, a *kurnikv1.AlertReceiver) *alertTest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	now := r.running[key]
-	if now != nil && now.uid == want.uid && now.request == want.request {
-		return now, true
+	request, now := a.Annotations[AnnotationTestAlert], r.Now()
+	last := r.tests[tenant]
+	if last != nil && last.uid == a.UID && last.request == request && last.generation == a.Generation {
+		return last
 	}
-	// An older one is of a receiver that is gone.
-	if now != nil && want.started.Sub(now.started) < testLimit+2*testPoll {
-		return nil, false
+	if last != nil && now.Before(last.next) {
+		return nil
 	}
-	if r.running == nil {
-		r.running = map[string]*alertTest{}
+	if r.tests == nil {
+		r.tests = map[string]*alertTest{}
 	}
-	r.running[key] = want
-	return want, true
+	for id, test := range r.tests { // of tenants that are gone, too
+		if now.After(test.next) {
+			delete(r.tests, id)
+		}
+	}
+	// The time makes it another alert than one from before a restart, which
+	// Alertmanager would not send again.
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s/%s/%d", a.UID, request, now.UnixNano()))
+	test := &alertTest{uid: a.UID, generation: a.Generation, request: request,
+		id: hex.EncodeToString(sum[:8]), started: now, next: now.Add(testQuiet)}
+	r.tests[tenant] = test
+	return test
 }
 
-func (r *AlertTestReconciler) release(key string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.running, key)
+// wait says why the test does not start yet.
+func (r *AlertTestReconciler) wait(ctx context.Context, a *kurnikv1.AlertReceiver, message string) (ctrl.Result, error) {
+	return ctrl.Result{RequeueAfter: testPoll}, r.pending(ctx, a, reasonTestWaiting, message)
 }
 
-// finish writes how the test ended, and only then lets go of it: when the write
-// fails, the next look comes to the same end.
-func (r *AlertTestReconciler) finish(ctx context.Context, a *kurnikv1.AlertReceiver, key, request string,
+func (r *AlertTestReconciler) pending(ctx context.Context, a *kurnikv1.AlertReceiver, reason, message string) error {
+	was := a.DeepCopy()
+	if !r.setTest(a, metav1.ConditionUnknown, reason, message) {
+		return nil
+	}
+	return r.patch(ctx, was, a)
+}
+
+// end writes how the test ended. It is done only then: when the write fails,
+// the next look comes to the same end.
+func (r *AlertTestReconciler) end(ctx context.Context, a *kurnikv1.AlertReceiver, test *alertTest,
 	status metav1.ConditionStatus, reason, message string) error {
 	was := a.DeepCopy()
-	a.Status.LastTest = request
-	if err := r.patch(ctx, was, a, status, reason, message); err != nil {
+	a.Status.LastTest = a.Annotations[AnnotationTestAlert]
+	r.setTest(a, status, reason, message)
+	if err := r.patch(ctx, was, a); err != nil {
 		return err
 	}
-	r.release(key)
+	if test != nil {
+		test.done = true
+	}
 	return nil
 }
 
-func (r *AlertTestReconciler) set(ctx context.Context, a *kurnikv1.AlertReceiver, status metav1.ConditionStatus, reason, message string) error {
-	return r.patch(ctx, a.DeepCopy(), a, status, reason, message)
+func (r *AlertTestReconciler) setTest(a *kurnikv1.AlertReceiver, status metav1.ConditionStatus, reason, message string) bool {
+	return meta.SetStatusCondition(&a.Status.Conditions, metav1.Condition{Type: ConditionTestDelivered, Status: status,
+		Reason: reason, Message: message, ObservedGeneration: a.Generation, LastTransitionTime: metav1.NewTime(r.Now())})
 }
 
-func (r *AlertTestReconciler) patch(ctx context.Context, was, a *kurnikv1.AlertReceiver, status metav1.ConditionStatus,
-	reason, message string) error {
-	meta.SetStatusCondition(&a.Status.Conditions, metav1.Condition{Type: ConditionTestDelivered, Status: status, Reason: reason,
-		Message: message, ObservedGeneration: a.Generation, LastTransitionTime: metav1.NewTime(r.Now())})
+func (r *AlertTestReconciler) patch(ctx context.Context, was, a *kurnikv1.AlertReceiver) error {
 	// The list of conditions is replaced as a whole, and AlertReceiverReconciler
 	// writes one too: whoever read an old object tries again.
 	err := r.Status().Patch(ctx, a, client.MergeFromWithOptions(was, client.MergeFromWithOptimisticLock{}))
@@ -244,7 +292,9 @@ func (r *AlertTestReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Status changes too: a new receiver is tested once it is in use.
 		For(&kurnikv1.AlertReceiver{}, builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
 			a, ok := o.(*kurnikv1.AlertReceiver)
-			return ok && a.Annotations[AnnotationTestAlert] != "" && a.Annotations[AnnotationTestAlert] != a.Status.LastTest
+			return ok && (testAsked(a) || testPending(a))
 		}))).
+		// One tenant's tests do not hold up another's while Mimir is slow.
+		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
 		Complete(r)
 }

@@ -331,7 +331,8 @@ func AlertmanagerConfig(tenant string, receivers []kurnikv1.AlertReceiver, m *Ma
 		c.Receivers = append(c.Receivers, out)
 
 		// Each test is a group of its own, so it is sent at once, and its end is
-		// no news. The interval also limits how long Alertmanager tries one again.
+		// no news. Within the interval Alertmanager gives up trying,
+		// and begins again while the test still fires.
 		out.Name = "test/" + r.Name
 		out.Email, out.Slack, out.Webhooks = slices.Clone(out.Email), slices.Clone(out.Slack), slices.Clone(out.Webhooks)
 		for j := range out.Email {

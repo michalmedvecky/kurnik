@@ -63,6 +63,7 @@ const (
 	ReasonAddressCheckNotReady     = "AddressCheckNotReady"
 	ReasonSettingsInvalid          = "AlertingSettingsInvalid"
 	ReasonNotWritten               = "NotWritten"
+	ReasonTestAlertInvalid         = "TestAlertInvalid"
 
 	conditionReady = "Ready"
 	reasonReady    = "Ready"

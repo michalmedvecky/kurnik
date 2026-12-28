@@ -181,14 +181,7 @@ func TestAlertmanagerConfig(t *testing.T) {
 	}
 	test := c.Route.Routes[0]
 	c.Route.Routes = c.Route.Routes[1:]
-	if test.Continue || test.Receiver != noReceiver || len(test.Routes) != 3 ||
-		!slices.Equal(test.Matchers, []string{`alertname="KurnikTestAlert"`}) ||
-		test.Routes[0].Receiver != "test/ops" || !slices.Equal(test.Routes[0].Matchers, []string{`kurnik_receiver="ops"`}) {
-		t.Errorf("route of tests: %+v", test)
-	}
-	if c.Receivers[2].Name != "test/ops" || c.Receivers[2].Email[0].SendResolved || !c.Receivers[1].Email[0].SendResolved {
-		t.Errorf("the test's receiver %+v", c.Receivers[2])
-	}
+	checkTestRoute(t, test, c.Receivers)
 	for i, r := range c.Route.Routes {
 		if !r.Continue || !names[r.Receiver] || r.Receiver == noReceiver {
 			t.Errorf("route %d: %+v", i, r)
@@ -203,5 +196,20 @@ func TestAlertmanagerConfig(t *testing.T) {
 	}
 	if _, err := AlertmanagerConfig("team-a", rs, nil); err == nil {
 		t.Error("an e-mail receiver without a mail server passes")
+	}
+}
+
+// checkTestRoute checks that a test goes at once, once, and to its receiver only.
+func checkTestRoute(t *testing.T, test amRoute, receivers []amReceiver) {
+	t.Helper()
+	if test.Continue || test.Receiver != noReceiver || len(test.Routes) != 3 ||
+		!slices.Equal(test.Matchers, []string{`alertname="KurnikTestAlert"`}) ||
+		test.Routes[0].GroupWait != "0s" || test.Routes[0].GroupInterval != "30s" ||
+		!slices.Equal(test.Routes[0].GroupBy, []string{"kurnik_test"}) ||
+		test.Routes[0].Receiver != "test/ops" || !slices.Equal(test.Routes[0].Matchers, []string{`kurnik_receiver="ops"`}) {
+		t.Errorf("route of tests: %+v", test)
+	}
+	if receivers[2].Name != "test/ops" || receivers[2].Email[0].SendResolved || !receivers[1].Email[0].SendResolved {
+		t.Errorf("the test's receiver %+v", receivers[2])
 	}
 }

@@ -61,9 +61,14 @@ kubectl -n tenant-team-a get alertreceiver on-call --watch
 
 **Check:** `TESTED` goes to `Unknown` and, within two minutes, to `True` once the
 mail server or the webhook has taken the message. See that it is there: a mail
-can still end in spam or come back. If it is `False`, `kubectl -n tenant-team-a
-describe alertreceiver on-call` says why under `TestDelivered`. You can send a test once a minute. Try it at a quiet time: an alert that
-goes out at the same moment can be taken for the test.
+can still end in spam or come back. If it is `False`,
+`kubectl -n tenant-team-a describe alertreceiver on-call` says why under
+`TestDelivered`.
+
+A tenant has one test at a time, and at most one a minute; others wait for their
+turn. A script waits until `.status.lastTest` is the value of the annotation. Try
+it at a quiet time: an alert that goes out at the same moment can be taken for
+the test.
 
 What to expect:
 

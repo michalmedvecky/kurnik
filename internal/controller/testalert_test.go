@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -35,6 +36,7 @@ import (
 type fakeTests struct {
 	sent  []string
 	count map[string]monitoring.Deliveries
+	err   error
 }
 
 func (m *fakeTests) SendTestAlert(_ context.Context, tenant, receiver, id string, _ time.Time) error {
@@ -43,7 +45,7 @@ func (m *fakeTests) SendTestAlert(_ context.Context, tenant, receiver, id string
 }
 
 func (m *fakeTests) Deliveries(_ context.Context, tenant, integration string) (monitoring.Deliveries, error) {
-	return m.count[tenant+"/"+integration], nil
+	return m.count[tenant+"/"+integration], m.err
 }
 
 type testFixture struct {
@@ -83,114 +85,163 @@ func (f *testFixture) get(name string) *kurnikv1.AlertReceiver {
 	return &a
 }
 
-// look reconciles after some time and returns the reason of TestDelivered.
-func (f *testFixture) look(name string, after time.Duration) (string, ctrl.Result) {
+// want reconciles after some time and checks the reason of TestDelivered and how
+// many alerts were sent by then.
+func (f *testFixture) want(name string, after time.Duration, reason string, sent int) {
 	f.Helper()
 	f.now = f.now.Add(after)
-	res, err := f.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "tenant-team-a", Name: name}})
+	key := client.ObjectKey{Namespace: "tenant-team-a", Name: name}
+	res, err := f.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
 	if err != nil {
 		f.Fatal(err)
 	}
 	a := f.get(name)
 	if meta.FindStatusCondition(a.Status.Conditions, conditionReady) == nil {
-		f.Fatal("Ready is lost")
+		f.Error("Ready is lost")
 	}
-	c := meta.FindStatusCondition(a.Status.Conditions, ConditionTestDelivered)
-	if c == nil {
-		return "", res
+	got, unknown := "", false
+	if c := meta.FindStatusCondition(a.Status.Conditions, ConditionTestDelivered); c != nil {
+		got, unknown = c.Reason, c.Status == metav1.ConditionUnknown
 	}
-	return c.Reason, res
+	if got != reason || len(f.m.sent) != sent {
+		f.Fatalf("%s, want %q; sent %v, want %d", got, reason, f.m.sent, sent)
+	}
+	// Whoever has no result yet is looked at again.
+	if pending := reason == reasonTestWaiting || reason == reasonTestSending; unknown != pending || (res.RequeueAfter > 0) != pending {
+		f.Errorf("%s: unknown %v, again after %v", got, unknown, res.RequeueAfter)
+	}
+}
+
+// change is what the receiver's owner does.
+func (f *testFixture) change(name string, how func(*kurnikv1.AlertReceiver)) {
+	f.Helper()
+	a := f.get(name)
+	how(a)
+	if err := f.cl.Update(context.Background(), a); err != nil {
+		f.Fatal(err)
+	}
+}
+
+func ask(value string) func(*kurnikv1.AlertReceiver) {
+	return func(a *kurnikv1.AlertReceiver) { a.Annotations = map[string]string{AnnotationTestAlert: value} }
 }
 
 func TestAlertTestDelivered(t *testing.T) {
 	f := newTestFixture(t, hookTo("https://hooks.example.com/"), mailTo("mail", 0))
 	f.m.count["team-a_u1/slack"] = monitoring.Deliveries{Total: 7, Failed: 3}
-	if got, _ := f.look("hook", 0); got != reasonTestSending || len(f.m.sent) != 1 {
-		t.Fatalf("%s, sent %v", got, f.m.sent)
-	}
+	f.want("hook", 0, reasonTestSending, 1)
 	// Mimir has not read the receiver yet: the same alert again.
-	if got, _ := f.look("hook", testPoll); got != reasonTestSending || len(f.m.sent) != 2 || f.m.sent[0] != f.m.sent[1] {
-		t.Fatalf("%s, sent %v", got, f.m.sent)
+	f.want("hook", testPoll, reasonTestSending, 2)
+	if f.m.sent[0] != f.m.sent[1] {
+		t.Errorf("sent %v", f.m.sent)
 	}
-	// Mail does not wait for a webhook.
-	if got, _ := f.look("mail", 0); got != reasonTestSending || len(f.m.sent) != 3 {
-		t.Fatalf("%s, sent %v", got, f.m.sent)
-	}
+	// Another receiver waits for its turn, and says so.
+	f.want("mail", 0, reasonTestWaiting, 2)
 	f.m.count["team-a_u1/slack"] = monitoring.Deliveries{Total: 9, Failed: 4}
-	got, res := f.look("hook", testPoll)
-	if got != reasonTestDelivered || res.RequeueAfter != 0 || f.get("hook").Status.LastTest != "1" || len(f.m.sent) != 3 {
-		t.Fatalf("%s %+v, last %q, sent %v", got, res, f.get("hook").Status.LastTest, f.m.sent)
+	f.want("hook", testPoll, reasonTestDelivered, 2)
+	if got := f.get("hook").Status.LastTest; got != "1" {
+		t.Errorf("last test %q", got)
 	}
-	if got, res := f.look("hook", testPoll); got != reasonTestDelivered || res.RequeueAfter != 0 || len(f.m.sent) != 3 {
-		t.Errorf("a test that is done goes on: %s %+v", got, res)
-	}
+	f.want("hook", testPoll, reasonTestDelivered, 2) // it is over
 
-	// The next test waits a minute.
-	a := f.get("hook")
-	a.Annotations[AnnotationTestAlert] = "2"
-	if err := f.cl.Update(context.Background(), a); err != nil {
+	// A minute between two tests of the tenant.
+	f.want("mail", 0, reasonTestWaiting, 2)
+	f.change("hook", ask("2"))
+	f.want("hook", 0, reasonTestWaiting, 2)
+	f.want("mail", testPause, reasonTestSending, 3)
+	f.want("hook", 0, reasonTestWaiting, 3)
+}
+
+// Making the receiver again does not make the next test sooner.
+func TestAlertTestNoFlood(t *testing.T) {
+	f := newTestFixture(t, mailTo("mail", 0))
+	f.want("mail", 0, reasonTestSending, 1)
+	f.m.count["team-a_u1/email"] = monitoring.Deliveries{Total: 1}
+	f.want("mail", testPoll, reasonTestDelivered, 1)
+	a := f.get("mail")
+	if err := f.cl.Delete(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
-	if _, res := f.look("hook", testPoll); res.RequeueAfter <= testPoll || len(f.m.sent) != 3 {
-		t.Errorf("the next test does not wait: %+v, sent %v", res, f.m.sent)
+	a.UID, a.ResourceVersion = "another", ""
+	meta.RemoveStatusCondition(&a.Status.Conditions, ConditionTestDelivered)
+	a.Status.LastTest = ""
+	if err := f.cl.Create(context.Background(), a); err != nil {
+		t.Fatal(err)
 	}
-	if got, _ := f.look("hook", testPause); got != reasonTestSending || len(f.m.sent) != 4 || f.m.sent[3] == f.m.sent[0] {
-		t.Errorf("%s, sent %v", got, f.m.sent)
-	}
+	f.want("mail", testPoll, reasonTestWaiting, 1)
+	f.want("mail", testPause, reasonTestSending, 2)
 }
 
 func TestAlertTestNotDelivered(t *testing.T) {
-	f := newTestFixture(t, mailTo("mail", 0))
-	f.look("mail", 0)
+	f := newTestFixture(t, mailTo("mail", 0), mailTo("two", 0))
+	f.want("mail", 0, reasonTestSending, 1)
 	f.m.count["team-a_u1/email"] = monitoring.Deliveries{Total: 1, Failed: 1}
-	if got, _ := f.look("mail", testPoll); got != reasonTestSending {
-		t.Fatalf("one failure ends the test: %s", got)
-	}
+	f.want("mail", testPoll, reasonTestSending, 1) // one failure does not end it
 	f.m.count["team-a_u1/email"] = monitoring.Deliveries{Total: 3, Failed: 3}
-	if got, _ := f.look("mail", testRetries); got != reasonTestNotDelivered || len(f.m.sent) != 1 {
-		t.Errorf("%s, sent %v", got, f.m.sent)
-	}
+	f.want("mail", testRetries, reasonTestNotDelivered, 1)
+	// Alertmanager still tries the first one: that must not count for the second.
+	f.want("two", testPause, reasonTestWaiting, 1)
+	f.m.count["team-a_u1/email"] = monitoring.Deliveries{Total: 5, Failed: 4}
+	f.want("two", testQuiet-testPause, reasonTestSending, 2)
+	f.want("two", testPoll, reasonTestSending, 3)
 
 	// Nothing heard at all.
 	f = newTestFixture(t, mailTo("mail", 0))
-	f.look("mail", 0)
-	if got, _ := f.look("mail", testLimit); got != reasonTestNotDelivered {
-		t.Error(got)
-	}
+	f.want("mail", 0, reasonTestSending, 1)
+	f.want("mail", testLimit, reasonTestNotDelivered, 1)
 
-	// A receiver that gets no alerts.
-	off := mailTo("off", 0)
-	setCond(&off.Status.Conditions, off.Generation, conditionReady, false, ReasonMailServerMissing, "")
-	f = newTestFixture(t, off)
-	if got, _ := f.look("off", 0); got != reasonTestNotReady || len(f.m.sent) != 0 || f.get("off").Status.LastTest != "1" {
-		t.Errorf("%s, sent %v", got, f.m.sent)
-	}
+	// Mimir does not answer, and then starts from nothing.
+	f = newTestFixture(t, mailTo("mail", 0))
+	f.m.count["team-a_u1/email"] = monitoring.Deliveries{Total: 9, Failed: 9}
+	f.want("mail", 0, reasonTestSending, 1)
+	f.m.err = errors.New("no answer")
+	f.want("mail", testPoll, reasonTestSending, 2)
+	f.m.err = nil
+	f.m.count["team-a_u1/email"] = monitoring.Deliveries{Total: 1}
+	f.want("mail", testPoll, reasonTestDelivered, 2)
 }
 
-// Mimir counts by kind, so two receivers of a kind are tested one by one.
-func TestAlertTestOneOfAKind(t *testing.T) {
-	f := newTestFixture(t, mailTo("one", 0), mailTo("two", 0))
-	f.look("one", 0)
-	if got, res := f.look("two", testPoll); got != "" || res.RequeueAfter != testPoll || len(f.m.sent) != 1 {
-		t.Fatalf("%q %+v, sent %v", got, res, f.m.sent)
+func TestAlertTestNotReady(t *testing.T) {
+	notReady := func(reason string) *kurnikv1.AlertReceiver {
+		a := mailTo("mail", 0)
+		setCond(&a.Status.Conditions, a.Generation, conditionReady, false, reason, "")
+		return a
 	}
-	f.m.count["team-a_u1/email"] = monitoring.Deliveries{Total: 1}
-	if got, _ := f.look("one", testPoll); got != reasonTestDelivered {
-		t.Fatal(got)
+	f := newTestFixture(t, notReady(ReasonMailServerMissing))
+	f.want("mail", 0, reasonTestNotReady, 0)
+	if f.get("mail").Status.LastTest != "1" {
+		t.Error("the request stays")
 	}
-	if got, _ := f.look("two", testPoll); got != reasonTestSending || len(f.m.sent) != 2 {
-		t.Fatalf("%s, sent %v", got, f.m.sent)
+	// This one passes by itself.
+	f = newTestFixture(t, notReady(ReasonNotWritten))
+	f.want("mail", 0, reasonTestWaiting, 0)
+}
+
+func TestAlertTestChanged(t *testing.T) {
+	// After a restart it is another alert: Alertmanager does not send the
+	// same one twice.
+	f := newTestFixture(t, mailTo("mail", 0))
+	f.want("mail", 0, reasonTestSending, 1)
+	f.r = &AlertTestReconciler{Client: f.cl, Mimir: f.m, Now: f.r.Now}
+	f.want("mail", testPoll, reasonTestSending, 2)
+	if f.m.sent[0] == f.m.sent[1] {
+		t.Errorf("sent %v", f.m.sent)
 	}
-	// A receiver deleted in its test does not hold the others up for ever.
-	one := f.get("one")
-	one.Annotations[AnnotationTestAlert] = "2"
-	if err := f.cl.Update(context.Background(), one); err != nil {
+
+	// Another address: what the old one answers does not count.
+	f.change("mail", func(a *kurnikv1.AlertReceiver) { a.Generation++ })
+	f.want("mail", 0, reasonTestWaiting, 2) // Ready is of the old address
+	a := f.get("mail")
+	setCond(&a.Status.Conditions, a.Generation, conditionReady, true, reasonReady, "")
+	a.Status.UsedGeneration = a.Generation
+	if err := f.cl.Status().Update(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := f.look("one", testLimit+2*testPoll); got != reasonTestSending || len(f.m.sent) != 3 {
-		t.Errorf("%s, sent %v", got, f.m.sent)
-	}
-	if c := meta.FindStatusCondition(f.get("one").Status.Conditions, ConditionTestDelivered); c.Status != metav1.ConditionUnknown {
-		t.Errorf("condition %+v", c)
-	}
+	f.m.count["team-a_u1/email"] = monitoring.Deliveries{Total: 1}
+	f.want("mail", testPoll, reasonTestWaiting, 2)
+	f.want("mail", testQuiet, reasonTestSending, 3)
+
+	// Taken back: the status does not say for ever that it is being sent.
+	f.change("mail", func(a *kurnikv1.AlertReceiver) { a.Annotations = nil })
+	f.want("mail", testPoll, "", 3)
 }
