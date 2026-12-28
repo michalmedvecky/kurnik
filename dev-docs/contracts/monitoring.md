@@ -287,7 +287,11 @@ older than twice its interval (`KurnikEtcdBackupOverdue`), backups at 90% of
 their quota (`KurnikEtcdBackupQuotaNearlyUsed`), and those series
 missing for 15 minutes (`KurnikPlatformMetricsMissing`). promtool unit tests in
 `internal/monitoring/platform-rules-test.yaml` run in CI.
-They are sent to the tenant's `AlertReceiver`s (section 7b). A tenant
+They are sent to the tenant's `AlertReceiver`s (section 7b), and shown where
+alerts are read: in the web console, on the pages of the tenant and of the
+cluster, and in the read API (section 8). The console has a title of its own for
+each default alert (`console/src/components/Alerts.tsx`), so a new one gets a
+title there too. A tenant
 whose monitoring is turned off (`activeSeries: 0`) has the namespace
 deleted. The group counts against the tenant's rule group limit
 (`ruler_max_rule_groups_per_tenant`, 100): a tenant at its limit keeps the

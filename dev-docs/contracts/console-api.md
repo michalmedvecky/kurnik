@@ -23,7 +23,9 @@ the product owner decided.
    `kubectl`.
 2. Everything the console shows is in an object's `spec`, `status`,
    conditions, events or admission responses. Nothing only in logs or
-   metrics (spec 13a).
+   metrics (spec 13a). The exception is what managed monitoring is for, a
+   tenant's alerts and a cluster's load, which the console reads through the Kubernetes API too
+   ([monitoring contract](monitoring.md), section 8).
 3. The console writes only the objects and fields in section 2. Every write
    is the same object a GitOps repository would hold, and the console shows
    it to the user before it is sent.
@@ -57,6 +59,7 @@ this from a tenant owner; the console does not offer it.
 | Problems, history | `Event`s on the `Cluster` and its machines, with the operator's reasons | owners, administrators |
 | Backups | `EtcdSnapshot` spec; the `Cluster`'s condition `EtcdBackup` ([decision 0039](../decisions/0039-workload-etcd-backup.md)) | owners, administrators |
 | Retained volumes | `RetainedVolume` spec; `status.fromClusterName`, `claimNamespace`, `claimName`, `sizeGiB`, `clusterName`, `releasingSince`, whether `proxmoxNode` is set, `persistentVolume.name` and `.nodeStageSecret`, condition `Ready` | owners, administrators |
+| Alerts, load | `GET` on `tenants/<tenant>/prometheus/api/v1/alerts` of `monitoring.kurnik.run` ([monitoring contract](monitoring.md), section 8): those whose `state` is `firing`, with `activeAt`, the labels `alertname`, `severity` and `cluster` and the annotation `summary` (or `description`); and on a cluster's page `query`, to see whether the cluster's series `up` arrive and how full its volumes are (`kubelet_volume_stats_*`), and `query_range` for the last day of its nodes' load (`node_cpu_seconds_total`, `node_memory_*`); 404 means that managed monitoring is not installed or off | owners, administrators |
 | Tenant | `Tenant` spec, `status.conditions`, `status.namespace`, `status.proxmox` | administrators (owners with C4) |
 | Environment | `ProxmoxEnvironment` spec, `status.proxmoxVersion`, `status.nodes`, conditions | administrators |
 

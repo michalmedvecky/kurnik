@@ -19,8 +19,10 @@
 
 import { ApiProxy, Utils } from '@kinvolk/headlamp-plugin/lib';
 import { useEffect, useState } from 'react';
+import { FiringAlert, firingAlerts, hasSeries, metricsPath, reportingPath } from './lib/alerts';
 import { annotationDeleteRetained } from './lib/deleteCluster';
 import { annotationRestoreConfirm, annotationRestoreSnapshot } from './lib/etcdRestore';
+import { LoadKind, loadPath, LoadPoint, loadPoints, volumesPath, VolumeUse, volumeUses } from './lib/load';
 import { apiErrorMessage, parseWarningHeader } from './lib/reasons';
 import {
   adminReviewRequest,
@@ -88,6 +90,103 @@ export function useViewer(): ViewerState {
     };
   }, []);
   return state;
+}
+
+/** An answer of managed monitoring, read again and again. */
+export interface Monitored<V> {
+  /** The last answer; null until there is one. */
+  value: V | null;
+  /** Why the last read failed; the value is then that of an earlier one. */
+  error: string | null;
+  /** Managed monitoring is not installed, or off for the tenant. */
+  off: boolean;
+}
+
+const monitoringEveryMs = 30_000;
+
+/**
+ * Reads a path of the read API again and again while the page is open. key
+ * says what is read; path is asked before every read, as one may hold the time.
+ * parse returns null for what is not an answer.
+ */
+function useMonitoring<V>(
+  key: string,
+  path: () => string,
+  parse: (answer: unknown) => V | null,
+  everyMs: (value: V | null) => number = () => monitoringEveryMs
+): Monitored<V> {
+  const nothing: Monitored<V> = { value: null, error: null, off: false };
+  const [state, setState] = useState(nothing);
+  useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    setState(nothing);
+    const read = async () => {
+      let value: V | null = null;
+      let next: (was: Monitored<V>) => Monitored<V>;
+      try {
+        const got = parse(await ApiProxy.request(path()));
+        value = got;
+        next = was =>
+          got !== null
+            ? { value: got, error: null, off: false }
+            : { ...was, error: 'unexpected answer', off: false };
+      } catch (err) {
+        // Without managed monitoring the API server does not know the path;
+        // for a tenant that has it off, the gateway answers the same.
+        const off = (err as { status?: number })?.status === 404;
+        next = was =>
+          off ? { ...nothing, off } : { ...was, error: apiErrorMessage(err), off: false };
+      }
+      if (live) {
+        setState(next);
+        timer = setTimeout(read, everyMs(value));
+      }
+    };
+    read();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [key]);
+  return state;
+}
+
+/** The alerts of a tenant that fire. */
+export function useAlerts(tenant: string): Monitored<FiringAlert[]> {
+  const path = metricsPath(tenant, 'alerts');
+  return useMonitoring(path, () => path, firingAlerts);
+}
+
+/** Whether metrics that a cluster's own collector sends arrive now. */
+export function useReporting(tenant: string, cluster: string): Monitored<boolean> {
+  const path = reportingPath(tenant, cluster);
+  return useMonitoring(path, () => path, hasSeries);
+}
+
+// A day in steps of five minutes: there is a new point no sooner. A failure
+// and a cluster without metrics yet are looked at again sooner.
+const loadEveryMs = 300_000;
+
+/** The load of a cluster's nodes over the last day. */
+export function useLoad(
+  tenant: string,
+  cluster: string,
+  created: string | undefined,
+  kind: LoadKind
+): Monitored<LoadPoint[]> {
+  return useMonitoring(
+    [tenant, cluster, created, kind].join('/'),
+    () => loadPath(tenant, cluster, created, kind, Date.now()),
+    loadPoints,
+    points => (points?.length ? loadEveryMs : monitoringEveryMs)
+  );
+}
+
+/** How full the volumes of a cluster are. */
+export function useVolumes(tenant: string, cluster: string): Monitored<VolumeUse[]> {
+  const path = volumesPath(tenant, cluster);
+  return useMonitoring(path, () => path, volumeUses);
 }
 
 /** The API server could not be asked: no answer, a timeout or a gateway error. */
