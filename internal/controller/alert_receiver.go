@@ -366,6 +366,9 @@ const SettingsInvalid = "The installation's settings for alerts have a mistake, 
 var TooManyAlertReceivers = fmt.Sprintf("The tenant has %d alert receivers already, which is the most it can have. Delete one, "+
 	"or add the address to an e-mail receiver there is.", MaxAlertReceivers)
 
+// tenantNameOf is TenantNamespace the other way round.
+func tenantNameOf(ns string) (string, bool) { return strings.CutPrefix(ns, TenantNamespace("")) }
+
 // refuseAll says the same on every receiver. keep is for when Mimir still sends
 // to those in use.
 func (r *AlertReceiverReconciler) refuseAll(ctx context.Context, receivers []kurnikv1.AlertReceiver, keep bool, reason, message string) error {
@@ -388,7 +391,8 @@ func (r *AlertReceiverReconciler) setReady(ctx context.Context, a *kurnikv1.Aler
 	if reflect.DeepEqual(was.Status, a.Status) {
 		return nil
 	}
-	return client.IgnoreNotFound(r.Status().Patch(ctx, a, client.MergeFrom(was)))
+	// AlertTestReconciler writes a condition too.
+	return client.IgnoreNotFound(r.Status().Patch(ctx, a, client.MergeFromWithOptions(was, client.MergeFromWithOptimisticLock{})))
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -406,7 +410,7 @@ func (r *AlertReceiverReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 	tenantOf := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []ctrl.Request {
 		// Reconcile lists the namespace of that Tenant, if there is one.
-		name, ok := strings.CutPrefix(o.GetNamespace(), TenantNamespace(""))
+		name, ok := tenantNameOf(o.GetNamespace())
 		if !ok {
 			return nil
 		}

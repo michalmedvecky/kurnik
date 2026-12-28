@@ -268,6 +268,14 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "alert-receiver")
 		os.Exit(1)
 	}
+	if err := (&controller.AlertTestReconciler{
+		Client: mgr.GetClient(),
+		Mimir:  &monitoring.Mimir{URL: mimirURL, HTTP: &http.Client{Timeout: 30 * time.Second}},
+		Now:    time.Now,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "alert-test")
+		os.Exit(1)
+	}
 	if err := mgr.Add(&controller.MonitoringExporter{
 		Client: mgr.GetClient(), Mimir: &monitoring.Mimir{URL: mimirURL, HTTP: &http.Client{Timeout: 30 * time.Second}},
 	}); err != nil {

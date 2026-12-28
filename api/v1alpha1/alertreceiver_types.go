@@ -83,6 +83,7 @@ type AlertReceiverSpec struct {
 // AlertReceiverStatus is what the operator made of it.
 type AlertReceiverStatus struct {
 	// conditions: Ready says that alerts are sent to the receiver, or why not.
+	// TestDelivered says what became of the last test alert.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -91,6 +92,10 @@ type AlertReceiverStatus struct {
 	// now, also while Ready says why a change cannot take effect. 0 is none.
 	// +optional
 	UsedGeneration int64 `json:"usedGeneration,omitempty"`
+	// lastTest is the value of the annotation kurnik.run/test-alert with which
+	// the last test alert was asked for; TestDelivered is about that one.
+	// +optional
+	LastTest string `json:"lastTest,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -100,6 +105,7 @@ type AlertReceiverStatus struct {
 // +kubebuilder:printcolumn:name="Email",type=string,JSONPath=`.spec.email.to`
 // +kubebuilder:printcolumn:name="Format",type=string,JSONPath=`.spec.webhook.format`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Tested",type=string,JSONPath=`.status.conditions[?(@.type=="TestDelivered")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // AlertReceiver is one place to which the alerts of a tenant's clusters are

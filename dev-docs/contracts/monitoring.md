@@ -347,8 +347,9 @@ destination. The tenant's owners make, change and delete it.
 | `spec.email.to` | 1 to 10 plain addresses |
 | `spec.webhook.url` | an https address; often a password |
 | `spec.webhook.format` | `slack`, or `json` for Alertmanager's webhook format, at most 100 alerts in one message |
-| `status.conditions` | `Ready` |
+| `status.conditions` | `Ready`; `TestDelivered`, for the last test alert |
 | `status.usedGeneration` | the `metadata.generation` with which alerts are sent now; 0 for none |
+| `status.lastTest` | the value of `kurnik.run/test-alert` that the last finished test was asked for with |
 
 Exactly one of `email` and `webhook` is set. The webhook
 `alert-receiver.kurnik.run` refuses the first three reasons below, with the
@@ -367,6 +368,25 @@ later.
 
 `Ready` says that the receiver is in Mimir's configuration, not that a message
 arrived.
+
+**Test alert.** A new value of the annotation `kurnik.run/test-alert` (at best
+the time) asks for one. The operator sends the alert `KurnikTestAlert` with the
+label `kurnik_receiver` to the tenant's Alertmanager, whose first route gives it
+to that receiver only. `TestDelivered` is `Unknown` (`Sending`) during the test,
+which ends with `lastTest` set and one of:
+
+| Status, reason | Meaning |
+| --- | --- |
+| `True`, `Delivered` | the mail server or the webhook took the message |
+| `False`, `NotDelivered` | every try of 20 seconds failed, or nothing was sent in 90 |
+| `False`, `NotReady` | the receiver is not in use, nothing was sent |
+
+The next test of the receiver starts at the earliest a minute after the last
+one ended; a value set before that waits. The result comes from Mimir's counters
+(`cortex_alertmanager_notification_requests_total` and `_failed_total`), which
+are per tenant and kind of receiver (e-mail, Slack, JSON), not per receiver. So a
+tenant has one test of a kind at a time, and a real alert that goes to another
+receiver of the kind during the test can be taken for it.
 
 **Settings.** Secret `kurnik-alerting` in `kurnik-system`, written by
 `kurnik init`; every key is optional.

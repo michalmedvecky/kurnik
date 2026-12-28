@@ -27,6 +27,9 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
+    - jsonPath: .status.conditions[?(@.type=="TestDelivered")].status
+      name: Tested
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -115,8 +118,9 @@ spec:
             description: AlertReceiverStatus is what the operator made of it.
             properties:
               conditions:
-                description: 'conditions: Ready says that alerts are sent to the receiver,
-                  or why not.'
+                description: |-
+                  conditions: Ready says that alerts are sent to the receiver, or why not.
+                  TestDelivered says what became of the last test alert.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -175,6 +179,11 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              lastTest:
+                description: |-
+                  lastTest is the value of the annotation kurnik.run/test-alert with which
+                  the last test alert was asked for; TestDelivered is about that one.
+                type: string
               usedGeneration:
                 description: |-
                   usedGeneration is the generation of the object with which alerts are sent

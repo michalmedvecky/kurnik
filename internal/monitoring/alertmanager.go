@@ -231,6 +231,7 @@ type (
 		Receiver       string    `json:"receiver"`
 		Matchers       []string  `json:"matchers,omitempty"`
 		Continue       bool      `json:"continue,omitempty"`
+		GroupBy        []string  `json:"group_by,omitempty"`
 		GroupWait      string    `json:"group_wait,omitempty"`
 		GroupInterval  string    `json:"group_interval,omitempty"`
 		RepeatInterval string    `json:"repeat_interval,omitempty"`
@@ -278,6 +279,13 @@ const (
 	noReceiver = "none"
 )
 
+// A test alert goes only to the receiver that its label names.
+const (
+	TestAlertName     = "KurnikTestAlert"
+	labelTestReceiver = "kurnik_receiver"
+	labelTest         = "kurnik_test"
+)
+
 // AlertmanagerConfig is the Alertmanager configuration of a tenant that sends
 // its alerts to these receivers, which the caller has checked. Every receiver
 // gets all firing alerts in one message, at most one in five minutes: a limit
@@ -287,6 +295,7 @@ func AlertmanagerConfig(tenant string, receivers []kurnikv1.AlertReceiver, m *Ma
 		Route:     amRoute{Receiver: noReceiver, GroupWait: "30s", GroupInterval: "5m", RepeatInterval: "12h"},
 		Receivers: []amReceiver{{Name: noReceiver}},
 	}
+	test := amRoute{Receiver: noReceiver, Matchers: []string{fmt.Sprintf("alertname=%q", TestAlertName)}}
 	title := "kurnik, tenant " + tenant + ": " + alertTitle
 	for i := range receivers {
 		r := &receivers[i]
@@ -320,6 +329,25 @@ func AlertmanagerConfig(tenant string, receivers []kurnikv1.AlertReceiver, m *Ma
 		}
 		c.Route.Routes = append(c.Route.Routes, route)
 		c.Receivers = append(c.Receivers, out)
+
+		// Each test is a group of its own, so it is sent at once, and its end is
+		// no news. The interval also limits how long Alertmanager tries one again.
+		out.Name = "test/" + r.Name
+		out.Email, out.Slack, out.Webhooks = slices.Clone(out.Email), slices.Clone(out.Slack), slices.Clone(out.Webhooks)
+		for j := range out.Email {
+			out.Email[j].SendResolved = false
+		}
+		for j := range out.Slack {
+			out.Slack[j].SendResolved = false
+		}
+		for j := range out.Webhooks {
+			out.Webhooks[j].SendResolved = false
+		}
+		c.Receivers = append(c.Receivers, out)
+		test.Routes = append(test.Routes, amRoute{Receiver: out.Name, GroupBy: []string{labelTest}, GroupWait: "0s", GroupInterval: "30s",
+			Matchers: []string{fmt.Sprintf("%s=%q", labelTestReceiver, r.Name)}})
 	}
+	// First, and without continue: no other receiver gets a test.
+	c.Route.Routes = append([]amRoute{test}, c.Route.Routes...)
 	return yaml.Marshal(c)
 }

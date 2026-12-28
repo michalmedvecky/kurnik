@@ -48,8 +48,22 @@ kubectl -n tenant-team-a get alertreceivers
 ```
 
 **Check:** `READY` is `True` within seconds. That means that kurnik sends alerts
-there, not that one has arrived. If it is `False`,
+there, not that one has arrived; for that, send a test. If it is `False`,
 `kubectl -n tenant-team-a describe alertreceiver on-call` says why and what to do.
+
+Send a test alert, to this receiver only:
+
+```shell
+kubectl -n tenant-team-a annotate alertreceiver on-call --overwrite \
+  kurnik.run/test-alert="$(date -u +%FT%TZ)"
+kubectl -n tenant-team-a get alertreceiver on-call --watch
+```
+
+**Check:** `TESTED` goes to `Unknown` and, within two minutes, to `True` once the
+mail server or the webhook has taken the message. See that it is there: a mail
+can still end in spam or come back. If it is `False`, `kubectl -n tenant-team-a
+describe alertreceiver on-call` says why under `TestDelivered`. You can send a test once a minute. Try it at a quiet time: an alert that
+goes out at the same moment can be taken for the test.
 
 What to expect:
 
