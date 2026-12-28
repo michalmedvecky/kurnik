@@ -100,9 +100,7 @@ takes about 15 minutes, most of it the two image builds and compression.
 
 ## Releases
 
-On a `v*` tag the workflow builds and smoke-tests the image and, when the
-repository variable `PUBLISH_APPLIANCE` is `true`
-([releasing](../dev-docs/releasing.md)), signs it with
+On a `v*` tag the workflow builds and smoke-tests the image, signs it with
 cosign (keyless, the workflow's GitHub identity) and attaches to the tag's
 release (made as a draft when missing): the qcow2 and the OVA, each with its
 `.sha256` (pasted into Proxmox's Download from URL dialog) and

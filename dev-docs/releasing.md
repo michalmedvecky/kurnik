@@ -9,11 +9,7 @@ and the signatures are in Sigstore's public log.
 | --- | --- | --- |
 | `kurnik` for Linux and macOS, amd64 and arm64; SBOMs; `SHA256SUMS`; `images.txt` with every image's digest | `scripts/release.sh`, `.github/workflows/release.yml` | `SHA256SUMS`, with cosign |
 | Images `kurnik-operator`, `kurnik-console` and `kurnik-capmox` (the Proxmox provider with [the patches kurnik carries](../PATCHES.md)) in `ghcr.io/michalmedvecky`, for amd64 | the same | each image, with cosign |
-| The appliance, `kurnik-appliance-<version>.qcow2` and `.ova`, only when the repository variable `PUBLISH_APPLIANCE` is `true` | `appliance/build.sh`, `appliance/make-ova.sh`, `.github/workflows/appliance.yml` | each file, with cosign |
-
-The appliance contains a modified Ubuntu, and the product owner has not decided
-yet whether kurnik may publish it ([decision 0041](decisions/0041-scope-of-0.1.md)).
-Until then a tag builds and tests it without attaching it.
+| The appliance, `kurnik-appliance-<version>.qcow2` and `.ova` | `appliance/build.sh`, `appliance/make-ova.sh`, `.github/workflows/appliance.yml` | each file, with cosign |
 
 A released `kurnik` installs its own release's images without options. The images
 are for amd64, so the management host is too; the other builds of the CLI are
@@ -41,8 +37,8 @@ result, without the steps that publish.
    instead of build), `docs/appliance.md`, `README.md`, the supported versions in
    `SECURITY.md`.
 3. Tag a candidate first: `git tag -s v0.1.0-rc.1`, push the tag. *Release*
-   makes a draft, marked as a pre-release, and adds its files; *Appliance* adds
-   its own to it only with `PUBLISH_APPLIANCE`, and then has to end before you publish.
+   and *Appliance* add their files to one draft, marked as a pre-release. Wait
+   for both: a published release takes no more files.
    Write its notes, publish it, and make the packages public: the docs download
    from the published release, and a draft's files need a login.
 4. Run *Full install* on the tag, with the input `release` set to it: it

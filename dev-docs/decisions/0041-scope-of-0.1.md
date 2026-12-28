@@ -42,6 +42,7 @@ useful without them.
 - The gate of 0.1 stays: an outsider installs kurnik from the docs on their own Proxmox.
 - The appliance VM is built from an Ubuntu image too. Whether kurnik may publish it is open and has to be
   settled before the first release.
+  Settled on 2026-12-28: the product owner chose to publish it with `v0.1.0-rc.1`. Node images stay unpublished.
 - Decision [0014](0014-ubuntu-first-flatcar-track.md) wanted Flatcar as the default before 0.1; 0.4 replaces that
   ([#246](https://github.com/michalmedvecky/kurnik/issues/246), [#119](https://github.com/michalmedvecky/kurnik/issues/119)).
 - Phase P5 (releases) has no exit criterion of its own now, because the upgrade test was the only one.
