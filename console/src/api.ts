@@ -113,7 +113,7 @@ function useMonitoring<V>(
   key: string,
   path: () => string,
   parse: (answer: unknown) => V | null,
-  everyMs = monitoringEveryMs
+  everyMs: (value: V | null) => number = () => monitoringEveryMs
 ): Monitored<V> {
   const nothing: Monitored<V> = { value: null, error: null, off: false };
   const [state, setState] = useState(nothing);
@@ -122,12 +122,14 @@ function useMonitoring<V>(
     let timer: ReturnType<typeof setTimeout>;
     setState(nothing);
     const read = async () => {
+      let value: V | null = null;
       let next: (was: Monitored<V>) => Monitored<V>;
       try {
-        const value = parse(await ApiProxy.request(path()));
+        const got = parse(await ApiProxy.request(path()));
+        value = got;
         next = was =>
-          value !== null
-            ? { value, error: null, off: false }
+          got !== null
+            ? { value: got, error: null, off: false }
             : { ...was, error: 'unexpected answer', off: false };
       } catch (err) {
         // Without managed monitoring the API server does not know the path;
@@ -138,7 +140,7 @@ function useMonitoring<V>(
       }
       if (live) {
         setState(next);
-        timer = setTimeout(read, everyMs);
+        timer = setTimeout(read, everyMs(value));
       }
     };
     read();
@@ -162,16 +164,22 @@ export function useReporting(tenant: string, cluster: string): Monitored<boolean
   return useMonitoring(path, () => path, hasSeries);
 }
 
-// A day in steps of five minutes: there is a new point no sooner.
+// A day in steps of five minutes: there is a new point no sooner. A failure
+// and a cluster without metrics yet are looked at again sooner.
 const loadEveryMs = 300_000;
 
 /** The load of a cluster's nodes over the last day. */
-export function useLoad(tenant: string, cluster: string, kind: LoadKind): Monitored<LoadPoint[]> {
+export function useLoad(
+  tenant: string,
+  cluster: string,
+  created: string | undefined,
+  kind: LoadKind
+): Monitored<LoadPoint[]> {
   return useMonitoring(
-    `${tenant}/${cluster}/${kind}`,
-    () => loadPath(tenant, cluster, kind, Date.now()),
+    [tenant, cluster, created, kind].join('/'),
+    () => loadPath(tenant, cluster, created, kind, Date.now()),
     loadPoints,
-    loadEveryMs
+    points => (points?.length ? loadEveryMs : monitoringEveryMs)
   );
 }
 

@@ -41,17 +41,30 @@ const stepSeconds = 300;
 
 function loadQuery(kind: LoadKind, cluster: string): string {
   const c = `cluster="${cluster}"`;
+  // A processor that waits for a disk is free for other work.
   return kind === 'cpu'
-    ? `1 - avg(rate(node_cpu_seconds_total{${c},mode="idle"}[5m]))`
+    ? `1 - avg(sum without (mode) (rate(node_cpu_seconds_total{${c},mode=~"idle|iowait"}[5m])))`
     : `1 - sum(node_memory_MemAvailable_bytes{${c}}) / sum(node_memory_MemTotal_bytes{${c}})`;
 }
 
-/** The path that reads the last day of a cluster's load, on whole steps. */
-export function loadPath(tenant: string, cluster: string, kind: LoadKind, nowMs: number): string {
+/**
+ * The path that reads the last day of a cluster's load, on whole steps. Not
+ * from before it was created: metrics know a cluster by its name only, and an
+ * earlier one may have had the same.
+ */
+export function loadPath(
+  tenant: string,
+  cluster: string,
+  created: string | undefined,
+  kind: LoadKind,
+  nowMs: number
+): string {
   const end = Math.floor(nowMs / 1000 / stepSeconds) * stepSeconds;
+  const born = Math.ceil((Date.parse(created ?? '') || 0) / 1000 / stepSeconds) * stepSeconds;
+  const start = Math.min(end, Math.max(end - loadHours * 3600, born));
   const params = new URLSearchParams({
     query: loadQuery(kind, cluster),
-    start: String(end - loadHours * 3600),
+    start: String(start),
     end: String(end),
     step: String(stepSeconds),
   });

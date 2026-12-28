@@ -506,7 +506,7 @@ export function ClusterDetail() {
         load={
           tenant &&
           clusterState(cluster.jsonData).granted &&
-          sendsMetrics(cluster.jsonData) && <LoadSection tenant={tenant} cluster={name} />
+          sendsMetrics(cluster.jsonData) && <LoadSection tenant={tenant} cluster={cluster.jsonData} />
         }
         backups={
           <BackupsSection

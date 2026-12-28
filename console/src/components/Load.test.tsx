@@ -89,12 +89,22 @@ describe('loadPoints', () => {
 });
 
 it('asks for whole steps of the last day of one cluster', () => {
-  const url = new URL(loadPath('a', 'web', 'cpu', 86_400_000 * 2 + 299_999), 'http://x');
+  const url = new URL(loadPath('a', 'web', undefined, 'cpu', 86_400_000 * 2 + 299_999), 'http://x');
   expect(url.pathname).toMatch(/tenants\/a\/prometheus\/api\/v1\/query_range$/);
   expect(url.searchParams.get('start')).toBe('86400');
   expect(url.searchParams.get('end')).toBe('172800');
   expect(url.searchParams.get('query')).toContain('cluster="web"');
   expect(decodeURIComponent(volumesPath('a', 'web'))).toContain('cluster="web"');
+});
+
+it('does not ask for the time before the cluster was created', () => {
+  const start = (created: string) =>
+    new URL(loadPath('a', 'web', created, 'memory', 86_400_000 * 2), 'http://x').searchParams.get(
+      'start'
+    );
+  expect(start('1970-01-02T12:01:00Z')).toBe(String(86400 + 12 * 3600 + 300));
+  expect(start('1970-01-01T01:00:00Z')).toBe('86400');
+  expect(start('1970-01-03T00:00:30Z')).toBe('172800');
 });
 
 describe('LoadView', () => {
@@ -113,7 +123,7 @@ describe('LoadView', () => {
       },
     });
     render(<LoadView cpu={is(points)} memory={is(points)} volumes={is(volumes)} />);
-    expect(screen.getAllByText('31% now, at most 92% in 24 hours')).toHaveLength(2);
+    expect(screen.getAllByText('Latest 31%, highest 92% in 24 hours')).toHaveLength(2);
     expect(screen.getAllByRole('row').map(r => r.textContent)).toEqual([
       'datadb93%',
       'uploadsweb41%',
@@ -122,14 +132,24 @@ describe('LoadView', () => {
   it('draws nothing without metrics, and says why', () => {
     render(<LoadView cpu={is(loadPoints(none))} memory={is(null, 'timeout')} volumes={is([])} />);
     screen.getByText('No metrics yet.');
-    screen.getByText('Could not read this: timeout');
+    screen.getByText('Could not read it: timeout');
     expect(screen.queryByTestId('chart')).toBeNull();
   });
   it('does not take an old load for the load of now', () => {
     const old = day(Date.now() / 1000 - 3600);
     render(<LoadView cpu={is(old)} memory={is(old)} volumes={is([])} />);
-    expect(screen.getAllByText(/^No metrics since .+ at most 92% in 24 hours$/)).toHaveLength(2);
-    expect(screen.queryByText(/now/)).toBeNull();
+    expect(screen.getAllByText(/^No metrics since .+ highest 92% in 24 hours$/)).toHaveLength(2);
+    expect(screen.queryByText(/Latest/)).toBeNull();
+  });
+  it('does not blame the cluster when a read fails', () => {
+    const old = day(Date.now() / 1000 - 3600);
+    const volumes = [{ namespace: 'db', claim: 'data', used: 0.5 }];
+    render(
+      <LoadView cpu={is(points, 'busy')} memory={is(old, 'busy')} volumes={is(volumes, 'busy')} />
+    );
+    expect(screen.getAllByText(/^31% at .+; could not read it since: busy$/)).toHaveLength(2);
+    screen.getByText('Could not read how full the volumes are now: busy');
+    expect(screen.getAllByRole('row')).toHaveLength(1);
   });
   it('leaves the section out when monitoring is off', () => {
     const off = { value: null, error: null, off: true };

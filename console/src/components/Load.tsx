@@ -31,6 +31,7 @@ import {
 } from 'recharts';
 import { Monitored, useLoad, useVolumes } from '../api';
 import { loadHours, LoadPoint, loadSummary, percent, VolumeUse } from '../lib/load';
+import { ClusterObject } from '../resources/types';
 
 const hour = 3600_000;
 
@@ -75,6 +76,11 @@ export function LoadChart({ title, state }: { title: string; state: Monitored<Lo
   const now = Date.now();
   const summary = points && loadSummary(points, now);
   const ink = theme.palette.text.secondary;
+  const values = summary && {
+    latest: percent(summary.latest),
+    highest: percent(summary.highest),
+    time: new Date(summary.at).toLocaleString(),
+  };
   const line = theme.palette.mode === 'dark' ? '#338ced' : '#257de0';
   const axis = { fill: ink, fontSize: 12 };
   const first = now - loadHours * hour;
@@ -84,20 +90,19 @@ export function LoadChart({ title, state }: { title: string; state: Monitored<Lo
         {title}
       </Typography>
       <Typography variant="caption" color="text.secondary">
-        {summary && summary.old
-          ? t('No metrics since {{time}}, at most {{highest}} in 24 hours', {
-              time: new Date(summary.at).toLocaleString(),
-              highest: percent(summary.highest),
+        {values && state.error
+          ? t('{{latest}} at {{time}}; could not read it since: {{error}}', {
+              ...values,
+              error: state.error,
             })
-          : summary
-          ? t('{{now}} now, at most {{highest}} in 24 hours', {
-              now: percent(summary.latest),
-              highest: percent(summary.highest),
-            })
+          : values && summary.old
+          ? t('No metrics since {{time}}, highest {{highest}} in 24 hours', values)
+          : values
+          ? t('Latest {{latest}}, highest {{highest}} in 24 hours', values)
+          : state.error
+          ? t('Could not read it: {{error}}', { error: state.error })
           : points
           ? t('No metrics yet.')
-          : state.error
-          ? t('Could not read this: {{error}}', { error: state.error })
           : t('Reading…')}
       </Typography>
       {summary && points && (
@@ -149,18 +154,23 @@ function VolumesTable({ state }: { state: Monitored<VolumeUse[]> }) {
   const { t } = useTranslation();
   // Most clusters have no volumes, and metrics that do not arrive are told
   // of with the alerts.
+  const failed = state.error && (
+    <Alert severity="warning" sx={{ mt: 2 }}>
+      {t('Could not read how full the volumes are now: {{error}}', { error: state.error })}
+    </Alert>
+  );
   if (!state.value?.length) {
-    return state.error ? (
-      <Alert severity="warning" sx={{ mt: 2 }}>
-        {t('Could not read how full the volumes are: {{error}}', { error: state.error })}
-      </Alert>
-    ) : null;
+    return failed || null;
   }
   return (
     <Box sx={{ mt: 3 }}>
+      <Typography variant="body2" sx={{ fontWeight: 500, mb: 1 }}>
+        {t('Fullest volumes')}
+      </Typography>
+      {failed}
       <SimpleTable
         columns={[
-          { label: t('Volume claim'), getter: (v: VolumeUse) => v.claim },
+          { label: t('Claim'), getter: (v: VolumeUse) => v.claim },
           { label: t('Namespace'), getter: (v: VolumeUse) => v.namespace },
           {
             label: t('Used'),
@@ -216,12 +226,13 @@ export function LoadView({
   );
 }
 
-export function LoadSection({ tenant, cluster }: { tenant: string; cluster: string }) {
+export function LoadSection({ tenant, cluster }: { tenant: string; cluster: ClusterObject }) {
+  const { name, creationTimestamp } = cluster.metadata;
   return (
     <LoadView
-      cpu={useLoad(tenant, cluster, 'cpu')}
-      memory={useLoad(tenant, cluster, 'memory')}
-      volumes={useVolumes(tenant, cluster)}
+      cpu={useLoad(tenant, name, creationTimestamp, 'cpu')}
+      memory={useLoad(tenant, name, creationTimestamp, 'memory')}
+      volumes={useVolumes(tenant, name)}
     />
   );
 }
