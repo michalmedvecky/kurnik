@@ -50,7 +50,7 @@ func TestAlertsAreSent(t *testing.T) {
 		{ObjectMeta: metav1.ObjectMeta{Name: "mail"}, Spec: kurnikv1.AlertReceiverSpec{
 			Email: &kurnikv1.EmailReceiver{To: []kurnikv1.EmailAddress{"ops@example.com"}}}},
 		hook("blocked", blocked+"/blocked", kurnikv1.WebhookSlack),
-		hook("redirect", open+"/redirect", kurnikv1.WebhookSlack),
+		hook("redirect", open+"/redirect", kurnikv1.WebhookJSON),
 	}
 	config, err := monitoring.AlertmanagerConfig("tenant-a", receivers,
 		&monitoring.MailServer{Host: "alert-sink.default.svc:25", From: "kurnik@example.com", Insecure: true})
@@ -60,13 +60,14 @@ func TestAlertsAreSent(t *testing.T) {
 	if err := m.SetAlertmanagerConfig(t.Context(), tenant, config); err != nil {
 		t.Fatal(err)
 	}
-	// Those that fail come last: Alertmanager tries them again.
+	// Alertmanager tries again what fails, and Mimir counts by kind: a kind has
+	// one that fails, as its last.
 	for _, tc := range []struct {
 		name, kind string
 		arrives    bool
 	}{
 		{"json", "webhook", true}, {"slack", "slack", true}, {"mail", "email", true},
-		{"blocked", "slack", false}, {"redirect", "slack", false},
+		{"blocked", "slack", false}, {"redirect", "webhook", false},
 	} {
 		before, err := m.Deliveries(t.Context(), tenant, tc.kind)
 		if err != nil {

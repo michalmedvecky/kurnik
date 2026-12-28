@@ -63,3 +63,4 @@ jobs:
           for d in mimir seaweedfs kurnik-monitoring-gateway; do
             kubectl -n kurnik-monitoring logs deployment/$d --tail=100 || true
           done
+          kubectl -n default logs alert-sink --all-containers --tail=100 || true

@@ -20,7 +20,7 @@ data:
     server {
       listen 127.0.0.1:81;
       access_log off;
-      location / { return 200; }
+      location / { return 200 ok; } # what Slack says
     }
 ---
 apiVersion: v1

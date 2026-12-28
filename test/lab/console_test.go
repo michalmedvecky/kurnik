@@ -148,7 +148,9 @@ rules:
 // has one that arrives.
 func (l *lab) alertReceivers(cluster string) (arrived func(text string)) {
 	l.t.Helper()
-	if l.jsonpath("-n", controller.SystemNamespace, "get", "secret", controller.AlertingSecret, "--ignore-not-found", "-o", "name") != "" {
+	const own = "kurnik.run/e2e" // on the Secret of this test, which an earlier run may have left
+	if out := l.jsonpath("-n", controller.SystemNamespace, "get", "secret", controller.AlertingSecret, "--ignore-not-found",
+		"-o", "jsonpath={.metadata.name} {.metadata.labels}"); out != "" && !strings.Contains(out, own) {
 		l.t.Log("the installation has settings for alerts, which this test does not touch; receivers not checked")
 		return func(string) {}
 	}
@@ -159,6 +161,9 @@ func (l *lab) alertReceivers(cluster string) (arrived func(text string)) {
 		l.t.Fatal(err)
 	}
 	l.t.Cleanup(func() {
+		if l.t.Failed() && os.Getenv("KURNIK_LAB_KEEP") != "" {
+			return
+		}
 		_, _ = l.kubectl("", "delete", "namespace", sink, "--wait=false", "--ignore-not-found")
 		_, _ = l.kubectl("", "-n", controller.SystemNamespace, "delete", "secret", controller.AlertingSecret, "--ignore-not-found")
 	})
@@ -187,10 +192,15 @@ spec:
   ports: [{ name: mail, port: 25 }, { name: web, port: 443 }]
 `, sink), "apply", "-f", "-")
 	l.must("", "-n", sink, "wait", "pod/alerts", "--for=condition=Ready", "--timeout=5m")
-	// As kurnik init writes it; test/monitoring/kind.sh checks that it does.
+	ip := l.jsonpath("-n", sink, "get", "service", "alerts", "-o", "jsonpath={.spec.clusterIP}")
+	_, _ = l.kubectl("", "-n", controller.SystemNamespace, "delete", "secret", controller.AlertingSecret, "--ignore-not-found")
+	// As kurnik init writes it; test/monitoring/kind.sh checks that it does. The
+	// administrator allows the web server's address, but the platform's own
+	// networks stay blocked.
 	l.must("", "-n", controller.SystemNamespace, "create", "secret", "generic", controller.AlertingSecret,
 		"--from-literal="+monitoring.KeySMTPHost+"="+host+":25", "--from-literal="+monitoring.KeySMTPFrom+"=kurnik@example.com",
-		"--from-literal="+monitoring.KeySMTPInsecure+"=true")
+		"--from-literal="+monitoring.KeySMTPInsecure+"=true", "--from-literal="+monitoring.KeyWebhookAllow+"="+ip+"/32")
+	l.must("", "-n", controller.SystemNamespace, "label", "secret", controller.AlertingSecret, own+"=true")
 
 	l.inConsole(cluster, "receiver", "on-call", "ops@example.com")()
 	l.inConsole(cluster, "test-receiver", "on-call")()
@@ -213,16 +223,17 @@ metadata: { name: inside, namespace: %s, annotations: { %s: "1" } }
 spec: { webhook: { url: "https://%s/", format: json } }
 `, l.ns, controller.AnnotationTestAlert, host)
 	}
-	ip := l.jsonpath("-n", sink, "get", "service", "alerts", "-o", "jsonpath={.spec.clusterIP}")
-	if out, err := l.kubectl(webhook(ip), "apply", "-f", "-"); err == nil || !strings.Contains(out, "[WebhookAddressNotAllowed]") {
-		l.t.Errorf("a webhook to the management cluster's address %s: %v %s", ip, err, out)
+	if out, err := l.kubectl(webhook("127.0.0.1"), "apply", "-f", "-"); err == nil ||
+		!strings.Contains(out, "[WebhookAddressNotAllowed]") {
+		l.t.Errorf("a webhook to 127.0.0.1: %v %s", err, out)
 	}
 	// By name it shows only when Mimir connects.
 	l.must(webhook(host), "apply", "-f", "-")
 	l.eventually("the test alert to a name inside the management cluster ends", 8*time.Minute, func() string {
 		out := l.jsonpath("-n", l.ns, "get", "alertreceiver", "inside", "-o",
-			`jsonpath={.status.conditions[?(@.type=="TestDelivered")].reason}`)
-		if out != "NotDelivered" {
+			`jsonpath={.status.conditions[?(@.type=="TestDelivered")].message}`)
+		// Not that nothing was sent at all.
+		if !strings.HasPrefix(out, "The webhook did not take the test alert") {
 			return "TestDelivered is " + l.jsonpath("-n", l.ns, "get", "alertreceiver", "inside", "-o", "jsonpath={.status}")
 		}
 		return ""

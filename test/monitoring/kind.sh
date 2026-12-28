@@ -239,8 +239,8 @@ echo
 echo "== alerts are sent, and not to a blocked address"
 (cd "$root" && KURNIK_E2E_MIMIR=http://127.0.0.1:19009 KURNIK_E2E_TENANT=$ta \
   go test -count=1 -v -run TestAlertsAreSent ./test/monitoring)
-web=$(k -n default logs alert-sink -c web | grep ^POST)
-mail=$(k -n default exec alert-sink -c mail -- cat /tmp/mail)
+web=$(k -n default logs alert-sink -c web | grep ^POST || true)
+mail=$(k -n default exec alert-sink -c mail -- cat /tmp/mail || true)
 for path in json slack; do
   grep "^POST alert-sink.default.svc /$path " <<<"$web" | grep -q 'This is a test from kurnik' ||
     { echo "FAIL  no test alert at /$path: $web" >&2; exit 1; }
