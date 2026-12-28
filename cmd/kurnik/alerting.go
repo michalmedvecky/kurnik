@@ -37,10 +37,11 @@ import (
 )
 
 // alertOptions are the installation's settings for the alerts that tenants have
-// sent to them (decision 0047). What is not given stays as it was.
+// sent to them (decision 0047). The mail server is set as a whole, and so are the
+// networks; what is not given stays as it was.
 type alertOptions struct {
-	smtpHost, smtpFrom, smtpUser, smtpPasswordFile string
-	smtpInsecure                                   bool
+	smtpHost, smtpFrom, smtpUser, smtpPassword string
+	smtpInsecure                               bool
 	// webhookAllow are private networks that tenants' webhooks may reach.
 	webhookAllow string
 }
@@ -57,10 +58,19 @@ func (o *alertOptions) flags(f *flag.FlagSet) {
 		"with TLS (from the start on port 465, STARTTLS on any other); "+optionNone+" takes it away")
 	f.StringVar(&o.smtpFrom, "alert-smtp-from", "", "sender of that mail, such as kurnik@example.com")
 	f.StringVar(&o.smtpUser, "alert-smtp-user", "", "user at that mail server, if it needs one")
-	f.StringVar(&o.smtpPasswordFile, "alert-smtp-password-file", "", "file with that user's password")
+	// Read here, and only once: it may be a pipe.
+	f.Func("alert-smtp-password-file", "`file` with that user's password", func(path string) error {
+		b, err := os.ReadFile(path)
+		o.smtpPassword = strings.TrimRight(string(b), "\r\n")
+		if err == nil && o.smtpPassword == "" {
+			err = errors.New("the file is empty")
+		}
+		return err
+	})
 	f.BoolVar(&o.smtpInsecure, "alert-smtp-insecure", false, "send to that mail server without TLS, and without a user")
 	f.StringVar(&o.webhookAllow, flagWebhookAllow, "", "private networks that the webhooks of tenants' alerts may "+
-		"reach, such as 192.0.2.0/24, separated by commas; "+optionNone+" for the internet only")
+		"reach, such as 192.0.2.0/24, separated by commas, in place of those of an earlier run; "+
+		optionNone+" for the internet only")
 }
 
 func (o alertOptions) given() bool { return o != alertOptions{} }
@@ -68,7 +78,7 @@ func (o alertOptions) given() bool { return o != alertOptions{} }
 // validate checks the options before anything is installed.
 func (o alertOptions) validate() error {
 	if o.smtpHost == "" || o.smtpHost == optionNone {
-		if o.smtpFrom != "" || o.smtpUser != "" || o.smtpPasswordFile != "" || o.smtpInsecure {
+		if o.smtpFrom != "" || o.smtpUser != "" || o.smtpPassword != "" || o.smtpInsecure {
 			return fmt.Errorf("the --alert-smtp-* options need --%s with a mail server", flagSMTPHost)
 		}
 	} else if _, err := o.mailServer(); err != nil {
@@ -83,14 +93,8 @@ func (o alertOptions) validate() error {
 }
 
 func (o alertOptions) mailServer() (monitoring.MailServer, error) {
-	m := monitoring.MailServer{Host: o.smtpHost, From: o.smtpFrom, Username: o.smtpUser, Insecure: o.smtpInsecure}
-	if o.smtpPasswordFile != "" {
-		b, err := os.ReadFile(o.smtpPasswordFile)
-		if err != nil {
-			return m, fmt.Errorf("--alert-smtp-password-file: %w", err)
-		}
-		m.Password = strings.TrimRight(string(b), "\r\n")
-	}
+	m := monitoring.MailServer{Host: o.smtpHost, From: o.smtpFrom, Username: o.smtpUser, Password: o.smtpPassword,
+		Insecure: o.smtpInsecure}
 	if err := m.Validate(); err != nil {
 		return m, fmt.Errorf("the --alert-smtp-* options: %w", err)
 	}
@@ -141,17 +145,6 @@ func (o alertOptions) apply(ctx string) error {
 		}
 	}
 	if o.given() {
-		if o.smtpHost != "" && o.smtpHost != optionNone {
-			m, err := o.mailServer()
-			if err != nil {
-				return err
-			}
-			fmt.Printf("  Checking the mail server %s\n", m.Host)
-			if err := checkMailServer(m); err != nil {
-				fmt.Printf("  WARNING: %v. The setting is saved; tenants' alerts\n"+
-					"  cannot be sent by e-mail until it works.\n", err)
-			}
-		}
 		settings, err := o.settings(prev)
 		if err != nil {
 			return err
@@ -164,12 +157,44 @@ func (o alertOptions) apply(ctx string) error {
 		if err := apply(ctx, b); err != nil {
 			return err
 		}
+		o.report(prev, settings)
 		prev = map[string][]byte{monitoring.KeySMTPHost: []byte(settings[monitoring.KeySMTPHost])}
 	}
 	if len(prev[monitoring.KeySMTPHost]) == 0 {
 		fmt.Printf("  No mail server: tenants can have alerts sent to webhooks, not by e-mail (--%s).\n", flagSMTPHost)
 	}
 	return nil
+}
+
+// report says what changed for tenants, and whether the mail server works.
+func (o alertOptions) report(prev map[string][]byte, now map[string]string) {
+	if was, is := string(prev[monitoring.KeyWebhookAllow]), now[monitoring.KeyWebhookAllow]; was != is {
+		show := func(s string) string {
+			if s == "" {
+				return optionNone
+			}
+			return s
+		}
+		fmt.Printf("  Private networks that webhooks may reach: %s (before: %s)\n", show(is), show(was))
+	}
+	if o.smtpHost == "" {
+		return
+	}
+	if len(prev[monitoring.KeySMTPUsername]) > 0 && now[monitoring.KeySMTPUsername] == "" {
+		fmt.Println("  The mail server's earlier user and password are removed.")
+	}
+	if o.smtpHost == optionNone {
+		return
+	}
+	fmt.Printf("  Checking the mail server %s\n", o.smtpHost)
+	m, err := o.mailServer()
+	if err == nil {
+		err = checkMailServer(m)
+	}
+	if err != nil {
+		fmt.Printf("  WARNING: %v.\n"+
+			"  The settings are saved, but tenants' alerts may not be sent by e-mail until this is right.\n", err)
+	}
 }
 
 // mailTimeout bounds the check of the mail server.
@@ -215,15 +240,14 @@ func checkMailServer(m monitoring.MailServer) error {
 		}
 	}
 	if m.Username != "" {
-		ok, mechanisms := c.Extension("AUTH")
-		if !ok {
-			return fail(errors.New("it takes no user and password"))
+		_, mechanisms := c.Extension("AUTH")
+		auth := mailAuth(mechanisms, m, host)
+		if auth == nil {
+			return fail(fmt.Errorf("it offers neither PLAIN nor LOGIN, which take a user and password, but %q",
+				mechanisms))
 		}
-		// Alertmanager can do others too, which this check leaves out.
-		if strings.Contains(" "+mechanisms+" ", " PLAIN ") {
-			if err := c.Auth(smtp.PlainAuth("", m.Username, m.Password, host)); err != nil {
-				return fail(err)
-			}
+		if err := c.Auth(auth); err != nil {
+			return fail(err)
 		}
 	}
 	if err := c.Mail(m.From); err != nil {
@@ -231,4 +255,41 @@ func checkMailServer(m monitoring.MailServer) error {
 	}
 	_ = c.Quit()
 	return nil
+}
+
+// mailAuth is how Alertmanager signs in with a user and a password: the first
+// of the server's mechanisms that it can use, or nil.
+func mailAuth(mechanisms string, m monitoring.MailServer, host string) smtp.Auth {
+	for name := range strings.FieldsSeq(mechanisms) {
+		switch name {
+		case "PLAIN":
+			return smtp.PlainAuth("", m.Username, m.Password, host)
+		case "LOGIN":
+			return loginAuth{m.Username, m.Password}
+		}
+	}
+	return nil
+}
+
+// loginAuth is the mechanism LOGIN, which net/smtp does not have.
+type loginAuth struct{ user, password string }
+
+func (loginAuth) Start(s *smtp.ServerInfo) (string, []byte, error) {
+	if !s.TLS {
+		return "", nil, errors.New("the password is not sent without TLS")
+	}
+	return "LOGIN", nil, nil
+}
+
+func (a loginAuth) Next(question []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	switch strings.ToLower(strings.TrimSuffix(strings.TrimSpace(string(question)), ":")) {
+	case "username":
+		return []byte(a.user), nil
+	case "password":
+		return []byte(a.password), nil
+	}
+	return nil, errors.New("the server asked an unknown question")
 }

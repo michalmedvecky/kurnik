@@ -18,8 +18,11 @@ package main
 
 import (
 	"bufio"
+	"flag"
 	"fmt"
+	"io"
 	"net"
+	"net/smtp"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,18 +32,31 @@ import (
 )
 
 func TestAlertOptions(t *testing.T) {
-	password := filepath.Join(t.TempDir(), "password")
-	if err := os.WriteFile(password, []byte(" pass word \n"), 0o600); err != nil {
+	file := filepath.Join(t.TempDir(), "password")
+	if err := os.WriteFile(file, []byte(" pass word \n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	var parsed alertOptions
+	f := flag.NewFlagSet("t", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	parsed.flags(f)
+	if err := f.Parse([]string{"--alert-smtp-password-file", file}); err != nil || parsed.smtpPassword != " pass word " {
+		t.Fatalf("password %q, %v", parsed.smtpPassword, err)
+	}
+	password := parsed.smtpPassword
+	for _, bad := range []string{"/none", os.DevNull} {
+		if f.Parse([]string{"--alert-smtp-password-file", bad}) == nil {
+			t.Errorf("the password file %s passes", bad)
+		}
+	}
 	const host, from = "mail.example.com:587", "kurnik@example.com"
-	server := alertOptions{smtpHost: host, smtpFrom: from, smtpUser: "kurnik", smtpPasswordFile: password}
+	server := alertOptions{smtpHost: host, smtpFrom: from, smtpUser: "kurnik", smtpPassword: password}
 	for name, o := range map[string]alertOptions{
 		"no host":        {smtpFrom: from},
 		"none, and more": {smtpHost: optionNone, smtpUser: "kurnik"},
+		"no TLS":         {smtpHost: host, smtpFrom: from, smtpUser: "k", smtpPassword: "p", smtpInsecure: true},
 		"no sender":      {smtpHost: host},
 		"no password":    {smtpHost: host, smtpFrom: from, smtpUser: "kurnik"},
-		"no file":        {smtpHost: host, smtpFrom: from, smtpUser: "kurnik", smtpPasswordFile: "/none"},
 		"no network":     {webhookAllow: "192.0.2.1"},
 	} {
 		if o.validate() == nil {
@@ -141,5 +157,34 @@ func TestCheckMailServer(t *testing.T) {
 	m.Insecure = false
 	if err := checkMailServer(m); err == nil || !strings.Contains(err.Error(), "STARTTLS") {
 		t.Errorf("no TLS: %v", err)
+	}
+}
+
+func TestMailAuth(t *testing.T) {
+	m := monitoring.MailServer{Username: "kurnik", Password: "hunter2"}
+	for offered, want := range map[string]string{"PLAIN LOGIN": "PLAIN", "XOAUTH2 LOGIN PLAIN": "LOGIN",
+		"XOAUTH2 NTLM": "", "": ""} {
+		auth := mailAuth(offered, m, "mail.example.com")
+		if auth == nil {
+			if want != "" {
+				t.Errorf("%q: nothing, want %s", offered, want)
+			}
+			continue
+		}
+		if name, _, err := auth.Start(&smtp.ServerInfo{Name: "mail.example.com", TLS: true}); err != nil || name != want {
+			t.Errorf("%q: %s, %v; want %s", offered, name, err, want)
+		}
+		if _, _, err := auth.Start(&smtp.ServerInfo{Name: "mail.example.com"}); err == nil {
+			t.Errorf("%q: the password goes out without TLS", offered)
+		}
+	}
+	login := mailAuth("LOGIN", m, "mail.example.com")
+	for question, want := range map[string]string{"Username:": "kurnik", "Password:": "hunter2"} {
+		if got, err := login.Next([]byte(question), true); err != nil || string(got) != want {
+			t.Errorf("%s %q, %v", question, got, err)
+		}
+	}
+	if _, err := login.Next([]byte("Token:"), true); err == nil {
+		t.Error("an unknown question is answered")
 	}
 }

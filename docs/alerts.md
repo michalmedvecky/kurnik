@@ -85,7 +85,10 @@ kurnik monitoring --alert-smtp-host mail.example.com:587 \
 `kurnik init` takes the same options. Port 465 uses TLS from the start, any other
 port STARTTLS; the server needs a certificate that a public CA signed. For a
 relay in your own network without TLS, give `--alert-smtp-insecure` and no user.
-kurnik signs in to the server first and warns when that fails. It sends nothing.
+kurnik signs in to the server, without sending anything, and warns when that
+fails. It does so from the machine where you run it: a CA that only this machine
+trusts passes the check, but the mail is not sent. Give all the
+`--alert-smtp-*` options each time; a run without the user removes it.
 
 Tenants choose who gets the mail, and it is sent in your installation's name. Use
 a sender made for this, and a limit on the mail server if you do not know your
@@ -99,12 +102,15 @@ address:
 kurnik monitoring --alert-webhook-allow 10.20.30.40/32
 ```
 
-Several networks are separated by commas. Allow as little as you can: every
+Several networks are separated by commas, and they replace those of an earlier
+run. The server needs a certificate that a public CA signed, also in your own
+network; with another one, no alert arrives. Allow as little as you can: every
 tenant can then send requests to these addresses, on any port, over https.
 kurnik never lets webhooks reach the Proxmox hosts, the management cluster's
 nodes or a tenant's network, even inside a network that you allow. It does not
-know your own S3 store or a virtual address of the management cluster's API, so
-keep those out.
+know your own S3 store, a virtual address of the management cluster's API, or the
+networks of its pods and Services when you run your own management cluster and
+its nodes do not report them. Keep those out.
 
 Without these options a later run keeps what was set. `--alert-smtp-host none`
 and `--alert-webhook-allow none` take the settings away.

@@ -43,7 +43,7 @@ key=$(k -n $ns get secret mimir-s3 -o jsonpath='{.data.MIMIR_S3_SECRET_ACCESS_KE
   --alert-webhook-allow 203.0.113.0/24)
 alerting() { k -n kurnik-system get secret kurnik-alerting -o "jsonpath={.data.$1}" | base64 -d; }
 [[ $(alerting smtpHost) == 192.0.2.1:25 && $(alerting webhookAllow) == 203.0.113.0/24 ]] ||
-  { echo "FAIL  a second run lost the settings for alerts, or did not add to them" >&2; exit 1; }
+  { echo "FAIL  a second run lost the mail server, or did not set the allowed network" >&2; exit 1; }
 [[ $(k -n $ns get secret mimir-s3 -o jsonpath='{.data.MIMIR_S3_SECRET_ACCESS_KEY}') == "$key" ]] ||
   { echo "FAIL  a second run replaced the object store key" >&2; exit 1; }
 [[ $(etcd_key) == "$backup_key" ]] || { echo "FAIL  a second run replaced the backups' key" >&2; exit 1; }
