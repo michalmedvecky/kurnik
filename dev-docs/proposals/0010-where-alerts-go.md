@@ -2,7 +2,8 @@
 
 Status: **accepted** on 2026-12-28 (option B, questions 1 and 2 of section 7), recorded as
 [decision 0047](../decisions/0047-tenants-choose-alert-receivers.md), which has what changed while
-it was designed further. Question 3 is open.
+it was designed further. Question 3 is
+decided too: yes, after 0.2 (2026-12-29).
 
 Date: 2026-12-28. Release 0.2, spec section 13a.
 
