@@ -54,6 +54,10 @@ limitations under the License.
 // KURNIK_LAB_OIDC_TENANT_CLIENT (id:secret) is another client there, which the
 // tenant of TestTenantClusterLifecycle gets as its own.
 // It also needs kurnik and kubelogin (as kubectl-oidc_login) on PATH.
+// KURNIK_LAB_CONSOLE_URL is the address of the web console in the management
+// cluster, if it is installed (kurnik init --console-url): these users, and
+// KURNIK_LAB_OIDC_ADMIN of the --console-admin-group, sign in to it with a
+// browser. It needs node, Chrome and console/node_modules.
 //
 // Run: go test -tags=lab ./test/lab/ -timeout 100m -v
 package lab
@@ -220,6 +224,7 @@ spec:
 		}
 	})
 	l.must("", "wait", "tenant/"+l.tenant, "--for=condition=Ready", "--timeout=5m")
+	l.consoleSignIn()
 	var status struct {
 		Proxmox struct {
 			Pool, User, Vnet, BootstrapStorage string
@@ -518,6 +523,7 @@ spec:
 	// 4f. The management cluster is destroyed and restored from a backup;
 	// steps 5 and 6 then run against the restored one (decision 0034).
 	l.restoreCheck("app", lb, wl)
+	l.consoleSignIn()
 
 	// 5. Deleting the cluster leaves nothing in the tenant's pool or on the storage.
 	vmid := l.jsonpath("-n", l.ns, "get", "cluster", "app",

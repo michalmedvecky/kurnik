@@ -33,6 +33,11 @@ backup schedule and the restore, follows them on the cluster's page, and
 deletes a cluster that has a volume to be kept (`console/scripts/drive.mjs`). The other legs do the same with `kubectl` and
 `kurnik`. A change of the console alone does not start this workflow.
 
+In the leg `ubuntu` the console runs in the management cluster
+(`kurnik init --console-url`, `KURNIK_LAB_CONSOLE_URL`): the owner, the administrator and the
+stranger sign in with a browser (`console/scripts/sign-in.mjs`), and again after
+the management cluster is restored.
+
 CI installs what a real installation has: managed monitoring at 192.0.2.1,
 sized for 20000 series; an identity provider (Dex, `idp.sh`), at which the
 suite signs in to the workload cluster as an owner and as a stranger; and
@@ -52,7 +57,7 @@ make its check required as it is.
 | `node-image.sh` | Builds the node image with image-builder, as the quick start does. `.github/workflows/node-image.yml` builds it and caches it per Kubernetes version, image-builder release and script, for both workflows that make clusters. |
 | `node-image-flatcar.sh` | Builds the Flatcar node image with image-builder from Flatcar's Proxmox VE image. |
 | `pve-up.sh` | Debian 13 container at 192.0.2.10 on bridge `kurnikbr0`, Proxmox VE installed in it; thin LVM `ci-thin` on a loop device, SDN zone `kurnik`, firewall on, token `kurnik@pve!ci`. Writes `environment.yaml` and `token` to `$WORK`. |
-| `idp.sh` | Dex in a container beside the management cluster, `https://192.0.2.1:5556/dex`, with an owner and a stranger. |
+| `idp.sh` | Dex in a container beside the management cluster, `https://192.0.2.1:5556/dex`, with an owner, a stranger and an administrator. ADDRESS puts it elsewhere. |
 | `s3.sh` | Garage behind nginx in containers beside the management cluster, `https://192.0.2.1:8333`, as a site's own S3 store: another product than the bundled SeaweedFS, a region of its own and a certificate of a private CA (`kurnik init --monitoring-s3-endpoint`, `-region`, `-ca-file`). |
 | `rancher.sh` | Rancher in a kind cluster of its own, `https://192.0.2.50`, context `kind-rancher`, for `TestRancherImport` (`.github/workflows/rancher.yml`). |
 | `foreign.sh` | Tenant `ci-foreign` and a VM (of the node image, Ubuntu or Flatcar) answering HTTP on 203.0.113.20, behind the firewall kurnik writes for node VMs (`foreignfw/` calls the operator's own code): the other tenant the isolation check needs. |
