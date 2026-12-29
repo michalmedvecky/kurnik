@@ -55,8 +55,8 @@ the platform's default rules. Read-side limits (query cost) were configured but 
   only the per-tenant APIs and refuses every other path. Mimir itself is reachable only from the
   gateway and the platform.
 - Default alerts live in a protected rule namespace `kurnik-platform` of every tenant, written by
-  the operator; tenants read it but cannot change it. Tenants add their own receivers, and after 0.2
-  their own rules (decision 0047).
+  the operator; tenants read it but cannot change it. Tenants add their own rules and receivers;
+  what 0.2 offers them for that is in decision 0047.
 - The console reads metrics through the Kubernetes API, with a read proxy per tenant namespace
   that applies the gateway's rules, so it stays a client of that API only.
 - The collector in the class: Prometheus agent or Alloy.
