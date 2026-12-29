@@ -241,8 +241,10 @@ sudo ip route replace 203.0.113.0/24 via 192.0.2.11
 These are gone after a reboot. To make them permanent, put the route on
 your network's router instead, or add it to the host's network
 configuration (on Ubuntu Server, `routes:` of the interface in netplan). If
-neither suits, a systemd unit adds them at every boot; when a network
-change drops them, run `sudo systemctl restart kurnik-routes`:
+neither suits, a systemd unit adds them at every boot. It is the weakest of
+the three: on Ubuntu Server an unattended system upgrade can restart
+`systemd-networkd`, which then drops the routes, and kurnik loses its
+clusters until you run `sudo systemctl restart kurnik-routes`:
 
 ```shell
 sudo tee /etc/systemd/system/kurnik-routes.service >/dev/null <<'EOF'
