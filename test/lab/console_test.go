@@ -288,7 +288,7 @@ func (l *lab) consoleSignIn() {
 	}{
 		{"KURNIK_LAB_OIDC_OWNER", []string{"owner", l.tenant}},
 		{"KURNIK_LAB_OIDC_ADMIN", []string{"admin", l.tenant}},
-		{"KURNIK_LAB_OIDC_OTHER", []string{"nothing"}},
+		{"KURNIK_LAB_OIDC_OTHER", []string{"nothing", "!" + l.tenant}},
 	} {
 		user, password, ok := strings.Cut(os.Getenv(person.env), ":")
 		if !ok {
