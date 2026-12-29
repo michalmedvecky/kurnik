@@ -256,6 +256,9 @@ func (o consoleInstall) wanted(data map[string]string) bool {
 // prepare refuses what kurnik init could not finish, before it writes anything.
 // clustersClient is this run's --oidc-client-id, or empty.
 func (o consoleInstall) prepare(k kindCluster, clustersClient string) error {
+	if err := k.answers(3 * time.Minute); err != nil {
+		return err
+	}
 	data, err := installationData(k.context())
 	if err != nil || !o.wanted(data) {
 		return err
@@ -264,6 +267,22 @@ func (o consoleInstall) prepare(k kindCluster, clustersClient string) error {
 		return err
 	}
 	return k.publishesConsole()
+}
+
+// answers waits until the API server answers. After a restart of the host, as
+// in an upgrade of the appliance, it takes a while.
+func (k kindCluster) answers(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		_, err := k.kubectl("--request-timeout=5s", "get", "--raw", "/readyz")
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the management cluster's API server does not answer after %s: %w", timeout, err)
+		}
+		time.Sleep(2 * time.Second)
+	}
 }
 
 // ownClient refuses one client ID for the clusters and the console.
