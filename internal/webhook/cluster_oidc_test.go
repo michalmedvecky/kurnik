@@ -19,14 +19,17 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
@@ -134,5 +137,39 @@ func TestOIDCRules(t *testing.T) {
 				t.Errorf("patches %s, want %q", b, tc.patch)
 			}
 		})
+	}
+}
+
+// A tenant took the web console's client ID: its owner cannot give it to a
+// cluster that runs (decision 0048).
+func TestConsoleClientStaysOutOfClusters(t *testing.T) {
+	ctx := context.Background()
+	class := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}
+	class.SetGroupVersionKind(schema.GroupVersionKind{Group: groupCluster, Version: versionCluster, Kind: "ClusterClass"})
+	class.SetNamespace(ClassNamespace)
+	class.SetName("standard-v0.1.0")
+	p := quotaPause(t, kurnikv1.Quota{VCPUs: 1000, MemoryGiB: 1000, DiskGiB: 10000, Clusters: 10}, nil, class)
+	cl := p.Reader.(client.Client)
+	var tenant kurnikv1.Tenant
+	var inst corev1.ConfigMap
+	if err := cl.Get(ctx, client.ObjectKey{Name: "a"}, &tenant); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Get(ctx, client.ObjectKey{Namespace: "kurnik-system", Name: "kurnik-installation"}, &inst); err != nil {
+		t.Fatal(err)
+	}
+	tenant.Spec.OIDCClientID = "console"
+	inst.Data["consoleClientID"] = "console"
+	if err := errors.Join(cl.Update(ctx, &tenant), cl.Update(ctx, &inst)); err != nil {
+		t.Fatal(err)
+	}
+	with := func(id string) runtime.RawExtension {
+		return runtime.RawExtension{Raw: mustJSON(t, cluster(map[string]string{"kurnik.run/granted": "true"}, false,
+			map[string]any{"name": "oidc", "value": map[string]any{"issuerURL": "https://platform.example", "clientID": id}}))}
+	}
+	r := p.Handle(ctx, admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Update,
+		Namespace: "tenant-a", OldObject: with("all"), Object: with("console")}})
+	if r.Allowed || !strings.Contains(r.Result.Message, "the client of the web console") {
+		t.Errorf("the console's client ID in a cluster: %v %v", r.Allowed, r.Result)
 	}
 }

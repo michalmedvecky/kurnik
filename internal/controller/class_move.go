@@ -196,7 +196,7 @@ func (r *ClusterReconciler) prepareMove(ctx context.Context, c *unstructured.Uns
 		if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
 			return "", err
 		}
-		if msg := inst.sharesConsoleClient(&t); msg != "" {
+		if msg := inst.SharesConsoleClient(&t); msg != "" {
 			return msg, nil
 		}
 	}

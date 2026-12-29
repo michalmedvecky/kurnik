@@ -17,16 +17,18 @@ is a new way into the management cluster.
   cluster's API server trusts no provider, and no console runs. `kurnik console uninstall` turns it off.
 - **A client ID of its own.** The API server accepts only tokens issued for the console's client. That client ID
   is never the installation's for workload clusters, nor a tenant's `oidcClientID`: a token for a cluster is good
-  only in the tenant's own clusters. `kurnik` refuses such a setting, and the operator refuses to grant or move a
-  cluster of a tenant that takes the console's client ID later.
+  only in the tenant's own clusters. `kurnik` refuses such a setting, and when a tenant takes the
+  console's client ID later, its clusters are not granted or moved, nor given that client ID by their owners.
 - **Names have the prefix `oidc:`**, as in workload clusters, so a token never names a built-in identity such as
   `system:masters`. While the console is on, the operator binds each owner of a tenant under both names,
   `team-a-admins` and `oidc:team-a-admins`. The first stays for certificates and impersonation.
 - **The provider's claims are trusted**, as for workload clusters. The limit on a token's life of decision 0040
   holds here too.
 - **Administrators get a limited role**, `kurnik:console-admin`, and only when `--console-admin-group` names a
-  group. It manages tenants and clusters and reads no Secrets. It is not `cluster-admin`: a stolen session must
-  not hold Proxmox tokens. The operator's webhooks do not exempt it.
+  group. It changes every `Tenant`, as the console contract gives administrators, and in the tenants' namespaces,
+  where the webhooks guard clusters, it has an owner's rights. It reads no Secrets of the management cluster, so
+  no Proxmox token. Who decides on `spec.owners` can make themselves an owner of any tenant, and so
+  `cluster-admin` in its clusters: this is a group for the platform's administrators, not for helpers.
 - **The console has no right of its own.** Its service account has no binding. Headlamp sends each request with the
   token of the person who signed in, which it keeps in an `HttpOnly`, `Secure`, `SameSite=Strict` cookie. The API
   server stays unreachable from outside; the console proxies to it.
