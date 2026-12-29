@@ -49,14 +49,14 @@ func TestOIDCRules(t *testing.T) {
 	p := quotaPause(t, kurnikv1.Quota{VCPUs: 1000, MemoryGiB: 1000, DiskGiB: 10000, Clusters: 10}, nil,
 		class("plain", map[string]any{}), class("limited", map[string]any{"maxTokenLifetimeMinutes": map[string]any{"type": "integer"}}))
 	// limit 0 leaves the field out; an empty issuer leaves the variable out.
-	of := func(className, issuer, client string, limit int64, marked bool) map[string]any {
+	of := func(className, issuer, clientID string, limit int64, marked bool) map[string]any {
 		ann := map[string]string{"kurnik.run/granted": "true"}
 		if marked {
 			ann["kurnik.run/oidc"] = "platform"
 		}
 		var vars []map[string]any
 		if issuer != "" {
-			value := map[string]any{"issuerURL": issuer, "clientID": client}
+			value := map[string]any{"issuerURL": issuer, "clientID": clientID}
 			if limit != 0 {
 				value["maxTokenLifetimeMinutes"] = limit
 			}
@@ -67,9 +67,9 @@ func TestOIDCRules(t *testing.T) {
 		return c
 	}
 	const platform, own = "https://platform.example", "https://own.example"
-	overridden := func(c map[string]any, client string) map[string]any {
+	overridden := func(c map[string]any, clientID string) map[string]any {
 		c["spec"].(map[string]any)["topology"].(map[string]any)["controlPlane"] = map[string]any{"variables": map[string]any{
-			"overrides": []any{map[string]any{"name": "oidc", "value": map[string]any{"issuerURL": platform, "clientID": client}}}}}
+			"overrides": []any{map[string]any{"name": "oidc", "value": map[string]any{"issuerURL": platform, "clientID": clientID}}}}}
 		return c
 	}
 	waiting := func(c map[string]any) map[string]any {
