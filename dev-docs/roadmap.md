@@ -20,7 +20,7 @@ upgrades and tested recovery after a disaster. Everything else stays in
 | [v1.0.0](https://github.com/michalmedvecky/kurnik/milestone/5) | `kurnik.run/v1`, measured limits, security review | The criteria below |
 
 After 0.1, release not chosen yet ([decision 0041](decisions/0041-scope-of-0.1.md)):
-the management cluster on Proxmox
+tenants' own alert rules ([#288](https://github.com/michalmedvecky/kurnik/issues/288), decision 0047), the management cluster on Proxmox
 ([#232](https://github.com/michalmedvecky/kurnik/issues/232)), and
 `standard-ha` with HA registration and anti-affinity
 ([#233](https://github.com/michalmedvecky/kurnik/issues/233)). Shared LVM

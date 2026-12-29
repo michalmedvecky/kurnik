@@ -518,7 +518,8 @@ candidates named are **(unverified)**.
 - Each tenant gets metrics, alerts and dashboards for its clusters without installing anything: collection is part of
   the cluster class, storage and alerting run in or beside the management cluster, isolated per tenant.
 - Default alerts for what the platform is responsible for (nodes, control plane, storage, autoscaling at its limit,
-  quota nearly used); tenants add their own and choose where notifications go.
+  quota nearly used); tenants choose where notifications go. Alert rules of
+  their own come after 0.2 (decided 2026-12-29, decision 0047).
 - Logs are not in 0.2; they come in a later release (decided 2026-12-18, decision 0031).
 - Retention and volume count against a tenant quota, like everything else.
 - Still possible: send metrics elsewhere (the remote-write variable of 0.1) and use no managed monitoring at all.

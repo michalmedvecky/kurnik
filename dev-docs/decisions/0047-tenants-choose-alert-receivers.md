@@ -36,4 +36,5 @@ tenants must not, so an address chosen by a tenant is a risk (proposal, section 
   is sent without the usual wait.
 - The address of a webhook is often its password. It stands in the object, readable by the tenant's owners
   and the platform's administrators, and in the backup of the management cluster.
-- Whether tenants write alert rules of their own after 0.2 is not decided.
+- Tenants do not write alert rules of their own in 0.2. That comes later, in a release not chosen yet
+  ([#288](https://github.com/michalmedvecky/kurnik/issues/288); decided by the product owner on 2026-12-29).
