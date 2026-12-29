@@ -24,7 +24,9 @@ the management cluster on Proxmox
 ([#232](https://github.com/michalmedvecky/kurnik/issues/232)), and
 `standard-ha` with HA registration and anti-affinity
 ([#233](https://github.com/michalmedvecky/kurnik/issues/233)). Shared LVM
-becomes a supported storage when the tests of #234 pass.
+becomes a supported storage when the tests of #234 pass. Tenants' own alert
+rules come after 0.2 ([#288](https://github.com/michalmedvecky/kurnik/issues/288),
+[decision 0047](decisions/0047-tenants-choose-alert-receivers.md)).
 
 ## Criteria for 1.0
 
