@@ -1,8 +1,7 @@
-# Quick start (proof of concept)
+# Quick start
 
-This page installs the kurnik proof of concept and creates a first cluster.
-The PoC runs its management cluster in kind on your workstation; a release
-will move it onto Proxmox. Everything here may still change.
+This page explains each feature of kurnik in depth. The management cluster runs
+in kind on one Linux machine, or in the [appliance](appliance.md).
 
 To install from scratch, follow [Install kurnik, step by step](install.md),
 which has a check after every step; this page is the reference behind it.
@@ -408,8 +407,9 @@ down) and for the tenant's quota (90% reserved) in the tenant's rule
 namespace `kurnik-platform`, which the tenant can read but not change. The
 [web console](#web-console) shows the alerts that fire, on the pages of the
 tenant and of the cluster, and the cluster's processors, memory and fullest
-volumes over the last day; kurnik does not send alerts anywhere yet. A withdrawn token's Secret stays
-in the cluster but no longer works.
+volumes over the last day; owners choose [where their alerts are
+sent](alerts.md). A withdrawn token's Secret stays in the cluster but no longer
+works.
 
 The tenant's owners read its metrics with their own Kubernetes credentials,
 through the management cluster's API, for example:

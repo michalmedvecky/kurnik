@@ -28,7 +28,9 @@ Not tested:
   the nodes, see [Install](install.md);
 - volumes on shared LVM (iSCSI or Fibre Channel) that move to another Proxmox
   node. Creating, attaching and expanding them worked in a trial on one node;
-- other shared storage, such as Ceph or NFS.
+- other shared storage, such as Ceph or NFS;
+- identity providers other than [Dex](https://dexidp.io), for sign-in to clusters
+  and to the console.
 
 ## Clusters
 

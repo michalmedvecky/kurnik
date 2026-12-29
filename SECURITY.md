@@ -21,7 +21,7 @@ In scope:
 - A Proxmox credential readable from inside a workload cluster or by another
   tenant.
 - Bypassing the admission webhooks.
-- Unsigned or unverified content accepted by `kurnik load`.
+- Unsigned or unverified content accepted by `kurnik load` (planned for 0.3).
 
 Not vulnerabilities here: flaws in the projects kurnik ships (Cluster API,
 CAPMOX, Kamaji, Cilium and others). Report those upstream; tell us too if a

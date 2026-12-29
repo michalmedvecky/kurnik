@@ -11,6 +11,9 @@ upgrades and tested recovery after a disaster. Everything else stays in
 
 ## Releases
 
+`v0.1.0` is made from `main` when the work of 0.2 is done, so it holds what the table lists under
+v0.1.0 and v0.2.0, and of v0.3.0 everything but the offline bundle.
+
 | Release | Content | Gate |
 | --- | --- | --- |
 | [v0.1.0](https://github.com/michalmedvecky/kurnik/milestone/1) | The rest of phases P3 to P6: autoscaler (S4), Kamaji and the class `hosted` (S6), Flatcar as a choice of node OS (S7), signed releases, docs. The management cluster runs in kind, with `kurnik backup` and `kurnik restore`; installing needs internet access ([decision 0041](decisions/0041-scope-of-0.1.md)) | The exit criteria of spec section 13; an outsider installs kurnik from the docs on their own Proxmox |
