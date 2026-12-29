@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -104,6 +105,9 @@ func (p ClusterPause) checkOIDC(ctx context.Context, req admission.Request, oldU
 	cc, missing, err := p.readClass(ctx, className(newU))
 	if err != nil || missing != "" {
 		return false, missing, err
+	}
+	if msg := inst.SharesConsoleClient(t); msg != "" && now.ClientID == inst.ConsoleClientID {
+		return false, fmt.Sprintf("%s %s.", reasonOIDC, strings.ToUpper(msg[:1])+msg[1:]), nil
 	}
 	want := clusterOIDC{ClientID: inst.OIDC.ForTenant(t).ClientID}
 	takesLimit := controller.ClassDeclares(cc, controller.VariableOIDC, controller.FieldTokenLifetime)

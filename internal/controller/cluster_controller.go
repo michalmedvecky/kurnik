@@ -300,7 +300,7 @@ func oidcRefusal(c *unstructured.Unstructured, inst Installation, t *kurnikv1.Te
 		return ""
 	}
 	if inst.OIDCErr == nil {
-		return inst.sharesConsoleClient(t)
+		return inst.SharesConsoleClient(t)
 	}
 	return "the installation's identity provider is not usable: " + inst.OIDCErr.Error() +
 		"; a platform administrator corrects it with kurnik init --oidc-..."

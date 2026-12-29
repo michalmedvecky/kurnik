@@ -81,6 +81,9 @@ type Installation struct {
 	// tokens for this client, and only for it (decision 0048); empty when the
 	// console is not installed.
 	ConsoleClientID string
+	// ConsoleAdminGroup is the group at the identity provider that manages
+	// every tenant in the web console, or empty.
+	ConsoleAdminGroup string
 }
 
 // OIDC is the identity provider workload clusters trust (console contract
@@ -151,10 +154,10 @@ func (o OIDC) ForTenant(t *kurnikv1.Tenant) OIDC {
 	return o
 }
 
-// sharesConsoleClient says why the tenant's clusters may not use the client ID
+// SharesConsoleClient says why the tenant's clusters may not use the client ID
 // the Tenant names, or "". A token for a cluster is good only in the tenant's own
 // clusters, so it must not be good in the management cluster either.
-func (i Installation) sharesConsoleClient(t *kurnikv1.Tenant) string {
+func (i Installation) SharesConsoleClient(t *kurnikv1.Tenant) string {
 	if i.ConsoleClientID == "" || t.Spec.OIDCClientID != i.ConsoleClientID {
 		return ""
 	}
@@ -232,7 +235,8 @@ func readInstallation(ctx context.Context, c client.Reader) (Installation, error
 	}
 	o, err := readOIDC(cm.Data)
 	return Installation{ID: id, OIDC: o, OIDCIssuer: cm.Data[KeyOIDCIssuerURL], OIDCErr: err,
-		HostedAddress: cm.Data[KeyHostedAddress], ConsoleClientID: cm.Data[KeyConsoleClientID]}, nil
+		HostedAddress: cm.Data[KeyHostedAddress], ConsoleClientID: cm.Data[KeyConsoleClientID],
+		ConsoleAdminGroup: cm.Data[KeyConsoleAdminGroup]}, nil
 }
 
 // platformClient returns a Proxmox client with the platform token of env,
