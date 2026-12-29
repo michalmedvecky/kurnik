@@ -844,7 +844,9 @@ kurnik uninstall --all --token-file token          # shows what it would delete;
 kurnik uninstall --all --token-file token --yes    # deletes; up to 10 minutes
 ```
 
-It ends with `kurnik is uninstalled`. `--all` also deletes what the
+It removes the installation whose kind cluster is named `kurnik`, whatever
+your kubeconfig points to; another one needs `--kind-cluster <name>`. It ends
+with `kurnik is uninstalled`. `--all` also deletes what the
 installation keeps on Proxmox (the platform user, roles, groups, bootstrap
 storages, pools named `kurnik-<ID>*`) and needs the administrator token.
 It never touches an object without the installation's prefix. On Proxmox it
