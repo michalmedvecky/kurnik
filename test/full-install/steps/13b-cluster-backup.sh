@@ -36,8 +36,9 @@ cd .. && rm -rf hand
 # snapshot is some minutes younger than the cluster, and can hold it. So make
 # something that is certainly younger.
 K="kubectl --kubeconfig web.kubeconfig"
-$K create configmap made-after-snapshot || skip "no ConfigMap in web"
 marker() { $K get configmap made-after-snapshot --ignore-not-found -o name; }
+made() { $K create configmap made-after-snapshot; [ -n "$(marker)" ]; }
+until_ok 60 made || skip "no ConfigMap in web"
 vol=$($K get pvc hello -o jsonpath='{.spec.volumeName}')
 restore() { # restore <snapshot>
   local t=$SECONDS rc
