@@ -31,9 +31,13 @@ expect "snapshotSHA256 in the manifest" "$(jq -r .snapshotSHA256 web/manifest.js
 ls web/pki | paste -sd' '
 cd .. && rm -rf hand
 
-# A restore of the cluster's first snapshot, which is older than the app, and
-# then back again with the one kurnik takes before a restore.
+# A restore of the cluster's first snapshot, and then back again with the one
+# kurnik takes before a restore. The app does not tell them apart: the first
+# snapshot is some minutes younger than the cluster, and can hold it. So make
+# something that is certainly younger.
 K="kubectl --kubeconfig web.kubeconfig"
+$K create configmap made-after-snapshot || skip "no ConfigMap in web"
+marker() { $K get configmap made-after-snapshot --ignore-not-found -o name; }
 vol=$($K get pvc hello -o jsonpath='{.spec.volumeName}')
 restore() { # restore <snapshot>
   local t=$SECONDS rc
@@ -45,12 +49,14 @@ restore() { # restore <snapshot>
   else bad "cluster web, expected Available within 15 minutes of the restore"; fi
 }
 restore "$first"
-gone() { local o; o=$($K get deploy hello --ignore-not-found -o name 2>&1) && [ -z "$o" ]; }
-if until_ok 120 gone; then ok "the app, made after the snapshot, is gone"; else bad "deployment hello, expected none, got '$($K get deploy hello 2>&1 | tail -n 1)'"; fi
+gone() { local o; o=$(marker 2>&1) && [ -z "$o" ]; }
+if until_ok 120 gone; then ok "what was made after the snapshot is gone"; else bad "ConfigMap made after the snapshot, expected none, got '$(marker 2>&1 | tail -n 1)'"; fi
 kubectl get etcdsnapshots -n tenant-team-a
 back=$(kubectl get etcdsnapshots -n tenant-team-a --no-headers | awk '/before-restore/ {print $1}' | tail -n 1)
 [ -n "$back" ] || skip "no snapshot with the reason before-restore"
 restore "$back"
+returned() { [ "$(marker 2>/dev/null)" = configmap/made-after-snapshot ]; }
+if until_ok 120 returned; then ok "what was made after the first snapshot is back"; else bad "ConfigMap made after the first snapshot, expected it back, got '$(marker 2>&1 | tail -n 1)'"; fi
 expect "volume of hello" "$vol" "$($K get pvc hello -o jsonpath='{.spec.volumeName}')"
 answers() { curl -s -m 5 http://198.51.100.200/ | grep -q 'hello from kurnik'; }
 if until_ok 600 answers; then ok "the app answers after $WAITED s: $(curl -s http://198.51.100.200/)"; else bad "the app does not answer"; $K get pods,svc -A | head -n 40; fi
