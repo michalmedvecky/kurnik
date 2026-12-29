@@ -50,7 +50,9 @@ func TestImagesArePinned(t *testing.T) {
 				continue
 			}
 			found++
-			if m[1] != "controller:latest" && !pinned.MatchString(m[1]) {
+			// kurnik's own images: the installer puts in its release's.
+			own := m[1] == "controller:latest" || m[1] == "kurnik-console:latest"
+			if !own && !pinned.MatchString(m[1]) {
 				t.Errorf("%s: image %s has no digest", p, m[1])
 			}
 		}
