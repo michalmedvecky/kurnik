@@ -77,7 +77,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suite: ubuntu, node_os: ubuntu }
+          # People sign in to the console in the management cluster (decision 0048).
+          - { suite: ubuntu, node_os: ubuntu, sign_in: true }
           - { suite: flatcar, node_os: flatcar, image: flatcar-next }
           # A running cluster moves to a newer class release (decision 0038).
           # Its owner works in the web console, with a browser. It has two
@@ -214,17 +215,43 @@ jobs:
           rm /mnt/node-image.qcow2
           echo "KURNIK_LAB_UPGRADE_TO=$VERSION" >> "$GITHUB_ENV"
 
+      - name: Setup Node
+        if: matrix.console || matrix.sign_in
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+
+      - name: Build the web console
+        if: matrix.console || matrix.sign_in
+        run: |
+          {
+            docker build -q -t kurnik-console:dev console
+            docker builder prune -af >/dev/null
+            (cd console && npm ci --no-audit --no-fund)
+          } 2>&1 | tee "$WORK/logs/55-console-build.log"
+
+      - name: The web console in the management cluster
+        if: matrix.sign_in
+        run: |
+          mkdir -p "$WORK/logs/console"
+          {
+            echo "CONSOLE_OPTIONS=--console-url https://192.0.2.1:30444 --console-admin-group ci-admins --console-image kurnik-console:dev"
+            echo "CONSOLE_IMAGE=--console-image kurnik-console:dev"
+            echo "KURNIK_LAB_CONSOLE_URL=https://192.0.2.1:30444"
+            echo "SHOTS=$WORK/logs/console"
+          } >> "$GITHUB_ENV"
+
       - name: kurnik init
         run: |
           kurnik init --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
             --operator-image kurnik-operator:dev --capmox-image "$CAPMOX_IMAGE" --load-images \
             --monitoring-address 192.0.2.1 --monitoring-series 20000 $S3_OPTIONS --hosted \
             --oidc-issuer-url https://192.0.2.1:5556/dex --oidc-client-id kubernetes \
-            --oidc-ca-file "$WORK/idp-ca.crt" 2>&1 |
+            --oidc-ca-file "$WORK/idp-ca.crt" $CONSOLE_OPTIONS 2>&1 |
             tee "$WORK/logs/60-init.log"
-          # Again, without --hosted and --oidc-*: it keeps both.
+          # Again, without --hosted, --oidc-* and --console-url: it keeps all three.
           kurnik init --environment "$WORK/environment.yaml" --token-file "$WORK/token" \
-            --operator-image kurnik-operator:dev --load-images \
+            --operator-image kurnik-operator:dev --load-images $CONSOLE_IMAGE \
             --monitoring-address 192.0.2.1 --monitoring-series 20000 $S3_OPTIONS 2>&1 | tee "$WORK/logs/61-init-again.log"
           grep -q "Hosted control planes" "$WORK/logs/61-init-again.log"
           kubectl -n kamaji-system get deploy
@@ -236,19 +263,10 @@ jobs:
           echo "The operator's token: $user"
           [[ "$user" =~ ^kurnik-[a-z0-9]+-platform@pve! ]]
 
-      - name: Setup Node
-        if: matrix.console
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: 22
-
       - name: Start the web console for an owner
         if: matrix.console
         run: |
           {
-            docker build -q -t kurnik-console:dev console
-            docker builder prune -af >/dev/null
-            (cd console && npm ci --no-audit --no-fund)
             mkdir -p "$WORK/owner"
             (cd console && scripts/owner-context ci-owner e2e-owner ci-owners "$WORK/owner")
             kurnik console --image kurnik-console:dev --context ci-owner
@@ -294,6 +312,7 @@ jobs:
           KURNIK_LAB_OIDC_TENANT_CLIENT: kubernetes-tenant:tenant
           KURNIK_LAB_OIDC_OWNER: owner@example.com:password
           KURNIK_LAB_OIDC_OTHER: other@example.com:password
+          KURNIK_LAB_OIDC_ADMIN: admin@example.com:password
           # Destroy and restore the management cluster mid-test (decision 0034).
           KURNIK_LAB_RESTORE: "1"
           # Rotate the CSI token away before the restore (issue #143). It waits

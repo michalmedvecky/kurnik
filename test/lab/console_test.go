@@ -21,10 +21,12 @@ package lab
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -257,5 +259,49 @@ spec: { webhook: { url: "https://%s/", format: json } }
 		// one goes five minutes later.
 		l.eventually("the mail with the alert", 10*time.Minute, func() string { return mail(text) })
 		l.must("", "-n", l.ns, "delete", "alertreceiver", "on-call")
+	}
+}
+
+// consoleSignIn signs people in to the web console in the management cluster
+// with a browser (console/scripts/sign-in.mjs, decision 0048): the owner sees
+// the tenant, an administrator every tenant, a stranger none.
+func (l *lab) consoleSignIn() {
+	t := l.t
+	t.Helper()
+	address := os.Getenv("KURNIK_LAB_CONSOLE_URL")
+	if address == "" {
+		t.Log("the web console is not installed in the management cluster; nobody signs in to it")
+		return
+	}
+	encoded := l.jsonpath("-n", "kurnik-console", "get", "secret", "kurnik-console-ca", "-o", `jsonpath={.data.ca\.crt}`)
+	pem, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := filepath.Join(t.TempDir(), "console-ca.crt")
+	if err := os.WriteFile(ca, pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, person := range []struct {
+		env  string
+		view []string
+	}{
+		{"KURNIK_LAB_OIDC_OWNER", []string{"owner", l.tenant}},
+		{"KURNIK_LAB_OIDC_ADMIN", []string{"admin", l.tenant}},
+		{"KURNIK_LAB_OIDC_OTHER", []string{"nothing", "!" + l.tenant}},
+	} {
+		user, password, ok := strings.Cut(os.Getenv(person.env), ":")
+		if !ok {
+			t.Fatalf("%s (user:password) is needed to sign in to the web console", person.env)
+		}
+		cmd := exec.CommandContext(t.Context(), "timeout", append([]string{"3m", "node", "scripts/sign-in.mjs", user},
+			person.view...)...)
+		cmd.Dir = "../../console"
+		cmd.Env = append(os.Environ(), "CONSOLE_URL="+address, "CONSOLE_CA="+ca, "PASSWORD="+password)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("sign-in to the web console: %v\n%s", err, out)
+		} else {
+			t.Logf("%s", out)
+		}
 	}
 }
