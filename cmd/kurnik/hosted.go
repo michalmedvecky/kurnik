@@ -48,8 +48,8 @@ const (
 
 // kindConfig is the kind configuration of the management cluster. It
 // publishes the monitoring gateway's port on this host, so tenant networks
-// reach it at the host's address, and with hosted the ports of hosted
-// clusters.
+// reach it at the host's address, the web console's, where nothing answers
+// until it is installed, and with hosted the ports of hosted clusters.
 func kindConfig(hosted bool) []byte {
 	var b bytes.Buffer
 	b.WriteString("kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n" +
@@ -59,6 +59,7 @@ func kindConfig(hosted bool) []byte {
 			port, port)
 	}
 	publish(gatewayNodePort)
+	publish(consoleNodePort)
 	if hosted {
 		for i := range 2 * hostedClusters {
 			publish(hostedFirstPort + i)
@@ -70,25 +71,35 @@ func kindConfig(hosted bool) []byte {
 // publishesHosted is true when the kind cluster's node was made with the
 // ports of hosted clusters.
 func (k kindCluster) publishesHosted() (bool, error) {
-	out, err := output("docker", "inspect", "--format", "{{json .HostConfig.PortBindings}}", k.node())
+	ports, err := k.publishedPorts()
 	if err != nil {
-		return false, fmt.Errorf("cannot inspect the node container %s: %w", k.node(), err)
+		return false, err
 	}
-	return hostedPortsIn(out)
+	return hostedPortsIn(ports), nil
 }
 
-// hostedPortsIn reads docker's port bindings (JSON).
-func hostedPortsIn(bindings string) (bool, error) {
-	var ports map[string]any
-	if err := json.Unmarshal([]byte(bindings), &ports); err != nil {
-		return false, fmt.Errorf("port bindings %q: %w", bindings, err)
+// publishedPorts are the ports of the kind cluster's node that this host
+// publishes, by docker's name, such as 30443/tcp.
+func (k kindCluster) publishedPorts() (map[string]any, error) {
+	out, err := output("docker", "inspect", "--format", "{{json .HostConfig.PortBindings}}", k.node())
+	if err != nil {
+		return nil, fmt.Errorf("cannot inspect the node container %s: %w", k.node(), err)
 	}
+	var ports map[string]any
+	if err := json.Unmarshal([]byte(out), &ports); err != nil {
+		return nil, fmt.Errorf("port bindings %q: %w", out, err)
+	}
+	return ports, nil
+}
+
+// hostedPortsIn tells whether all ports of hosted clusters are published.
+func hostedPortsIn(ports map[string]any) bool {
 	for i := range 2 * hostedClusters {
 		if _, ok := ports[strconv.Itoa(hostedFirstPort+i)+"/tcp"]; !ok {
-			return false, nil
+			return false
 		}
 	}
-	return true, nil
+	return true
 }
 
 // prepareHosted turns hosted on where the kind cluster has the ports: an

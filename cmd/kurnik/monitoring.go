@@ -54,6 +54,9 @@ const (
 	bundledBucket   = "mimir"
 	gatewayName     = "kurnik-monitoring-gateway"
 	keyKind         = "kind"
+	keyResources    = "resources"
+	keyImages       = "images"
+	kindSecret      = "Secret"
 	keyTarget       = "target"
 	keyPatch        = "patch"
 	keyNamespace    = "namespace"
@@ -224,7 +227,7 @@ func imageRef(ref string) (name, tag string) {
 // hash of the backups' key: it reads its keys only at start.
 func (o monitoringOptions) objectStoreOverlay(keyHash string) []byte {
 	b, _ := yaml.Marshal(map[string]any{
-		"resources": []any{"../config/monitoring/object-store"},
+		keyResources: []any{"../config/monitoring/object-store"},
 		"patches": []any{map[string]any{
 			keyTarget: map[string]any{keyKind: "PersistentVolumeClaim", keyName: "seaweedfs-data"},
 			keyPatch: fmt.Sprintf(`[{"op":"replace","path":"/spec/resources/requests/storage","value":%q}]`,
@@ -244,8 +247,8 @@ func (o monitoringOptions) objectStoreOverlay(keyHash string) []byte {
 func (o monitoringOptions) monitoringOverlay(image, s3Hash string) ([]byte, error) {
 	repo, tag := imageRef(image)
 	k := map[string]any{
-		"resources": []any{"../config/monitoring"},
-		"images":    []any{map[string]any{keyName: "controller", "newName": repo, "newTag": tag}},
+		keyResources: []any{"../config/monitoring"},
+		keyImages:    []any{map[string]any{keyName: "controller", "newName": repo, "newTag": tag}},
 	}
 	series := o.series
 	if series == 0 {
@@ -630,7 +633,7 @@ func seaweedS3Config(access, secret, etcdSecret string) ([]byte, error) {
 }
 
 func secretManifest(name string, data map[string]string) []byte {
-	return object("Secret", name, map[string]any{keyStringData: data})
+	return object(kindSecret, name, map[string]any{keyStringData: data})
 }
 
 // createIfMissing creates a ConfigMap or Secret in the monitoring

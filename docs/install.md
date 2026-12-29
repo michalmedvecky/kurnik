@@ -216,12 +216,12 @@ docker info --format '{{.ServerVersion}}'        # answers without sudo
 kind version; clusterctl version; kubectl version --client; jq --version
 sysctl fs.inotify.max_user_instances             # 512 or more
 kind get clusters                                 # no "kurnik"
-ss -ltn 'sport = :30443' | tail -n +2             # empty: the monitoring port is free
-docker ps -q --filter publish=30443               # empty too
+ss -ltn 'sport = :30443 or sport = :30444' | tail -n +2   # empty: the monitoring and console ports are free
+docker ps -q --filter publish=30443 --filter publish=30444   # empty too
 docker buildx version; go version                 # versions; only to build from source
 ```
 
-If `kind get clusters` lists `kurnik`, or something holds port 30443, an
+If `kind get clusters` lists `kurnik`, or something holds port 30443 or 30444, an
 earlier installation or a leftover container is there: see
 [Troubleshooting](troubleshooting.md#kind-cannot-start-port-30443-is-already-allocated).
 Do not delete it without knowing whose it is.
@@ -478,6 +478,7 @@ keeps the installation ID and what exists.
 | `--alert-smtp-host`, `--alert-smtp-from`, `--alert-smtp-user`, `--alert-smtp-password-file`, `--alert-smtp-insecure`, `--alert-webhook-allow` | The mail server that sends tenants' alerts, and private networks their webhooks may reach ([alerts](alerts.md#for-the-administrator)). |
 | `--backup-recipients-file FILE` | Public age keys whose owners can open those backups when this installation is gone. |
 | `--oidc-issuer-url`, `--oidc-client-id`, ... | Let tenant owners sign in to their clusters with your identity provider ([quick start](poc-quickstart.md#install)). |
+| `--console-url`, `--console-admin-group`, ... | A web console on port 30444 of this host, where people sign in with that provider ([web console](console.md)). |
 | `--bootstrap-storages N` | Bootstrap storages to make, one per tenant (default 16). |
 | `--new-platform-token` | Replace the platform user's token, for example after a leak. |
 | `--all-class-releases` | Put back the class releases that [`kurnik class prune`](class-moves.md#for-the-administrator-remove-old-releases) removed. |
@@ -731,6 +732,9 @@ read. When you no longer need the console, stop it: `kurnik console
 --stop`. After a reboot, or after the management cluster is installed
 again, run `kurnik console` again. More: [quick start,
 Web console](poc-quickstart.md#web-console).
+
+To give tenants' owners a console they sign in to with a browser, see
+[The web console for your tenants](console.md).
 
 ## 13. Read the tenant's metrics
 

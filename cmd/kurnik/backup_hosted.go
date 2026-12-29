@@ -143,7 +143,7 @@ func (k kindCluster) snapshotDatastore(h hostedDatastore, dst string) (err error
 			_ = os.Remove(dst) // half a snapshot is none
 		}
 	}()
-	if _, err := k.kubectl(append([]string{"exec", "-n", h.Namespace, h.Cluster + "-etcd-0", "--", "etcdctl"},
+	if _, err := k.kubectl(append([]string{execArg, "-n", h.Namespace, h.Cluster + "-etcd-0", "--", "etcdctl"},
 		append(strings.Fields(hostedEtcdTLS), "snapshot", "save", hostedEtcdData+"/"+file)...)...); err != nil {
 		return err
 	}

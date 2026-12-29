@@ -24,6 +24,8 @@ this folder: if they have to read code, the page is wrong.
   object store for managed monitoring.
 - [Alerts by e-mail, Slack or webhook](alerts.md): send a tenant's alerts
   somewhere, and what the administrator sets for it.
+- [The web console for your tenants](console.md): owners sign in with a browser
+  and your identity provider, without a kubeconfig.
 - [Flatcar nodes](flatcar.md): nodes on an operating system that is replaced,
   never patched, instead of Ubuntu.
 - [Backing up and restoring the management cluster](backup.md): encrypted

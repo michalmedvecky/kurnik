@@ -1,0 +1,101 @@
+# The console has no right of its own: nothing is bound to its service account,
+# and every request goes to the API server with the token of the person who
+# signed in (console contract, rule 1).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  namespace: kurnik-console
+  name: kurnik-console
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: kurnik-console
+  name: kurnik-console
+  labels: { app.kubernetes.io/name: kurnik-console }
+spec:
+  # One: a sign-in under way and the refresh tokens are in its memory.
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: kurnik-console }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: kurnik-console }
+    spec:
+      serviceAccountName: kurnik-console
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+      - name: console
+        image: kurnik-console:latest
+        # Headlamp reads its certificate once. A copy of what it started with
+        # tells the liveness probe that cert-manager has renewed it.
+        command:
+        - sh
+        - -c
+        - >-
+          cp /tls/tls.crt /tmp/started.crt &&
+          exec /headlamp/headlamp-server -html-static-dir /headlamp/frontend -plugins-dir /headlamp/plugins
+          -in-cluster -in-cluster-context-name kurnik -watch-plugins-changes=false
+          -oidc-use-pkce -tls-cert-path /tls/tls.crt -tls-key-path /tls/tls.key
+        env:
+        - { name: HOME, value: /tmp }
+        # HEADLAMP_CONFIG_OIDC_...: the provider, the client and the address.
+        envFrom:
+        - configMapRef: { name: kurnik-console }
+        ports:
+        - { name: https, containerPort: 4466 }
+        readinessProbe:
+          httpGet: { path: /config, port: https, scheme: HTTPS }
+          periodSeconds: 5
+        livenessProbe:
+          exec: { command: [cmp, -s, /tls/tls.crt, /tmp/started.crt] }
+          periodSeconds: 60
+        resources:
+          requests: { cpu: 20m, memory: 64Mi }
+          limits: { memory: 512Mi }
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: { drop: [ALL] }
+        volumeMounts:
+        - { name: tls, mountPath: /tls, readOnly: true }
+        - { name: provider-ca, mountPath: /provider, readOnly: true }
+        - { name: tmp, mountPath: /tmp }
+      volumes:
+      - name: tls
+        secret: { secretName: kurnik-console-tls }
+      - name: provider-ca
+        configMap: { name: kurnik-console-provider-ca, optional: true }
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: kurnik-console
+  name: kurnik-console
+  labels: { app.kubernetes.io/name: kurnik-console }
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: kurnik-console }
+  ports:
+  - { name: https, port: 443, targetPort: https, nodePort: 30444 }
+---
+# Open to everyone, who must sign in; nothing else in the namespace listens.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  namespace: kurnik-console
+  name: kurnik-console
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+  - ports:
+    - { port: 4466, protocol: TCP }

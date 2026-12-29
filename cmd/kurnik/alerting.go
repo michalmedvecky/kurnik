@@ -149,7 +149,7 @@ func (o alertOptions) apply(ctx string) error {
 		if err != nil {
 			return err
 		}
-		b, err := yaml.Marshal(map[string]any{keyAPIVersion: "v1", keyKind: "Secret", keyStringData: settings,
+		b, err := yaml.Marshal(map[string]any{keyAPIVersion: "v1", keyKind: kindSecret, keyStringData: settings,
 			keyMetadata: map[string]any{keyName: controller.AlertingSecret, keyNamespace: controller.SystemNamespace}})
 		if err != nil {
 			return err

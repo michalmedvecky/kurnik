@@ -20,7 +20,9 @@ the product owner decided.
    nothing else. It signs the user in through OIDC as a public client with
    PKCE and calls the API with the user's own token. It keeps no state,
    holds no credential of its own and has no privilege a user lacks with
-   `kubectl`.
+   `kubectl`. The console in the management cluster does so
+   ([decision 0048](../decisions/0048-console-sign-in.md)); `kurnik console`
+   on a user's own machine uses their kubeconfig instead.
 2. Everything the console shows is in an object's `spec`, `status`,
    conditions, events or admission responses. Nothing only in logs or
    metrics (spec 13a). The exception is what managed monitoring is for, a

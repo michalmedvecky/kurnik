@@ -142,8 +142,11 @@ it; CI runs it against the fixtures with an admin and an owner context
 (`scripts/check-console-command`). The image pins the Headlamp release the
 plugin is tested with; change both together.
 
-For a console in the management cluster, Headlamp signs the user in. For the console contract's rule 1 (a public
-OIDC client with PKCE, the user's own token), run `headlamp-server` with
-`-oidc-idp-issuer-url`, `-oidc-client-id` and `-oidc-use-pkce`, and no
-client secret, and the management cluster's API server trusting the same
-issuer. Packaging and the user docs come with the release of 0.2.
+`kurnik console install` ([cmd/kurnik/console_install.go](../cmd/kurnik/console_install.go))
+runs the same image in the management cluster, from
+[config/console](../config/console), where Headlamp signs people in at the
+installation's identity provider as a public client with PKCE
+([decision 0048](../dev-docs/decisions/0048-console-sign-in.md),
+[user docs](../docs/console.md)). CI tries it on kind with a real provider and a
+browser (`scripts/check-console-install`, `scripts/sign-in.mjs`), and the
+nested Proxmox suite with the operator and after a restore.

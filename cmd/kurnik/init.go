@@ -100,6 +100,7 @@ type initOptions struct {
 	// allClassReleases puts back what kurnik class prune removed.
 	allClassReleases bool
 	hostedAddress    string
+	console          consoleInstall
 }
 
 // oidcOptions is the identity provider workload clusters trust (console
@@ -187,7 +188,8 @@ func parseInit(args []string) (initOptions, bool, error) {
 		"make the platform user a new token even when its current one works, for example after a leak; "+
 			"the old token stops working at once")
 	flags.BoolVar(&o.loadImages, "load-images", false,
-		"load --operator-image and --capmox-image from the local Docker into kind (development)")
+		"load --operator-image, --capmox-image and, with --console-url, --console-image from the local Docker into kind "+
+			"(development)")
 	flags.StringVar(&o.oidc.issuerURL, "oidc-issuer-url", "",
 		"OpenID Connect issuer that workload clusters trust for sign-in (optional)")
 	flags.StringVar(&o.oidc.clientID, "oidc-client-id", "", "client ID of the clusters at the issuer")
@@ -207,6 +209,7 @@ func parseInit(args []string) (initOptions, bool, error) {
 	flags.StringVar(&o.hostedAddress, "hosted-address", "", "IPv4 address of this host at which tenant networks reach "+
 		"hosted API servers (default: the host of --monitoring-address)")
 	o.monitoring.flags(flags)
+	o.console.flags(flags)
 	flags.Usage = func() {
 		_, _ = fmt.Fprint(flags.Output(), "Usage: kurnik init --environment FILE --token-file FILE [options]\n\n")
 		flags.PrintDefaults()
@@ -230,6 +233,9 @@ func parseInit(args []string) (initOptions, bool, error) {
 		}
 	}
 	if _, err := o.oidc.data(); err != nil {
+		return o, false, err
+	}
+	if err := o.console.validate(); err != nil {
 		return o, false, err
 	}
 	return o, false, o.monitoring.validate()
@@ -265,7 +271,7 @@ func (o initOptions) run() error {
 		}
 	}
 	ctx := "kind-" + o.kindName
-	if err := o.prepareHosted(); err != nil {
+	if err := errors.Join(o.prepareHosted(), o.console.prepare(kindCluster(o.kindName), o.oidc.clientID)); err != nil {
 		return err
 	}
 	kubectl := func(args ...string) error { return run("kubectl", append([]string{flagContext, ctx}, args...)...) }
@@ -381,6 +387,10 @@ func (o initOptions) run() error {
 			"jsonpath={range .status.conditions[*]}{.type}: {.message}{\"\\n\"}{end}")
 		return fmt.Errorf("the environment did not become ready; the message above says why")
 	}
+	// Last: it restarts the management cluster's API server.
+	if err := o.console.installAgain(kindCluster(o.kindName), dir); err != nil {
+		return err
+	}
 	fmt.Printf(`
 kurnik is installed (installation %s). Next:
   kubectl --context %s apply -f tenant.yaml     # a Tenant in environment %q
@@ -394,7 +404,11 @@ func (o initOptions) loadLocalImages() error {
 	if !o.loadImages {
 		return nil
 	}
-	for _, img := range []string{o.operatorImage, o.capmoxImage} {
+	images := []string{o.operatorImage, o.capmoxImage}
+	if o.console.given() {
+		images = append(images, o.console.image)
+	}
+	for _, img := range images {
 		if img != "" {
 			if err := run("kind", "load", "docker-image", flagName, o.kindName, img); err != nil {
 				return err
@@ -997,7 +1011,7 @@ func clusterctlConfig(capmoxImage string) (string, error) {
 		}
 		images[component] = map[string]string{"repository": repo, keyName: name, "tag": tag}
 	}
-	b, err := yaml.Marshal(map[string]any{"images": images})
+	b, err := yaml.Marshal(map[string]any{keyImages: images})
 	if err != nil {
 		return "", err
 	}

@@ -1,0 +1,28 @@
+# What the platform's administrators do in the console everywhere: change the
+# tenants, and look. On the clusters, volumes and alert receivers of tenants
+# they work with an owner's rights, which the operator binds in each tenant's
+# namespace: only there do the webhooks guard a Cluster (decision 0048). No
+# Secret can be read with either. Whoever may change a Tenant's owners can
+# become one, and so cluster-admin in its clusters. kurnik binds this to the
+# group given with --console-admin-group, and to nobody without it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kurnik:console-admin
+rules:
+- apiGroups: [kurnik.run]
+  resources: [tenants]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [kurnik.run]
+  resources: [proxmoxenvironments, etcdsnapshots, retainedvolumes, alertreceivers]
+  verbs: [get, list, watch]
+- apiGroups: [cluster.x-k8s.io]
+  resources: [clusters, clusterclasses, machines, machinedeployments, machinesets]
+  verbs: [get, list, watch]
+- apiGroups: [monitoring.kurnik.run]
+  resources: [tenants/prometheus]
+  verbs: [get]
+- apiGroups: [""]
+  # The ConfigMap <cluster>-access says how to reach a cluster.
+  resources: [namespaces, events, configmaps]
+  verbs: [get, list, watch]

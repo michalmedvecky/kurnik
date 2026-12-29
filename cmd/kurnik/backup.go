@@ -488,6 +488,9 @@ func (o restoreOptions) run() error {
 	if err := k.waitReady(o.timeout, m.UnreadyPods); err != nil {
 		notReady = errors.Join(notReady, err)
 	}
+	if err := k.signInRestored(); err != nil {
+		notReady = errors.Join(notReady, fmt.Errorf("sign-in to the web console: %w", err))
+	}
 	if notReady != nil {
 		fmt.Printf("  WARNING: %v\n", notReady)
 	}
@@ -819,7 +822,7 @@ func (k kindCluster) snapshot(dst string) error {
 		return err
 	}
 	inNode := nodeEtcdData + "/kurnik-snapshot.db"
-	_, err := k.kubectl(append([]string{"exec", "-n", "kube-system", "etcd-" + k.node(), "--", "etcdctl"},
+	_, err := k.kubectl(append([]string{execArg, "-n", "kube-system", "etcd-" + k.node(), "--", "etcdctl"},
 		append(strings.Fields(etcdctlTLS), "snapshot", "save", inNode)...)...)
 	if err != nil {
 		return fmt.Errorf("etcd snapshot: %w", err)
