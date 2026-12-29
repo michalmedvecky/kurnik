@@ -512,7 +512,7 @@ func TestInvalidOIDCSettings(t *testing.T) {
 		if issuer != "" {
 			_ = setVariable(c, VariableOIDC, map[string]any{"issuerURL": issuer, "clientID": "k"})
 		}
-		if got := oidcRefusal(c, inst); (got != "") != refused {
+		if got := oidcRefusal(c, inst, &kurnikv1.Tenant{}); (got != "") != refused {
 			t.Errorf("issuer %q: %q", issuer, got)
 		}
 	}

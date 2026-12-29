@@ -76,6 +76,14 @@ type Installation struct {
 	// HostedAddress is where tenant networks reach the ports of hosted control
 	// planes; empty when kurnik init ran without --hosted.
 	HostedAddress string
+	// ConsoleClientID is the client of the web console at the identity
+	// provider. Set, the management cluster's API server accepts the provider's
+	// tokens for this client, and only for it (decision 0048); empty when the
+	// console is not installed.
+	ConsoleClientID string
+	// ConsoleAdminGroup is the group at the identity provider that manages
+	// every tenant in the web console, or empty.
+	ConsoleAdminGroup string
 }
 
 // OIDC is the identity provider workload clusters trust (console contract
@@ -118,6 +126,14 @@ const (
 	KeyOIDCMaxLifetime   = "oidcMaxTokenLifetimeMinutes"
 )
 
+// Keys of the installation ConfigMap that configure the web console in the
+// management cluster (decision 0048).
+const (
+	KeyConsoleURL        = "consoleURL"
+	KeyConsoleClientID   = "consoleClientID"
+	KeyConsoleAdminGroup = "consoleAdminGroup"
+)
+
 // Limits of MaxTokenLifetimeMinutes, as in the classes' schema (decision
 // 0040). The longest is also the default, there and here.
 const (
@@ -136,6 +152,17 @@ const (
 func (o OIDC) ForTenant(t *kurnikv1.Tenant) OIDC {
 	o.ClientID = cmp.Or(t.Spec.OIDCClientID, o.ClientID)
 	return o
+}
+
+// SharesConsoleClient says why the tenant's clusters may not use the client ID
+// the Tenant names, or "". A token for a cluster is good only in the tenant's own
+// clusters, so it must not be good in the management cluster either.
+func (i Installation) SharesConsoleClient(t *kurnikv1.Tenant) string {
+	if i.ConsoleClientID == "" || t.Spec.OIDCClientID != i.ConsoleClientID {
+		return ""
+	}
+	return fmt.Sprintf("oidcClientID of tenant %s is %q, the client of the web console; a platform administrator gives "+
+		"the tenant another one", t.Name, i.ConsoleClientID)
 }
 
 // Variable is the value of the class variable oidc. The limit is only for a
@@ -161,6 +188,10 @@ func readOIDC(data map[string]string) (*OIDC, error) {
 	if !strings.HasPrefix(issuer, "https://") || clientID == "" {
 		return nil, fmt.Errorf("ConfigMap %s/%s: %s must be an https:// URL and %s must be set, or neither",
 			SystemNamespace, InstallationConfigMap, KeyOIDCIssuerURL, KeyOIDCClientID)
+	}
+	if clientID == data[KeyConsoleClientID] {
+		return nil, fmt.Errorf("ConfigMap %s/%s: %s and %s are both %q; the web console needs a client of its own",
+			SystemNamespace, InstallationConfigMap, KeyOIDCClientID, KeyConsoleClientID, clientID)
 	}
 	o := &OIDC{IssuerURL: issuer, ClientID: clientID, UsernameClaim: data[KeyOIDCUsernameClaim],
 		GroupsClaim: data[KeyOIDCGroupsClaim], CA: data[KeyOIDCCA], Scopes: data[KeyOIDCScopes]}
@@ -204,7 +235,8 @@ func readInstallation(ctx context.Context, c client.Reader) (Installation, error
 	}
 	o, err := readOIDC(cm.Data)
 	return Installation{ID: id, OIDC: o, OIDCIssuer: cm.Data[KeyOIDCIssuerURL], OIDCErr: err,
-		HostedAddress: cm.Data[KeyHostedAddress]}, nil
+		HostedAddress: cm.Data[KeyHostedAddress], ConsoleClientID: cm.Data[KeyConsoleClientID],
+		ConsoleAdminGroup: cm.Data[KeyConsoleAdminGroup]}, nil
 }
 
 // platformClient returns a Proxmox client with the platform token of env,

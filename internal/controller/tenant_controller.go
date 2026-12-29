@@ -224,7 +224,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.ensureAddonSets(ctx, &t, ns); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.ensureOwnerRBAC(ctx, &t, ns); err != nil {
+	if err := r.ensureOwnerRBAC(ctx, &t, ns, inst); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := ensureWorkloadAccess(ctx, r.Client, &t, ns, inst); err != nil {
@@ -661,7 +661,7 @@ func (r *TenantReconciler) ensureAddonSets(ctx context.Context, t *kurnikv1.Tena
 	return nil
 }
 
-func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tenant, ns string) error {
+func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tenant, ns string, inst Installation) error {
 	read := readVerbs()
 	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "kurnik:tenant-owner"}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
@@ -710,12 +710,19 @@ func (r *TenantReconciler) ensureOwnerRBAC(ctx context.Context, t *kurnikv1.Tena
 	}
 	// Bindings are written also without owners, so removing an owner
 	// removes their access.
-	subjects := ownerSubjects(t.Spec.Owners)
+	subjects := ownerSubjects(t.Spec.Owners, inst.ConsoleClientID != "")
+	// The console's administrators work on clusters only where the webhooks
+	// guard them, in the tenants' namespaces (decision 0048).
+	members := subjects
+	if inst.ConsoleClientID != "" && inst.ConsoleAdminGroup != "" {
+		members = append(slices.Clone(subjects), rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: "Group",
+			Name: OIDCPrefix + inst.ConsoleAdminGroup})
+	}
 	rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "kurnik:tenant-owner"}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, rb, func() error {
 		rb.Labels = tenantLabels(t)
 		rb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindRole, Name: role.Name}
-		rb.Subjects = subjects
+		rb.Subjects = members
 		return nil
 	}); err != nil {
 		return err
@@ -839,8 +846,10 @@ const (
 )
 
 // ownerSubjects turns Tenant owners (`group:<name>`, `user:<name>`) into
-// RBAC subjects; other forms are skipped.
-func ownerSubjects(owners []string) []rbacv1.Subject {
+// RBAC subjects; other forms are skipped. With signIn, each owner is also the
+// user or group of the same name that the API server takes from the identity
+// provider, which has OIDCPrefix (decision 0048).
+func ownerSubjects(owners []string, signIn bool) []rbacv1.Subject {
 	var out []rbacv1.Subject
 	for _, o := range owners {
 		kind, name, _ := strings.Cut(o, ":")
@@ -849,6 +858,9 @@ func ownerSubjects(owners []string) []rbacv1.Subject {
 			continue
 		}
 		out = append(out, rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: k, Name: name})
+		if signIn {
+			out = append(out, rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: k, Name: OIDCPrefix + name})
+		}
 	}
 	return out
 }
@@ -894,6 +906,9 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// each tenant's Isolated.
 		Watches(&kurnikv1.ProxmoxEnvironment{}, handler.EnqueueRequestsFromMapFunc(r.tenantsOfEnvironment),
 			builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, firewallOnChanged))).
+		// Sign-in to the web console turned on or off changes the owners' bindings.
+		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.allTenants),
+			builder.WithPredicates(consoleChanged)).
 		Named("tenant")
 	if r.Wake != nil {
 		b = b.WatchesRawSource(source.Channel(r.Wake, &handler.EnqueueRequestForObject{}))
@@ -1004,6 +1019,21 @@ func (r *TenantReconciler) allTenants(ctx context.Context, _ client.Object) []ct
 		reqs = append(reqs, ctrl.Request{NamespacedName: client.ObjectKey{Name: t.Name}})
 	}
 	return reqs
+}
+
+// consoleChanged passes an update of the installation ConfigMap that
+// turns sign-in to the web console on or off, or changes its administrators.
+var consoleChanged = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		old, okOld := e.ObjectOld.(*corev1.ConfigMap)
+		now, okNow := e.ObjectNew.(*corev1.ConfigMap)
+		return okOld && okNow && now.Namespace == SystemNamespace && now.Name == InstallationConfigMap &&
+			(old.Data[KeyConsoleClientID] != now.Data[KeyConsoleClientID] ||
+				old.Data[KeyConsoleAdminGroup] != now.Data[KeyConsoleAdminGroup])
+	},
 }
 
 // firewallOnChanged passes an update of a ProxmoxEnvironment whose condition
