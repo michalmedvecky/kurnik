@@ -25,6 +25,7 @@
 //   owner NAME...     the page of their own tenants NAME, and no list of all
 //   admin NAME...     the list of all tenants, NAME among them
 //   nothing           neither: they are signed in, and own no tenant
+// Of a name with ! in front, the user must get neither the tenant nor its clusters.
 //
 // The browser takes any certificate; CONSOLE_CA names the CA with which this
 // checks the console's certificate first. Exit status 1: the user got something
@@ -35,7 +36,9 @@ import https from 'node:https';
 import puppeteer from 'puppeteer-core';
 
 const url = process.env.CONSOLE_URL;
-const [user, view, ...names] = process.argv.slice(2);
+const [user, view, ...given] = process.argv.slice(2);
+const names = given.filter(n => !n.startsWith('!'));
+const others = given.filter(n => n.startsWith('!')).map(n => n.slice(1));
 if (!url || !process.env.PASSWORD || !['owner', 'admin', 'nothing'].includes(view)) {
   console.error(
     'usage: CONSOLE_URL=... PASSWORD=... sign-in.mjs USER owner|admin|nothing [NAME...]'
@@ -120,6 +123,15 @@ try {
   for (const name of names) {
     expect(`tenant ${name}`, await status(one(name)), 200);
     await until(`tenant ${name} on the page`, async () => (await text()).includes(name));
+  }
+  const clusters = name => `/apis/cluster.x-k8s.io/v1beta2/namespaces/tenant-${name}/clusters`;
+  for (const name of names) {
+    expect(`the clusters of tenant ${name}`, await status(clusters(name)), 200);
+  }
+  for (const name of others) {
+    expect(`tenant ${name}`, await status(one(name)), 403);
+    expect(`the clusters of tenant ${name}`, await status(clusters(name)), 403);
+    expect(`tenant ${name} on the page`, (await text()).includes(name), false);
   }
   expect(
     'the clusters of all tenants on the page',

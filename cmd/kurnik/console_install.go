@@ -20,8 +20,10 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -57,8 +59,8 @@ const (
 	consoleCallback     = "/oidc-callback"
 
 	defaultConsoleClient = "kurnik-console"
-	// consoleNoAdmins is the --console-admin-group that removes the one before.
-	consoleNoAdmins = "none"
+	// consoleNone takes back what an earlier run set.
+	consoleNone = "none"
 )
 
 // defaultConsoleImage is the image of the CLI's own release.
@@ -77,10 +79,10 @@ func (o *consoleInstall) flags(f *flag.FlagSet) {
 	f.StringVar(&o.clientID, "console-client-id", "", "client ID of the web console at the identity provider: a public "+
 		"client with PKCE, used by nothing else (default "+defaultConsoleClient+")")
 	f.StringVar(&o.adminGroup, "console-admin-group", "", "group at the identity provider that manages every tenant and "+
-		"cluster in the console; "+consoleNoAdmins+" takes the right from the group of an earlier run (default: no group, "+
+		"cluster in the console; "+consoleNone+" takes the right from the group of an earlier run (default: no group, "+
 		"tenants' owners only)")
-	f.StringVar(&o.certFile, "console-cert-file", "", "PEM file with the console's certificate and its chain "+
-		"(default: one from a CA that kurnik makes, which browsers do not know)")
+	f.StringVar(&o.certFile, "console-cert-file", "", "PEM file with the console's certificate and its chain ; "+
+		consoleNone+" goes back to the default, one from a CA that kurnik makes, which browsers do not know")
 	f.StringVar(&o.keyFile, "console-key-file", "", "PEM file with the key of --console-cert-file")
 	f.StringVar(&o.image, "console-image", defaultConsoleImage(), "image of the web console")
 }
@@ -100,6 +102,12 @@ func (o consoleInstall) validate() error {
 	}
 	if strings.HasPrefix(o.adminGroup, "group:") || strings.HasPrefix(o.adminGroup, controller.OIDCPrefix) {
 		return fmt.Errorf("--console-admin-group %q must be the group's name alone, as it stands in the token", o.adminGroup)
+	}
+	if o.certFile == consoleNone {
+		if o.keyFile != "" {
+			return errors.New("--console-cert-file none takes no --console-key-file")
+		}
+		return nil
 	}
 	if (o.certFile == "") != (o.keyFile == "") {
 		return errors.New("--console-cert-file and --console-key-file are needed together")
@@ -230,7 +238,7 @@ their sign-in.
 // installAgain installs the console when an option or an earlier run asks for it.
 func (o consoleInstall) installAgain(k kindCluster, dir string) error {
 	data, err := installationData(k.context())
-	if err != nil || !o.given() && data[controller.KeyConsoleURL] == "" {
+	if err != nil || !o.wanted(data) {
 		return err
 	}
 	if err := o.install(k, dir); err != nil {
@@ -240,12 +248,32 @@ func (o consoleInstall) installAgain(k kindCluster, dir string) error {
 	return nil
 }
 
-// prepare refuses what kurnik init could not finish, before it starts.
-func (o consoleInstall) prepare(k kindCluster) error {
-	if !o.given() {
-		return nil
+// wanted says whether the installation with this data is to have the console.
+func (o consoleInstall) wanted(data map[string]string) bool {
+	return o.given() || data[controller.KeyConsoleURL] != ""
+}
+
+// prepare refuses what kurnik init could not finish, before it writes anything.
+// clustersClient is this run's --oidc-client-id, or empty.
+func (o consoleInstall) prepare(k kindCluster, clustersClient string) error {
+	data, err := installationData(k.context())
+	if err != nil || !o.wanted(data) {
+		return err
+	}
+	if err := o.ownClient(data, clustersClient); err != nil {
+		return err
 	}
 	return k.publishesConsole()
+}
+
+// ownClient refuses one client ID for the clusters and the console.
+func (o consoleInstall) ownClient(data map[string]string, clustersClient string) error {
+	o.fill(data)
+	if o.clientID != cmp.Or(clustersClient, data[controller.KeyOIDCClientID]) {
+		return nil
+	}
+	return fmt.Errorf("--oidc-client-id and --console-client-id are both %q; the web console needs a client of its own",
+		o.clientID)
 }
 
 // install installs or updates the console from the manifests in dir. The API
@@ -268,7 +296,7 @@ func (o consoleInstall) install(k kindCluster, dir string) error {
 		return errors.New("the console signs people in with the installation's identity provider, and there is none; " +
 			"run kurnik init with --oidc-issuer-url and --oidc-client-id")
 	}
-	if err := o.certificateNames(); err != nil {
+	if err := o.certificateNames(k); err != nil {
 		return err
 	}
 	if err := k.publishesConsole(); err != nil {
@@ -326,7 +354,7 @@ func (o consoleInstall) install(k kindCluster, dir string) error {
 	// The operator binds the tenants' owners by their names at the provider.
 	keys := map[string]any{controller.KeyConsoleURL: o.url, controller.KeyConsoleClientID: o.clientID}
 	keys[controller.KeyConsoleAdminGroup] = nil
-	if o.adminGroup != "" && o.adminGroup != consoleNoAdmins {
+	if o.adminGroup != "" && o.adminGroup != consoleNone {
 		keys[controller.KeyConsoleAdminGroup] = o.adminGroup
 	}
 	if err := k.patchInstallation(keys); err != nil {
@@ -345,21 +373,36 @@ func (o consoleInstall) install(k kindCluster, dir string) error {
 	return nil
 }
 
-// certificateNames refuses a given certificate for another address.
-func (o consoleInstall) certificateNames() error {
-	if o.certFile == "" {
-		return nil
-	}
-	pair, err := tls.LoadX509KeyPair(o.certFile, o.keyFile)
-	if err != nil {
-		return err
-	}
+// certificateNames refuses a certificate of the administrator's, from this run
+// or an earlier one, for another address.
+func (o consoleInstall) certificateNames(k kindCluster) error {
 	host, err := consoleAddress(o.url)
+	if err != nil || o.certFile == consoleNone {
+		return err
+	}
+	var chain []byte
+	if o.certFile != "" {
+		chain, err = os.ReadFile(o.certFile)
+	} else {
+		var out string
+		out, err = k.kubectl("-n", consoleNS, "get", "secret", consoleOwnTLS, "--ignore-not-found",
+			"-o", `go-template={{index .data "tls.crt" | base64decode}}`)
+		chain = []byte(out)
+	}
 	if err != nil {
 		return err
 	}
-	if err := pair.Leaf.VerifyHostname(host); err != nil {
-		return fmt.Errorf("--console-cert-file is not for --console-url %s: %w", o.url, err)
+	block, _ := pem.Decode(chain)
+	if block == nil {
+		return nil // none, and kurnik makes one
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return fmt.Errorf("the console's certificate: %w", err)
+	}
+	if err := leaf.VerifyHostname(host); err != nil {
+		return fmt.Errorf("the console's certificate from --console-cert-file is not for --console-url %s: %w; give the "+
+			"right one, or --console-cert-file none for one that kurnik makes", o.url, err)
 	}
 	return nil
 }
@@ -367,6 +410,10 @@ func (o consoleInstall) certificateNames() error {
 // ownCertificate stores the administrator's certificate, if this run brings
 // one, and tells whether the console has one, from this run or an earlier one.
 func (o consoleInstall) ownCertificate(k kindCluster) (bool, error) {
+	if o.certFile == consoleNone {
+		_, err := k.kubectl("-n", consoleNS, "delete", "secret", consoleOwnTLS, "--ignore-not-found")
+		return false, err
+	}
 	if o.certFile == "" {
 		out, err := k.kubectl("-n", consoleNS, "get", "secret", consoleOwnTLS, "--ignore-not-found", "-o", "name")
 		return strings.TrimSpace(out) != "", err
@@ -445,7 +492,7 @@ func (o consoleInstall) overlay(ownCertificate bool, settings []byte) ([]byte, e
 // bindAdmins gives the administrators' group its role, and takes it from the
 // group of an earlier run.
 func (o consoleInstall) bindAdmins(k kindCluster) error {
-	if o.adminGroup == "" || o.adminGroup == consoleNoAdmins {
+	if o.adminGroup == "" || o.adminGroup == consoleNone {
 		_, err := k.kubectl("delete", "clusterrolebinding", consoleAdminBinding, "--ignore-not-found")
 		return err
 	}

@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	kurnikv1 "github.com/michalmedvecky/kurnik/api/v1alpha1"
 	"github.com/michalmedvecky/kurnik/internal/controller"
 )
 
@@ -120,10 +121,8 @@ func (p ClusterPause) checkOIDC(ctx context.Context, req admission.Request, oldU
 			want.Limit = cmp.Or(before.Limit, want.Limit)
 		}
 	}
-	if now.ClientID != want.ClientID {
-		return false, fmt.Sprintf("%s Clusters of tenant %s use client ID %q at the platform's identity provider %s, not %q. "+
-			"Set oidc.clientID to %q, or use a provider of your own.",
-			reasonOIDC, t.Name, want.ClientID, now.IssuerURL, now.ClientID, want.ClientID), nil
+	if msg := clientRefusal(inst, t, now, want.ClientID); msg != "" {
+		return false, msg, nil
 	}
 	if now.Limit == want.Limit {
 		return false, "", nil
@@ -134,6 +133,19 @@ func (p ClusterPause) checkOIDC(ctx context.Context, req admission.Request, oldU
 			reasonOIDC, controller.FieldTokenLifetime, want.Limit, now.Limit), nil
 	}
 	return true, "", setTokenLimit(newU, want.Limit)
+}
+
+// clientRefusal says why a cluster of the tenant cannot have the client ID it
+// asks for at the platform's identity provider, or "".
+func clientRefusal(inst controller.Installation, t *kurnikv1.Tenant, now *clusterOIDC, want string) string {
+	if msg := inst.SharesConsoleClient(t); msg != "" && now.ClientID == inst.ConsoleClientID {
+		return fmt.Sprintf("%s The %s.", reasonOIDC, msg)
+	}
+	if now.ClientID == want {
+		return ""
+	}
+	return fmt.Sprintf("%s Clusters of tenant %s use client ID %q at the platform's identity provider %s, not %q. "+
+		"Set oidc.clientID to %q, or use a provider of your own.", reasonOIDC, t.Name, want, now.IssuerURL, now.ClientID, want)
 }
 
 // setTokenLimit writes the limit into the Cluster's variable oidc.

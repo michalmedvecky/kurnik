@@ -43,10 +43,11 @@ func TestOwnersOfSignIn(t *testing.T) {
 	plain := []string{"team-a-admins", "dana@example.com"}
 	both := []string{"team-a-admins", "oidc:team-a-admins", "dana@example.com", "oidc:dana@example.com"}
 	for _, step := range []struct {
-		client string
-		want   []string
-	}{{"", plain}, {"kurnik-console", both}, {"", plain}} {
-		if err := r.ensureOwnerRBAC(ctx, tenant, "tenant-team-a", Installation{ConsoleClientID: step.client}); err != nil {
+		client, admins string
+		want           []string
+	}{{"", "", plain}, {"kurnik-console", "platform", both}, {"kurnik-console", "", both}, {"", "platform", plain}} {
+		if err := r.ensureOwnerRBAC(ctx, tenant, "tenant-team-a", Installation{ConsoleClientID: step.client,
+			ConsoleAdminGroup: step.admins}); err != nil {
 			t.Fatal(err)
 		}
 		var rbs rbacv1.RoleBindingList
@@ -74,8 +75,12 @@ func TestOwnersOfSignIn(t *testing.T) {
 			for _, s := range subs {
 				got = append(got, s.Name)
 			}
-			if !slices.Equal(got, step.want) {
-				t.Errorf("client %q, binding %s: subjects %v, want %v", step.client, name, got, step.want)
+			want := step.want
+			if step.client != "" && step.admins != "" && name == "tenant-team-a/kurnik:tenant-owner" {
+				want = append(slices.Clone(want), "oidc:"+step.admins)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("client %q, binding %s: subjects %v, want %v", step.client, name, got, want)
 			}
 		}
 		if owners != 4 {
@@ -138,7 +143,7 @@ func TestConsoleClientChanged(t *testing.T) {
 		ns, from, to string
 		want         bool
 	}{{SystemNamespace, "", "c", true}, {SystemNamespace, "c", "", true}, {SystemNamespace, "c", "c", false}, {"tenant-a", "", "c", false}} {
-		if got := consoleClientChanged.Update(event.UpdateEvent{ObjectOld: cm(tc.ns, tc.from), ObjectNew: cm(tc.ns, tc.to)}); got != tc.want {
+		if got := consoleChanged.Update(event.UpdateEvent{ObjectOld: cm(tc.ns, tc.from), ObjectNew: cm(tc.ns, tc.to)}); got != tc.want {
 			t.Errorf("%+v: %v", tc, got)
 		}
 	}
