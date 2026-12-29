@@ -24,6 +24,7 @@ useful without them.
   earlier release to upgrade from before 0.1 is out. In 0.1 Ubuntu LTS is the default and Flatcar a choice.
 - **No release for now,** not a release candidate either.
   Replaced on 2026-12-27: the product owner asked for `v0.1.0-rc.1`. The release `v0.1.0` stays a later decision.
+  Replaced on 2026-12-29: the product owner asked for `v0.1.0`, made from `main` with the work of 0.2 in it.
 - **No code of conduct for now.** It comes back before the first public release, because it needs a contact.
   Replaced on 2026-12-26: the product owner gave the contact, and `CODE_OF_CONDUCT.md` is the Contributor Covenant 2.1.
 - **kurnik does not hand out node images for now,** because they contain a modified Ubuntu. Everyone builds

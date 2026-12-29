@@ -9,9 +9,8 @@ no response time; reports are read before anything else.
 
 ## Supported versions
 
-kurnik is pre-release. `v0.1.0-rc.1` is a candidate to try: fixes land on
-`main` and in the next candidate or release. No release is supported until
-`v0.1.0`.
+The newest release, now `v0.1.0`, gets security fixes: they land on `main` and
+in the next release. Older releases and candidates get none.
 
 ## What counts
 

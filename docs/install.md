@@ -13,9 +13,10 @@ quota rules, token rotation). This page links to it instead of repeating
 it. [Troubleshooting](troubleshooting.md) lists known failures and their
 fixes.
 
-This page installs `v0.1.0-rc.1`, the first release candidate: a version to try,
-not one to rely on, and everything may still change. Its management cluster
-runs in kind on one Linux machine, the **management host**.
+This page installs `v0.1.0`, the first release. Its management cluster runs in
+kind on one Linux machine, the **management host**. Read what this version
+[does not do, or nobody has tested](compatibility.md#what-this-version-does-not-do-or-nobody-has-tested)
+before you rely on it.
 
 ## How to read this page
 
@@ -276,7 +277,7 @@ check it, and get the repository at the same version; step 6 uses a script
 of it, step 11 an example:
 
 ```shell
-V=v0.1.0-rc.1
+V=v0.1.0
 url=https://github.com/michalmedvecky/kurnik/releases/download/$V
 mkdir -p ~/kurnik-install/$V && cd ~/kurnik-install/$V
 curl -fsSL -O $url/kurnik-linux-amd64 -O $url/SHA256SUMS -O $url/SHA256SUMS.sigstore.json
@@ -301,8 +302,8 @@ nothing to build.
 
 ```shell
 command -v kurnik      # ~/.local/bin/kurnik, and that directory is on PATH
-kurnik version         # kurnik v0.1.0-rc.1
-for i in operator capmox console; do docker pull -q ghcr.io/michalmedvecky/kurnik-$i:v0.1.0-rc.1; done      # three names, no "denied"
+kurnik version         # kurnik v0.1.0
+for i in operator capmox console; do docker pull -q ghcr.io/michalmedvecky/kurnik-$i:v0.1.0; done      # three names, no "denied"
 ```
 
 ### Build from source
