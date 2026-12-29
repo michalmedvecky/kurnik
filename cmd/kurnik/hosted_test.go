@@ -17,7 +17,6 @@ limitations under the License.
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -28,7 +27,7 @@ import (
 )
 
 func TestKindConfigPorts(t *testing.T) {
-	for hosted, want := range map[bool]int{false: 1, true: 1 + 2*hostedClusters} {
+	for hosted, want := range map[bool]int{false: 2, true: 2 + 2*hostedClusters} {
 		var c struct {
 			Nodes []struct {
 				ExtraPortMappings []struct{ ContainerPort, HostPort int }
@@ -40,16 +39,18 @@ func TestKindConfigPorts(t *testing.T) {
 		if len(c.Nodes) != 1 || len(c.Nodes[0].ExtraPortMappings) != want {
 			t.Fatalf("hosted %t: %+v, want %d ports", hosted, c, want)
 		}
-		bindings := map[string]any{}
+		ports := map[string]any{}
 		for _, p := range c.Nodes[0].ExtraPortMappings {
 			if p.ContainerPort != p.HostPort {
 				t.Errorf("port %d is published as %d", p.ContainerPort, p.HostPort)
 			}
-			bindings[fmt.Sprintf("%d/tcp", p.ContainerPort)] = []any{}
+			ports[fmt.Sprintf("%d/tcp", p.ContainerPort)] = []any{}
 		}
-		b, _ := json.Marshal(bindings)
-		if got, err := hostedPortsIn(string(b)); err != nil || got != hosted {
-			t.Errorf("hosted %t: ports found %t, %v", hosted, got, err)
+		if _, ok := ports["30444/tcp"]; !ok {
+			t.Errorf("hosted %t: the web console's port is not published", hosted)
+		}
+		if got := hostedPortsIn(ports); got != hosted {
+			t.Errorf("hosted %t: ports found %t", hosted, got)
 		}
 	}
 	// Kubernetes hands out node ports by itself from 30086 on.

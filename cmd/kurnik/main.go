@@ -82,6 +82,9 @@ Commands:
             its Kubernetes version clone.
   console   Start the web console in a local container, signed in with
             your kubeconfig.
+  console install
+            Install the web console in the management cluster, where people
+            sign in with your identity provider.
   cluster restore
             Take a tenant cluster back to a snapshot of its etcd.
   class prune

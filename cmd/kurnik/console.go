@@ -72,6 +72,12 @@ func (s *stringList) Set(v string) error {
 }
 
 func runConsole(args []string) error {
+	if len(args) > 0 && args[0] == "install" {
+		return runConsoleInstall(args[1:])
+	}
+	if len(args) > 0 && args[0] == "uninstall" {
+		return runConsoleUninstall(args[1:])
+	}
 	o := consoleOptions{}
 	var contexts stringList
 	flags := flag.NewFlagSet("console", flag.ContinueOnError)
@@ -80,7 +86,7 @@ func runConsole(args []string) error {
 	flags.Var(&contexts, "context",
 		"context of the kubeconfig to show; repeat for several (default: the current context)")
 	flags.IntVar(&o.port, "port", 4466, "port on 127.0.0.1 the console listens on")
-	flags.StringVar(&o.image, "image", "ghcr.io/michalmedvecky/kurnik-console:"+version,
+	flags.StringVar(&o.image, "image", defaultConsoleImage(),
 		"image of Headlamp with the console plugin (built from console/Dockerfile)")
 	flags.StringVar(&o.name, "name", "kurnik-console", "name of the console's container")
 	flags.BoolVar(&o.stop, "stop", false, "stop and remove the console's container")
@@ -90,7 +96,9 @@ func runConsole(args []string) error {
 			"signed in with your kubeconfig, and prints its address on 127.0.0.1. Whoever knows the\n"+
 			"address acts with your kubeconfig: keep it to yourself. Run it again after the\n"+
 			"management cluster or your kubeconfig changed, or to get a new address: it replaces\n"+
-			"the running console.\n\n")
+			"the running console.\n\n"+
+			"kurnik console install puts it into the management cluster instead, where people sign in\n"+
+			"with your identity provider; kurnik console uninstall removes that one.\n\n")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {

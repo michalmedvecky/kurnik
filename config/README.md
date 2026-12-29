@@ -7,3 +7,7 @@ step by kubebuilder and `make manifests`. Owned by team 2.
 (decision 0031, contract `dev-docs/contracts/monitoring.md`), which
 `kurnik init` applies on its own, with `monitoring/object-store/` for the
 bundled object store.
+
+`console/` is not either: it is the web console in the management cluster
+(decision 0048), which `kurnik console install` and `kurnik init --console-url`
+apply. Owned by team 4.

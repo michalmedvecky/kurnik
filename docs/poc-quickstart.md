@@ -949,9 +949,9 @@ included, then open the cluster and choose **kurnik** in the sidebar.
   container runs as you to read the copy, so rootless Docker and Podman,
   which map your user to another one, cannot read it.
 
-Tenant owners without a kubeconfig of the management cluster cannot use it
-yet: signing in to a console installed in the management cluster, with your
-OpenID Connect provider, comes in a later release.
+Tenants' owners have no kubeconfig of the management cluster. For them, install
+the console there: they open its address and sign in with your OpenID Connect
+provider. See [The web console for your tenants](console.md).
 
 ## Uninstall
 

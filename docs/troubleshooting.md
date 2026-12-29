@@ -42,14 +42,14 @@ cache because nothing changed.
 ### kind cannot start: port 30443 is already allocated
 
 `kurnik init` fails with `Bind for 0.0.0.0:30443 failed: port is already
-allocated`. kurnik publishes the monitoring gateway on port 30443 of this
-host, and something else holds it: another kind cluster, or a helper
+allocated`, or the same for 30444. kurnik publishes the monitoring gateway on
+port 30443 of this host and the web console on 30444, and something else holds it: another kind cluster, or a helper
 container from an earlier installation (for example a port forwarder
 started by hand). Find it:
 
 ```shell
-docker ps --filter publish=30443 --format '{{.Names}}\t{{.Ports}}'
-sudo ss -ltnp 'sport = :30443'
+docker ps --filter publish=30443 --filter publish=30444 --format '{{.Names}}\t{{.Ports}}'
+sudo ss -ltnp 'sport = :30443 or sport = :30444'
 ```
 
 If it is a leftover of an earlier kurnik installation, remove it
@@ -57,7 +57,7 @@ If it is a leftover of an earlier kurnik installation, remove it
 kind cluster `kurnik`). kind already removed the half-made cluster, so run
 `kurnik init` again as it was. If the port belongs to something else that
 must stay, `kurnik init` cannot create its kind cluster on this host: it
-always publishes 30443, whatever the monitoring options. Use another host,
+always publishes both, whatever the options. Use another host,
 or create the kind cluster `kurnik` yourself without that port mapping
 (`kurnik init` uses an existing one), forward a free port of your own to
 the gateway's node port 30443 in it, and pass `--monitoring-address

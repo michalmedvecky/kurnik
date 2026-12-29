@@ -1,0 +1,45 @@
+# The console's certificate, from a CA of its own made by cert-manager. kurnik
+# adds the address. A certificate given with --console-cert-file is used
+# instead, and this one stays unused.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  namespace: kurnik-console
+  name: kurnik-console-selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  namespace: kurnik-console
+  name: kurnik-console-ca
+spec:
+  isCA: true
+  commonName: kurnik console CA
+  secretName: kurnik-console-ca
+  duration: 87600h
+  privateKey: { algorithm: ECDSA, size: 256 }
+  issuerRef: { name: kurnik-console-selfsigned, kind: Issuer }
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  namespace: kurnik-console
+  name: kurnik-console-ca
+spec:
+  ca: { secretName: kurnik-console-ca }
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  namespace: kurnik-console
+  name: kurnik-console
+spec:
+  secretName: kurnik-console-tls
+  duration: 2160h
+  renewBefore: 720h
+  privateKey: { algorithm: ECDSA, size: 256, rotationPolicy: Always }
+  dnsNames:
+  - kurnik-console.kurnik-console.svc
+  issuerRef: { name: kurnik-console-ca, kind: Issuer }

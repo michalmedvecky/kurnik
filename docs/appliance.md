@@ -328,6 +328,7 @@ supported.
   | 443 (TCP) | until the wizard switches itself off; again in upgrade mode | administrators: the wizard |
   | 22 (TCP) | always; sign-in only with the SSH key given in cloud-init or the console dialog | administrators |
   | 30443 (TCP) | always, once kurnik is installed | tenant cluster VMs: metrics to managed monitoring |
+  | 30444 (TCP) | once you [install the web console](console.md) | the browsers of tenants' owners |
 
   The appliance itself connects to the Proxmox API (8006), to the API
   servers of tenant clusters on the tenant networks, to your backup target,
@@ -352,4 +353,5 @@ supported.
   ```
 
   Add a line for port 30443 for each tenant network. `dhcp: 1` lets DHCP
-  through when the appliance gets its address that way.
+  through when the appliance gets its address that way. With the web console,
+  add one for port 30444 from the networks of the people who use it.

@@ -1,0 +1,13 @@
+# The web console in the management cluster (decision 0048): Headlamp with the
+# kurnik plugin, signing people in at the installation's identity provider.
+# kurnik init --console-url and kurnik console install apply it with an
+# overlay that sets the image and the address in the certificate, and make the
+# ConfigMap kurnik-console with the settings.
+resources:
+- namespace.yaml
+- console.yaml
+- certificates.yaml
+- admin-role.yaml
+labels:
+- pairs:
+    app.kubernetes.io/part-of: kurnik-console

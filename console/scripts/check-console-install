@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Checks `kurnik console install` end to end on a kind cluster of its own, with
+# the fixtures and a real identity provider (Dex, test/nested/idp.sh): a tenant's
+# owner and an administrator sign in with a browser and see what is theirs, a
+# stranger sees nothing, a token for another client is refused, a second run
+# changes nothing, a sign-in that breaks the API server is taken back, and
+# uninstall ends it all.
+#
+#   scripts/check-console-install IMAGE
+#
+# Needs Go, Docker, kind, kubectl, openssl, Chrome and the console's
+# node_modules. Run from console/.
+set -euo pipefail
+image="$1"
+name=console-install
+export WORK
+WORK="$(mktemp -d)"
+go build -C .. -o "$WORK/kurnik" ./cmd/kurnik
+ADDRESS="$(ip -4 route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+export ADDRESS
+url="https://$ADDRESS:30444"
+issuer="https://$ADDRESS:5556/dex"
+export KUBECONFIG="$WORK/kubeconfig"
+
+fail() { echo "$*" >&2; exit 1; }
+cleanup() {
+  status=$?
+  if [ "$status" != 0 ]; then
+    kubectl -n kurnik-console get all,certificate,events 2>&1 | tail -40 || true
+    kubectl -n kurnik-console logs deploy/kurnik-console --tail=30 2>&1 || true
+    docker logs --tail 20 kurnik-idp 2>&1 || true
+  fi
+  kind delete cluster --name "$name" >/dev/null 2>&1 || true
+  docker rm -f kurnik-idp >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+# The port that kurnik init publishes.
+kind create cluster --name "$name" --wait 120s --config - <<'EOT'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+  extraPortMappings:
+  - {containerPort: 30444, hostPort: 30444}
+EOT
+../test/nested/idp.sh
+node fixtures/load.mjs --crds >/dev/null
+kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.22.0/cert-manager.yaml >/dev/null
+kubectl -n cert-manager wait deploy --all --for=condition=Available --timeout=3m
+# What the operator does for an owner once the console is on (ownerSubjects);
+# there is no operator here.
+subject='[{"op":"add","path":"/subjects/-","value":{"apiGroup":"rbac.authorization.k8s.io","kind":"Group","name":"oidc:ci-owners"}}]'
+kubectl patch clusterrolebinding kurnik:tenant-reader:team-a --type=json -p "$subject"
+kubectl -n kurnik-system patch rolebinding kurnik:tenant-reader:team-a --type=json -p "$subject"
+kubectl -n tenant-team-a patch rolebinding kurnik:tenant-owner --type=json -p "$subject"
+
+install() { "$WORK/kurnik" console install --kind-cluster "$name" --console-image "$image" --load-images "$@"; }
+# refused WHY ARGS...: an install that has to stop before it changes anything.
+refused() {
+  local why="$1" out
+  shift
+  if out="$(install "$@" 2>&1)"; then fail "not refused: $*"; fi
+  grep -q -- "$why" <<<"$out" || fail "refused with another reason than '$why': $out"
+}
+
+refused "kurnik is not installed" --console-url "$url"
+kubectl -n kurnik-system create configmap kurnik-installation --from-literal=id=abcde
+refused "there is none" --console-url "$url"
+kubectl -n kurnik-system create configmap kurnik-installation --dry-run=client -o yaml --from-literal=id=abcde \
+  --from-literal=oidcIssuerURL="$issuer" --from-literal=oidcClientID=kubernetes \
+  --from-file=oidcCA="$WORK/idp-ca.crt" | kubectl apply --server-side --force-conflicts -f - >/dev/null
+refused "client of its own" --console-url "$url" --console-client-id kubernetes
+kubectl get ns kurnik-console >/dev/null 2>&1 && fail "a refused install made the namespace"
+
+install --console-url "$url" --console-admin-group ci-admins
+kubectl -n kurnik-console get secret kurnik-console-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > "$WORK/console-ca.crt"
+sign_in() { CONSOLE_URL="$url" CONSOLE_CA="$WORK/console-ca.crt" PASSWORD=password timeout 180 node scripts/sign-in.mjs "$@"; }
+sign_in owner@example.com owner team-a
+sign_in admin@example.com admin team-a team-b
+sign_in other@example.com nothing
+
+# whoami CLIENT[:SECRET]: the status the API server gives the owner's token for
+# a client.
+whoami() {
+  local token
+  token="$(curl -fsS --cacert "$WORK/idp-ca.crt" "$issuer/token" -d grant_type=password -d "client_id=${1%%:*}" \
+    ${2:+-d "client_secret=$2"} -d 'scope=openid email groups' -d username=owner@example.com -d password=password |
+    node -pe 'JSON.parse(require("fs").readFileSync(0)).id_token')"
+  curl -ks -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+    "$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')/version"
+}
+[ "$(whoami kurnik-console)" = 200 ] || fail "the API server refuses a token for the console"
+[ "$(whoami kubernetes kubernetes)" = 401 ] || fail "the API server takes a token for the workload clusters"
+
+started() { docker exec "$name-control-plane" crictl ps --name '^kube-apiserver$' -q; }
+before="$(started)"
+install
+[ "$(started)" = "$before" ] || fail "an install without changes restarted the API server"
+[ "$(kubectl get clusterrolebinding kurnik:console-admins -o jsonpath='{.subjects[0].name}')" = oidc:ci-admins ] ||
+  fail "an install without options lost the administrators"
+
+(cd .. && KURNIK_TEST_KIND="$name" go test ./cmd/kurnik -run '^TestSignInGoesBack$' -count=1 -v)
+sign_in owner@example.com owner team-a
+
+"$WORK/kurnik" console uninstall --kind-cluster "$name"
+[ "$(whoami kurnik-console)" = 401 ] || fail "the API server takes tokens after uninstall"
+if curl -ks -o /dev/null --max-time 3 "$url/"; then fail "the console answers after uninstall"; fi
+kubectl -n kurnik-system get configmap kurnik-installation -o yaml | grep -q console && fail "settings are left after uninstall"
+echo "kurnik console install: ok"

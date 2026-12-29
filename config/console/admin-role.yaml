@@ -1,0 +1,34 @@
+# What a platform administrator does in the console, and no more: tenants, and
+# the tenants' clusters. No Secret can be read with it, so neither a Proxmox
+# token nor the kubeconfig of a cluster. kurnik binds it to the group given
+# with --console-admin-group, and to nobody without it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kurnik:console-admin
+rules:
+- apiGroups: [kurnik.run]
+  resources: [tenants]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [kurnik.run]
+  resources: [proxmoxenvironments, etcdsnapshots]
+  verbs: [get, list, watch]
+- apiGroups: [kurnik.run]
+  resources: [retainedvolumes]
+  verbs: [get, list, watch, update, patch, delete]
+- apiGroups: [kurnik.run]
+  resources: [alertreceivers]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [cluster.x-k8s.io]
+  resources: [clusters]
+  verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [cluster.x-k8s.io]
+  resources: [clusterclasses, machines, machinedeployments, machinesets]
+  verbs: [get, list, watch]
+- apiGroups: [monitoring.kurnik.run]
+  resources: [tenants/prometheus]
+  verbs: [get]
+- apiGroups: [""]
+  # The ConfigMap <cluster>-access says how to reach a cluster.
+  resources: [namespaces, events, configmaps]
+  verbs: [get, list, watch]
