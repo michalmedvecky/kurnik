@@ -22,8 +22,10 @@ Know this before you choose it:
   our test. A deleted control plane pod is hardly noticed, because there are
   two. In a class older than `hosted-v0.5.0`, pods in the cluster lose the API
   for up to 10 seconds each time one of the two stops, also in an upgrade
-  (`connect: no route to host`). Hosted clusters cannot change their class: make
-  a new one to get rid of that.
+  (`connect: no route to host`). In a class older than `hosted-v0.6.0`, a call to
+  an admission webhook can time out (`dial tcp ...: i/o timeout`) in the first
+  half second of the webhook's Service; repeat the request. Hosted clusters
+  cannot change their class: make a new one to get rid of either.
   From `hosted-v0.5.0` on, do not delete the EndpointSlice and the Endpoints
   `kubernetes` in the namespace `default` of the cluster: nothing puts them back,
   and pods need them to reach the API.
@@ -48,7 +50,7 @@ kurnik init --environment environment.yaml --token-file token \
   `kurnik init` says so. Move it by
   [backup and restore](backup.md#adding-hosted-control-planes).
 
-**Check:** `kubectl -n kurnik-system get clusterclass` lists `hosted-v0.5.0`.
+**Check:** `kubectl -n kurnik-system get clusterclass` lists `hosted-v0.6.0`.
 
 ## Make a cluster
 
@@ -58,7 +60,7 @@ kind: Cluster
 metadata: { name: api, namespace: tenant-team-a }
 spec:
   topology:
-    classRef: { name: hosted-v0.5.0, namespace: kurnik-system }
+    classRef: { name: hosted-v0.6.0, namespace: kurnik-system }
     version: v1.36.7
     workers:
       machineDeployments:

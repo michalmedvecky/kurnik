@@ -290,6 +290,37 @@ func TestRestoreHookMatchesTheOperator(t *testing.T) {
 	}
 }
 
+// The API servers of a hosted cluster reach Services through pods. Without
+// this setting, a connection to a new Service can be lost (issue 291).
+func TestHostedServicesFromPods(t *testing.T) {
+	sets, err := fs.Glob(Manifests, "addons/hosted-*/addons.yaml")
+	if err != nil || len(sets) == 0 {
+		t.Fatalf("no add-on sets: %v", err)
+	}
+	// They never change any more.
+	old := []string{"v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0", "v0.5.0"}
+	checked := 0
+	for _, p := range sets {
+		if slices.Contains(old, strings.TrimPrefix(path.Base(path.Dir(p)), "hosted-")) {
+			continue
+		}
+		checked++
+		found := false
+		for _, u := range decodeAll(t, p) {
+			if chart, _, _ := unstructured.NestedString(u.Object, "spec", "chartName"); chart == "cilium" {
+				values, _, _ := unstructured.NestedString(u.Object, "spec", "valuesTemplate")
+				found = strings.Contains(values, "\nsocketLB:\n  hostNamespaceOnly: true\n")
+			}
+		}
+		if !found {
+			t.Errorf("%s: Cilium lacks socketLB.hostNamespaceOnly", p)
+		}
+	}
+	if checked == 0 {
+		t.Error("no hosted release after v0.5.0")
+	}
+}
+
 func decodeAll(t *testing.T, p string) (out []*unstructured.Unstructured) {
 	t.Helper()
 	f, err := Manifests.Open(p)
