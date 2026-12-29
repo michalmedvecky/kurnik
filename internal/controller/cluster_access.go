@@ -132,7 +132,7 @@ func ensureWorkloadAccess(ctx context.Context, c client.Client, t *kurnikv1.Tena
 // ownersBinding is the ClusterRoleBinding applied in each workload cluster.
 // It is written also without owners, so removing an owner removes access.
 func ownersBinding(owners []string) ([]byte, error) {
-	subjects := ownerSubjects(owners)
+	subjects := ownerSubjects(owners, false)
 	for i := range subjects {
 		subjects[i].Name = OIDCPrefix + subjects[i].Name
 	}

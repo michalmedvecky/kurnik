@@ -40,7 +40,7 @@ func TestTenantMetricsReaderRole(t *testing.T) {
 		Spec: kurnikv1.TenantSpec{Owners: []string{"group:team-a-owners", "user:alice"}}}
 	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(tenant).Build()
 	r := &TenantReconciler{Client: cl}
-	if err := r.ensureOwnerRBAC(ctx, tenant, "tenant-team-a"); err != nil {
+	if err := r.ensureOwnerRBAC(ctx, tenant, "tenant-team-a", Installation{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -85,7 +85,7 @@ func TestTenantMetricsReaderRole(t *testing.T) {
 
 	// An owner removed loses the grant.
 	tenant.Spec.Owners = []string{"group:team-a-owners"}
-	if err := r.ensureOwnerRBAC(ctx, tenant, "tenant-team-a"); err != nil {
+	if err := r.ensureOwnerRBAC(ctx, tenant, "tenant-team-a", Installation{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := cl.Get(ctx, client.ObjectKey{Name: rb.Name}, &rb); err != nil {

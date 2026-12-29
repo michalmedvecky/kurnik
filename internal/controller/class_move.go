@@ -191,6 +191,15 @@ func (r *ClusterReconciler) prepareMove(ctx context.Context, c *unstructured.Uns
 		return "the installation's identity provider is not usable: " + inst.OIDCErr.Error() +
 			"; a platform administrator corrects it with kurnik init --oidc-...", nil
 	}
+	if have := oidcValue(c); have != nil && have["issuerURL"] == inst.OIDCIssuer {
+		var t kurnikv1.Tenant
+		if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err != nil {
+			return "", err
+		}
+		if msg := inst.sharesConsoleClient(&t); msg != "" {
+			return msg, nil
+		}
+	}
 	if waiting, err := r.backupBeforeMove(ctx, c, m); err != nil || waiting != "" {
 		return waiting, err
 	}

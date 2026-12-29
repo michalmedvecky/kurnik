@@ -474,6 +474,30 @@ type hostedOIDC struct {
 }
 
 func authenticationConfiguration(o hostedOIDC) ([]byte, error) {
+	return yaml.Marshal(authentication(o, apiserverv1.EgressSelectorCluster,
+		"the token lives longer than this cluster accepts (variable oidc, maxTokenLifetimeMinutes)"))
+}
+
+// ConsoleAuthentication is the authentication file of the management cluster's
+// API server, from the data of the installation ConfigMap: it accepts what the
+// identity provider issues for the web console, and nothing it issues for a
+// workload cluster (decision 0048).
+func ConsoleAuthentication(data map[string]string) ([]byte, error) {
+	o, err := readOIDC(data)
+	if err != nil {
+		return nil, err
+	}
+	clientID := data[KeyConsoleClientID]
+	if o == nil || clientID == "" {
+		return nil, fmt.Errorf("ConfigMap %s/%s: the web console needs %s and %s", SystemNamespace, InstallationConfigMap,
+			KeyOIDCIssuerURL, KeyConsoleClientID)
+	}
+	return yaml.Marshal(authentication(hostedOIDC{IssuerURL: o.IssuerURL, ClientID: clientID, UsernameClaim: o.UsernameClaim,
+		GroupsClaim: o.GroupsClaim, CA: o.CA, MaxTokenLifetimeMinutes: o.MaxTokenLifetimeMinutes}, "",
+		"the token lives longer than this installation accepts (--oidc-max-token-lifetime)"))
+}
+
+func authentication(o hostedOIDC, egress apiserverv1.EgressSelectorType, tooLong string) apiserverv1.AuthenticationConfiguration {
 	// The defaults of the class's schema. A prefix is never left empty: no
 	// token may name a built-in group (decision 0025).
 	claim := func(name, prefix, otherwise string) apiserverv1.PrefixedClaimOrExpression {
@@ -484,19 +508,19 @@ func authenticationConfiguration(o hostedOIDC) ([]byte, error) {
 		// The same as in class standard.
 		rules = []apiserverv1.ClaimValidationRule{{
 			Expression: fmt.Sprintf("claims.exp - claims.iat <= %d * 60", o.MaxTokenLifetimeMinutes),
-			Message:    "the token lives longer than this cluster accepts (variable oidc, maxTokenLifetimeMinutes)"}}
+			Message:    tooLong}}
 	}
-	return yaml.Marshal(apiserverv1.AuthenticationConfiguration{
+	return apiserverv1.AuthenticationConfiguration{
 		TypeMeta: metav1.TypeMeta{APIVersion: apiserverv1.SchemeGroupVersion.String(), Kind: "AuthenticationConfiguration"},
 		JWT: []apiserverv1.JWTAuthenticator{{
 			Issuer: apiserverv1.Issuer{URL: o.IssuerURL, Audiences: []string{o.ClientID}, CertificateAuthority: o.CA,
-				EgressSelectorType: apiserverv1.EgressSelectorCluster},
+				EgressSelectorType: egress},
 			ClaimValidationRules: rules,
 			ClaimMappings: apiserverv1.ClaimMappings{
 				Username: claim(o.UsernameClaim, o.UsernamePrefix, "email"),
 				Groups:   claim(o.GroupsClaim, o.GroupsPrefix, "groups")},
 		}},
-	})
+	}
 }
 
 // giveHostedPorts adds the ports of a hosted cluster to the platform's

@@ -182,7 +182,7 @@ func TestOwnerReadAccess(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(tenant).Build()
 	r := &TenantReconciler{Client: cl}
 	ctx := context.Background()
-	if err := r.ensureOwnerRBAC(ctx, tenant, TenantNamespace("team-a")); err != nil {
+	if err := r.ensureOwnerRBAC(ctx, tenant, TenantNamespace("team-a"), Installation{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -230,7 +230,7 @@ func TestOwnerReadAccess(t *testing.T) {
 
 	// Removing every owner removes their access.
 	tenant.Spec.Owners = nil
-	if err := r.ensureOwnerRBAC(ctx, tenant, TenantNamespace("team-a")); err != nil {
+	if err := r.ensureOwnerRBAC(ctx, tenant, TenantNamespace("team-a"), Installation{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := cl.Get(ctx, client.ObjectKey{Name: "kurnik:tenant-reader:team-a"}, &crb); err != nil {

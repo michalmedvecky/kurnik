@@ -1,6 +1,6 @@
 # 0025 OIDC for workload clusters
 
-Status: accepted. Follows the product owner's decision of 2026-12-16 on console contract C7. Extended by [0040](0040-sign-in-that-ends.md): a limit on tokens, a client ID per tenant.
+Status: accepted. Follows the product owner's decision of 2026-12-16 on console contract C7. Extended by [0040](0040-sign-in-that-ends.md): a limit on tokens, a client ID per tenant. The management cluster has a client ID of its own, [0048](0048-console-sign-in.md).
 
 ## Context
 

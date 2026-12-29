@@ -139,7 +139,7 @@ func (r *ClusterReconciler) grant(ctx context.Context, req ctrl.Request, tenantN
 		return ctrl.Result{}, err
 	}
 
-	if reason, msg := installationRefusal(c, inst); reason != "" {
+	if reason, msg := installationRefusal(c, inst, &t); reason != "" {
 		return r.refuse(ctx, c, reason, msg, time.Minute)
 	}
 	// Quota: the worst case of this cluster plus what is granted already. A
@@ -279,8 +279,8 @@ func setGrantLabels(c *unstructured.Unstructured, tenantName string) {
 
 // installationRefusal says why this installation cannot run the cluster as
 // it is set up now.
-func installationRefusal(c *unstructured.Unstructured, inst Installation) (reason, msg string) {
-	if msg := oidcRefusal(c, inst); msg != "" {
+func installationRefusal(c *unstructured.Unstructured, inst Installation, t *kurnikv1.Tenant) (reason, msg string) {
+	if msg := oidcRefusal(c, inst, t); msg != "" {
 		return "IdentityProviderInvalid", msg
 	}
 	if Hosted(c) && inst.HostedAddress == "" {
@@ -295,9 +295,12 @@ func installationRefusal(c *unstructured.Unstructured, inst Installation) (reaso
 
 // oidcRefusal says why a cluster that would get the installation's identity
 // provider cannot be granted while the provider's settings are wrong.
-func oidcRefusal(c *unstructured.Unstructured, inst Installation) string {
-	if have := oidcValue(c); inst.OIDCErr == nil || have != nil && have["issuerURL"] != inst.OIDCIssuer {
+func oidcRefusal(c *unstructured.Unstructured, inst Installation, t *kurnikv1.Tenant) string {
+	if have := oidcValue(c); have != nil && have["issuerURL"] != inst.OIDCIssuer {
 		return ""
+	}
+	if inst.OIDCErr == nil {
+		return inst.sharesConsoleClient(t)
 	}
 	return "the installation's identity provider is not usable: " + inst.OIDCErr.Error() +
 		"; a platform administrator corrects it with kurnik init --oidc-..."
