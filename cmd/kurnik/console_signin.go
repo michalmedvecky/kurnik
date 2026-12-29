@@ -118,13 +118,23 @@ func (k kindCluster) setAuthentication(file []byte) error {
 	if err != nil {
 		return err
 	}
-	if !differs {
-		fmt.Println("  the API server's sign-in stays as it is")
-		return nil
-	}
 	old, err := k.exec("cat " + authenticationFile + " 2>/dev/null || true")
 	if err != nil {
 		return err
+	}
+	if !differs {
+		// The annotation says what kurnik wrote, not what is there: a run may
+		// have stopped halfway, or somebody changed the file.
+		switch {
+		case file == nil && old != "":
+			_, err = k.exec("rm -rf " + authenticationDir)
+			return err
+		case old != string(file):
+			fmt.Println("  putting the API server's sign-in back on the node, where another one was")
+			return k.write(authenticationFile, file)
+		}
+		fmt.Println("  the API server's sign-in stays as it is")
+		return nil
 	}
 	if file != nil {
 		if err := k.write(authenticationFile, file); err != nil {
@@ -133,8 +143,12 @@ func (k kindCluster) setAuthentication(file []byte) error {
 	}
 	fmt.Println("  restarting the management cluster's API server with the new sign-in")
 	if err := k.write(apiServerManifest, changed); err != nil {
+		if old != "" {
+			err = errors.Join(err, k.write(authenticationFile, []byte(old)))
+		}
 		return err
 	}
+	fmt.Println("  if this is interrupted and the API server does not answer, kurnik console uninstall repairs it")
 	if err := k.waitAPIServer(hash, signInWait); err != nil {
 		logs, _ := k.exec("crictl logs --tail 5 $(crictl ps -a -q --name '^" + apiServerName + "$' | head -n1) 2>&1")
 		back := fmt.Errorf("the API server did not start with the new sign-in: %w; its last lines:\n%s", err, logs)

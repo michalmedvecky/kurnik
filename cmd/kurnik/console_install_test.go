@@ -132,6 +132,7 @@ func TestConsoleOptions(t *testing.T) {
 		"group":          {consoleInstall{adminGroup: "platform"}, true},
 		"group prefix":   {consoleInstall{adminGroup: "group:platform"}, false},
 		"certificate":    {consoleInstall{certFile: "a.crt"}, false},
+		"back to ours":   {consoleInstall{certFile: "none"}, true},
 		"missing files":  {consoleInstall{certFile: "none.crt", keyFile: "none.key"}, false},
 		"user and query": {consoleInstall{url: "https://a@example.com/?x=1"}, false},
 	} {
@@ -147,6 +148,19 @@ func TestConsoleOptions(t *testing.T) {
 	if o.url != "https://192.0.2.1:30444" || o.clientID != "other" || o.adminGroup != "platform" {
 		t.Errorf("filled: %+v", o)
 	}
+	// kurnik init without options keeps the console, and refuses to give its
+	// client to the clusters before it writes anything.
+	none := consoleInstall{image: defaultConsoleImage()}
+	installed := map[string]string{controller.KeyConsoleURL: "https://192.0.2.1:30444",
+		controller.KeyConsoleClientID: "console", controller.KeyOIDCClientID: "kubernetes"}
+	if none.wanted(nil) || !none.wanted(installed) || !(consoleInstall{url: "https://192.0.2.1"}).wanted(nil) {
+		t.Error("the console is wanted without an option or an earlier run, or not with one")
+	}
+	if none.ownClient(installed, "") != nil || none.ownClient(installed, "other") != nil ||
+		none.ownClient(installed, "console") == nil {
+		t.Error("the clusters' new client ID is not compared with the console's")
+	}
+
 	o = consoleInstall{url: "https://console.example.com/"}
 	o.fill(nil)
 	if o.url != "https://console.example.com" || o.clientID != defaultConsoleClient {

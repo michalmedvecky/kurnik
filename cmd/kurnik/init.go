@@ -271,7 +271,7 @@ func (o initOptions) run() error {
 		}
 	}
 	ctx := "kind-" + o.kindName
-	if err := errors.Join(o.prepareHosted(), o.console.prepare(kindCluster(o.kindName))); err != nil {
+	if err := errors.Join(o.prepareHosted(), o.console.prepare(kindCluster(o.kindName), o.oidc.clientID)); err != nil {
 		return err
 	}
 	kubectl := func(args ...string) error { return run("kubectl", append([]string{flagContext, ctx}, args...)...) }

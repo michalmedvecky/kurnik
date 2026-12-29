@@ -34,8 +34,8 @@ Make a **new client** there, for the console only:
 | Claims in the ID token | the same username and groups as for the clusters (`--oidc-username-claim`, `--oidc-groups-claim`) |
 | Life of the ID token | at most what `--oidc-max-token-lifetime` says, 24 hours by default; an hour is a good choice |
 
-Do not reuse the client ID of the clusters or of a tenant: kurnik refuses it, here
-and later in a `Tenant`. A token for a cluster is good only in the tenant's own
+Do not reuse the client ID of the clusters or of a tenant: kurnik refuses it here,
+and refuses the clusters of a tenant that is given it later. A token for a cluster is good only in the tenant's own
 clusters, and must not open the management cluster.
 
 ## 2. Install it
@@ -52,14 +52,16 @@ kurnik console install --console-url https://192.0.2.5:30444 --console-admin-gro
 | `--console-url https://HOST[:PORT]` | Required the first time: the address people open. It leads to port 30444 of this host, directly or through a proxy or a load balancer of yours that passes TLS on. |
 | `--console-client-id ID` | The client from step 1 (default `kurnik-console`). |
 | `--console-admin-group GROUP` | People in this group at the provider manage every tenant and cluster in the console. Without it, administrators use `kurnik console`. `none` takes the right away again. |
-| `--console-cert-file`, `--console-key-file` | A certificate that your people's browsers know, for the address. Run the command again with the new files before it expires. |
-| `--console-image` | An image you built from source; with `--load-images`, copied from Docker into kind. |
+| `--console-cert-file`, `--console-key-file` | A certificate that your people's browsers know, for the address. Run the command again with the new files before it expires. `--console-cert-file none` goes back to the certificate that kurnik makes. |
+| `--console-image` | An image you built from source; with `--load-images`, copied from Docker into kind. Give it on every run: without it, the console gets the image of this release. |
 
 The command checks that the management cluster reaches the provider, installs the
 console in the namespace `kurnik-console`, and at the end restarts the management
 cluster's API server with the provider's settings. That takes about a minute, during
 which `kubectl` gets no answer; tenants' clusters keep running. If the API server
-does not start, kurnik puts its old settings back and says why.
+does not start, kurnik puts its old settings back and says why. If you interrupt the
+command and the API server does not answer afterwards, `kurnik console uninstall`
+repairs it.
 
 `kurnik init` keeps the console from then on, also without the options, and brings
 it to its own version when you upgrade.
@@ -80,9 +82,12 @@ told so.
 | Who | Rights |
 | --- | --- |
 | Owners of a tenant (`spec.owners` of the `Tenant`: `group:<name>` or `user:<name>`, as the provider names them) | The same as with a kubeconfig of theirs: their clusters, backups, retained volumes and alert receivers |
-| Members of `--console-admin-group` | Tenants and all their clusters, volumes and receivers: create, change, delete. Environments, machines and events: read. No Secrets, so no token of Proxmox and no kubeconfig of a cluster |
+| Members of `--console-admin-group` | Every `Tenant`, its quota and owners: create, change, delete. In the tenants' namespaces, what owners can. Environments and machines: read. No Secrets of the management cluster, so no token of Proxmox |
 | Everybody else at the provider | Nothing |
 
+- **Give the administrators' group only to the platform's administrators.** Whoever may
+  change `spec.owners` can make themselves an owner of any tenant, and an owner is
+  `cluster-admin` in the tenant's clusters.
 - **To take a right away**, change `spec.owners`, which works at once, or the
   person's groups at the provider, which works when their token ends.
 - **When the token ends**, the console asks to sign in again.
@@ -117,8 +122,7 @@ such as the history of the bundled monitoring store, are lost:
 ## After a restore
 
 `kurnik restore` brings the console back with the management cluster, and has the
-new API server accept its sign-in again. If it warns that this failed, for example
-because the provider did not answer, run `kurnik console install` without options.
+new API server accept its sign-in again. If it warns that this failed, run `kurnik console install` without options.
 
 ## When something does not work
 

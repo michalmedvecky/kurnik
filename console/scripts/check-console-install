@@ -76,22 +76,26 @@ kubectl get ns kurnik-console >/dev/null 2>&1 && fail "a refused install made th
 install --console-url "$url" --console-admin-group ci-admins
 kubectl -n kurnik-console get secret kurnik-console-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > "$WORK/console-ca.crt"
 sign_in() { CONSOLE_URL="$url" CONSOLE_CA="$WORK/console-ca.crt" PASSWORD=password timeout 180 node scripts/sign-in.mjs "$@"; }
-sign_in owner@example.com owner team-a
+sign_in owner@example.com owner team-a '!team-b'
 sign_in admin@example.com admin team-a team-b
-sign_in other@example.com nothing
+sign_in other@example.com nothing '!team-a' '!team-b'
 
-# whoami CLIENT[:SECRET]: the status the API server gives the owner's token for
-# a client.
+# whoami CLIENT [SECRET]: whom the API server sees in the owner's token for a
+# client, and at the end the status of its answer.
 whoami() {
   local token
   token="$(curl -fsS --cacert "$WORK/idp-ca.crt" "$issuer/token" -d grant_type=password -d "client_id=${1%%:*}" \
     ${2:+-d "client_secret=$2"} -d 'scope=openid email groups' -d username=owner@example.com -d password=password |
     node -pe 'JSON.parse(require("fs").readFileSync(0)).id_token')"
-  curl -ks -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
-    "$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')/version"
+  [[ "$token" == *.*.* ]] || fail "the provider gave no token for $1"
+  curl -ks -w '%{http_code}' -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+    -d '{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview"}' \
+    "$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')/apis/authentication.k8s.io/v1/selfsubjectreviews" |
+    tr -d ' \n'
 }
-[ "$(whoami kurnik-console)" = 200 ] || fail "the API server refuses a token for the console"
-[ "$(whoami kubernetes kubernetes)" = 401 ] || fail "the API server takes a token for the workload clusters"
+me="$(whoami kurnik-console)"
+[[ "$me" == *'"username":"oidc:owner@example.com"'*201 ]] || fail "a token for the console: $me"
+[[ "$(whoami kubernetes kubernetes)" == *401 ]] || fail "the API server takes a token for the workload clusters"
 
 started() { docker exec "$name-control-plane" crictl ps --name '^kube-apiserver$' -q; }
 before="$(started)"
@@ -100,11 +104,17 @@ install
 [ "$(kubectl get clusterrolebinding kurnik:console-admins -o jsonpath='{.subjects[0].name}')" = oidc:ci-admins ] ||
   fail "an install without options lost the administrators"
 
+# A file on the node that is not the one kurnik wrote is put right.
+docker exec "$name-control-plane" sh -c 'echo "# changed" >> /etc/kubernetes/kurnik/authentication.yaml'
+install
+docker exec "$name-control-plane" grep -q '# changed' /etc/kubernetes/kurnik/authentication.yaml &&
+  fail "a changed authentication file stayed"
+
 (cd .. && KURNIK_TEST_KIND="$name" go test ./cmd/kurnik -run '^TestSignInGoesBack$' -count=1 -v)
 sign_in owner@example.com owner team-a
 
 "$WORK/kurnik" console uninstall --kind-cluster "$name"
-[ "$(whoami kurnik-console)" = 401 ] || fail "the API server takes tokens after uninstall"
+[[ "$(whoami kurnik-console)" == *401 ]] || fail "the API server takes tokens after uninstall"
 if curl -ks -o /dev/null --max-time 3 "$url/"; then fail "the console answers after uninstall"; fi
 kubectl -n kurnik-system get configmap kurnik-installation -o yaml | grep -q console && fail "settings are left after uninstall"
 echo "kurnik console install: ok"
