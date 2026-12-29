@@ -424,7 +424,8 @@ It uploads the image, creates the template `kurnik-ubuntu-2404-kube-v1.36.7`
 in the environment's template pool on its first storage, tags it
 `kurnik-node-image` and `kube-v1.36.7`, turns its firewall on with inbound
 traffic dropped, and deletes the upload. It refuses a VMID that is in use or
-inside `vmidRange`, and a second template for the same version.
+inside `vmidRange`, and a second template for the same version: if the pool has
+one from an earlier installation, skip the build and the import and use it.
 
 **Check**, with the `pve` helper from step 1 (`. ~/kurnik-install/pve.sh`):
 
@@ -642,7 +643,8 @@ it waits. The cluster takes 5 to 15 minutes. Run `clusterctl describe`
 again from time to time; three VMs from the tenant's VMID block appear in
 the pool `kurnik-<ID>/team-a`. A fourth, `kurnik-<ID>-team-a-web-volumes` in
 the pool `kurnik-<ID>/volume_owners`, never runs: it owns the cluster's
-volumes on Proxmox. Leave it alone; it goes with the cluster.
+volumes on Proxmox. Leave it alone; it goes with the cluster. An event
+`EtcdBackupFailed` in the first minutes is harmless when a later backup succeeds.
 
 **Check:**
 
@@ -720,7 +722,8 @@ that kubeconfig.
 kurnik console      # built from source: kurnik console --image kurnik-console:dev
 ```
 
-It prints the console's address, `http://127.0.0.1:4466/<random path>/`.
+It prints the console's address, `http://127.0.0.1:4466/<random path>/`. If
+something else holds port 4466, add `--port 4467`.
 
 **Check:** the command ends without an error; it prints the address only
 once the console answers there. Open the address (from another machine:
