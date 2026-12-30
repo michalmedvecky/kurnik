@@ -119,6 +119,14 @@ minute in 5 of 18 new clusters, for about 13 seconds in others (issue 274). Now 
 manifest names the link `/etc/kubernetes/kube-vip.conf`, and only the link changes.
 Every later release must keep that; `TestStaticPodsStayAfterInit` checks it.
 
+`hosted/hosted-v0.6.0.yaml` is v0.5.0 whose Cilium has `socketLB.hostNamespaceOnly`.
+A hosted API server calls webhooks through the Konnectivity agents, pods on every
+node, and any of them may make the connection. Cilium tells the nodes about a new
+Service up to half a second apart, and before this setting a connection that came
+too early kept the Service's address and was lost until its timeout (issue 291).
+Every later release must keep that; `TestHostedServicesFromPods` checks it. The API
+servers of class `standard` run in the host network, which the setting leaves out.
+
 ## Releases never change
 
 A class release and its add-on set never change once they are on `main`
