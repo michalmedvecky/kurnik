@@ -10,7 +10,7 @@ tenant's Proxmox tokens, so treat the appliance VM like a Proxmox
 administrator account (see [Security](#security)).
 
 The image comes with each [release](https://github.com/michalmedvecky/kurnik/releases);
-the newest is `v0.1.0-rc.1`, a release candidate to try. To build the image
+the newest is `v0.1.0`. To build the image
 yourself, see [`appliance/README.md`](../appliance/README.md).
 
 ## What you need

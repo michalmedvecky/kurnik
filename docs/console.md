@@ -110,8 +110,9 @@ the tenants' clusters stays.
 A management cluster that an older kurnik made may not publish port 30444, and kind
 cannot add a port later; `kurnik console install` says so and changes nothing. Make
 the management cluster again from a backup, with this version of kurnik. The
-tenants' clusters keep running, while the volumes inside the management cluster,
-such as the history of the bundled monitoring store, are lost:
+tenants' clusters keep running, while the volumes inside the management cluster are
+lost: with the bundled object store also [the backups of the tenants'
+clusters](backup.md):
 
 1. Run `kurnik init` of this version with your usual options.
 2. Take a [backup](backup.md) and check that it is where you expect it.

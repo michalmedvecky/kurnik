@@ -67,7 +67,7 @@ for this installation. Say exactly what will change and why, then wait.
 - **Host changes in steps 2 and 3** (sysctl file, routes, packages):
   ask once for all of them together.
 - **Something in the way that you did not create:** a kind cluster named
-  `kurnik`, a container on port 30443, VMs inside the VMID block, an
+  `kurnik`, a container on port 30443 or 30444, VMs inside the VMID block, an
   earlier installation's `kurnik-<ID>` objects. Find out what it is
   (troubleshooting page), report it, and let the person decide.
 - **Widening access:** `--platform-token given`, the native-routing

@@ -13,9 +13,10 @@ quota rules, token rotation). This page links to it instead of repeating
 it. [Troubleshooting](troubleshooting.md) lists known failures and their
 fixes.
 
-This page installs `v0.1.0-rc.1`, the first release candidate: a version to try,
-not one to rely on, and everything may still change. Its management cluster
-runs in kind on one Linux machine, the **management host**.
+This page installs `v0.1.0`, the first release. Its management cluster runs in
+kind on one Linux machine, the **management host**. Read what this version
+[does not do, or nobody has tested](compatibility.md#what-this-version-does-not-do-or-nobody-has-tested)
+before you rely on it.
 
 ## How to read this page
 
@@ -240,8 +241,10 @@ sudo ip route replace 203.0.113.0/24 via 192.0.2.11
 These are gone after a reboot. To make them permanent, put the route on
 your network's router instead, or add it to the host's network
 configuration (on Ubuntu Server, `routes:` of the interface in netplan). If
-neither suits, a systemd unit adds them at every boot; when a network
-change drops them, run `sudo systemctl restart kurnik-routes`:
+neither suits, a systemd unit adds them at every boot. It is the weakest of
+the three: on Ubuntu Server an unattended system upgrade can restart
+`systemd-networkd`, which then drops the routes, and kurnik loses its
+clusters until you run `sudo systemctl restart kurnik-routes`:
 
 ```shell
 sudo tee /etc/systemd/system/kurnik-routes.service >/dev/null <<'EOF'
@@ -276,7 +279,7 @@ check it, and get the repository at the same version; step 6 uses a script
 of it, step 11 an example:
 
 ```shell
-V=v0.1.0-rc.1
+V=v0.1.0
 url=https://github.com/michalmedvecky/kurnik/releases/download/$V
 mkdir -p ~/kurnik-install/$V && cd ~/kurnik-install/$V
 curl -fsSL -O $url/kurnik-linux-amd64 -O $url/SHA256SUMS -O $url/SHA256SUMS.sigstore.json
@@ -301,8 +304,8 @@ nothing to build.
 
 ```shell
 command -v kurnik      # ~/.local/bin/kurnik, and that directory is on PATH
-kurnik version         # kurnik v0.1.0-rc.1
-for i in operator capmox console; do docker pull -q ghcr.io/michalmedvecky/kurnik-$i:v0.1.0-rc.1; done      # three names, no "denied"
+kurnik version         # kurnik v0.1.0
+for i in operator capmox console; do docker pull -q ghcr.io/michalmedvecky/kurnik-$i:v0.1.0; done      # three names, no "denied"
 ```
 
 ### Build from source
@@ -421,7 +424,8 @@ It uploads the image, creates the template `kurnik-ubuntu-2404-kube-v1.36.7`
 in the environment's template pool on its first storage, tags it
 `kurnik-node-image` and `kube-v1.36.7`, turns its firewall on with inbound
 traffic dropped, and deletes the upload. It refuses a VMID that is in use or
-inside `vmidRange`, and a second template for the same version.
+inside `vmidRange`, and a second template for the same version: if the pool has
+one from an earlier installation, skip the build and the import and use it.
 
 **Check**, with the `pve` helper from step 1 (`. ~/kurnik-install/pve.sh`):
 
@@ -639,7 +643,8 @@ it waits. The cluster takes 5 to 15 minutes. Run `clusterctl describe`
 again from time to time; three VMs from the tenant's VMID block appear in
 the pool `kurnik-<ID>/team-a`. A fourth, `kurnik-<ID>-team-a-web-volumes` in
 the pool `kurnik-<ID>/volume_owners`, never runs: it owns the cluster's
-volumes on Proxmox. Leave it alone; it goes with the cluster.
+volumes on Proxmox. Leave it alone; it goes with the cluster. An event
+`EtcdBackupFailed` in the first minutes is harmless when a later backup succeeds.
 
 **Check:**
 
@@ -717,7 +722,8 @@ that kubeconfig.
 kurnik console      # built from source: kurnik console --image kurnik-console:dev
 ```
 
-It prints the console's address, `http://127.0.0.1:4466/<random path>/`.
+It prints the console's address, `http://127.0.0.1:4466/<random path>/`. If
+something else holds port 4466, add `--port 4467`.
 
 **Check:** the command ends without an error; it prints the address only
 once the console answers there. Open the address (from another machine:
@@ -838,7 +844,9 @@ kurnik uninstall --all --token-file token          # shows what it would delete;
 kurnik uninstall --all --token-file token --yes    # deletes; up to 10 minutes
 ```
 
-It ends with `kurnik is uninstalled`. `--all` also deletes what the
+It removes the installation whose kind cluster is named `kurnik`, whatever
+your current kubectl context is; another one needs `--kind-cluster <name>`. It ends
+with `kurnik is uninstalled`. `--all` also deletes what the
 installation keeps on Proxmox (the platform user, roles, groups, bootstrap
 storages, pools named `kurnik-<ID>*`) and needs the administrator token.
 It never touches an object without the installation's prefix. On Proxmox it

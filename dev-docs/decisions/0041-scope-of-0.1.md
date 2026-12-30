@@ -24,6 +24,7 @@ useful without them.
   earlier release to upgrade from before 0.1 is out. In 0.1 Ubuntu LTS is the default and Flatcar a choice.
 - **No release for now,** not a release candidate either.
   Replaced on 2026-12-27: the product owner asked for `v0.1.0-rc.1`. The release `v0.1.0` stays a later decision.
+  Replaced on 2026-12-29: the product owner asked for `v0.1.0`, made from `main` with the work of 0.2 in it.
 - **No code of conduct for now.** It comes back before the first public release, because it needs a contact.
   Replaced on 2026-12-26: the product owner gave the contact, and `CODE_OF_CONDUCT.md` is the Contributor Covenant 2.1.
 - **kurnik does not hand out node images for now,** because they contain a modified Ubuntu. Everyone builds
@@ -43,6 +44,7 @@ useful without them.
 - The appliance VM is built from an Ubuntu image too. Whether kurnik may publish it is open and has to be
   settled before the first release.
   Settled on 2026-12-28: the product owner chose to publish it with `v0.1.0-rc.1`. Node images stay unpublished.
+  On 2026-12-29 the product owner chose the same for `v0.1.0`.
 - Decision [0014](0014-ubuntu-first-flatcar-track.md) wanted Flatcar as the default before 0.1; 0.4 replaces that
   ([#246](https://github.com/michalmedvecky/kurnik/issues/246), [#119](https://github.com/michalmedvecky/kurnik/issues/119)).
 - Phase P5 (releases) has no exit criterion of its own now, because the upgrade test was the only one.

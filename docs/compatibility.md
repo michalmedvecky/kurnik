@@ -28,7 +28,9 @@ Not tested:
   the nodes, see [Install](install.md);
 - volumes on shared LVM (iSCSI or Fibre Channel) that move to another Proxmox
   node. Creating, attaching and expanding them worked in a trial on one node;
-- other shared storage, such as Ceph or NFS.
+- other shared storage, such as Ceph or NFS;
+- identity providers other than [Dex](https://dexidp.io), for sign-in to clusters
+  and to the console.
 
 ## Clusters
 
@@ -44,7 +46,7 @@ Not tested:
 | Prometheus agent | v3.17.0 |
 
 Clusters of both newest classes pass the conformance tests of Kubernetes
-v1.37.4: all 462 tests on 2026-12-23, repeated weekly in CI.
+v1.37.4: all 462 tests on 2026-12-29, repeated weekly in CI.
 
 Older classes stay installed for the clusters that use them, with their own
 versions; [move a cluster](class-moves.md) to get newer ones.

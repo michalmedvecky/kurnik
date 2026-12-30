@@ -125,7 +125,8 @@ node, and any of them may make the connection. Cilium tells the nodes about a ne
 Service up to half a second apart, and before this setting a connection that came
 too early kept the Service's address and was lost until its timeout (issue 291).
 Every later release must keep that; `TestHostedServicesFromPods` checks it. The API
-servers of class `standard` run in the host network, which the setting leaves out.
+servers of class `standard` run in the host network, so the setting would not help
+there; the failure has not been seen in `standard`.
 
 ## Releases never change
 
