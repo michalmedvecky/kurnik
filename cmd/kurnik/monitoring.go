@@ -325,7 +325,7 @@ func runMonitoring(args []string) error {
 		kubeContext = "kind-" + kindName
 	}
 	if load {
-		if err := run("kind", "load", "docker-image", flagName, kindName, image); err != nil {
+		if err := loadImage(kindName, image); err != nil {
 			return err
 		}
 	}
