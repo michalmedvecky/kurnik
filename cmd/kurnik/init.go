@@ -419,16 +419,20 @@ func (o initOptions) loadLocalImages() error {
 }
 
 // loadImage loads an image of the local Docker into a kind cluster. In the
-// appliance the first load was cut off now and then ("short read: ... unexpected
-// EOF", cause unknown), so it tries again: each try saves the image anew.
+// appliance a load was cut off now and then ("short read: ... unexpected EOF",
+// cause unknown), so it tries again after any failure: each try saves the image
+// anew.
 func loadImage(kindName, image string) error {
 	const tries = 3
 	for i := 1; ; i++ {
 		err := run("kind", "load", "docker-image", flagName, kindName, image)
-		if err == nil || i == tries {
-			return err
+		if err == nil {
+			return nil
 		}
-		fmt.Printf("  loading %s failed, trying again (%d of %d)\n", image, i+1, tries)
+		if i == tries {
+			return fmt.Errorf("loading an image into kind failed %d times: %w", tries, err)
+		}
+		fmt.Printf("  loading %s failed, trying again in %s (%d of %d)\n", image, loadRetryWait, i+1, tries)
 		time.Sleep(loadRetryWait)
 	}
 }
