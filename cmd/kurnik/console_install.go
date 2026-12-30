@@ -180,7 +180,7 @@ See docs/console.md.
 		return err
 	}
 	if *load {
-		if err := run("kind", "load", "docker-image", flagName, *kindName, o.image); err != nil {
+		if err := loadImage(*kindName, o.image); err != nil {
 			return err
 		}
 	}

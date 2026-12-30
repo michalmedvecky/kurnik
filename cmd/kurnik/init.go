@@ -410,13 +410,31 @@ func (o initOptions) loadLocalImages() error {
 	}
 	for _, img := range images {
 		if img != "" {
-			if err := run("kind", "load", "docker-image", flagName, o.kindName, img); err != nil {
+			if err := loadImage(o.kindName, img); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
 }
+
+// loadImage loads an image of the local Docker into a kind cluster. In the
+// appliance the first load was cut off now and then ("short read: ... unexpected
+// EOF", cause unknown), so it tries again: each try saves the image anew.
+func loadImage(kindName, image string) error {
+	const tries = 3
+	for i := 1; ; i++ {
+		err := run("kind", "load", "docker-image", flagName, kindName, image)
+		if err == nil || i == tries {
+			return err
+		}
+		fmt.Printf("  loading %s failed, trying again (%d of %d)\n", image, i+1, tries)
+		time.Sleep(loadRetryWait)
+	}
+}
+
+// loadRetryWait is a variable for the tests.
+var loadRetryWait = 5 * time.Second
 
 // ensureProxmoxInstallation makes the installation's roles, component
 // groups and parent pool on Proxmox (decision 0030, points 1, 5 and 6).
