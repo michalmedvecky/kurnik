@@ -127,11 +127,14 @@ for _ in $(seq 60); do
   sleep 1
 done
 # The limits reach Mimir through the ConfigMap volume and its reload.
+# Not `curl | grep -q`: grep stops reading at the match, curl can fail on the
+# rest, and pipefail makes that a "not found".
+limits_loaded() { [[ "$(curl -s http://127.0.0.1:19009/runtime_config)" == *"$tb"* ]]; }
 for _ in $(seq 120); do
-  curl -s http://127.0.0.1:19009/runtime_config | grep -q "$tb" && break
+  limits_loaded && break
   sleep 2
 done
-curl -s http://127.0.0.1:19009/runtime_config | grep -q "$tb" ||
+limits_loaded ||
   { echo "FAIL  Mimir did not load the operator's limits" >&2; exit 1; }
 # The gateway picks the credentials up from its watch.
 sleep 2
