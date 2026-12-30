@@ -342,3 +342,29 @@ func TestFormerStorages(t *testing.T) {
 		t.Error("an unreadable list passes for one without former storages")
 	}
 }
+
+func TestLoadImageTriesAgain(t *testing.T) {
+	wait := loadRetryWait
+	loadRetryWait = 0
+	t.Cleanup(func() { loadRetryWait = wait })
+	for _, c := range []struct{ failures, calls int }{{0, 1}, {1, 2}, {2, 3}, {3, 3}} {
+		dir := t.TempDir()
+		calls := filepath.Join(dir, "calls")
+		// A kind that fails its first calls.
+		script := fmt.Sprintf("#!/bin/sh\necho \"$@\" >>%q\n[ $(wc -l <%q) -gt %d ]\n", calls, calls, c.failures)
+		if err := os.WriteFile(filepath.Join(dir, "kind"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if err := loadImage("k", "img:1"); (err != nil) != (c.failures >= 3) {
+			t.Errorf("%d failures: got error %v", c.failures, err)
+		}
+		b, err := os.ReadFile(calls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := strings.Repeat("load docker-image --name k img:1\n", c.calls); string(b) != want {
+			t.Errorf("%d failures: kind was called with\n%swant\n%s", c.failures, b, want)
+		}
+	}
+}

@@ -462,7 +462,7 @@ func (o restoreOptions) run() error {
 		return err
 	}
 	for _, img := range images {
-		if err := run("kind", "load", "docker-image", flagName, o.kindName, img); err != nil {
+		if err := loadImage(o.kindName, img); err != nil {
 			return err
 		}
 	}
