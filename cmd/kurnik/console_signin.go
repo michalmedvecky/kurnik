@@ -166,9 +166,15 @@ func (k kindCluster) setAuthentication(file []byte) error {
 		return fmt.Errorf("%w\nIt runs with the sign-in it had before", back)
 	}
 	if file == nil {
-		_, err = k.exec("rm -rf " + authenticationDir)
+		if _, err := k.exec("rm -rf " + authenticationDir); err != nil {
+			return err
+		}
 	}
-	return err
+	// The sign-in is as asked, so silent webhooks are no reason to go back.
+	if err := k.waitWebhooks(); err != nil {
+		fmt.Printf("  WARNING: %v\n", err)
+	}
+	return nil
 }
 
 // waitAPIServer waits until the API server of the manifest with this hash runs

@@ -73,7 +73,15 @@ kubectl -n kurnik-system create configmap kurnik-installation --dry-run=client -
 refused "client of its own" --console-url "$url" --console-client-id kubernetes
 kubectl get ns kurnik-console >/dev/null 2>&1 && fail "a refused install made the namespace"
 
-install --console-url "$url" --console-admin-group ci-admins
+# After the API server's restart a command ends only when webhooks answer again
+# (issue 297): cert-manager's is asked at once.
+webhook_answers() {
+  if grep "not every webhook answers" "$WORK/out"; then fail "kurnik waited in vain after $1"; fi
+  kubectl create --dry-run=server -f - >/dev/null <<<'{"apiVersion": "cert-manager.io/v1", "kind": "Issuer",
+    "metadata": {"name": "asked", "namespace": "default"}, "spec": {"selfSigned": {}}}' || fail "no webhook answers after $1"
+}
+install --console-url "$url" --console-admin-group ci-admins 2>&1 | tee "$WORK/out"
+webhook_answers "the install"
 kubectl -n kurnik-console get secret kurnik-console-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > "$WORK/console-ca.crt"
 sign_in() { CONSOLE_URL="$url" CONSOLE_CA="$WORK/console-ca.crt" PASSWORD=password timeout 180 node scripts/sign-in.mjs "$@"; }
 sign_in owner@example.com owner team-a '!team-b'
@@ -113,7 +121,8 @@ docker exec "$name-control-plane" grep -q '# changed' /etc/kubernetes/kurnik/aut
 (cd .. && KURNIK_TEST_KIND="$name" go test ./cmd/kurnik -run '^TestSignInGoesBack$' -count=1 -v)
 sign_in owner@example.com owner team-a
 
-"$WORK/kurnik" console uninstall --kind-cluster "$name"
+"$WORK/kurnik" console uninstall --kind-cluster "$name" 2>&1 | tee "$WORK/out"
+webhook_answers "the uninstall"
 [[ "$(whoami kurnik-console)" == *401 ]] || fail "the API server takes tokens after uninstall"
 if curl -ks -o /dev/null --max-time 3 "$url/"; then fail "the console answers after uninstall"; fi
 kubectl -n kurnik-system get configmap kurnik-installation -o yaml | grep -q console && fail "settings are left after uninstall"
