@@ -63,6 +63,11 @@ for ns in kurnik-system capi-system capmox-system capi-kubeadm-bootstrap-system 
   for d in $(k -n "$ns" get deploy -o name 2>/dev/null); do
     k -n "$ns" logs "$d" --all-containers --tail=3000 > "$OUT/log-$ns-${d#*/}.txt" 2>&1
   done
+  # Also from the node, with the containers that have exited: after a restore the
+  # test's directory with the cluster's CA is gone, and kubectl logs fails.
+  docker exec "${CONTEXT#kind-}-control-plane" sh -c 'for c in $(crictl ps -a -q --namespace "^$1$"); do
+      echo "== $(crictl ps -a --id "$c" | tail -n 1)"; crictl logs --timestamps --tail 1500 "$c" 2>&1
+    done' sh "$ns" > "$OUT/node-log-$ns.txt" 2>&1
 done
 pve 'pvesh get /cluster/tasks --output-format json-pretty' > "$OUT/pve-tasks.json" 2>&1
 pve 'qm list; pvesm status; pvesh get /cluster/resources --output-format json-pretty' > "$OUT/pve-resources.txt" 2>&1
