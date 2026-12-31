@@ -1,3 +1,19 @@
+/*
+Copyright 2026 The kurnik authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 package main
 
 import (
@@ -24,17 +40,21 @@ func TestServicePaths(t *testing.T) {
 // is what kindCluster.kubectl adds.
 func TestAnswered(t *testing.T) {
 	const command = "kubectl --request-timeout=10s get --raw /x: exit status 1: "
-	for message, want := range map[string]bool{
-		`Error from server (InternalError): an error on the server ("...") has prevented the request from succeeding`:                  true,
-		`Error from server (NotFound): the server could not find the requested resource`:                                               true,
-		`Error from server (NotFound): services "hook" not found`:                                                                      true,
-		`Error from server (ServiceUnavailable): no endpoints available for service "https:hook:443"`:                                  false,
-		`Error from server (ServiceUnavailable): error trying to reach service: dial tcp 192.0.2.2:19443: connect: connection refused`: false,
-		`The connection to the server 127.0.0.1:16443 was refused - did you specify the right host or port?`:                           false,
-		`Unable to connect to the server: net/http: request canceled (Client.Timeout exceeded while awaiting headers)`:                 false,
-	} {
-		if got := answered(command + message); got != want {
-			t.Errorf("%s: %t", message, got)
+	yes := []string{
+		`Error from server (InternalError): an error on the server ("...") has prevented the request from succeeding`,
+		`Error from server (NotFound): the server could not find the requested resource`,
+		`Error from server (NotFound): services "hook" not found`,
+	}
+	no := []string{
+		`Error from server (ServiceUnavailable): no endpoints available for service "https:hook:443"`,
+		`Error from server (ServiceUnavailable): error trying to reach service: dial tcp 192.0.2.2:19443: ` +
+			`connect: connection refused`,
+		`The connection to the server 127.0.0.1:16443 was refused - did you specify the right host or port?`,
+		`Unable to connect to the server: net/http: request canceled (Client.Timeout exceeded)`,
+	}
+	for _, m := range append(slices.Clone(yes), no...) {
+		if got := answered(command + m); got != slices.Contains(yes, m) {
+			t.Errorf("%s: %t", m, got)
 		}
 	}
 }
@@ -77,7 +97,8 @@ func TestWaitWebhooks(t *testing.T) {
 
 	settleWait = 50 * time.Millisecond
 	fakeWebhooks(t, 1000000)
-	if err := kindCluster("k").waitWebhooks(); err == nil || !strings.Contains(err.Error(), "capi-system/services/https:hook") {
+	err := kindCluster("k").waitWebhooks()
+	if err == nil || !strings.Contains(err.Error(), "capi-system/services/https:hook") {
 		t.Errorf("a webhook that never answers: %v", err)
 	}
 }
