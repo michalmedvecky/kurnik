@@ -65,7 +65,7 @@ func TestWaitWebhooks(t *testing.T) {
 	t.Cleanup(func() { settleWait, settleRetry = wait, retry })
 	settleWait, settleRetry = 30*time.Second, time.Millisecond
 
-	for silent, want := range map[int]int{0: 2, 3: 5} {
+	for silent, want := range map[int]int{0: settleRounds, 3: 3 + settleRounds} {
 		calls := fakeWebhooks(t, silent)
 		if err := kindCluster("k").waitWebhooks(); err != nil {
 			t.Errorf("silent %d times: %v", silent, err)

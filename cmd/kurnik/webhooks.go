@@ -19,20 +19,23 @@ const (
 )
 
 // settleWait is how long webhooks may take to answer again, settleRetry the
-// time between two rounds.
+// time between two rounds, settleRounds how many good ones in a row it takes.
 var settleWait, settleRetry = 4 * time.Minute, 5 * time.Second
 
+const settleRounds = 4
+
 // waitWebhooks waits until every webhook of the management cluster answers in
-// two rounds after each other. A restart of the API server makes controllers
+// settleRounds rounds in a row. A restart of the API server makes controllers
 // lose their lease and exit; until they are back, their webhooks refuse
 // requests (issue 297). The API server's proxy asks them, because the
-// readiness that it has stored can be from before the restart.
+// readiness that it has stored can be from before the restart. It reaches only
+// Services with pods behind them: a webhook of another kind stays silent.
 func (k kindCluster) waitWebhooks() error {
 	deadline := time.Now().Add(settleWait)
 	for rounds, told := 0, false; ; {
 		silent, err := k.silentWebhooks()
 		if err == nil && len(silent) == 0 {
-			if rounds++; rounds == 2 {
+			if rounds++; rounds == settleRounds {
 				return nil
 			}
 		} else {

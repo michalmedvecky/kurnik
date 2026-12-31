@@ -58,7 +58,10 @@ kurnik console install --console-url https://192.0.2.5:30444 --console-admin-gro
 The command checks that the management cluster reaches the provider, installs the
 console in the namespace `kurnik-console`, and at the end restarts the management
 cluster's API server with the provider's settings. That takes about a minute, during
-which `kubectl` gets no answer; tenants' clusters keep running. If the API server
+which `kubectl` gets no answer; tenants' clusters keep running. kurnik then waits
+until the controllers' webhooks answer again. If it warns after four minutes that some
+do not, the sign-in is set, but the cluster may refuse changes with `failed calling
+webhook`: `kubectl get pods -A` shows which controller is not ready. If the API server
 does not start, kurnik puts its old settings back and says why. If you interrupt the
 command and the API server does not answer afterwards, `kurnik console uninstall`
 repairs it.
