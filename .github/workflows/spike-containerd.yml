@@ -1,0 +1,72 @@
+name: Spike containerd
+on:
+  push:
+    branches: [claude/spike-containerd]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  SYFT_VERSION: v1.58.0
+  WORK: /mnt/appliance
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install tools
+        run: |
+          test/nested/enable-kvm.sh
+          sudo apt-get install -yq qemu-system-x86 qemu-utils cloud-image-utils >/dev/null
+          sudo mkdir -p "$WORK" && sudo chown "$USER" "$WORK"
+          v="${SYFT_VERSION#v}"
+          tgz="syft_${v}_linux_amd64.tar.gz"
+          curl -fsSLo "/tmp/$tgz" "https://github.com/anchore/syft/releases/download/$SYFT_VERSION/$tgz"
+          curl -fsSLo /tmp/syft.txt "https://github.com/anchore/syft/releases/download/$SYFT_VERSION/syft_${v}_checksums.txt"
+          (cd /tmp && grep " $tgz\$" syft.txt | sha256sum -c -)
+          sudo tar -C /usr/local/bin -xzf "/tmp/$tgz" syft
+          syft version
+
+      - name: Build
+        run: BUILD="$WORK/build" appliance/build.sh dev-spike "$WORK/out" 2>&1 | tail -40
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: appliance
+          path: /mnt/appliance/out/*.qcow2
+          retention-days: 1
+          compression-level: 0
+  boots:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: appliance
+          path: /tmp/image
+      - name: Boot it again and again
+        run: |
+          test/nested/enable-kvm.sh
+          sudo apt-get install -yq qemu-system-x86 qemu-utils cloud-image-utils >/dev/null
+          sudo mkdir -p "$WORK" && sudo chown "$USER" "$WORK"
+          bash test/nested/spike-containerd.sh /tmp/image/*.qcow2 "$WORK/w" 8
