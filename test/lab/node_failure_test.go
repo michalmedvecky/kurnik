@@ -190,6 +190,7 @@ func (l *lab) nodeFailureCheck(cluster, roll, smoke, marker string, wl func(args
 			t.Errorf("the application did not answer for %s although its node was not lost", s.lasted().Round(time.Second))
 		}
 	}
+	l.explainAPISilences(apiSilent, time.Minute, wl)
 	for _, s := range apiSilent {
 		if s.lasted() > time.Minute {
 			t.Errorf("the API did not answer for %s with two of three control-plane nodes left", s.lasted().Round(time.Second))

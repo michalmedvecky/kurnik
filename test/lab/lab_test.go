@@ -38,6 +38,9 @@ limitations under the License.
 // (KURNIK_LAB_MOVE=1) and TestEtcdRestore (KURNIK_LAB_ETCD_RESTORE=1) three
 // control-plane nodes; run those tests alone (-run) then.
 //
+// Optional: KURNIK_LAB_LOGS is a folder for the logs of a control plane whose
+// API was silent for too long after a node was lost.
+//
 // Optional: KURNIK_LAB_CONSOLE is the address that kurnik console prints, without
 // the last slash. TestClassMove and TestKubernetesUpgrade then work in it with a
 // browser, signed in with the kubeconfig context KURNIK_LAB_CONSOLE_CONTEXT, a
