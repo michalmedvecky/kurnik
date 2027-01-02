@@ -21,6 +21,7 @@ package lab
 import (
 	"crypto/rand"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -190,7 +191,10 @@ func (l *lab) nodeFailureCheck(cluster, roll, smoke, marker string, wl func(args
 			t.Errorf("the application did not answer for %s although its node was not lost", s.lasted().Round(time.Second))
 		}
 	}
-	l.explainAPISilences(apiSilent, time.Minute, wl)
+	l.explainAPISilences(apiSilent, 6*time.Second, wl)
+	if os.Getenv("SPIKE_LOSS") != "" {
+		return
+	}
 	for _, s := range apiSilent {
 		if s.lasted() > time.Minute {
 			t.Errorf("the API did not answer for %s with two of three control-plane nodes left", s.lasted().Round(time.Second))

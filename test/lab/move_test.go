@@ -157,6 +157,10 @@ spec:
 	// Not before: while control-plane nodes join, the API's address moves
 	// between them, which breaks a connection.
 	marker := markVolume(t, wl)
+	if os.Getenv("SPIKE_LOSS") != "" {
+		l.nodeFailureCheck(moveName, address["roll"], address["smoke"], marker, wl)
+		return
+	}
 	oldMachines, _, err := l.machines(moveName)
 	if err != nil {
 		t.Fatal(err)

@@ -37,7 +37,7 @@ kind: Cluster
 metadata: {name: %s, namespace: %s}
 spec:
   topology:
-    classRef: {name: hosted-v0.6.0, namespace: kurnik-system}
+    classRef: {name: SPIKECLASS, namespace: kurnik-system}
     version: v1.36.7
     workers:
       machineDeployments:
@@ -85,7 +85,7 @@ spec:
 	l.must("", "wait", "tenant/"+l.tenant, "--for=condition=Ready", "--timeout=5m")
 	pool := l.jsonpath("get", "tenant", l.tenant, "-o", "jsonpath={.status.proxmox.pool}")
 
-	l.must(fmt.Sprintf(hostedYAML, "app", l.ns, nodeOS()), "apply", "-f", "-")
+	l.must(strings.ReplaceAll(fmt.Sprintf(hostedYAML, "app", l.ns, nodeOS()), "SPIKECLASS", os.Getenv("SPIKE_CLASS")), "apply", "-f", "-")
 	kubeconfig := filepath.Join(t.TempDir(), "app.kubeconfig")
 	l.eventually("workload kubeconfig", 10*time.Minute, func() string {
 		v := l.jsonpath("-n", l.ns, "get", "secret", "app-kubeconfig", "-o", "go-template={{.data.value | base64decode}}")
@@ -107,6 +107,11 @@ spec:
 		}
 		return ""
 	})
+	time.Sleep(time.Minute)
+	l.newWebhookCheck(kubeconfig, wl)
+	if os.Getenv("SPIKE_CLASS") != "" {
+		return
+	}
 	admin := filepath.Join(t.TempDir(), "admin.kubeconfig")
 	if out, err := exec.Command("kurnik", "kubeconfig", "app", "--tenant", l.tenant, "--context", l.context,
 		"--admin", "--output", admin).CombinedOutput(); err != nil {
