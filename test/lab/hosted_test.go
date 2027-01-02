@@ -160,6 +160,7 @@ spec:
 	if out, err := wl("", "logs", "deploy/smoke"); err != nil {
 		t.Errorf("kubectl logs: %v %q", err, out)
 	}
+	l.newWebhookCheck(kubeconfig, wl)
 
 	// Sign-in: the API server asks the provider from the tenant's network.
 	if issuer := l.jsonpath("-n", "kurnik-system", "get", "configmap", "kurnik-installation",
